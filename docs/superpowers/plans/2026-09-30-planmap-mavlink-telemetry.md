@@ -2525,10 +2525,10 @@ Expected: 构建成功。
 
 Run（确认能启动、无 QML 报错；**先不要起仿真**）:
 ```powershell
-Start-Process D:\UAVControl\build-release\release\PlanMap.exe -RedirectStandardOutput D:\UAVControl\smoke.log -RedirectStandardError D:\UAVControl\smoke.err
+Start-Process D:\UAVControl\build-release\release\PlanMap.exe -RedirectStandardOutput D:\UAVControl\build-release\smoke.log -RedirectStandardError D:\UAVControl\build-release\smoke.err
 Start-Sleep -Seconds 8
 Stop-Process -Name PlanMap -ErrorAction SilentlyContinue
-Get-Content D:\UAVControl\smoke.err
+Get-Content D:\UAVControl\build-release\smoke.err
 ```
 Expected: 出现 `[MAVLink] listening on udp:0.0.0.0: 14550`；
 **不出现** `qrc:/qml/main.qml:` 开头的 `ReferenceError` / `TypeError`。

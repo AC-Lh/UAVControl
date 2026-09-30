@@ -16,8 +16,11 @@ Makefile.Debug
 Makefile.Release
 
 # ---- 日志（但保留仿真验收证据）----
+# 注意：否定规则必须紧跟在被它否定的规则之后才生效。若日后重排或按字母分组本文件，
+# 下面的 ! 规则会静默失效，验收日志就不再被跟踪（PlanMap/.gitignore 里有同样提醒）。
+# 用 ** 而非 * ：验收证据若按运行批次放进子目录，* 不跨 / 会漏掉它们。
 *.log
-!tools/sim/logs/*.log
+!tools/sim/logs/**/*.log
 
 # ---- 编辑器 / 系统 ----
 .vscode/
