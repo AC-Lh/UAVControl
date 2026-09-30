@@ -1,0 +1,45 @@
+# ---- Qt Creator / qmake 用户私有状态（绝不应入库）----
+*.pro.user
+*.pro.user.*
+
+# ---- 构建产物 ----
+Makefile
+Makefile.*
+*.o
+*.obj
+moc_*.cpp
+qrc_*.cpp
+ui_*.h
+.qmake.stash
+object_script.*
+debug/
+release/
+*.exe
+*.dll
+*.a
+*.so
+
+# ---- 影子构建目录（Qt Creator 默认在工程同级）----
+build-*/
+../build-*/
+
+# ---- 离线地图数据：体积大，按任务区域单独分发 ----
+*.mbtiles
+data/mbtiles/
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+*.autosave
+Thumbs.db
+desktop.ini
+
+# ---- 第三方依赖 ----
+# 体积大 / 可重新生成，不入库，按需单独分发
+third_party/ffmpeg/
+third_party/mavlink/
+
+# OpenSSL 例外：只有一对 DLL（约 3MB），但运行时必需且缺失时表现为
+# 「地图全白且无报错」，把它入库可保证任何机器上克隆下来就能跑。
+# 注意：上面的 `*.dll` 规则会先命中，这里的否定规则必须放在其后才生效。
+!third_party/openssl/bin/*.dll

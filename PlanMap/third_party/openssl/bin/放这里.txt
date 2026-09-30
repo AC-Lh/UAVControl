@@ -1,0 +1,12 @@
+把可信来源的 OpenSSL DLL 放在本目录：
+
+  libssl-1_1-x64.dll
+  libcrypto-1_1-x64.dll
+
+版本要求见 ../../README.md 第 0 节：1.1.1 系列，且必须是最新补丁版
+（1.1.1w 为最终版）。不要用 1.0.2 的 libeay32/ssleay32 —— Qt 5.12.12 不认。
+
+发布时需把这两个文件拷到 PlanMap.exe 同级目录（windeployqt 不会代劳）。
+
+注意：目前 build-release/release/ 里那两个是开发期临时从本机第三方应用里取的，
+仅供解封使用，发布前必须替换为可信来源并记录版本号 + SHA256。

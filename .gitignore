@@ -1,0 +1,26 @@
+# ---- 构建产物 ----
+build-release/
+build-tests/
+build-*/
+*.o
+*.obj
+*.a
+*.exe
+*.dll
+moc_*.cpp
+qrc_*.cpp
+ui_*.h
+.qmake.stash
+Makefile
+Makefile.Debug
+Makefile.Release
+
+# ---- 日志（但保留仿真验收证据）----
+*.log
+!tools/sim/logs/*.log
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
