@@ -330,6 +330,15 @@ Write-Host ""
 Write-Host "构建成功：$exe"
 ```
 
+> **产物目录随配置变化**：`CONFIG+=debug` 时 qmake 会把 `OBJECTS_DIR` 与 `DESTDIR` 设为 `debug`，
+> 产物落在 `build-release\debug\PlanMap.exe`。上面的检查若硬编码 `release\`，debug 构建会
+> **成功却抛"没有产物"**。正确写法是按 `$Config` 推导：
+> ```powershell
+> $sub = if ($Config -eq 'debug') { 'debug' } else { 'release' }
+> $exe = Join-Path $build "$sub\PlanMap.exe"
+> ```
+> 并在改动后用 `.\build.ps1 -Config debug` **实际跑一次**确认（不能只靠推理）。
+
 - [ ] **Step 5: 构建并确认 `HAVE_MAVLINK` 已生效**
 
 Run（在 `D:\UAVControl\tools`）:
