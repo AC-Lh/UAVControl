@@ -142,3 +142,73 @@
 [2026-09-30 20:25:30]                    14   42  MISSION_CURRENT
 [2026-09-30 20:25:30] M3 messages  : all present (HEARTBEAT, ATTITUDE, GLOBAL_POSITION_INT, VFR_HUD)
 [2026-09-30 20:25:30] VERDICT      : PASS - simulator -> host link works (first source 192.168.150.101:45966)
+
+===== probe start 2026-09-30 21:04:41 =====
+[2026-09-30 21:04:41] listening on 0.0.0.0:14550 for 10s
+[2026-09-30 21:04:41] log file: tools\sim\logs\verify.log
+[2026-09-30 21:04:41] pkt#1 from 192.168.150.101:34475 len=21 v2 msgid=0(HEARTBEAT) sysid=1 compid=1
+[2026-09-30 21:04:41] pkt#2 from 192.168.150.101:34475 len=21 v2 msgid=0(HEARTBEAT) sysid=1 compid=1
+[2026-09-30 21:04:41] pkt#3 from 192.168.150.101:34475 len=21 v2 msgid=110(?) sysid=1 compid=1
+[2026-09-30 21:04:41] pkt#4 from 192.168.150.101:34475 len=45 v2 msgid=253(STATUSTEXT) sysid=1 compid=1
+[2026-09-30 21:04:41] pkt#5 from 192.168.150.101:34475 len=45 v2 msgid=253(STATUSTEXT) sysid=1 compid=1
+[2026-09-30 21:04:41] pkt#100 from 192.168.150.101:34475 len=107 v2 msgid=110(?) sysid=1 compid=1
+[2026-09-30 21:04:41] pkt#200 from 192.168.150.101:34475 len=107 v2 msgid=110(?) sysid=1 compid=1
+[2026-09-30 21:04:51] --- summary ---
+[2026-09-30 21:04:51] elapsed      : 10.2s
+[2026-09-30 21:04:51] datagrams    : 257
+[2026-09-30 21:04:51] mavlink      : 257  (25.1 pkt/s)
+[2026-09-30 21:04:51] versions     : v2 x257
+[2026-09-30 21:04:51] sysids       : 1
+[2026-09-30 21:04:51] sources      : 192.168.150.101:34475 x257
+[2026-09-30 21:04:51] top messages :
+[2026-09-30 21:04:51]                   204  110  ?
+[2026-09-30 21:04:51]                    18   22  PARAM_VALUE
+[2026-09-30 21:04:51]                    16  253  STATUSTEXT
+[2026-09-30 21:04:51]                    13    0  HEARTBEAT
+[2026-09-30 21:04:51]                     5   77  COMMAND_ACK
+[2026-09-30 21:04:51]                     1  111  ?
+[2026-09-30 21:04:51] M3 messages  : MISSING 30(ATTITUDE), 33(GLOBAL_POSITION_INT), 74(VFR_HUD)
+[2026-09-30 21:04:51] VERDICT      : PASS - simulator -> host link works (first source 192.168.150.101:34475)
+
+===== probe start 2026-09-30 21:05:11 =====
+[2026-09-30 21:05:11] listening on 0.0.0.0:14550 for 12s
+[2026-09-30 21:05:11] log file: tools\sim\logs\verify.log
+[2026-09-30 21:05:11] pkt#1 from 192.168.150.101:34475 len=21 v2 msgid=0(HEARTBEAT) sysid=1 compid=1
+[2026-09-30 21:05:11] pkt#2 from 192.168.150.101:34475 len=40 v2 msgid=163(?) sysid=1 compid=1
+[2026-09-30 21:05:11] pkt#3 from 192.168.150.101:34475 len=36 v2 msgid=178(?) sysid=1 compid=1
+[2026-09-30 21:05:11] pkt#4 from 192.168.150.101:34475 len=40 v2 msgid=30(ATTITUDE) sysid=1 compid=1
+[2026-09-30 21:05:11] pkt#5 from 192.168.150.101:34475 len=40 v2 msgid=33(GLOBAL_POSITION_INT) sysid=1 compid=1
+[2026-09-30 21:05:12] pkt#100 from 192.168.150.101:34475 len=53 v2 msgid=147(BATTERY_STATUS) sysid=1 compid=1
+[2026-09-30 21:05:13] pkt#200 from 192.168.150.101:34475 len=32 v2 msgid=241(?) sysid=1 compid=1
+[2026-09-30 21:05:14] pkt#300 from 192.168.150.101:34475 len=33 v2 msgid=193(?) sysid=1 compid=1
+[2026-09-30 21:05:15] pkt#400 from 192.168.150.101:34475 len=34 v2 msgid=136(?) sysid=1 compid=1
+[2026-09-30 21:05:16] pkt#500 from 192.168.150.101:34475 len=56 v2 msgid=164(?) sysid=1 compid=1
+[2026-09-30 21:05:17] pkt#600 from 192.168.150.101:34475 len=22 v2 msgid=2(SYSTEM_TIME) sysid=1 compid=1
+[2026-09-30 21:05:18] pkt#700 from 192.168.150.101:34475 len=52 v2 msgid=24(GPS_RAW_INT) sysid=1 compid=1
+[2026-09-30 21:05:19] pkt#800 from 192.168.150.101:34475 len=26 v2 msgid=137(?) sysid=1 compid=1
+[2026-09-30 21:05:20] pkt#900 from 192.168.150.101:34475 len=26 v2 msgid=29(?) sysid=1 compid=1
+[2026-09-30 21:05:21] pkt#1000 from 192.168.150.101:34475 len=36 v2 msgid=116(?) sysid=1 compid=1
+[2026-09-30 21:05:22] pkt#1100 from 192.168.150.101:34475 len=34 v2 msgid=62(?) sysid=1 compid=1
+[2026-09-30 21:05:23] pkt#1200 from 192.168.150.101:34475 len=56 v2 msgid=11030(?) sysid=1 compid=1
+[2026-09-30 21:05:23] --- summary ---
+[2026-09-30 21:05:23] elapsed      : 12.1s
+[2026-09-30 21:05:23] datagrams    : 1228
+[2026-09-30 21:05:23] mavlink      : 1228  (101.6 pkt/s)
+[2026-09-30 21:05:23] versions     : v2 x1228
+[2026-09-30 21:05:23] sysids       : 1
+[2026-09-30 21:05:23] sources      : 192.168.150.101:34475 x1228
+[2026-09-30 21:05:23] top messages :
+[2026-09-30 21:05:23]                    48  163  ?
+[2026-09-30 21:05:23]                    48  178  ?
+[2026-09-30 21:05:23]                    48   30  ATTITUDE
+[2026-09-30 21:05:23]                    48   33  GLOBAL_POSITION_INT
+[2026-09-30 21:05:23]                    48   74  VFR_HUD
+[2026-09-30 21:05:23]                    48    1  SYS_STATUS
+[2026-09-30 21:05:23]                    48  125  ?
+[2026-09-30 21:05:23]                    48  152  ?
+[2026-09-30 21:05:23]                    48   62  ?
+[2026-09-30 21:05:23]                    48   42  MISSION_CURRENT
+[2026-09-30 21:05:23]                    48   36  SERVO_OUTPUT_RAW
+[2026-09-30 21:05:23]                    48   65  RC_CHANNELS
+[2026-09-30 21:05:23] M3 messages  : all present (HEARTBEAT, ATTITUDE, GLOBAL_POSITION_INT, VFR_HUD)
+[2026-09-30 21:05:23] VERDICT      : PASS - simulator -> host link works (first source 192.168.150.101:34475)
