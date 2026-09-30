@@ -53,7 +53,9 @@ try {
     Pop-Location
 }
 
-$exe = Join-Path $build "release\PlanMap.exe"
+# 产物目录随配置变化：CONFIG+=debug 时 qmake 把 OBJECTS_DIR 与 DESTDIR 设为 debug\
+$sub = if ($Config -eq 'debug') { 'debug' } else { 'release' }
+$exe = Join-Path $build "$sub\PlanMap.exe"
 if (-not (Test-Path -LiteralPath $exe)) { throw "构建结束但没有产物：$exe" }
 Write-Host ""
 Write-Host "构建成功：$exe"
