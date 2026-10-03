@@ -1,0 +1,18 @@
+# PlanMap 单元测试（QtTest，控制台程序）
+QT += core network testlib
+QT -= gui
+CONFIG += console c++14
+CONFIG -= app_bundle
+TEMPLATE = app
+TARGET = planmap_tests
+
+INCLUDEPATH += $$PWD/../src
+INCLUDEPATH += $$PWD/../src/link/mavlink
+
+HEADERS += \
+    tst_smoke.h \
+    ../src/link/mavlinkchannel.h
+
+SOURCES += \
+    main.cpp \
+    tst_smoke.cpp
