@@ -7,6 +7,8 @@ TEMPLATE = app
 TARGET = planmap_tests
 
 INCLUDEPATH += $$PWD/../src
+INCLUDEPATH += $$PWD/../src/link
+INCLUDEPATH += $$PWD/../src/core
 INCLUDEPATH += $$PWD/../src/link/mavlink
 
 HEADERS += \

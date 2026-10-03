@@ -1,5 +1,5 @@
 #include "tst_smoke.h"
-#include "../src/link/mavlinkchannel.h"
+#include "mavlinkchannel.h"
 
 #include <QtTest>
 
@@ -21,8 +21,11 @@ void TestSmoke::heartbeatRoundTrips()
     unsigned char buf[300];
     const uint16_t n = mavlink_msg_to_send_buffer(buf, &tx);
 
-    mavlink_message_t rx;
-    mavlink_status_t st;
+    // 注意：解析状态必须零初始化。mavlink_frame_char_buffer 会直接 switch
+    // status->parse_state 而没有 default 分支，栈上的垃圾值会让每个字节都变成空操作，
+    // QVERIFY(got) 就会随机失败。
+    mavlink_message_t rx{};
+    mavlink_status_t st{};
     bool got = false;
     for (uint16_t i = 0; i < n; ++i) {
         if (mavlink_parse_char(MAVLINK_COMM_0, buf[i], &rx, &st)) {
