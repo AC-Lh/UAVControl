@@ -48,6 +48,16 @@
    测试仍报 `0 failed`、退出码 0。所以 `run-tests.ps1` **默认先清空 `build-tests\` 再构建**
    （本项目全新构建仅约 11 秒），`-Incremental` 才复用目标文件。
    判据始终是 `0 failed` **且** 退出码 0，两者缺一不可。
+9. **`build-release\<config>\` 不只是构建产物，它同时是 `windeployqt` 的部署目录。**
+   构建（`tools\build.ps1`）与部署（`tools\deploy.ps1`）是**两件事**：
+   - `-Clean` 只删构建产物（`*.o` / `moc_*` / `qrc_*` / `*.exe` / `Makefile*`），**安全**；
+   - `-Purge` 会删除整个目录（连部署一起清空），**必须显式 `-Force`**，且之后必须重新 `deploy.ps1`。
+   任何任务都**不得**运行 `-Purge`。验证构建之后请顺带确认部署仍在：
+   `build-release\release` 应为 45 项左右，且含 `Qt5Core.dll`、`platforms\qwindows.dll`、
+   `libssl-1_1-x64.dll`、`libcrypto-1_1-x64.dll`。
+   曾因整目录 `-Clean` 把部署删掉，应用以 `0xC0000135`（缺 `Qt5Core.dll`）完全打不开 ——
+   所以 **"构建成功"不等于"软件能打开"**；后者由 `deploy.ps1` 的启动自检负责
+   （进程存活 + `supportsSsl = true` + 无 `TLS initialization failed`）。
 
 ---
 
@@ -362,6 +372,11 @@ Write-Host "构建成功：$exe"
 > 并在改动后用 `.\build.ps1 -Config debug` **实际跑一次**确认（不能只靠推理）。
 
 - [ ] **Step 5: 构建并确认 `HAVE_MAVLINK` 已生效**
+
+> **Task 1b 修订（2026-10-03）**：本步骤原写 `build.ps1 -Clean`，而当时的 `-Clean` 会删除**整个**
+> `build-release\` —— 那个目录同时是 `windeployqt` 的部署目录，删除后应用再也打不开（已实际发生）。
+> 现在 `-Clean` 已改为**只删构建产物**，不再动部署的 DLL 与插件目录；要连部署一起清空必须
+> `-Purge -Force`。部署本身请用 `tools\deploy.ps1`（见"关键环境事实 #9"）。下面的命令与判据仍然有效。
 
 Run（在 `D:\UAVControl\tools`）:
 ```powershell
@@ -782,44 +797,15 @@ void TestMavlinkLink::ignoresGarbageWithoutCountingAMessage()
 
 - [ ] **Step 3: 把新测试挂进工程**
 
-修改 `D:\UAVControl\PlanMap\tests\tests.pro`：
-```pro
-HEADERS += \
-    tst_smoke.h \
-    tst_mavlinklink.h \
-    ../src/link/mavlinkchannel.h \
-    ../src/link/mavlinklink.h
+按"关键环境事实 #7"的三步走。**不要**改回裸的 `status |= qExec` 循环 —— 那会让 QtTest 的位置
+过滤在多类可执行文件里直接终止进程（已实测）。
 
-SOURCES += \
-    main.cpp \
-    tst_smoke.cpp \
-    tst_mavlinklink.cpp \
-    ../src/link/mavlinklink.cpp
-```
-
-修改 `D:\UAVControl\PlanMap\tests\main.cpp`，加入新测试类：
-```cpp
-#include <QtTest>
-
-#include "tst_smoke.h"
-#include "tst_mavlinklink.h"
-
-int main(int argc, char *argv[])
-{
-    QCoreApplication app(argc, argv);
-
-    int status = 0;
-    {
-        TestSmoke tc;
-        status |= QTest::qExec(&tc, argc, argv);
-    }
-    {
-        TestMavlinkLink tc;
-        status |= QTest::qExec(&tc, argc, argv);
-    }
-    return status;
-}
-```
+1. `PlanMap/tests/tests.pro`：`HEADERS` 追加两行 `tst_mavlinklink.h \` 与 `../src/link/mavlinklink.h`；
+   `SOURCES` 追加两行 `tst_mavlinklink.cpp \` 与 `../src/link/mavlinklink.cpp`。
+   **不要动已有的 4 行 `INCLUDEPATH`**（已含 `../src`、`../src/link`、`../src/core`、`../src/link/mavlink`）。
+2. `PlanMap/tests/main.cpp`：加 `#include "tst_mavlinklink.h"`，并在 TestSmoke 那一行之后加一行
+   `runClass<TestMavlinkLink>("TestMavlinkLink", argc, argv);`
+3. 其余（类选择器、未知类名报错、退出码按位或）保持不变。
 
 - [ ] **Step 4: 运行测试，确认失败**
 
@@ -1029,12 +1015,9 @@ Run（在 `D:\UAVControl\tools`）:
 ```powershell
 .\run-tests.ps1
 ```
-Expected:
-```
-PASS   : TestMavlinkLink::parsesSingleHeartbeat()
-PASS   : TestMavlinkLink::ignoresGarbageWithoutCountingAMessage()
-Totals: 4 passed, 0 failed, 0 skipped
-```
+Expected: 两个新用例都 `PASS`，且 **`0 failed`、退出码 0**。
+`Totals` 的数字会把每个测试类的 `initTestCase`/`cleanupTestCase` 计入，
+所以按"关键环境事实 #6"，**不要死抠 passed 的数字**。
 
 - [ ] **Step 7: 提交**
 
@@ -1137,13 +1120,26 @@ Expected: 构建失败，`error: 'class MavlinkLink' has no member named 'packet
 ```cpp
     qulonglong m_packetsReceived = 0;
     qulonglong m_packetsDropped = 0;
-    uint8_t m_lastParseErrorCount = 0;
 ```
+
+> **不要加 `m_lastParseErrorCount`**（本计划早期版本有这一条，是错的）：见 Step 4 的库语义分析 ——
+> `parse_error` 每次调用结束就被清零，根本不存在"累计值"。保存上一次计数不仅是死代码，
+> 还会在清零边沿上虚增丢包数。
 
 - [ ] **Step 4: 实现统计**
 
 在 `mavlinklink.cpp` 中把 `handleDatagram` 的循环体替换为：
+
 ```cpp
+    // 丢帧计数必须取自"通道状态"，**不能**取自传入的 m_rxStatus。
+    // 已核对 vendored 库源码（行号对应 PlanMap/src/link/mavlink/mavlink_helpers.h）：
+    //   1) 坏 CRC 时 mavlink_parse_char() 返回 0（:1026），返回值不可用；
+    //   2) _mav_parse_error() 累加的是 mavlink_get_channel_status() 那一份（:1017），
+    //      而我们传进去的 m_rxStatus.parse_error **恒为 0**（它只被写 packet_rx_drop_count，:863-871）；
+    //   3) mavlink_frame_char_buffer() 在每次调用末尾把 parse_error 清零（:871），
+    //      它是"本字节产生的错误数"而非累计值 —— 必须逐字节取走，不能做跨字节差值。
+    mavlink_status_t *const chanStatus = mavlink_get_channel_status(MAVLINK_COMM_0);
+
     for (int i = 0; i < data.size(); ++i) {
         const uint8_t byte = static_cast<uint8_t>(data.at(i));
         const uint8_t framing = mavlink_parse_char(MAVLINK_COMM_0, byte, &m_rxMsg, &m_rxStatus);
@@ -1155,17 +1151,20 @@ Expected: 构建失败，`error: 'class MavlinkLink' has no member named 'packet
             emit statisticsChanged();
         }
 
-        // mavlink_status_t::parse_error 是"累计解析错误数"（uint8_t 计数器，会回绕），
-        // 因此用差值统计丢帧；坏 CRC 会体现在这里。
-        if (m_rxStatus.parse_error != m_lastParseErrorCount) {
-            const uint8_t delta = static_cast<uint8_t>(m_rxStatus.parse_error
-                                                       - m_lastParseErrorCount);
-            m_packetsDropped += delta;
-            m_lastParseErrorCount = m_rxStatus.parse_error;
+        if (chanStatus->parse_error != 0) {
+            m_packetsDropped += chanStatus->parse_error;
+            chanStatus->parse_error = 0; // 取走，避免同一错误被下一个字节重复计入
             emit statisticsChanged();
         }
     }
 ```
+
+> **已知限制（留给多机任务）**：`MAVLINK_HELPER` 是 `static inline`（`protocol.h:82`），
+> 而 `m_mavlink_status[]` 是**函数内静态**（`mavlink_helpers.h:33`），因此解析状态是**按翻译单元共享**的：
+> 同一个进程里若有第二个 `MavlinkLink`（第二条 UDP 链路或串口链路），两个实例会共用写死的
+> `MAVLINK_COMM_0` 并互相破坏分帧、共享丢包计数；`stop()` 也不重置解析状态，重启链路会残留半帧。
+> 本阶段只有一条链路，故不阻塞；**将来加第二条链路时**，必须给每条链路分配独立通道
+> （`MAVLINK_COMM_1` 起），或把解析状态从通道静态里搬出来。
 
 - [ ] **Step 5: 运行测试，确认通过**
 
@@ -1249,8 +1248,10 @@ void TestMavlinkLink::sendsToLearnedPeerOverLoopback()
     const QNetworkDatagram dg = peer.receiveDatagram();
     QVERIFY(dg.data().size() > 0);
 
-    mavlink_message_t rx;
-    mavlink_status_t st;
+    // 解析状态必须零初始化（同 Task 2 的说明）：未初始化时 parse_state 可能是垃圾值，
+    // 会让每个字节都变成空操作。
+    mavlink_message_t rx{};
+    mavlink_status_t st{};
     bool got = false;
     for (int i = 0; i < dg.data().size(); ++i) {
         if (mavlink_parse_char(MAVLINK_COMM_1,
@@ -1317,12 +1318,7 @@ Run:
 ```powershell
 .\run-tests.ps1
 ```
-Expected:
-```
-PASS   : TestMavlinkLink::learnsPeerFromInboundDatagram()
-PASS   : TestMavlinkLink::sendsToLearnedPeerOverLoopback()
-Totals: 9 passed, 0 failed, 0 skipped
-```
+Expected: 两个新用例都 `PASS`，且 **`0 failed`、退出码 0**（按"关键环境事实 #6"，不要死抠 passed 的数字）。
 
 - [ ] **Step 5: 提交**
 
@@ -1503,12 +1499,10 @@ Run:
 ```powershell
 .\run-tests.ps1
 ```
-Expected:
-```
-PASS   : TestMavlinkLink::heartbeatMakesLinkConnected()
-PASS   : TestMavlinkLink::linkGoesLostAfterHeartbeatTimeout()
-Totals: 11 passed, 0 failed, 0 skipped
-```
+Expected: 两个新用例都 `PASS`，且 **`0 failed`、退出码 0**（同上，不要死抠 passed 的数字）。
+注意 `linkGoesLostAfterHeartbeatTimeout` 依赖**定时器**：它用 `setHeartbeatTimeout(300)` 缩短窗口，
+再由 250 ms 的超时检查定时器触发 `Lost`，所以用例内部必须用 `QTRY_COMPARE_WITH_TIMEOUT`（计划原文已如此），
+不能用 `QCOMPARE` 立即断言。
 
 - [ ] **Step 5: 提交**
 

@@ -352,13 +352,16 @@ Idle
 | 风险 | 对策 |
 |---|---|
 | 曾担心 `mavlink_helpers.h` 多处展开会重复符号 | **已实测排除**：3 个 TU 各自包含方言头一起链接成功（辅助函数均为 `static inline`）。仍以 `mavlinkchannel.h` 集中依赖，便于日后更换方言 |
+| **丢帧计数不能读传入的 `m_rxStatus.parse_error`** | 已核对库源码：该字段从不被写（`mavlink_helpers.h:863-871`），`_mav_parse_error()` 累加的是通道状态（`:1017`），且每次调用末尾清零（`:871`）—— 它是"本字节产生的错误数"，不是累计值。必须逐字节读走 `mavlink_get_channel_status(MAVLINK_COMM_0)->parse_error` 并手动清零，**不能做跨字节差值**（那会在清零边沿虚增 255 次丢包） |
+| **解析状态按翻译单元共享**：`m_mavlink_status[]` 是函数内静态（`mavlink_helpers.h:33`），通道写死 `MAVLINK_COMM_0` | 单链路阶段无碍。**新增第二条链路（多机 / 串口）时必须给每条链路分配独立通道**（`MAVLINK_COMM_1` 起），否则两个实例互相破坏分帧并共享丢包计数。另：`stop()` 未重置解析状态，重启链路会残留半帧，应在 `start()` 里一并清掉通道状态 |
 | 首次编译 344 个头文件较慢 | 可接受（预计数十秒）；必要时预编译头 |
 | peer 端口变化导致上行丢失 | peer 学习 + `MAVLINK_PEER` 覆盖（4.2 节） |
 | 飞控不响应 `SET_MESSAGE_INTERVAL` | 回退 `REQUEST_DATA_STREAM`；再失败用默认流（4.3 节） |
 | `ListModel` 响应性陷阱 | 明确改为 delegate 内按 role 访问（6.2 节） |
 | Qt 5.12 的 `QUdpSocket` 在大量小包下的性能 | 110 包/秒量级无压力；如异常可加读取缓冲 |
 | 危险指令误触 | 二次确认对话框（6.3 节） |
-| 无 git 仓库，改动无版本追踪 | 建议 `git init`（另行确认，不属于本设计） |
+| 无 git 仓库，改动无版本追踪 | **已解决**：Task 0 已建立仓库，工作在 `feature/mavlink-telemetry` 分支（默认分支为 `main`） |
+| 构建导致应用打不开（部署被误删） | **已解决**：`build-release\<config>\` 同时是 `windeployqt` 部署目录，`build.ps1 -Clean` 曾整目录删除它，使应用以 `0xC0000135` 打不开。现在 `-Clean` 只删构建产物；整目录清空必须 `-Purge -Force`；部署由 `tools\deploy.ps1` 负责，并在末尾**真的启动一次**断言 `supportsSsl = true` |
 
 ---
 
