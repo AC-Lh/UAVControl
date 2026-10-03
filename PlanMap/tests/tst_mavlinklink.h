@@ -8,4 +8,7 @@ class TestMavlinkLink : public QObject
 private slots:
     void parsesSingleHeartbeat();
     void ignoresGarbageWithoutCountingAMessage();
+    void parsesByteByByteDelivery();
+    void parsesTwoMessagesInOneDatagram();
+    void countsDroppedFramesOnBadCrc();
 };

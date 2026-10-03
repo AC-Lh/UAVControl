@@ -48,3 +48,43 @@ void TestMavlinkLink::ignoresGarbageWithoutCountingAMessage()
 
     QCOMPARE(spy.count(), 0);
 }
+
+void TestMavlinkLink::parsesByteByByteDelivery()
+{
+    MavlinkLink link;
+    QSignalSpy spy(&link, &MavlinkLink::messageReceived);
+
+    const QByteArray frame = makeVehicleHeartbeat();
+    // UDP 不保证一次收到完整报文：逐字节喂，解析器必须能拼回来
+    for (int i = 0; i < frame.size(); ++i) {
+        link.handleDatagram(frame.mid(i, 1), QHostAddress::LocalHost, 40000);
+    }
+
+    QCOMPARE(spy.count(), 1);
+}
+
+void TestMavlinkLink::parsesTwoMessagesInOneDatagram()
+{
+    MavlinkLink link;
+    QSignalSpy spy(&link, &MavlinkLink::messageReceived);
+
+    // 两个报文粘在一个数据报里
+    link.handleDatagram(makeVehicleHeartbeat() + makeVehicleHeartbeat(),
+                        QHostAddress::LocalHost, 40000);
+
+    QCOMPARE(spy.count(), 2);
+}
+
+void TestMavlinkLink::countsDroppedFramesOnBadCrc()
+{
+    MavlinkLink link;
+    QSignalSpy spy(&link, &MavlinkLink::messageReceived);
+
+    QByteArray frame = makeVehicleHeartbeat();
+    frame[frame.size() - 1] = static_cast<char>(frame.at(frame.size() - 1) ^ 0xFF); // 破坏 CRC
+    link.handleDatagram(frame, QHostAddress::LocalHost, 40000);
+
+    QCOMPARE(spy.count(), 0);
+    QCOMPARE(link.packetsDropped(), 1ULL);
+    QCOMPARE(link.packetsReceived(), 0ULL);
+}

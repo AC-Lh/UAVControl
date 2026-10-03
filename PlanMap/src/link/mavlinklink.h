@@ -18,6 +18,8 @@ class MavlinkLink : public QObject
     Q_OBJECT
     Q_PROPERTY(int linkState READ linkState NOTIFY linkStateChanged)
     Q_PROPERTY(QString peerText READ peerText NOTIFY peerChanged)
+    Q_PROPERTY(qulonglong packetsReceived READ packetsReceived NOTIFY statisticsChanged)
+    Q_PROPERTY(qulonglong packetsDropped READ packetsDropped NOTIFY statisticsChanged)
 
 public:
     enum LinkState {
@@ -46,11 +48,14 @@ public:
     LinkState linkState() const { return m_state; }
     QString peerText() const;
     quint32 lastMessageId() const { return m_lastMessageId; }
+    qulonglong packetsReceived() const { return m_packetsReceived; }
+    qulonglong packetsDropped() const { return m_packetsDropped; }
 
 signals:
     void messageReceived(const mavlink_message_t &msg);
     void linkStateChanged(LinkState state);
     void peerChanged();
+    void statisticsChanged();
 
 private slots:
     void onReadyRead();
@@ -67,4 +72,6 @@ private:
     bool m_hasPeer = false;
     LinkState m_state = Disconnected;
     quint32 m_lastMessageId = 0;
+    qulonglong m_packetsReceived = 0;
+    qulonglong m_packetsDropped = 0;
 };
