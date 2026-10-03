@@ -13,8 +13,12 @@ INCLUDEPATH += $$PWD/../src/link/mavlink
 
 HEADERS += \
     tst_smoke.h \
-    ../src/link/mavlinkchannel.h
+    tst_mavlinklink.h \
+    ../src/link/mavlinkchannel.h \
+    ../src/link/mavlinklink.h
 
 SOURCES += \
     main.cpp \
-    tst_smoke.cpp
+    tst_smoke.cpp \
+    tst_mavlinklink.cpp \
+    ../src/link/mavlinklink.cpp

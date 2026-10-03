@@ -10,6 +10,7 @@
 #include <cstdio>
 
 #include "tst_smoke.h"
+#include "tst_mavlinklink.h"
 
 namespace {
 
@@ -36,8 +37,8 @@ int main(int argc, char *argv[])
     g_wantClass = QString::fromLocal8Bit(qgetenv("PLANMAP_TEST_CLASS"));
 
     runClass<TestSmoke>("TestSmoke", argc, argv);
+    runClass<TestMavlinkLink>("TestMavlinkLink", argc, argv);
     // 后续任务在此按同一形式追加：
-    // runClass<TestMavlinkLink>("TestMavlinkLink", argc, argv);
 
     if (!g_wantClass.isEmpty() && g_matched == 0) {
         std::fprintf(stderr,
