@@ -25,7 +25,29 @@
 3. **顶层方言必须用 `ardupilotmega`**：`MAV_CMD_COMPONENT_ARM_DISARM` 等 ArduPilot 指令不在 `common` 里。
 4. **mavproxy 的 `--out` 用临时源端口且不监听 14550**（实测源端口每次运行都变）。
    所以 PlanMap 绑定 14550 被动收，并从入站报文**学习 peer**，上行发往该 peer。
-5. 仓库根目录**没有 git 仓库**，Task 0 负责建立（否则后续所有 commit 步骤无法执行）。
+5. 仓库**已在 Task 0 建立**：分支 `feature/mavlink-telemetry`（默认分支名是 `main` —— git 2.51 的默认，
+   不再是 `master`）。所有任务在此分支提交，不要提交到默认分支。
+6. **QtTest 的 `Totals` 会把每个测试类的 `initTestCase`/`cleanupTestCase` 计入**，
+   所以通过数是「用例数 + 2 × 测试类数」。各步骤里写的 `Totals: N passed` 只是量级参考，
+   **真正的判据是 `0 failed` 与退出码 0** —— 不要死抠 passed 的数字，
+   写死数字在合并多个测试类之后必然对不上。
+7. **多测试类共用一个可执行文件，用「类选择」而不是 QtTest 的位置过滤。**
+   QtTest 5.12 的位置参数只匹配「测试函数名」；更糟的是，当可执行文件里有多个测试类时，
+   **第一个不拥有该函数名的类会直接终止进程** —— 已实测：传第二个类的函数名时，第一个类的
+   `qExec` 报 `Unknown test function` 并退出，第二个类根本没跑。因此本计划约定：
+   - `main.cpp` 用环境变量 `PLANMAP_TEST_CLASS` 选择要跑的类（未设置 = 全部跑），
+     并在选择器匹配不到任何类时打印可用类名并 `exit 1`，避免拼错类名被当成"通过"。
+   - `run-tests.ps1` 暴露 `-Class` 与 `-Function`；`-Function` 只允许与 `-Class` 同时使用
+     （位置过滤只有在单一类下才安全）。
+   **每新增一个测试类只做三件事**：① 新建 `tst_<name>.h/.cpp`；② 在 `tests.pro` 的
+   `HEADERS` / `SOURCES` 各加一行；③ 在 `main.cpp` 加一行
+   `runClass<TestXxx>("TestXxx", argc, argv);`。后续任务里的"Modify `main.cpp`"即指第 ③ 步。
+8. **测试必须默认全新构建。** 若源文件的 mtime 因"保持时间戳的还原"而**倒退**
+   （本计划的故意失败注入步骤正是这种操作），`make` 会认为无需重编，于是**跑的是旧目标文件、
+   报出假绿** —— 已实测复现：把源码改成必失败，`make` 只回 `Nothing to be done`，
+   测试仍报 `0 failed`、退出码 0。所以 `run-tests.ps1` **默认先清空 `build-tests\` 再构建**
+   （本项目全新构建仅约 11 秒），`-Incremental` 才复用目标文件。
+   判据始终是 `0 failed` **且** 退出码 0，两者缺一不可。
 
 ---
 
@@ -366,12 +388,39 @@ git commit -m "build: vendored MAVLink v2 C 库并加入构建脚本"
 ## Task 2: 单元测试工程骨架
 
 **Files:**
+- Create: `PlanMap/src/link/mavlinkchannel.h`
 - Create: `PlanMap/tests/tests.pro`
+- Create: `PlanMap/tests/tst_smoke.h`
 - Create: `PlanMap/tests/main.cpp`
 - Create: `PlanMap/tests/tst_smoke.cpp`
 - Create: `tools/run-tests.ps1`
 
-- [ ] **Step 1: 写测试工程文件**
+> **为什么 `mavlinkchannel.h` 在 Task 2 而不是 Task 3 创建**：本任务的冒烟测试就是用来证明
+> vendored 头文件真能用（能编译、常量对、报文能回环）。冒烟测试 `#include` 的正是这个薄封装头，
+> 所以它必须与本任务同时出现 —— 否则 Task 2 无法编译。Task 3 只消费它，不再创建。
+
+- [ ] **Step 1: 写 MAVLink 薄封装头与测试工程文件**
+
+创建 `D:\UAVControl\PlanMap\src\link\mavlinkchannel.h`：
+```cpp
+#pragma once
+
+// 集中 MAVLink 依赖的唯一入口。
+// 用 ardupilotmega 而不是 common：ArduPilot 专有指令（如
+// MAV_CMD_COMPONENT_ARM_DISARM）只在 ardupilotmega 方言中定义。
+//
+// 实测结论：多个翻译单元同时包含本头是安全的（库内辅助函数都是 static inline），
+// 但仍集中在此处，便于日后更换方言或协议版本。
+#include <ardupilotmega/mavlink.h>
+
+#include <QMetaType>
+
+// 让 mavlink_message_t 能进 Qt 的信号槽与 QSignalSpy（测试用）。
+// 注意：Q_DECLARE_METATYPE 只提供**编译期**的类型 id；按名字解析
+// （字符串 SIGNAL()/SLOT()、QML、QMetaObject::invokeMethod、QVariant 按名取类型）
+// 还需要运行期 qRegisterMetaType —— 那一处放在 MavlinkLink 的构造函数里。
+Q_DECLARE_METATYPE(mavlink_message_t)
+```
 
 创建 `D:\UAVControl\PlanMap\tests\tests.pro`：
 ```pro
@@ -384,6 +433,8 @@ TEMPLATE = app
 TARGET = planmap_tests
 
 INCLUDEPATH += $$PWD/../src
+INCLUDEPATH += $$PWD/../src/link
+INCLUDEPATH += $$PWD/../src/core
 INCLUDEPATH += $$PWD/../src/link/mavlink
 
 HEADERS += \
@@ -437,8 +488,11 @@ void TestSmoke::heartbeatRoundTrips()
     unsigned char buf[300];
     const uint16_t n = mavlink_msg_to_send_buffer(buf, &tx);
 
-    mavlink_message_t rx;
-    mavlink_status_t st;
+    // 注意：解析状态必须零初始化。mavlink_frame_char_buffer 会直接 switch
+    // status->parse_state 而没有 default 分支，栈上的垃圾值会让每个字节都变成空操作，
+    // QVERIFY(got) 就会随机失败。
+    mavlink_message_t rx{};
+    mavlink_status_t st{};
     bool got = false;
     for (uint16_t i = 0; i < n; ++i) {
         if (mavlink_parse_char(MAVLINK_COMM_0, buf[i], &rx, &st)) {
@@ -459,20 +513,53 @@ void TestSmoke::heartbeatRoundTrips()
 ```cpp
 // 单一测试可执行文件里跑多个测试类：自定义 main，逐个调用 QTest::qExec。
 // 这样不必为每个测试类建一个 .pro（保持文件少、构建快）。
+//
+// 为什么不用 QtTest 位置参数挑类/挑文件：位置参数只匹配「测试函数名」，而且在多类
+// 可执行文件里，第一个不拥有该函数名的类会直接终止进程（实测：传第二个类的函数名时，
+// 第一个类报 Unknown test function 并退出，第二个类根本没跑）。
+// 所以改用环境变量 PLANMAP_TEST_CLASS 选类，未设置则全部跑。
 #include <QtTest>
 
+#include <cstdio>
+
 #include "tst_smoke.h"
+
+namespace {
+
+int g_status = 0;      // 各测试类结果的按位或
+int g_matched = 0;     // 被选中的类数
+QString g_wantClass;   // 空 = 全部跑
+
+template <typename T>
+void runClass(const char *name, int argc, char **argv)
+{
+    if (!g_wantClass.isEmpty() && g_wantClass != QLatin1String(name)) {
+        return;
+    }
+    ++g_matched;
+    T tc;
+    g_status |= QTest::qExec(&tc, argc, argv);
+}
+
+} // namespace
 
 int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
+    g_wantClass = QString::fromLocal8Bit(qgetenv("PLANMAP_TEST_CLASS"));
 
-    int status = 0;
-    {
-        TestSmoke tc;
-        status |= QTest::qExec(&tc, argc, argv);
+    runClass<TestSmoke>("TestSmoke", argc, argv);
+    // 后续任务在此按同一形式追加：
+    // runClass<TestMavlinkLink>("TestMavlinkLink", argc, argv);
+
+    if (!g_wantClass.isEmpty() && g_matched == 0) {
+        std::fprintf(stderr,
+                     "Unknown test class: %s\n"
+                     "Known classes are those registered in main.cpp via runClass<>().\n",
+                     qPrintable(g_wantClass));
+        return 1;
     }
-    return status;
+    return g_status;
 }
 ```
 
@@ -485,29 +572,50 @@ int main(int argc, char *argv[])
     构建并运行 PlanMap 的单元测试。
 
 .DESCRIPTION
-    与 build.ps1 同样必须先补 PATH，否则 cc1plus 无法启动且 g++ 静默退出 1。
-    测试产物放在 build-tests\，不污染 build-release\。
+    先把 MinGW 与 Qt 的 bin 放进 PATH —— 编译与**运行**都需要它：
+    编译期缺了它 cc1plus 起不来且 g++ 会静默退出 1；运行期缺了它，测试 exe 会因为
+    找不到 Qt5Core.dll 直接以 0xC0000135 退出，而且没有任何输出。
+
+    默认**先清空 build-tests\ 再全新构建**。这是刻意的：若源文件的 mtime 因
+    "保持时间戳的还原"而倒退，make 会认为无需重编，于是跑的是旧目标文件、报出假绿
+    （已实测）。本项目全新构建仅约 11 秒，不值得为省几秒冒这个风险。
+    需要复用目标文件时用 -Incremental。
+
+    不要用 QtTest 的位置参数挑类：多类可执行文件里，第一个不拥有该函数名的类会
+    直接终止进程。请用 -Class / -Function。
 
 .EXAMPLE
     .\run-tests.ps1
-    .\run-tests.ps1 -Filter tst_mavlinklink
+    .\run-tests.ps1 -Class TestSmoke
+    .\run-tests.ps1 -Class TestSmoke -Function heartbeatRoundTrips
+    .\run-tests.ps1 -Incremental
 #>
 [CmdletBinding()]
 param(
-    [switch]$Clean,
-    [string]$Filter = ''
+    [string]$Class = '',
+    [string]$Function = '',
+    [switch]$Incremental
 )
 
 $ErrorActionPreference = 'Stop'
 
+if ($Function -and -not $Class) {
+    throw "-Function 必须与 -Class 同时使用：QtTest 的位置过滤在多类可执行文件里会终止进程。"
+}
+
 $QtBin    = 'D:\Qt\5.12.12\mingw73_64\bin'
 $MingwBin = 'D:\Qt\Tools\mingw730_64\bin'
+foreach ($p in @($MingwBin, $QtBin)) {
+    if (-not (Test-Path -LiteralPath $p)) { throw "缺少工具链目录：$p" }
+}
 $env:PATH = "$MingwBin;$QtBin;$env:PATH"
 
 $root  = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $root 'build-tests'
 
-if ($Clean -and (Test-Path -LiteralPath $build)) {
+# 默认全新构建，避免陈旧目标文件造成假绿
+if (-not $Incremental -and (Test-Path -LiteralPath $build)) {
+    Write-Host "清空 $build（默认全新构建；-Incremental 可复用目标文件）"
     Remove-Item -LiteralPath $build -Recurse -Force
 }
 New-Item -ItemType Directory -Force -Path $build | Out-Null
@@ -524,14 +632,19 @@ try {
 }
 
 $exe = Join-Path $build 'release\planmap_tests.exe'
-if (-not (Test-Path -LiteralPath $exe)) { $exe = Join-Path $build 'debug\planmap_tests.exe' }
-if (-not (Test-Path -LiteralPath $exe)) { throw "找不到测试可执行文件" }
+if (-not (Test-Path -LiteralPath $exe)) { throw "找不到测试可执行文件：$exe" }
+
+if ($Class) {
+    $env:PLANMAP_TEST_CLASS = $Class
+} else {
+    Remove-Item Env:\PLANMAP_TEST_CLASS -ErrorAction SilentlyContinue
+}
 
 $exeArgs = @()
-if ($Filter) { $exeArgs += $Filter }
+if ($Function) { $exeArgs += $Function }
 
 Write-Host ""
-Write-Host "运行：$exe $($exeArgs -join ' ')"
+Write-Host "运行：$exe $($exeArgs -join ' ')   (PLANMAP_TEST_CLASS=$($Class))"
 & $exe @exeArgs
 exit $LASTEXITCODE
 ```
@@ -564,16 +677,18 @@ git commit -m "test: 加入 QtTest 测试工程与运行脚本"
 ## Task 3: MavlinkLink — 报文解析
 
 **Files:**
-- Create: `PlanMap/src/link/mavlinkchannel.h`
+- Modify: `PlanMap/src/link/mavlinkchannel.h`（Task 2 已创建；本任务只确认其内容，不改动）
 - Create: `PlanMap/src/link/mavlinklink.h`
 - Create: `PlanMap/src/link/mavlinklink.cpp`
 - Create: `PlanMap/tests/tst_mavlinklink.h`
 - Create: `PlanMap/tests/tst_mavlinklink.cpp`
 - Modify: `PlanMap/tests/tests.pro`、`PlanMap/tests/main.cpp`
 
-- [ ] **Step 1: 写薄封装头**
+- [ ] **Step 1: 确认薄封装头已就位（不重复创建）**
 
-创建 `D:\UAVControl\PlanMap\src\link\mavlinkchannel.h`：
+`PlanMap/src/link/mavlinkchannel.h` 已在 **Task 2** 创建（本任务的测试也依赖它，故不能等到这里才建）。
+只需确认内容如下；若与 Task 2 写下的内容不一致，停下来报告而不是自行改写：
+
 ```cpp
 #pragma once
 
@@ -588,6 +703,9 @@ git commit -m "test: 加入 QtTest 测试工程与运行脚本"
 #include <QMetaType>
 
 // 让 mavlink_message_t 能进 Qt 的信号槽与 QSignalSpy（测试用）。
+// 注意：Q_DECLARE_METATYPE 只提供**编译期**的类型 id；按名字解析
+// （字符串 SIGNAL()/SLOT()、QML、QMetaObject::invokeMethod、QVariant 按名取类型）
+// 还需要运行期 qRegisterMetaType —— 那一处放在 MavlinkLink 的构造函数里。
 Q_DECLARE_METATYPE(mavlink_message_t)
 ```
 
