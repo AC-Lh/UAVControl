@@ -44,6 +44,29 @@ build-release/release/
 建议把可信版本放进 `third_party/openssl/bin/`，发布脚本从中拷贝到 exe 同级
 （`.gitignore` 已为该目录留了 `*.dll` 例外）。
 
+### 现在由脚本负责，不要再手工拷贝
+
+`tools/deploy.ps1` 负责补齐运行时，并**强制校验**上面那条版本规则：
+
+```powershell
+cd D:\UAVControl\tools
+.\build.ps1              # 只构建
+.\deploy.ps1             # windeployqt + 拷 OpenSSL + 真的启动一次自检
+.\build.ps1 -Deploy      # 构建完顺带部署
+```
+
+- 默认来源（**开发期**）：`D:\BaiduNetdisk\module\ImageViewer`，版本 **1.1.1w**
+  （`libssl-1_1-x64.dll` 708320 B、`libcrypto-1_1-x64.dll` 3491552 B）。
+- 版本**低于 1.1.1h 会被拒绝**并按 CVE-2022-0778 说明原因；不是 1.1.1w 会告警。
+  两个 DLL **先整体校验再统一拷贝**，所以被拒时不会留下"只换了一个"的半成品部署。
+- 脚本会打印两个 DLL 的 **SHA256**，便于纳入发布清单。
+- 它最后会**真的启动一次应用**，断言进程存活、`supportsSsl = true`、无 `TLS initialization failed`
+  —— 验证的是"用户能不能打开"，而不是"构建是否通过"。
+
+⚠️ **不要用 `build.ps1 -Purge`**：它会删除整个 `build-release\`，连部署一起清空
+（必须显式加 `-Force`，且之后必须重新运行 `deploy.ps1`）。普通的 `-Clean` 是**安全的**，
+它只删构建产物（`*.o`、`moc_*`、`qrc_*`、`*.exe`、`Makefile*`），不会碰部署的 DLL 与插件目录。
+
 ---
 
 ## 1. FFmpeg —— M5 视频解码需要
