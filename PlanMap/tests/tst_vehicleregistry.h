@@ -1,0 +1,13 @@
+#pragma once
+
+#include <QObject>
+
+class TestVehicleRegistry : public QObject
+{
+    Q_OBJECT
+private slots:
+    void createsOneStatePerSysid();
+    void firstHeartbeatBecomesCurrent();
+    void ignoresGroundStationHeartbeat();
+    void expiresDataForEveryVehicle();
+};

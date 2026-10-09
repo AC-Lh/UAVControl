@@ -7,8 +7,13 @@
 #include <QStandardPaths>
 #include <QDebug>
 #include <QFont>
+#include <QTimer>
 #include <QSslSocket>
 
+#include "control/flightcontrol.h"
+#include "core/vehicleregistry.h"
+#include "core/vehiclestate.h"
+#include "link/mavlinklink.h"
 #include "mission/geometryfilehandler.h"
 #include "mission/missionfile.h"
 
@@ -69,6 +74,65 @@ int main(int argc, char *argv[])
     MissionFile missionFile;
     engine.rootContext()->setContextProperty("missionFile", &missionFile);
     qInfo() << "[Mission] root =" << missionFile.missionsRoot() << "(每机一个子目录)";
+
+    MavlinkLink mavlinkLink(&app);
+    VehicleRegistry vehicleRegistry(&app);
+    QObject::connect(&mavlinkLink, &MavlinkLink::messageReceived,
+                     &vehicleRegistry, &VehicleRegistry::handleMessage);
+
+    const bool sitlControlsEnabled =
+        qEnvironmentVariable("PLANMAP_SITL_CONTROLS") == QStringLiteral("1");
+    FlightControl flightControl(&mavlinkLink, &vehicleRegistry,
+                                sitlControlsEnabled, &app);
+
+    engine.rootContext()->setContextProperty("mavlinkLink", &mavlinkLink);
+    engine.rootContext()->setContextProperty("vehicleRegistry", &vehicleRegistry);
+    engine.rootContext()->setContextProperty("flightControl", &flightControl);
+    engine.rootContext()->setContextProperty("currentVehicle",
+                                             vehicleRegistry.currentObject());
+    qInfo() << "[Control] SITL controls enabled =" << sitlControlsEnabled;
+
+    QObject::connect(&vehicleRegistry, &VehicleRegistry::currentChanged,
+                     &engine, [&engine, &vehicleRegistry]() {
+        engine.rootContext()->setContextProperty(
+            "currentVehicle", vehicleRegistry.currentObject());
+    });
+
+    QTimer staleTimer;
+    staleTimer.setInterval(1000);
+    QObject::connect(&staleTimer, &QTimer::timeout,
+                     &vehicleRegistry, [&vehicleRegistry]() {
+        vehicleRegistry.expireStaleData();
+    });
+    staleTimer.start();
+
+    QTimer diagnosticsTimer;
+    diagnosticsTimer.setInterval(5000);
+    QObject::connect(&diagnosticsTimer, &QTimer::timeout,
+                     &app, [&mavlinkLink, &vehicleRegistry]() {
+        const VehicleState *vehicle = vehicleRegistry.current();
+        qInfo("[MAVLink] state=%d rx=%llu drop=%llu last=%u peer=%s "
+              "sysid=%d mode=%s armed=%d",
+              static_cast<int>(mavlinkLink.linkState()),
+              static_cast<unsigned long long>(mavlinkLink.packetsReceived()),
+              static_cast<unsigned long long>(mavlinkLink.packetsDropped()),
+              mavlinkLink.lastMessageId(),
+              qPrintable(mavlinkLink.peerText()),
+              vehicle ? vehicle->sysid() : -1,
+              vehicle ? qPrintable(vehicle->flightMode()) : "-",
+              vehicle && vehicle->armed() ? 1 : 0);
+    });
+    diagnosticsTimer.start();
+
+    bool portOk = false;
+    const int configuredPort = qEnvironmentVariableIntValue("MAVLINK_PORT", &portOk);
+    const quint16 mavlinkPort = portOk && configuredPort > 0
+        && configuredPort <= 65535
+        ? static_cast<quint16>(configuredPort)
+        : 14550;
+    if (!mavlinkLink.start(mavlinkPort)) {
+        qWarning() << "[MAVLink] UDP listener unavailable; telemetry disabled";
+    }
 
     engine.load(QUrl(QStringLiteral("qrc:/qml/main.qml")));
 

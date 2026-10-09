@@ -1,7 +1,9 @@
 #include "mavlinklink.h"
 
 #include <QDebug>
+#include <QHostInfo>
 #include <QNetworkDatagram>
+#include <QTimer>
 #include <QUdpSocket>
 
 MavlinkLink::MavlinkLink(QObject *parent)
@@ -12,6 +14,16 @@ MavlinkLink::MavlinkLink(QObject *parent)
 
     m_socket = new QUdpSocket(this);
     connect(m_socket, &QUdpSocket::readyRead, this, &MavlinkLink::onReadyRead);
+
+    m_heartbeatTimer = new QTimer(this);
+    m_heartbeatTimer->setInterval(1000);
+    connect(m_heartbeatTimer, &QTimer::timeout,
+            this, &MavlinkLink::sendGcsHeartbeat);
+
+    m_stateTimer = new QTimer(this);
+    m_stateTimer->setInterval(100);
+    connect(m_stateTimer, &QTimer::timeout,
+            this, &MavlinkLink::checkHeartbeatTimeout);
 }
 
 MavlinkLink::~MavlinkLink()
@@ -22,6 +34,7 @@ MavlinkLink::~MavlinkLink()
 bool MavlinkLink::start(quint16 port)
 {
     stop();
+    resetParser();
 
     const bool ok = m_socket->bind(QHostAddress::AnyIPv4, port,
                                    QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint);
@@ -32,20 +45,65 @@ bool MavlinkLink::start(quint16 port)
         return false;
     }
 
+    applyConfiguredPeer();
     setLinkState(Bound);
+    m_heartbeatTimer->start();
+    m_stateTimer->start();
     qInfo() << "[MAVLink] listening on udp:0.0.0.0:" << m_socket->localPort();
     return true;
 }
 
 void MavlinkLink::stop()
 {
+    if (m_heartbeatTimer) {
+        m_heartbeatTimer->stop();
+    }
+    if (m_stateTimer) {
+        m_stateTimer->stop();
+    }
     if (m_socket->state() == QAbstractSocket::BoundState) {
         m_socket->close();
     }
     m_hasPeer = false;
     m_peerAddress.clear();
     m_peerPort = 0;
+    m_lastHeartbeat.invalidate();
+    resetParser();
     setLinkState(Disconnected);
+}
+
+bool MavlinkLink::sendMessage(const mavlink_message_t &message)
+{
+    if (!m_hasPeer || m_peerPort == 0) {
+        qWarning() << "[MAVLink] send skipped: no peer learned";
+        return false;
+    }
+    unsigned char buffer[MAVLINK_MAX_PACKET_LEN] = {};
+    const uint16_t length = mavlink_msg_to_send_buffer(buffer, &message);
+    if (length == 0) {
+        qWarning() << "[MAVLink] send skipped: empty MAVLink packet";
+        return false;
+    }
+    const qint64 written = m_socket->writeDatagram(
+        reinterpret_cast<const char *>(buffer), length,
+        m_peerAddress, m_peerPort);
+    if (written != length) {
+        qWarning() << "[MAVLink] send failed:" << m_socket->errorString();
+        return false;
+    }
+    return true;
+}
+
+void MavlinkLink::setHeartbeatTimeoutMs(int timeoutMs)
+{
+    m_heartbeatTimeoutMs = qMax(1, timeoutMs);
+}
+
+void MavlinkLink::setHeartbeatIntervalMs(int intervalMs)
+{
+    if (m_heartbeatTimer) {
+        m_heartbeatTimer->setInterval(qMax(1, intervalMs));
+    }
 }
 
 quint16 MavlinkLink::localPort() const
@@ -108,6 +166,11 @@ void MavlinkLink::handleDatagram(const QByteArray &data,
         if (framing == MAVLINK_FRAMING_OK) {
             ++m_packetsReceived;
             m_lastMessageId = m_rxMsg.msgid;
+            if (m_rxMsg.msgid == MAVLINK_MSG_ID_HEARTBEAT
+                && m_rxMsg.sysid != 255) {
+                m_lastHeartbeat.start();
+                setLinkState(Connected);
+            }
             emit messageReceived(m_rxMsg);
             emit statisticsChanged();
         }
@@ -118,6 +181,81 @@ void MavlinkLink::handleDatagram(const QByteArray &data,
             emit statisticsChanged();
         }
     }
+}
+
+void MavlinkLink::sendGcsHeartbeat()
+{
+    mavlink_message_t heartbeat{};
+    mavlink_msg_heartbeat_pack(255, 190, &heartbeat,
+                               MAV_TYPE_GCS, MAV_AUTOPILOT_INVALID,
+                               0, 0, 0);
+    sendMessage(heartbeat);
+}
+
+void MavlinkLink::checkHeartbeatTimeout()
+{
+    if (m_state != Connected || !m_lastHeartbeat.isValid()) {
+        return;
+    }
+    if (m_lastHeartbeat.elapsed() > m_heartbeatTimeoutMs) {
+        setLinkState(Lost);
+    }
+}
+
+void MavlinkLink::resetParser()
+{
+    m_rxMsg = {};
+    m_rxStatus = {};
+    mavlink_reset_channel_status(MAVLINK_COMM_0);
+}
+
+void MavlinkLink::applyConfiguredPeer()
+{
+    const QByteArray configured = qgetenv("MAVLINK_PEER").trimmed();
+    if (configured.isEmpty()) {
+        return;
+    }
+
+    QString value = QString::fromLocal8Bit(configured);
+    QHostAddress address;
+    QString portText;
+    if (value.startsWith(QLatin1Char('['))) {
+        const int closing = value.indexOf(QLatin1Char(']'));
+        if (closing <= 1 || closing + 2 >= value.size()
+            || value.at(closing + 1) != QLatin1Char(':')) {
+            qWarning() << "[MAVLink] invalid MAVLINK_PEER:" << value;
+            return;
+        }
+        address = QHostAddress(value.mid(1, closing - 1));
+        portText = value.mid(closing + 2);
+    } else {
+        const int separator = value.lastIndexOf(QLatin1Char(':'));
+        if (separator <= 0 || separator + 1 >= value.size()) {
+            qWarning() << "[MAVLink] invalid MAVLINK_PEER:" << value;
+            return;
+        }
+        address = QHostAddress(value.left(separator));
+        portText = value.mid(separator + 1);
+    }
+
+    bool ok = false;
+    const quint16 port = portText.toUShort(&ok);
+    if (!ok || port == 0) {
+        qWarning() << "[MAVLink] invalid MAVLINK_PEER port:" << value;
+        return;
+    }
+
+    if (address.isNull()) {
+        const QHostInfo info = QHostInfo::fromName(value.left(value.lastIndexOf(':')));
+        if (!info.addresses().isEmpty()) {
+            address = info.addresses().first();
+        }
+    }
+    if (address.isNull()) {
+        qWarning() << "[MAVLink] cannot resolve MAVLINK_PEER:" << value;
+        return;
+    }
+    rememberPeer(address, port);
 }
 
 void MavlinkLink::setLinkState(LinkState s)

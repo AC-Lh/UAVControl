@@ -6,5 +6,8 @@
         <file>qml/components/TelemetryRow.qml</file>
         <file>qml/components/CompassGauge.qml</file>
         <file>qml/components/MapToolButton.qml</file>
+        <file>qml/components/GpsStatusBadge.qml</file>
+        <file>qml/components/Theme.qml</file>
+        <file>qml/components/qmldir</file>
     </qresource>
 </RCC>

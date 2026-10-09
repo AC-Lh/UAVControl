@@ -1,0 +1,30 @@
+#pragma once
+
+#include <QObject>
+
+class TestFlightControl : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void controlsAreDisabledWithoutExplicitSitlOptIn();
+    void rejectsCommandsWithoutConnectedVehicle();
+    void sendFailureDoesNotLeaveCommandPending();
+    void armSendsCommandLongToCurrentVehicle();
+    void disarmIsRejectedWhileVehicleIsAirborne();
+    void disarmRequiresFreshOnGroundState();
+    void takeoffRequiresGuidedArmedGpsAndValidPosition();
+    void takeoffRejectsAltitudeOutsideSitlLimit();
+    void rtlRequiresGpsAndHome();
+    void rtlUsesRetainedHomePosition();
+    void landRequiresArmedVehicle();
+    void availableModesAreRestrictedToApprovedCopterModes();
+    void setModeSendsAcknowledgedCommand();
+    void setModeAutoSendsCustomModeThree();
+    void acceptedCommandAckCompletesCommand();
+    void commandAckFromDifferentComponentIsIgnored();
+    void deniedCommandAckExposesFailure();
+    void commandAckTimeoutExposesFailure();
+    void modeWaitsForHeartbeatConfirmation();
+    void modeHeartbeatCanConfirmWithoutAck();
+};

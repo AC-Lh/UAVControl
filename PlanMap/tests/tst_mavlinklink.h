@@ -11,4 +11,9 @@ private slots:
     void parsesByteByByteDelivery();
     void parsesTwoMessagesInOneDatagram();
     void countsDroppedFramesOnBadCrc();
+    void heartbeatMakesLinkConnected();
+    void linkGoesLostAfterHeartbeatTimeout();
+    void sendsGcsHeartbeatToLearnedPeer();
+    void sendsMessageToLearnedPeer();
+    void sendMessageFailsWithoutLearnedPeer();
 };

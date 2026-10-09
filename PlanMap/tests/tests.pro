@@ -9,16 +9,37 @@ TARGET = planmap_tests
 INCLUDEPATH += $$PWD/../src
 INCLUDEPATH += $$PWD/../src/link
 INCLUDEPATH += $$PWD/../src/core
+INCLUDEPATH += $$PWD/../src/control
 INCLUDEPATH += $$PWD/../src/link/mavlink
 
 HEADERS += \
     tst_smoke.h \
     tst_mavlinklink.h \
+    tst_vehiclestate.h \
+    tst_vehicleregistry.h \
+    tst_mapqml.h \
+    tst_flightcontrol.h \
+    tst_missioncontrol.h \
     ../src/link/mavlinkchannel.h \
-    ../src/link/mavlinklink.h
+    ../src/link/mavlinklink.h \
+    ../src/core/vehiclestate.h \
+    ../src/core/vehicleregistry.h \
+    ../src/control/flightcontrol.h \
+    ../src/control/missioncontrol.h
 
 SOURCES += \
     main.cpp \
     tst_smoke.cpp \
     tst_mavlinklink.cpp \
-    ../src/link/mavlinklink.cpp
+    tst_vehiclestate.cpp \
+    tst_vehicleregistry.cpp \
+    tst_mapqml.cpp \
+    tst_flightcontrol.cpp \
+    tst_missioncontrol.cpp \
+    ../src/link/mavlinklink.cpp \
+    ../src/core/vehiclestate.cpp \
+    ../src/core/vehicleregistry.cpp \
+    ../src/control/flightcontrol.cpp \
+    ../src/control/missioncontrol.cpp
+
+RESOURCES += ../qml.qrc

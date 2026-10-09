@@ -11,6 +11,11 @@
 
 #include "tst_smoke.h"
 #include "tst_mavlinklink.h"
+#include "tst_vehiclestate.h"
+#include "tst_vehicleregistry.h"
+#include "tst_mapqml.h"
+#include "tst_flightcontrol.h"
+#include "tst_missioncontrol.h"
 
 namespace {
 
@@ -38,7 +43,11 @@ int main(int argc, char *argv[])
 
     runClass<TestSmoke>("TestSmoke", argc, argv);
     runClass<TestMavlinkLink>("TestMavlinkLink", argc, argv);
-    // 后续任务在此按同一形式追加：
+    runClass<TestVehicleState>("TestVehicleState", argc, argv);
+    runClass<TestVehicleRegistry>("TestVehicleRegistry", argc, argv);
+    runClass<TestMapQml>("TestMapQml", argc, argv);
+    runClass<TestFlightControl>("TestFlightControl", argc, argv);
+    runClass<TestMissionControl>("TestMissionControl", argc, argv);
 
     if (!g_wantClass.isEmpty() && g_matched == 0) {
         std::fprintf(stderr,

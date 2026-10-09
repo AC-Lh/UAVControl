@@ -1,0 +1,101 @@
+#pragma once
+
+#include "../link/mavlinkchannel.h"
+#include "../link/mavlinklink.h"
+
+#include <QStringList>
+#include <QTimer>
+#include <QMetaObject>
+
+class VehicleRegistry;
+
+class FlightControl : public QObject
+{
+    Q_OBJECT
+
+    Q_PROPERTY(bool enabled READ enabled NOTIFY stateChanged)
+    Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
+    Q_PROPERTY(bool canControl READ canControl NOTIFY stateChanged)
+    Q_PROPERTY(QString blockReason READ blockReason NOTIFY stateChanged)
+    Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
+    Q_PROPERTY(QString lastCommand READ lastCommand NOTIFY stateChanged)
+    Q_PROPERTY(int pendingCommand READ pendingCommand NOTIFY stateChanged)
+    Q_PROPERTY(bool waitingForMode READ waitingForMode NOTIFY stateChanged)
+    Q_PROPERTY(StatusCode statusCode READ statusCode NOTIFY stateChanged)
+    Q_PROPERTY(QStringList availableModes READ availableModes CONSTANT)
+
+public:
+    enum StatusCode {
+        Idle = 0,
+        Pending,
+        Succeeded,
+        Failed
+    };
+    Q_ENUM(StatusCode)
+
+    FlightControl(MavlinkLink *link, VehicleRegistry *registry,
+                  bool enabled, QObject *parent = nullptr);
+
+    bool enabled() const { return m_enabled; }
+    bool busy() const { return m_busy; }
+    bool canControl() const;
+    QString blockReason() const;
+    QString statusText() const { return m_statusText; }
+    QString lastCommand() const { return m_lastCommand; }
+    int pendingCommand() const { return static_cast<int>(m_pendingCommand); }
+    bool waitingForMode() const { return m_waitingForMode; }
+    StatusCode statusCode() const { return m_statusCode; }
+    QStringList availableModes() const;
+
+    void setAckTimeoutMs(int timeoutMs);
+    void setModeTimeoutMs(int timeoutMs);
+
+    Q_INVOKABLE bool arm();
+    Q_INVOKABLE bool disarm();
+    Q_INVOKABLE bool takeoff(double altitudeMeters);
+    Q_INVOKABLE bool setMode(const QString &mode);
+    Q_INVOKABLE bool rtl();
+    Q_INVOKABLE bool land();
+    Q_INVOKABLE void clearStatus();
+
+signals:
+    void stateChanged();
+
+private slots:
+    void handleMessage(const mavlink_message_t &message);
+    void onLinkStateChanged(MavlinkLink::LinkState state);
+    void onTimeout();
+
+private:
+    bool ensureReady();
+    bool ensureArmed();
+    bool sendCommandLong(const QString &label, uint16_t command,
+                         float p1 = 0.0f, float p2 = 0.0f,
+                         float p3 = 0.0f, float p4 = 0.0f,
+                         float p5 = 0.0f, float p6 = 0.0f,
+                         float p7 = 0.0f);
+    bool modeValue(const QString &mode, quint32 *customMode) const;
+    void watchCurrentVehicle();
+    void beginPending(const QString &label, uint16_t command);
+    void finishSuccess(const QString &message);
+    void finishFailure(const QString &message);
+    QString commandResultText(uint8_t result) const;
+    QString normalizedMode(const QString &mode) const;
+
+    MavlinkLink *m_link = nullptr;
+    VehicleRegistry *m_registry = nullptr;
+    QTimer m_timeoutTimer;
+    bool m_enabled = false;
+    bool m_busy = false;
+    bool m_waitingForMode = false;
+    quint8 m_targetSysid = 0;
+    quint8 m_targetComponent = 1;
+    uint16_t m_pendingCommand = 0;
+    quint32 m_pendingMode = 0;
+    int m_ackTimeoutMs = 3000;
+    int m_modeTimeoutMs = 5000;
+    StatusCode m_statusCode = Idle;
+    QString m_statusText;
+    QString m_lastCommand;
+    QList<QMetaObject::Connection> m_vehicleConnections;
+};

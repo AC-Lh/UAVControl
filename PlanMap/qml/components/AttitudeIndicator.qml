@@ -10,6 +10,17 @@ import QtQuick 2.12
 //  2. 去掉底部那行 P/R 数字读数 —— 姿态数值已经在右下的遥测面板里有位置，
 //     仪表里再显示一次既是重复，也是上一条误解的来源。
 //
+// 视觉升级（不改变对外契约）：
+//  · 天地由大色块改为垂直渐变 —— 真实地平仪的天地都不是纯色，渐变给出
+//    "越远离地平线越深"的深度线索，横滚大角度时更容易分辨天地朝向。
+//    渐变端点选取保持了已核过的对比度：地平线附近仍是 #2196F3 / #4E342E，
+//    白刻度 3.12、天地分离 3.62 不变，只有远离地平线处加深。
+//  · 俯仰阶梯分级：±10 用加宽加粗的横杠（真实地平仪样式），±20/±30 用细杠，
+//    扫视时最常用的 ±10 基准一眼可辨。
+//  · 横滚刻度加数字（±30/±60），与俯仰数字同规则：仅在仪表 ≥150px 时显示。
+//  · pitch/roll 加 90ms 平滑过渡：ATTITUDE 约 10Hz 跳变，直接跳转观感生硬；
+//    90ms 远小于更新周期，衔接帧间数据而不会把真实机动抹成迟钝假象。
+//
 // 本文件里 pitch/roll 定义在组件根对象上，故子项中非限定引用其实也能解析；
 // 但仍显式写作 root.pitch —— 避免日后把这层嵌套加深时又踩作用域坑。
 Item {
@@ -20,28 +31,30 @@ Item {
     property real pitch: 0
     property real roll: 0
 
-    // ---- 临时：无遥测期间的演示驱动（默认关闭）----
-    // 把 demoDrive 改成 true，仪表会缓慢摆动，用于在没有 MAVLink 数据时
-    // 目视核对仪表本身是否正常 —— 尤其是横滚刻度盘是否真的随姿态旋转
-    // （那个修正的数值恒为 0 时完全看不出来）。
-    //
-    // 默认 false：不做任何假数据驱动，仪表静止在 0/0，保持诚实。
-    // M6 接入真实 ATTITUDE 消息后，本段连同 demoDrive 一起删除。
-    property bool demoDrive: false
+    // 姿态有效性。false 表示从未收到 ATTITUDE 或已超时 —— 此时 0°/0° 不是
+    // "水平飞行"，而是"没有数据"。用暗色遮罩盖住天地画面并给出文字，
+    // 避免把中性姿态误读成实时读数（0° 恰好和无效时的默认值一样，最容易骗人）。
+    property bool valid: true
 
-    SequentialAnimation {
-        running: root.demoDrive
-        loops: Animation.Infinite
-        NumberAnimation { target: root; property: "pitch"; to: 12;  duration: 2000; easing.type: Easing.InOutSine }
-        NumberAnimation { target: root; property: "pitch"; to: -12; duration: 2000; easing.type: Easing.InOutSine }
-        NumberAnimation { target: root; property: "pitch"; to: 0;   duration: 1500; easing.type: Easing.InOutSine }
-    }
-    SequentialAnimation {
-        running: root.demoDrive
-        loops: Animation.Infinite
-        NumberAnimation { target: root; property: "roll"; to: 20;  duration: 2500; easing.type: Easing.InOutSine }
-        NumberAnimation { target: root; property: "roll"; to: -20; duration: 2500; easing.type: Easing.InOutSine }
-        NumberAnimation { target: root; property: "roll"; to: 0;   duration: 2000; easing.type: Easing.InOutSine }
+    // 帧间平滑：见文件头说明。
+    Behavior on pitch { NumberAnimation { duration: 90 } }
+    Behavior on roll  { NumberAnimation { duration: 90 } }
+
+    // 无效遮罩：压在天地画面上、在载机符号之下不成立 —— 遮罩必须连符号一起盖，
+    // 否则符号仍像"有基准可读"。所以放在最外层最后一个绘制。
+    Rectangle {
+        anchors.fill: parent
+        radius: width / 2
+        visible: !root.valid
+        color: "#b0000000"   // 半透明黑：保留仪表轮廓可辨，但读数全部不可信
+
+        Text {
+            anchors.centerIn: parent
+            text: "等待姿态"
+            font.pixelSize: 13
+            font.bold: true
+            color: Theme.textSoft
+        }
     }
 
     // 地平线（旋转 = 横滚，平移 = 俯仰）
@@ -56,21 +69,25 @@ Item {
             rotation: -root.roll
             transformOrigin: Item.Center
 
-            // 天空
+            // 天空：越远离地平线越深（天顶 #1565C0 → 地平线 #2196F3）。
+            // 白刻度所在的地平线附近维持原 #2196F3，对比度结论不变。
             Rectangle {
                 anchors { left: parent.left; right: parent.right; top: parent.top }
                 height: parent.height / 2 - root.pitch * (parent.height / 180)
-                color: "#2196F3"
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: "#1565C0" }
+                    GradientStop { position: 1.0; color: "#2196F3" }
+                }
             }
-            // 地面
-            // 由 #795548 压暗到 #4E342E：原天地对比只有 2.10，两个大色块区分度不足。
-            // 注意不能靠"把天空调亮"来解决 —— 那样白色刻度在天空上的对比会从
-            // 3.12 掉到 2.00~2.30，反而牺牲刻度可读性。压暗地面是两全的选择：
-            // 天地分离 2.10 → 3.62，白刻度维持 3.12。
+            // 地面：地平线 #4E342E → 底部 #3E2723。
+            // 地平线处维持原色（与天空的分离度结论不变），向下压暗增强深度。
             Rectangle {
                 anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
                 height: parent.height / 2 + root.pitch * (parent.height / 180)
-                color: "#4E342E"
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: "#4E342E" }
+                    GradientStop { position: 1.0; color: "#3E2723" }
+                }
             }
             // 地平线
             Rectangle {
@@ -79,31 +96,40 @@ Item {
                 height: 2
                 color: "white"
             }
-            // 俯仰刻度
+            // 俯仰刻度。±10 加宽加粗（真实地平仪的 ±10 基准横杠），
+            // 其余用细杠 —— 扫视时先找宽杠再数细杠，比等宽刻度快。
             Repeater {
                 model: [-30, -20, -10, 10, 20, 30]
                 delegate: Item {
+                    readonly property bool isPrimary: Math.abs(modelData) === 10
                     anchors.horizontalCenter: parent.horizontalCenter
                     y: parent.height / 2 - (modelData + root.pitch) * (parent.height / 180)
                     width: parent.width
                     height: 1
                     Rectangle {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        width: 50; height: 1; color: "white"
+                        width: parent.isPrimary ? 76 : 44
+                        height: parent.isPrimary ? 2 : 1
+                        color: "white"
                     }
                     // 俯仰刻度数字只在仪表够大时显示。
                     // 两个原因：① 白字在天空上对比只有 3.12，低于正文所需的 4.5；
                     //          ② 仪表只有 108px 时，这些 10px 数字挤在边缘本就难以辨认。
                     // 刻度线本身是图形元素（3:1 标准），3.12 是够的，所以只隐藏数字。
                     // 仪表放大到 150px 以上时数字自动出现，无需改代码。
+                    // ±10 的横杠加宽后（半宽 38），数字外移到 44 才不压线。
                     Text {
                         visible: root.width >= 150
-                        anchors { right: parent.horizontalCenter; rightMargin: 30; verticalCenter: parent.verticalCenter }
+                        anchors { right: parent.horizontalCenter
+                                 rightMargin: parent.isPrimary ? 44 : 30
+                                 verticalCenter: parent.verticalCenter }
                         text: Math.abs(modelData); font.pixelSize: 10; color: "white"
                     }
                     Text {
                         visible: root.width >= 150
-                        anchors { left: parent.horizontalCenter; leftMargin: 30; verticalCenter: parent.verticalCenter }
+                        anchors { left: parent.horizontalCenter
+                                 leftMargin: parent.isPrimary ? 44 : 30
+                                 verticalCenter: parent.verticalCenter }
                         text: Math.abs(modelData); font.pixelSize: 10; color: "white"
                     }
                 }
@@ -179,6 +205,7 @@ Item {
     // 横滚角根本读不出来，这圈刻度纯属装饰。
     // 真实机械地平仪的横滚刻度是印在旋转的地平仪球体上的，顶端 index 固定在壳体上，
     // 正是这个结构。所以这里与地平线同用 -roll，使"当前横滚角"转到顶端指针下。
+    // 数字随盘转动（会倾斜）是真实仪表的原样，操作员对这种读法是熟悉的。
     Canvas {
         anchors.fill: parent
         rotation: -root.roll
@@ -198,17 +225,31 @@ Item {
                 ctx.lineTo(cx + Math.cos(rad) * (r - len), cy + Math.sin(rad) * (r - len))
                 ctx.stroke()
             }
+            // 横滚数字（±30/±60）：与俯仰数字同规则，只在仪表 ≥150px 时绘制，
+            // 106px 下这些 8-9px 数字挤在刻度环内侧糊成一片。
+            if (width >= 150) {
+                var lbl = [30, 60, -30, -60]
+                ctx.textAlign = "center"
+                ctx.textBaseline = "middle"
+                ctx.font = "9px sans-serif"
+                for (var k = 0; k < lbl.length; k++) {
+                    var a = (lbl[k] - 90) * Math.PI / 180
+                    var lr = r - 19
+                    ctx.fillText(String(Math.abs(lbl[k])),
+                                 cx + Math.cos(a) * lr, cy + Math.sin(a) * lr)
+                }
+            }
         }
     }
 
     // 外圈
-    // #555555 与面板底 #2d2d44 对比只有 1.79 —— 仪表没有可见边界，
-    // 看起来就是"一些线飘在面板上"。#909090 是 4.19，边界清楚。
+    // 仪表必须有可见边界，否则就是"一些线飘在面板上"。
+    // Theme.gaugeRing 与面板底对比约 5.7（旧 #909090 只有 4.19），边界更清楚。
     Rectangle {
         anchors.fill: parent
         radius: width / 2
         color: "transparent"
         border.width: 2
-        border.color: "#909090"
+        border.color: Theme.gaugeRing
     }
 }

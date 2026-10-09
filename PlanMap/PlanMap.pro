@@ -59,11 +59,22 @@ exists($$MAVLINK_DIR/common/mavlink.h) {
 INCLUDEPATH += $$PWD/src
 
 HEADERS += \
+    src/link/mavlinkchannel.h \
+    src/link/mavlinklink.h \
+    src/control/flightcontrol.h \
+    src/control/missioncontrol.h \
+    src/core/vehiclestate.h \
+    src/core/vehicleregistry.h \
     src/mission/geometryfilehandler.h \
     src/mission/missionfile.h
 
 SOURCES += \
     src/main.cpp \
+    src/link/mavlinklink.cpp \
+    src/control/flightcontrol.cpp \
+    src/control/missioncontrol.cpp \
+    src/core/vehiclestate.cpp \
+    src/core/vehicleregistry.cpp \
     src/mission/geometryfilehandler.cpp \
     src/mission/missionfile.cpp
 

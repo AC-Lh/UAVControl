@@ -24,23 +24,16 @@ Item {
     property real homeBearing: -1
     property real waypointBearing: -1
 
-    // 临时演示开关，与 AttitudeIndicator 同一约定：默认关闭，不做假数据驱动。
-    // 无遥测时 heading 恒为 0，刻度盘不转，肉眼无法判断它是否正常。
-    // M6 接入真实数据后连同本段一起删除。
-    property bool demoDrive: false
-
-    SequentialAnimation {
-        running: root.demoDrive
-        loops: Animation.Infinite
-        NumberAnimation { target: root; property: "heading"; to: 350; duration: 14000; easing.type: Easing.Linear }
-        NumberAnimation { target: root; property: "heading"; to: 0;   duration: 600 }
-    }
+    // 航向有效性。false 时指针与度数必须隐藏 —— 0° 是"正北"，不是"没有数据"，
+    // 把无效航向画成 0° 会把机头指向骗成朝北。刻度盘归零并显示文字说明。
+    // （无数据文字的 Text 在文件末尾声明，保证叠在最上层。）
+    property bool valid: true
 
     // ---- 刻度盘：随航向反向旋转，使 N 恒指向真北 ----
     Canvas {
         id: rose
         anchors.fill: parent
-        rotation: -root.heading
+        rotation: root.valid ? -root.heading : 0
         transformOrigin: Item.Center
 
         onPaint: {
@@ -127,8 +120,10 @@ Item {
     }
 
     // ---- 顶部固定指针（当前航向的读数基准）----
+    // 无效时随度数一起隐藏：指针指向的方向会被当成"机头朝向"
     Canvas {
         anchors.fill: parent
+        visible: root.valid
         onPaint: {
             var ctx = getContext("2d")
             ctx.clearRect(0, 0, width, height)
@@ -147,6 +142,7 @@ Item {
     // 放中心而不是顶部：刻度只在边缘，中心是空的，数字放这里与刻度互不干扰
     Text {
         anchors.centerIn: parent
+        visible: root.valid
         text: Math.round(root.heading) + "°"
         font.pixelSize: 17
         font.bold: true
@@ -162,5 +158,15 @@ Item {
         color: "transparent"
         border.width: 2
         border.color: "#909090"
+    }
+
+    // ---- 无数据提示 ----
+    // 声明在最后：压在刻度盘/指针/度数之上，无效时完全替代读数。
+    Text {
+        anchors.centerIn: parent
+        visible: !root.valid
+        text: "无航向数据"
+        font.pixelSize: 11
+        color: "#8fa0ae"
     }
 }

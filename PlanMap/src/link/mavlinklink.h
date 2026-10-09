@@ -41,6 +41,9 @@ public:
     void handleDatagram(const QByteArray &data,
                         const QHostAddress &sender,
                         quint16 senderPort);
+    bool sendMessage(const mavlink_message_t &message);
+    void setHeartbeatTimeoutMs(int timeoutMs);
+    void setHeartbeatIntervalMs(int intervalMs);
 
     // 已学到的 peer 的本地端口（测试用）
     quint16 localPort() const;
@@ -59,12 +62,18 @@ signals:
 
 private slots:
     void onReadyRead();
+    void sendGcsHeartbeat();
+    void checkHeartbeatTimeout();
 
 private:
     void setLinkState(LinkState s);
     void rememberPeer(const QHostAddress &addr, quint16 port);
+    void resetParser();
+    void applyConfiguredPeer();
 
     QUdpSocket *m_socket = nullptr;
+    QTimer *m_heartbeatTimer = nullptr;
+    QTimer *m_stateTimer = nullptr;
     mavlink_message_t m_rxMsg{};
     mavlink_status_t m_rxStatus{};
     QHostAddress m_peerAddress;
@@ -74,4 +83,6 @@ private:
     quint32 m_lastMessageId = 0;
     qulonglong m_packetsReceived = 0;
     qulonglong m_packetsDropped = 0;
+    QElapsedTimer m_lastHeartbeat;
+    int m_heartbeatTimeoutMs = 3000;
 };
