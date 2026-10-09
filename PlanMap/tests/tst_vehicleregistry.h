@@ -10,4 +10,5 @@ private slots:
     void firstHeartbeatBecomesCurrent();
     void ignoresGroundStationHeartbeat();
     void expiresDataForEveryVehicle();
+    void vehiclesAreDestroyedWithRegistry();
 };

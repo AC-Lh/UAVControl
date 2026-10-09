@@ -4,6 +4,7 @@
 #include "core/vehiclestate.h"
 #include "mavlinkchannel.h"
 
+#include <QPointer>
 #include <QtTest>
 
 #include <QTest>
@@ -70,4 +71,22 @@ void TestVehicleRegistry::expiresDataForEveryVehicle()
 
     QVERIFY(!registry.vehicle(1)->heartbeatValid());
     QVERIFY(!registry.vehicle(2)->heartbeatValid());
+}
+
+void TestVehicleRegistry::vehiclesAreDestroyedWithRegistry()
+{
+    // 泄漏存在性验证：VehicleState 由 handleMessage 在堆上创建。
+    // 若创建时挂了 registry 作为 Qt 父对象，registry 析构时对象树自动
+    // 释放它们（QPointer 变 null）—— 无泄漏，也不需要 qDeleteAll；
+    // 若没挂父对象，QPointer 在 registry 析构后仍然非空 —— 泄漏成立。
+    QPointer<VehicleState> tracked;
+    {
+        VehicleRegistry registry;
+        registry.handleMessage(heartbeat(3));
+        tracked = registry.vehicle(3);
+        QVERIFY(tracked != nullptr);
+    }   // registry 在此析构
+
+    QVERIFY2(tracked.isNull(),
+             "VehicleState 在 registry 析构后仍然存活 —— 内存泄漏成立");
 }
