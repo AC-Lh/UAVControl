@@ -11,6 +11,7 @@
 #include <QSslSocket>
 
 #include "control/flightcontrol.h"
+#include "control/missioncontrol.h"
 #include "core/vehicleregistry.h"
 #include "core/vehiclestate.h"
 #include "link/mavlinklink.h"
@@ -84,10 +85,13 @@ int main(int argc, char *argv[])
         qEnvironmentVariable("PLANMAP_SITL_CONTROLS") == QStringLiteral("1");
     FlightControl flightControl(&mavlinkLink, &vehicleRegistry,
                                 sitlControlsEnabled, &app);
+    MissionControl missionControl(&mavlinkLink, &vehicleRegistry,
+                                  sitlControlsEnabled, &app);
 
     engine.rootContext()->setContextProperty("mavlinkLink", &mavlinkLink);
     engine.rootContext()->setContextProperty("vehicleRegistry", &vehicleRegistry);
     engine.rootContext()->setContextProperty("flightControl", &flightControl);
+    engine.rootContext()->setContextProperty("missionControl", &missionControl);
     engine.rootContext()->setContextProperty("currentVehicle",
                                              vehicleRegistry.currentObject());
     qInfo() << "[Control] SITL controls enabled =" << sitlControlsEnabled;

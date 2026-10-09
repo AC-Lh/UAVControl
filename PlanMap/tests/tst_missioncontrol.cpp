@@ -273,6 +273,13 @@ void TestMissionControl::ackAcceptedCompletesUpload()
     harness.connectVehicle();
 
     QVERIFY(harness.mission.uploadMission(sampleWaypoints()));
+
+    // 先收掉 MISSION_COUNT：队列里留着它会干扰后续按包断言
+    mavlink_message_t first{};
+    QVERIFY(receiveMessage(harness.peer, &first));
+    QCOMPARE(static_cast<int>(first.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_MISSION_COUNT));
+
     // seq 0 用旧版 MISSION_REQUEST(40)，其余用 MISSION_REQUEST_INT(51)：
     // 两种请求 GCS 都必须接受（ArduPilot 新版发 INT，旧版/mavproxy 发非 INT）
     for (int seq = 0; seq < 6; ++seq) {
