@@ -1,0 +1,681 @@
+#include "tst_vehiclestate.h"
+
+#include "mavlinkchannel.h"
+#include "core/vehiclestate.h"
+
+#include <QtTest>
+
+namespace {
+
+mavlink_message_t heartbeatMessage()
+{
+    mavlink_message_t msg{};
+    mavlink_msg_heartbeat_pack(1, 1, &msg,
+                                MAV_TYPE_QUADROTOR,
+                                MAV_AUTOPILOT_ARDUPILOTMEGA,
+                                MAV_MODE_FLAG_CUSTOM_MODE_ENABLED |
+                                    MAV_MODE_FLAG_SAFETY_ARMED,
+                                6,
+                                4);
+    return msg;
+}
+
+mavlink_message_t attitudeMessage()
+{
+    mavlink_message_t msg{};
+    mavlink_msg_attitude_pack(1, 1, &msg, 1000, 0.25f, -0.1f, 1.5f,
+                               0.0f, 0.0f, 0.0f);
+    return msg;
+}
+
+mavlink_message_t positionMessage()
+{
+    mavlink_message_t msg{};
+    mavlink_msg_global_position_int_pack(1, 1, &msg,
+                                         1000,
+                                         399042000,
+                                         1164074000,
+                                         51000,
+                                         50000,
+                                         1200,
+                                         -300,
+                                          9000,
+                                          9000);
+    return msg;
+}
+
+mavlink_message_t batteryMessage()
+{
+    mavlink_message_t msg{};
+    const uint16_t voltages[10] = {12000, 12000, 12000, 12000, 0, 0, 0, 0, 0, 0};
+    const uint16_t voltagesExt[4] = {0, 0, 0, 0};
+    mavlink_msg_battery_status_pack(1, 1, &msg,
+                                    0,
+                                    MAV_BATTERY_FUNCTION_ALL,
+                                    MAV_BATTERY_TYPE_LIPO,
+                                    4,
+                                    voltages,
+                                    1500,
+                                    6000,
+                                    0,
+                                    78,
+                                    0,
+                                    0,
+                                    voltagesExt,
+                                    0,
+                                    0);
+    return msg;
+}
+
+mavlink_message_t navigationMessage()
+{
+    mavlink_message_t msg{};
+    mavlink_msg_vfr_hud_pack(1, 1, &msg, 0.0f, 5.0f, 180, 30, 120.0f, 1.2f);
+    return msg;
+}
+
+mavlink_message_t gpsMessage()
+{
+    mavlink_message_t msg{};
+    mavlink_msg_gps_raw_int_pack(1, 1, &msg, 1000, 3,
+                                 399042000, 1164074000, 51000,
+                                 125, 200, 0, 0, 12,
+                                 0, 0, 0, 0, 0, UINT16_MAX);
+    return msg;
+}
+
+mavlink_message_t homeMessage()
+{
+    mavlink_message_t msg{};
+    mavlink_msg_home_position_pack(1, 1, &msg,
+                                   399042000, 1164074000, 0,
+                                   0, 0, 0, nullptr, 0, 0, 0, 1000);
+    return msg;
+}
+
+mavlink_message_t homeMessageAt(int32_t latitude, int32_t longitude)
+{
+    mavlink_message_t msg{};
+    mavlink_msg_home_position_pack(1, 1, &msg,
+                                   latitude, longitude, 0,
+                                   0, 0, 0, nullptr, 0, 0, 0, 1000);
+    return msg;
+}
+
+mavlink_message_t positionMessageAt(int32_t latitude, int32_t longitude)
+{
+    mavlink_message_t msg{};
+    mavlink_msg_global_position_int_pack(1, 1, &msg, 1000,
+                                         latitude, longitude, 0, 0,
+                                         0, 0, 0, 0);
+    return msg;
+}
+
+mavlink_message_t missionCurrentMessage(uint16_t sequence, uint16_t total)
+{
+    mavlink_message_t msg{};
+    // mission_mode：1 = In mission mode（vendored 头未定义枚举名，用协议字面值）
+    mavlink_msg_mission_current_pack(1, 1, &msg, sequence, total,
+                                     MISSION_STATE_ACTIVE,
+                                     1);
+    return msg;
+}
+
+mavlink_message_t navControllerOutputMessage(int16_t targetBearing,
+                                             uint16_t distance)
+{
+    mavlink_message_t msg{};
+    mavlink_msg_nav_controller_output_pack(1, 1, &msg,
+                                           0.0f, 0.0f, 0, targetBearing,
+                                           distance, 0.0f, 0.0f, 0.0f);
+    return msg;
+}
+
+mavlink_message_t landedStateMessage(uint8_t landedState)
+{
+    mavlink_message_t msg{};
+    mavlink_msg_extended_sys_state_pack(
+        1, 1, &msg, MAV_VTOL_STATE_UNDEFINED, landedState);
+    return msg;
+}
+
+mavlink_message_t disarmedHeartbeatMessage()
+{
+    mavlink_message_t msg{};
+    mavlink_msg_heartbeat_pack(1, 1, &msg,
+                                MAV_TYPE_QUADROTOR,
+                                MAV_AUTOPILOT_ARDUPILOTMEGA,
+                                MAV_MODE_FLAG_CUSTOM_MODE_ENABLED,
+                                6,
+                                4);
+    return msg;
+}
+
+mavlink_message_t radioStatusMessage(uint8_t rssi, uint8_t remrssi, uint8_t txbuf,
+                                     uint8_t noise, uint8_t remnoise,
+                                     uint16_t rxerrors, uint16_t fixed)
+{
+    mavlink_message_t msg{};
+    mavlink_msg_radio_status_pack(1, 1, &msg, rssi, remrssi, txbuf, noise,
+                                  remnoise, rxerrors, fixed);
+    return msg;
+}
+
+mavlink_message_t sysStatusMessage(uint32_t present, uint32_t enabled, uint32_t health)
+{
+    mavlink_message_t msg{};
+    mavlink_msg_sys_status_pack(1, 1, &msg, present, enabled, health,
+                                0, UINT16_MAX, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    return msg;
+}
+
+mavlink_message_t ekfStatusMessage(uint16_t flags)
+{
+    mavlink_message_t msg{};
+    // vendored pack 签名 flags 在首位
+    mavlink_msg_ekf_status_report_pack(1, 1, &msg, flags,
+                                       0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    return msg;
+}
+
+mavlink_message_t flightInformationMessage(uint32_t timeBootMs, uint64_t armingTimeUs,
+                                           uint64_t takeoffTimeUs, uint32_t landingTimeMs)
+{
+    mavlink_message_t msg{};
+    mavlink_msg_flight_information_pack(1, 1, &msg, timeBootMs, armingTimeUs,
+                                        takeoffTimeUs, 0, landingTimeMs);
+    return msg;
+}
+
+mavlink_message_t batteryStatusMessage(uint8_t id, uint16_t cellMv, int16_t currentCa,
+                                       int32_t consumedMah, int8_t remaining)
+{
+    mavlink_message_t msg{};
+    const uint16_t voltages[10] = {cellMv, UINT16_MAX, UINT16_MAX, UINT16_MAX,
+                                   UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX,
+                                   UINT16_MAX, UINT16_MAX};
+    const uint16_t voltagesExt[4] = {0, 0, 0, 0};
+    mavlink_msg_battery_status_pack(1, 1, &msg,
+                                    id,
+                                    MAV_BATTERY_FUNCTION_ALL,
+                                    MAV_BATTERY_TYPE_LIPO,
+                                    -1,
+                                    voltages,
+                                    currentCa,
+                                    consumedMah,
+                                    -1,
+                                    remaining,
+                                    -1,
+                                    0,
+                                    voltagesExt,
+                                    -1,
+                                    0);
+    return msg;
+}
+
+mavlink_message_t sysStatusBatteryMessage(uint16_t voltageMv, int16_t currentCa,
+                                          int8_t remaining)
+{
+    mavlink_message_t msg{};
+    mavlink_msg_sys_status_pack(1, 1, &msg,
+                                0, 0, 0,           // 传感器位图：本 helper 只关心电池
+                                0,                 // load
+                                voltageMv,
+                                currentCa,
+                                remaining,
+                                0, 0, 0, 0, 0, 0,  // drop_rate/errors_comm/errors_count1-4
+                                0, 0, 0);          // 扩展位图
+    return msg;
+}
+
+mavlink_message_t gpsRawIntMessage(uint8_t fixType, uint16_t eph, uint8_t satellites)
+{
+    mavlink_message_t msg{};
+    mavlink_msg_gps_raw_int_pack(1, 1, &msg, 1000, fixType,
+                                 399042000, 1164074000, 51000,
+                                 eph, 200, 0, 0, satellites,
+                                 0, 0, 0, 0, 0, UINT16_MAX);
+    return msg;
+}
+
+} // namespace
+
+void TestVehicleState::heartbeatUpdatesModeAndArmed()
+{
+    VehicleState state;
+    state.handleMessage(heartbeatMessage());
+
+    QCOMPARE(state.sysid(), 1);
+    QCOMPARE(state.flightMode(), QStringLiteral("RTL"));
+    QVERIFY(state.armed());
+    QCOMPARE(static_cast<int>(state.vehicleType()),
+             static_cast<int>(MAV_TYPE_QUADROTOR));
+}
+
+void TestVehicleState::attitudeUpdatesDegrees()
+{
+    VehicleState state;
+    state.handleMessage(attitudeMessage());
+
+    QVERIFY(state.attitudeValid());
+    QVERIFY(qAbs(state.roll() - 14.3239) < 0.01);
+    QVERIFY(qAbs(state.pitch() + 5.7296) < 0.01);
+    QVERIFY(qAbs(state.yaw() - 85.9437) < 0.01);
+}
+
+void TestVehicleState::globalPositionUpdatesLocationAndAltitude()
+{
+    VehicleState state;
+    state.handleMessage(positionMessage());
+
+    QVERIFY(state.positionValid());
+    QVERIFY(qAbs(state.lat() - 39.9042) < 0.00001);
+    QVERIFY(qAbs(state.lon() - 116.4074) < 0.00001);
+    QVERIFY(qAbs(state.altRel() - 50.0) < 0.01);
+    QVERIFY(qAbs(state.altMsl() - 51.0) < 0.01);
+    QCOMPARE(state.groundCourse(), 90);
+}
+
+void TestVehicleState::batteryUpdatesPowerState()
+{
+    VehicleState state;
+    state.handleMessage(batteryMessage());
+
+    QVERIFY(state.batteryValid());
+    QVERIFY(qAbs(state.batteryVoltage() - 48.0) < 0.01);
+    // current_battery 单位为 cA：1500 cA = 15.0 A
+    QVERIFY(qAbs(state.batteryCurrent() - 15.0) < 0.01);
+    QCOMPARE(state.batteryRemaining(), 78);
+}
+
+void TestVehicleState::missionCurrentUpdatesSequence()
+{
+    VehicleState state;
+    state.handleMessage(missionCurrentMessage(7, 12));
+
+    QVERIFY(state.property("missionCurrentValid").toBool());
+    QCOMPARE(state.property("currentWaypoint").toInt(), 7);
+}
+
+void TestVehicleState::missionSequenceIsUnavailableWithoutReportedMission()
+{
+    VehicleState state;
+    QVERIFY(!state.property("missionCurrentValid").toBool());
+
+    state.handleMessage(missionCurrentMessage(0, UINT16_MAX));
+    QVERIFY(!state.property("missionCurrentValid").toBool());
+}
+
+void TestVehicleState::navControllerOutputUpdatesTarget()
+{
+    VehicleState state;
+    state.handleMessage(navControllerOutputMessage(-45, 425));
+
+    QVERIFY(state.property("navigationTargetValid").toBool());
+    QVERIFY(qAbs(state.property("targetDistance").toDouble() - 425.0) < 0.01);
+    QVERIFY(qAbs(state.property("targetBearing").toDouble() - 315.0) < 0.01);
+}
+
+void TestVehicleState::navigationTargetBecomesStale()
+{
+    VehicleState state;
+    state.setStaleTimeoutMs(20);
+    state.handleMessage(navControllerOutputMessage(90, 100));
+    QVERIFY(state.property("navigationTargetValid").toBool());
+
+    QTest::qWait(60);
+    state.expireStaleData();
+    QVERIFY(!state.property("navigationTargetValid").toBool());
+}
+
+void TestVehicleState::computesHomeDistanceAndBearing()
+{
+    VehicleState state;
+    state.handleMessage(homeMessageAt(0, 0));
+    state.handleMessage(positionMessageAt(0, 10000000));
+
+    QVERIFY(state.property("homeNavigationValid").toBool());
+    QVERIFY(qAbs(state.property("homeDistance").toDouble() - 111195.0) < 2.0);
+    QVERIFY(qAbs(state.property("homeBearing").toDouble() - 90.0) < 0.01);
+}
+
+void TestVehicleState::staleAttitudeBecomesInvalid()
+{
+    VehicleState state;
+    state.setStaleTimeoutMs(20);
+    state.handleMessage(attitudeMessage());
+    QVERIFY(state.attitudeValid());
+
+    QTest::qWait(60);
+    state.expireStaleData();
+    QVERIFY(!state.attitudeValid());
+}
+
+void TestVehicleState::staleNavigationBecomesInvalid()
+{
+    VehicleState state;
+    state.setStaleTimeoutMs(20);
+    state.handleMessage(navigationMessage());
+    QVERIFY(state.navigationValid());
+
+    QTest::qWait(60);
+    state.expireStaleData();
+    QVERIFY(!state.navigationValid());
+}
+
+void TestVehicleState::staleGpsBecomesInvalid()
+{
+    VehicleState state;
+    state.setStaleTimeoutMs(20);
+    state.handleMessage(gpsMessage());
+    QVERIFY(state.gpsValid());
+
+    QTest::qWait(60);
+    state.expireStaleData();
+    QVERIFY(!state.gpsValid());
+}
+
+void TestVehicleState::staleBatteryBecomesInvalid()
+{
+    VehicleState state;
+    state.setStaleTimeoutMs(20);
+    state.handleMessage(batteryMessage());
+    QVERIFY(state.batteryValid());
+
+    QTest::qWait(60);
+    state.expireStaleData();
+    QVERIFY(!state.batteryValid());
+}
+
+void TestVehicleState::homeRemainsValidWithoutRepeat()
+{
+    VehicleState state;
+    state.setStaleTimeoutMs(20);
+    state.handleMessage(homeMessage());
+    QVERIFY(state.homeValid());
+
+    QTest::qWait(60);
+    state.expireStaleData();
+    QVERIFY(state.homeValid());
+    QCOMPARE(state.homeLat(), 39.9042);
+    QCOMPARE(state.homeLon(), 116.4074);
+}
+
+void TestVehicleState::staleLandedStateBecomesInvalid()
+{
+    VehicleState state;
+    state.setStaleTimeoutMs(20);
+    state.handleMessage(landedStateMessage(MAV_LANDED_STATE_ON_GROUND));
+    QVERIFY(state.landedStateValid());
+
+    QTest::qWait(60);
+    state.expireStaleData();
+    QVERIFY(!state.landedStateValid());
+}
+
+void TestVehicleState::tracksWhetherAttitudeWasReceived()
+{
+    VehicleState state;
+    QVERIFY(!state.attitudeReceived());
+
+    state.handleMessage(attitudeMessage());
+    QVERIFY(state.attitudeReceived());
+
+    state.setStaleTimeoutMs(20);
+    QTest::qWait(60);
+    state.expireStaleData();
+    QVERIFY(state.attitudeReceived());
+    QVERIFY(!state.attitudeValid());
+}
+
+void TestVehicleState::batteriesRemainSeparatedById()
+{
+    VehicleState state;
+    state.handleMessage(batteryStatusMessage(1, 11800, 1500, 200, 80));
+    state.handleMessage(batteryStatusMessage(0, 7400, 800, 100, 40));
+
+    const QVariantList batteries = state.property("batteries").toList();
+    QCOMPARE(batteries.size(), 2);
+    const QVariantMap first = batteries.at(0).toMap();
+    const QVariantMap second = batteries.at(1).toMap();
+    // 按 id 升序，两条消息互不串值
+    QCOMPARE(first.value("id").toInt(), 0);
+    QCOMPARE(first.value("source").toString(), QStringLiteral("BATTERY_STATUS"));
+    QCOMPARE(first.value("voltage").toDouble(), 7.4);
+    QCOMPARE(first.value("current").toDouble(), 8.0);
+    QCOMPARE(first.value("remaining").toInt(), 40);
+    QCOMPARE(first.value("consumedMah").toInt(), 100);
+    QCOMPARE(second.value("id").toInt(), 1);
+    QCOMPARE(second.value("source").toString(), QStringLiteral("BATTERY_STATUS"));
+    QCOMPARE(second.value("voltage").toDouble(), 11.8);
+    QCOMPARE(second.value("current").toDouble(), 15.0);
+    QCOMPARE(second.value("remaining").toInt(), 80);
+    QCOMPARE(second.value("consumedMah").toInt(), 200);
+}
+
+void TestVehicleState::batterySentinelsStayUnavailable()
+{
+    VehicleState state;
+    // 只有 cell voltage 有效：current/consumed/remaining 均为协议缺失值
+    state.handleMessage(batteryStatusMessage(0, 3700, -1, -1, -1));
+    const QVariantMap entry = state.property("batteries").toList().at(0).toMap();
+    QCOMPARE(entry.value("voltageValid").toBool(), true);
+    QCOMPARE(entry.value("voltage").toDouble(), 3.7);
+    QCOMPARE(entry.value("currentValid").toBool(), false);
+    QCOMPARE(entry.value("remainingValid").toBool(), false);
+    QCOMPARE(entry.value("consumedValid").toBool(), false);
+    // 缺失值不得伪装为 0
+    QCOMPARE(entry.value("current").toDouble(), -1.0);
+    QCOMPARE(entry.value("remaining").toInt(), -1);
+    QCOMPARE(entry.value("consumedMah").toInt(), -1);
+}
+
+void TestVehicleState::sysStatusIsSingleBatteryFallback()
+{
+    VehicleState state;
+    state.handleMessage(sysStatusBatteryMessage(11800, 1500, 80));
+    QVariantList batteries = state.property("batteries").toList();
+    QCOMPARE(batteries.size(), 1);
+    QCOMPARE(batteries.at(0).toMap().value("source").toString(),
+             QStringLiteral("SYS_STATUS"));
+    QCOMPARE(batteries.at(0).toMap().value("voltage").toDouble(), 11.8);
+    QCOMPARE(batteries.at(0).toMap().value("current").toDouble(), 15.0);
+    QCOMPARE(batteries.at(0).toMap().value("remaining").toInt(), 80);
+
+    // 收到任何 BATTERY_STATUS 后，SYS_STATUS 聚合回退不再生成
+    state.handleMessage(batteryStatusMessage(0, 7400, 800, -1, 40));
+    state.handleMessage(sysStatusBatteryMessage(9999, 99, 99));
+    batteries = state.property("batteries").toList();
+    QCOMPARE(batteries.size(), 1);
+    QCOMPARE(batteries.at(0).toMap().value("source").toString(),
+             QStringLiteral("BATTERY_STATUS"));
+    QCOMPARE(batteries.at(0).toMap().value("voltage").toDouble(), 7.4);
+}
+
+void TestVehicleState::batteryCurrentUsesCentiampUnits()
+{
+    // BATTERY_STATUS current_battery 为 cA：1234 cA = 12.34 A
+    VehicleState fromStatus;
+    fromStatus.handleMessage(batteryStatusMessage(0, 0, 1234, -1, -1));
+    QCOMPARE(fromStatus.property("batteries").toList().at(0).toMap()
+                 .value("current").toDouble(), 12.34);
+
+    // SYS_STATUS current_battery 同样为 cA
+    VehicleState fromSysStatus;
+    fromSysStatus.handleMessage(sysStatusBatteryMessage(UINT16_MAX, 1234, -1));
+    QCOMPARE(fromSysStatus.property("batteries").toList().at(0).toMap()
+                 .value("current").toDouble(), 12.34);
+}
+
+void TestVehicleState::gpsHdopSentinelIsUnavailable()
+{
+    VehicleState state;
+    state.handleMessage(gpsRawIntMessage(3, 150, 12));
+    QVERIFY(state.property("hdopValid").toBool());
+    QCOMPARE(state.property("hdop").toDouble(), 1.5);
+
+    // eph == UINT16_MAX 时不把 HDOP 写成 0
+    state.handleMessage(gpsRawIntMessage(3, UINT16_MAX, 12));
+    QVERIFY(!state.property("hdopValid").toBool());
+    QCOMPARE(state.property("hdop").toDouble(), 1.5);
+}
+
+void TestVehicleState::radioStatusExposesReportedMetrics()
+{
+    VehicleState state;
+    state.handleMessage(radioStatusMessage(200, 180, 40, 60, 50, 12, 9));
+
+    QVERIFY(state.property("radioStatusValid").toBool());
+    QCOMPARE(state.property("radioRssi").toInt(), 200);
+    QCOMPARE(state.property("radioRemoteRssi").toInt(), 180);
+    QCOMPARE(state.property("radioTxBuffer").toInt(), 40);
+    QCOMPARE(state.property("radioNoise").toInt(), 60);
+    QCOMPARE(state.property("radioRemoteNoise").toInt(), 50);
+    QCOMPARE(state.property("radioRxErrors").toInt(), 12);
+    QCOMPARE(state.property("radioFixedErrors").toInt(), 9);
+
+    // 协议约定 255 = 无效/未知，属性以 -1 表达，QML 据此显示无数据
+    VehicleState invalidState;
+    invalidState.handleMessage(radioStatusMessage(UINT8_MAX, UINT8_MAX, UINT8_MAX,
+                                                  UINT8_MAX, UINT8_MAX, 0, 0));
+    QVERIFY(invalidState.property("radioStatusValid").toBool());
+    QCOMPARE(invalidState.property("radioRssi").toInt(), -1);
+    QCOMPARE(invalidState.property("radioRemoteRssi").toInt(), -1);
+    QCOMPARE(invalidState.property("radioTxBuffer").toInt(), -1);
+    QCOMPARE(invalidState.property("radioNoise").toInt(), -1);
+    QCOMPARE(invalidState.property("radioRemoteNoise").toInt(), -1);
+}
+
+void TestVehicleState::radioStatusBecomesStale()
+{
+    VehicleState state;
+    state.setStaleTimeoutMs(20);
+    state.handleMessage(radioStatusMessage(200, 180, 40, 60, 50, 0, 0));
+    QVERIFY(state.property("radioStatusValid").toBool());
+
+    QTest::qWait(60);
+    state.expireStaleData();
+    QVERIFY(!state.property("radioStatusValid").toBool());
+}
+
+void TestVehicleState::systemSensorsDistinguishHealthStates()
+{
+    const quint32 gyro = MAV_SYS_STATUS_SENSOR_3D_GYRO;
+    const quint32 accel = MAV_SYS_STATUS_SENSOR_3D_ACCEL;
+    const quint32 mag = MAV_SYS_STATUS_SENSOR_3D_MAG;
+    const quint32 baro = MAV_SYS_STATUS_SENSOR_ABSOLUTE_PRESSURE;
+    const quint32 gps = MAV_SYS_STATUS_SENSOR_GPS;
+    const quint32 rc = MAV_SYS_STATUS_SENSOR_RC_RECEIVER;
+
+    VehicleState state;
+    state.handleMessage(sysStatusMessage(gyro | accel | mag | baro | gps | rc,
+                                         gyro | accel | mag | gps | rc,
+                                         gyro | accel | gps | rc));
+    QVERIFY(state.property("sysStatusValid").toBool());
+    const QVariantList sensors = state.property("sensorHealth").toList();
+    QCOMPARE(sensors.size(), 6);
+    QCOMPARE(sensors.at(0).toMap().value("name").toString(), QStringLiteral("陀螺仪"));
+    QCOMPARE(sensors.at(0).toMap().value("status").toString(), QStringLiteral("正常"));
+    QCOMPARE(sensors.at(1).toMap().value("status").toString(), QStringLiteral("正常"));
+    QCOMPARE(sensors.at(2).toMap().value("status").toString(), QStringLiteral("故障"));
+    QCOMPARE(sensors.at(3).toMap().value("status").toString(), QStringLiteral("未启用"));
+    QCOMPARE(sensors.at(4).toMap().value("status").toString(), QStringLiteral("正常"));
+    QCOMPARE(sensors.at(5).toMap().value("status").toString(), QStringLiteral("正常"));
+
+    // 只 present 未 enabled → 未启用；未 present → 未安装
+    VehicleState partial;
+    partial.handleMessage(sysStatusMessage(gyro, 0, 0));
+    const QVariantList partialSensors = partial.property("sensorHealth").toList();
+    QCOMPARE(partialSensors.at(0).toMap().value("status").toString(), QStringLiteral("未启用"));
+    QCOMPARE(partialSensors.at(1).toMap().value("status").toString(), QStringLiteral("未安装"));
+}
+
+void TestVehicleState::sysStatusBecomesStaleMarksSensorsUnknown()
+{
+    VehicleState state;
+    state.setStaleTimeoutMs(20);
+    state.handleMessage(sysStatusMessage(MAV_SYS_STATUS_SENSOR_3D_GYRO,
+                                         MAV_SYS_STATUS_SENSOR_3D_GYRO,
+                                         MAV_SYS_STATUS_SENSOR_3D_GYRO));
+    QVERIFY(state.property("sysStatusValid").toBool());
+
+    QTest::qWait(60);
+    state.expireStaleData();
+    QVERIFY(!state.property("sysStatusValid").toBool());
+    const QVariantList sensors = state.property("sensorHealth").toList();
+    QVERIFY(!sensors.isEmpty());
+    for (const QVariant &entry : sensors) {
+        QCOMPARE(entry.toMap().value("status").toString(), QStringLiteral("未知"));
+    }
+}
+
+void TestVehicleState::ekfFlagsBecomeStale()
+{
+    VehicleState state;
+    state.setStaleTimeoutMs(20);
+    state.handleMessage(ekfStatusMessage(0x0003));
+    QVERIFY(state.property("ekfStatusValid").toBool());
+    QCOMPARE(state.property("ekfStatusFlags").toInt(), 3);
+
+    QTest::qWait(60);
+    state.expireStaleData();
+    QVERIFY(!state.property("ekfStatusValid").toBool());
+}
+
+void TestVehicleState::flightInformationUsesTakeoffTime()
+{
+    VehicleState state;
+    // time_boot_ms=100000ms=1e8us；takeoff=4e7us=40s → 已飞 60s
+    state.handleMessage(flightInformationMessage(100000, 0, 40000000, 0));
+    QVERIFY(state.property("flightTimeValid").toBool());
+    QCOMPARE(state.property("flightTimeSource").toString(),
+             QStringLiteral("flight_information"));
+    QVERIFY(qAbs(state.property("flightTimeSeconds").toDouble() - 60.0) < 0.01);
+
+    // 之后由地面站本地计时推进
+    QTest::qWait(120);
+    QVERIFY(state.property("flightTimeSeconds").toDouble() > 60.0);
+    QVERIFY(state.property("flightTimeSeconds").toDouble() < 61.5);
+
+    // 已有飞控起飞基准时，不因武装心跳切换为观测来源
+    state.handleMessage(heartbeatMessage());
+    QCOMPARE(state.property("flightTimeSource").toString(),
+             QStringLiteral("flight_information"));
+
+    // landing_time(ms since boot)=100000ms=1e8us → 最终时长 60s 固定，不再推进
+    state.handleMessage(flightInformationMessage(100000, 0, 40000000, 100000));
+    QVERIFY(qAbs(state.property("flightTimeSeconds").toDouble() - 60.0) < 0.01);
+    QTest::qWait(80);
+    state.expireStaleData();
+    QVERIFY(state.property("flightTimeValid").toBool());
+    QVERIFY(qAbs(state.property("flightTimeSeconds").toDouble() - 60.0) < 0.01);
+}
+
+void TestVehicleState::observedArmedDurationHasExplicitSource()
+{
+    VehicleState state;
+    state.handleMessage(disarmedHeartbeatMessage());
+    QVERIFY(!state.property("flightTimeValid").toBool());
+
+    // 解锁沿启动地面站观测计时
+    state.handleMessage(heartbeatMessage());
+    QVERIFY(state.property("flightTimeValid").toBool());
+    QCOMPARE(state.property("flightTimeSource").toString(),
+             QStringLiteral("ground_station_armed"));
+    const double early = state.property("flightTimeSeconds").toDouble();
+    QVERIFY(early >= 0.0 && early < 0.5);
+
+    QTest::qWait(120);
+    QVERIFY(state.property("flightTimeSeconds").toDouble() > early);
+
+    // 上锁沿固定观测时长
+    state.handleMessage(disarmedHeartbeatMessage());
+    const double finalSeconds = state.property("flightTimeSeconds").toDouble();
+    QVERIFY(finalSeconds > 0.1);
+    QTest::qWait(80);
+    state.expireStaleData();
+    QVERIFY(state.property("flightTimeValid").toBool());
+    QCOMPARE(state.property("flightTimeSeconds").toDouble(), finalSeconds);
+    QCOMPARE(state.property("flightTimeSource").toString(),
+             QStringLiteral("ground_station_armed"));
+}

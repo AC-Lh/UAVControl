@@ -1,0 +1,652 @@
+#include "vehiclestate.h"
+
+#include <QtGlobal>
+#include <QVariant>
+#include <QtMath>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace {
+
+// 稳定传感器顺序：UI 与测试都依赖此排列
+struct SensorHealthBit {
+    quint32 bit;
+    const char *name;
+};
+
+const SensorHealthBit kSensorHealthBits[] = {
+    {MAV_SYS_STATUS_SENSOR_3D_GYRO, "陀螺仪"},
+    {MAV_SYS_STATUS_SENSOR_3D_ACCEL, "加速度计"},
+    {MAV_SYS_STATUS_SENSOR_3D_MAG, "罗盘"},
+    {MAV_SYS_STATUS_SENSOR_ABSOLUTE_PRESSURE, "气压计"},
+    {MAV_SYS_STATUS_SENSOR_GPS, "GPS"},
+    {MAV_SYS_STATUS_SENSOR_RC_RECEIVER, "RC接收机"},
+};
+
+double radiansToDegrees(float value)
+{
+    return static_cast<double>(value) * 180.0 / 3.14159265358979323846;
+}
+
+double normalizedHeading(double heading)
+{
+    while (heading < 0.0) {
+        heading += 360.0;
+    }
+    while (heading >= 360.0) {
+        heading -= 360.0;
+    }
+    return heading;
+}
+
+} // namespace
+
+VehicleState::VehicleState(QObject *parent)
+    : QObject(parent)
+{
+}
+
+VehicleState::VehicleState(quint8 sysid, QObject *parent)
+    : QObject(parent)
+    , m_sysid(sysid)
+{
+}
+
+QString VehicleState::flightModeName(quint32 customMode)
+{
+    switch (customMode) {
+    case 0: return QStringLiteral("STABILIZE");
+    case 1: return QStringLiteral("ACRO");
+    case 2: return QStringLiteral("ALT_HOLD");
+    case 3: return QStringLiteral("AUTO");
+    case 4: return QStringLiteral("GUIDED");
+    case 5: return QStringLiteral("LOITER");
+    case 6: return QStringLiteral("RTL");
+    case 7: return QStringLiteral("CIRCLE");
+    case 9: return QStringLiteral("LAND");
+    case 16: return QStringLiteral("POSHOLD");
+    case 17: return QStringLiteral("BRAKE");
+    case 18: return QStringLiteral("THROW");
+    case 19: return QStringLiteral("AVOID_ADSB");
+    case 20: return QStringLiteral("GUIDED_NOGPS");
+    case 21: return QStringLiteral("SMART_RTL");
+    case 22: return QStringLiteral("FLOWHOLD");
+    case 23: return QStringLiteral("FOLLOW");
+    case 24: return QStringLiteral("ZIGZAG");
+    case 25: return QStringLiteral("SYSTEMID");
+    case 26: return QStringLiteral("AUTOTUNE");
+    default: return QStringLiteral("MODE %1").arg(customMode);
+    }
+}
+
+void VehicleState::setStaleTimeoutMs(int timeoutMs)
+{
+    m_staleTimeoutMs = qMax(1, timeoutMs);
+}
+
+void VehicleState::updateIdentity(const mavlink_message_t &msg)
+{
+    const int sysid = msg.sysid;
+    const int componentId = msg.compid;
+    if (m_sysid == sysid && m_componentId == componentId) {
+        return;
+    }
+    m_sysid = sysid;
+    m_componentId = componentId;
+    emit identityChanged();
+}
+
+void VehicleState::handleMessage(const mavlink_message_t &msg)
+{
+    updateIdentity(msg);
+
+    switch (msg.msgid) {
+    case MAVLINK_MSG_ID_HEARTBEAT: {
+        mavlink_heartbeat_t hb{};
+        mavlink_msg_heartbeat_decode(&msg, &hb);
+        const bool wasArmed = m_armed;
+        m_vehicleType = hb.type;
+        m_autopilotType = hb.autopilot;
+        m_customMode = hb.custom_mode;
+        m_flightMode = flightModeName(hb.custom_mode);
+        m_armed = (hb.base_mode & MAV_MODE_FLAG_SAFETY_ARMED) != 0;
+        // 无飞控起飞基准时，用解锁沿启动地面站观测计时，上锁沿固定时长
+        if (!m_hasTakeoffReference) {
+            if (m_armed && !wasArmed) {
+                m_flightTimeSource = QStringLiteral("ground_station_armed");
+                m_flightBaseSeconds = 0.0;
+                m_flightTimer.start();
+                m_flightTimerActive = true;
+                m_flightTimeValid = true;
+                emit flightTimeChanged();
+            } else if (!m_armed && wasArmed && m_flightTimerActive) {
+                m_flightBaseSeconds += m_flightTimer.elapsed() / 1000.0;
+                m_flightTimerActive = false;
+                emit flightTimeChanged();
+            }
+        }
+        m_heartbeatAge.start();
+        if (!m_heartbeatValid) {
+            m_heartbeatValid = true;
+            emit heartbeatValidChanged();
+        }
+        emit heartbeatChanged();
+        break;
+    }
+    case MAVLINK_MSG_ID_ATTITUDE: {
+        mavlink_attitude_t attitude{};
+        mavlink_msg_attitude_decode(&msg, &attitude);
+        m_roll = radiansToDegrees(attitude.roll);
+        m_pitch = radiansToDegrees(attitude.pitch);
+        m_yaw = normalizedHeading(radiansToDegrees(attitude.yaw));
+        m_attitudeReceived = true;
+        m_attitudeAge.start();
+        if (!m_attitudeValid) {
+            m_attitudeValid = true;
+            emit attitudeValidChanged();
+        }
+        emit attitudeChanged();
+        break;
+    }
+    case MAVLINK_MSG_ID_VFR_HUD: {
+        mavlink_vfr_hud_t hud{};
+        mavlink_msg_vfr_hud_decode(&msg, &hud);
+        m_heading = normalizedHeading(hud.heading);
+        m_groundSpeed = hud.groundspeed;
+        m_throttle = hud.throttle;
+        m_altitude = hud.alt;
+        m_climbRate = hud.climb;
+        m_navigationAge.start();
+        if (!m_navigationValid) {
+            m_navigationValid = true;
+            emit navigationValidChanged();
+        }
+        emit navigationChanged();
+        break;
+    }
+    case MAVLINK_MSG_ID_GLOBAL_POSITION_INT: {
+        mavlink_global_position_int_t position{};
+        mavlink_msg_global_position_int_decode(&msg, &position);
+        m_lat = position.lat / 1.0e7;
+        m_lon = position.lon / 1.0e7;
+        m_altRel = position.relative_alt / 1000.0;
+        m_altMsl = position.alt / 1000.0;
+        m_altitude = m_altMsl;
+        m_groundSpeed = std::sqrt(static_cast<double>(position.vx) * position.vx
+                                  + static_cast<double>(position.vy) * position.vy)
+            / 100.0;
+        m_climbRate = -position.vz / 100.0;
+        if (position.hdg != UINT16_MAX) {
+            m_heading = normalizedHeading(position.hdg / 100.0);
+            m_groundCourse = qRound(m_heading);
+        }
+        m_navigationAge.start();
+        if (!m_navigationValid) {
+            m_navigationValid = true;
+            emit navigationValidChanged();
+        }
+        m_positionAge.start();
+        if (!m_positionValid) {
+            m_positionValid = true;
+            emit positionValidChanged();
+        }
+        emit positionChanged();
+        emit navigationChanged();
+        updateHomeNavigation();
+        break;
+    }
+    case MAVLINK_MSG_ID_GPS_RAW_INT: {
+        mavlink_gps_raw_int_t gps{};
+        mavlink_msg_gps_raw_int_decode(&msg, &gps);
+        m_gpsFixType = gps.fix_type;
+        m_satellitesVisible = gps.satellites_visible;
+        // eph 缺失时保持旧值由 hdopValid 门禁，不写 0
+        const bool hdopValid = gps.eph != UINT16_MAX;
+        if (hdopValid) {
+            m_hdop = gps.eph / 100.0;
+        }
+        m_hdopValid = hdopValid;
+        m_gpsAge.start();
+        const bool valid = gps.fix_type >= 2;
+        if (valid != m_gpsValid) {
+            m_gpsValid = valid;
+            emit gpsValidChanged();
+        }
+        emit gpsChanged();
+        break;
+    }
+    case MAVLINK_MSG_ID_SYS_STATUS: {
+        mavlink_sys_status_t status{};
+        mavlink_msg_sys_status_decode(&msg, &status);
+        m_sysVoltageValid = status.voltage_battery != UINT16_MAX;
+        if (m_sysVoltageValid) {
+            m_batteryVoltage = status.voltage_battery / 1000.0;
+        }
+        m_sysCurrentValid = status.current_battery != -1;
+        if (m_sysCurrentValid) {
+            m_batteryCurrent = status.current_battery / 100.0;  // cA → A
+        }
+        m_sysRemainingValid = status.battery_remaining >= 0;
+        if (m_sysRemainingValid) {
+            m_batteryRemaining = status.battery_remaining;
+        }
+        m_batteryAge.start();
+        const bool valid = status.voltage_battery != UINT16_MAX
+            || status.current_battery != -1
+            || status.battery_remaining >= 0;
+        if (valid != m_batteryValid) {
+            m_batteryValid = valid;
+            emit batteryValidChanged();
+        }
+        emit batteryChanged();
+        // 传感器健康位图：present/enabled/health 三张位图各解释一种状态
+        updateSensorHealth(status.onboard_control_sensors_present,
+                           status.onboard_control_sensors_enabled,
+                           status.onboard_control_sensors_health);
+        m_sysStatusAge.start();
+        m_sysStatusValid = true;
+        emit sysStatusChanged();
+        break;
+    }
+    case MAVLINK_MSG_ID_RADIO_STATUS: {
+        mavlink_radio_status_t radio{};
+        mavlink_msg_radio_status_decode(&msg, &radio);
+        // 协议约定 255 = 无效/未知，属性以 -1 表达，QML 据此显示无数据
+        const auto toInt = [](quint8 value) {
+            return value == UINT8_MAX ? -1 : static_cast<int>(value);
+        };
+        m_radioRssi = toInt(radio.rssi);
+        m_radioRemoteRssi = toInt(radio.remrssi);
+        m_radioTxBuffer = toInt(radio.txbuf);
+        m_radioNoise = toInt(radio.noise);
+        m_radioRemoteNoise = toInt(radio.remnoise);
+        m_radioRxErrors = radio.rxerrors;
+        m_radioFixedErrors = radio.fixed;
+        m_radioStatusAge.start();
+        m_radioStatusValid = true;
+        emit radioStatusChanged();
+        break;
+    }
+    case MAVLINK_MSG_ID_EKF_STATUS_REPORT: {
+        mavlink_ekf_status_report_t ekf{};
+        mavlink_msg_ekf_status_report_decode(&msg, &ekf);
+        m_ekfStatusFlags = ekf.flags;
+        m_ekfStatusAge.start();
+        m_ekfStatusValid = true;
+        emit ekfStatusChanged();
+        break;
+    }
+    case MAVLINK_MSG_ID_FLIGHT_INFORMATION: {
+        mavlink_flight_information_t flight{};
+        mavlink_msg_flight_information_decode(&msg, &flight);
+        // 起飞计数非零才有意义；arming/takeoff_time_utc 为自启动微秒，landing_time 为自启动毫秒
+        if (flight.takeoff_time_utc != 0) {
+            m_hasTakeoffReference = true;
+            m_flightTimeSource = QStringLiteral("flight_information");
+            if (flight.landing_time != 0) {
+                m_flightBaseSeconds =
+                    (static_cast<double>(flight.landing_time) * 1000.0
+                     - static_cast<double>(flight.takeoff_time_utc)) / 1.0e6;
+                m_flightTimerActive = false;
+            } else {
+                m_flightBaseSeconds =
+                    (static_cast<double>(flight.time_boot_ms) * 1000.0
+                     - static_cast<double>(flight.takeoff_time_utc)) / 1.0e6;
+                m_flightTimer.start();
+                m_flightTimerActive = true;
+            }
+            m_flightTimeValid = true;
+            emit flightTimeChanged();
+        }
+        break;
+    }
+    case MAVLINK_MSG_ID_BATTERY_STATUS: {
+        mavlink_battery_status_t battery{};
+        mavlink_msg_battery_status_decode(&msg, &battery);
+        m_batteryStatusSeen = true;
+        BatteryRecord *rec = batteryRecordById(battery.id);
+        if (!rec) {
+            break;
+        }
+        QVariantList cells;
+        double millivolts = 0.0;
+        for (int i = 0; i < 10; ++i) {
+            if (battery.voltages[i] != 0 && battery.voltages[i] != UINT16_MAX) {
+                cells.append(battery.voltages[i] / 1000.0);
+                millivolts += battery.voltages[i];
+            }
+        }
+        if (!cells.isEmpty()) {
+            rec->cellVoltages = cells;
+            rec->voltage = millivolts / 1000.0;
+            rec->voltageValid = true;
+        }
+        if (battery.current_battery != -1) {
+            rec->current = battery.current_battery / 100.0;  // cA → A
+            rec->currentValid = true;
+        }
+        if (battery.battery_remaining >= 0) {
+            rec->remaining = battery.battery_remaining;
+            rec->remainingValid = true;
+        }
+        if (battery.current_consumed != -1) {
+            rec->consumedMah = battery.current_consumed;
+            rec->consumedValid = true;
+        }
+        rec->age.start();
+        rec->valid = rec->voltageValid || rec->currentValid
+            || rec->remainingValid || rec->consumedValid;
+        // 单电池便捷属性保持兼容（跟随本消息，电流 cA→A）
+        if (rec->voltageValid) {
+            m_batteryCellCount = cells.size();
+            m_batteryVoltage = rec->voltage;
+        }
+        if (rec->currentValid) {
+            m_batteryCurrent = rec->current;
+        }
+        if (rec->remainingValid) {
+            m_batteryRemaining = rec->remaining;
+        }
+        m_batteryAge.start();
+        if (rec->valid != m_batteryValid) {
+            m_batteryValid = rec->valid;
+            emit batteryValidChanged();
+        }
+        emit batteryChanged();
+        emit batteriesChanged();
+        break;
+    }
+    case MAVLINK_MSG_ID_MISSION_CURRENT: {
+        mavlink_mission_current_t mission{};
+        mavlink_msg_mission_current_decode(&msg, &mission);
+        // 协议约定 total: UINT16_MAX 表示车上无任务；seq=0 且 total 未知视为未报告任务
+        const bool hasMission = !(mission.seq == 0 && mission.total == UINT16_MAX);
+        m_currentWaypoint = mission.seq;
+        m_missionTotal = mission.total == UINT16_MAX ? -1 : static_cast<int>(mission.total);
+        m_missionCurrentAge.start();
+        m_missionCurrentValid = hasMission;
+        emit missionChanged();
+        break;
+    }
+    case MAVLINK_MSG_ID_NAV_CONTROLLER_OUTPUT: {
+        mavlink_nav_controller_output_t nav{};
+        mavlink_msg_nav_controller_output_decode(&msg, &nav);
+        m_targetDistance = nav.wp_dist;
+        m_targetBearing = normalizedHeading(static_cast<double>(nav.target_bearing));
+        m_navigationTargetAge.start();
+        m_navigationTargetValid = true;
+        emit navigationTargetChanged();
+        break;
+    }
+    case MAVLINK_MSG_ID_HOME_POSITION: {
+        mavlink_home_position_t home{};
+        mavlink_msg_home_position_decode(&msg, &home);
+        m_homeLat = home.latitude / 1.0e7;
+        m_homeLon = home.longitude / 1.0e7;
+        m_homeValid = true;
+        m_homeAge.start();
+        emit homeChanged();
+        updateHomeNavigation();
+        break;
+    }
+    case MAVLINK_MSG_ID_EXTENDED_SYS_STATE: {
+        mavlink_extended_sys_state_t extended{};
+        mavlink_msg_extended_sys_state_decode(&msg, &extended);
+        m_landedState = extended.landed_state;
+        m_landedStateValid = extended.landed_state != MAV_LANDED_STATE_UNDEFINED;
+        m_landedStateAge.start();
+        emit landedStateChanged();
+        break;
+    }
+    case MAVLINK_MSG_ID_STATUSTEXT: {
+        mavlink_statustext_t statusText{};
+        mavlink_msg_statustext_decode(&msg, &statusText);
+        char buffer[MAVLINK_MSG_STATUSTEXT_FIELD_TEXT_LEN + 1] = {};
+        std::memcpy(buffer, statusText.text, MAVLINK_MSG_STATUSTEXT_FIELD_TEXT_LEN);
+        m_lastStatustext = QString::fromUtf8(buffer).trimmed();
+        m_statustextSeverity = statusText.severity;
+        emit statustextChanged();
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+void VehicleState::markAttitudeStale()
+{
+    if (!m_attitudeValid) {
+        return;
+    }
+    m_attitudeValid = false;
+    emit attitudeValidChanged();
+    emit attitudeChanged();
+}
+
+void VehicleState::updateHomeNavigation()
+{
+    const bool valid = m_homeValid && m_positionValid;
+    if (valid) {
+        // 球面 haversine，R = 6371000 m；方位角 atan2 归一化到 [0, 360)
+        constexpr double kEarthRadiusM = 6371000.0;
+        const double lat1 = qDegreesToRadians(m_homeLat);
+        const double lat2 = qDegreesToRadians(m_lat);
+        const double dLat = lat2 - lat1;
+        const double dLon = qDegreesToRadians(m_lon - m_homeLon);
+        const double sinLatHalf = std::sin(dLat / 2.0);
+        const double sinLonHalf = std::sin(dLon / 2.0);
+        const double a = sinLatHalf * sinLatHalf
+            + std::cos(lat1) * std::cos(lat2) * sinLonHalf * sinLonHalf;
+        m_homeDistance = kEarthRadiusM * 2.0
+            * std::atan2(std::sqrt(a), std::sqrt(1.0 - a));
+        const double y = std::sin(dLon) * std::cos(lat2);
+        const double x = std::cos(lat1) * std::sin(lat2)
+            - std::sin(lat1) * std::cos(lat2) * std::cos(dLon);
+        m_homeBearing = normalizedHeading(
+            std::atan2(y, x) * 180.0 / 3.14159265358979323846);
+    }
+    // 缺少有效 Home 或位置时结果保持无效，distance/bearing 保留旧值由 valid 门禁
+    m_homeNavigationValid = valid;
+    emit homeNavigationChanged();
+}
+
+void VehicleState::markPositionStale()
+{
+    if (!m_positionValid) {
+        return;
+    }
+    m_positionValid = false;
+    emit positionValidChanged();
+    emit positionChanged();
+    updateHomeNavigation();
+}
+
+void VehicleState::markHeartbeatStale()
+{
+    if (!m_heartbeatValid) {
+        return;
+    }
+    m_heartbeatValid = false;
+    m_flightMode = QStringLiteral("—");
+    emit heartbeatValidChanged();
+    emit heartbeatChanged();
+}
+
+double VehicleState::flightTimeSeconds() const
+{
+    // 计时激活期间按本地时钟推进，其余情况返回固定基准值
+    const double elapsed = m_flightTimerActive
+        ? m_flightTimer.elapsed() / 1000.0 : 0.0;
+    return m_flightBaseSeconds + elapsed;
+}
+
+void VehicleState::updateSensorHealth(quint32 present, quint32 enabled, quint32 health)
+{
+    m_sensorHealth.clear();
+    for (const SensorHealthBit &sensor : kSensorHealthBits) {
+        QString status;
+        if (!(present & sensor.bit)) {
+            status = QStringLiteral("未安装");
+        } else if (!(enabled & sensor.bit)) {
+            status = QStringLiteral("未启用");
+        } else {
+            status = (health & sensor.bit) ? QStringLiteral("正常")
+                                           : QStringLiteral("故障");
+        }
+        QVariantMap entry;
+        entry.insert(QStringLiteral("name"), QString::fromUtf8(sensor.name));
+        entry.insert(QStringLiteral("status"), status);
+        m_sensorHealth.append(entry);
+    }
+}
+
+void VehicleState::markSensorsUnknown()
+{
+    for (int i = 0; i < m_sensorHealth.size(); ++i) {
+        QVariantMap entry = m_sensorHealth.at(i).toMap();
+        entry.insert(QStringLiteral("status"), QStringLiteral("未知"));
+        m_sensorHealth[i] = entry;
+    }
+}
+
+VehicleState::BatteryRecord *VehicleState::batteryRecordById(int id)
+{
+    for (BatteryRecord &rec : m_batteryRecords) {
+        if (rec.id == id) {
+            return &rec;
+        }
+    }
+    BatteryRecord rec;
+    rec.id = id;
+    m_batteryRecords.append(rec);
+    std::sort(m_batteryRecords.begin(), m_batteryRecords.end(),
+              [](const BatteryRecord &a, const BatteryRecord &b) {
+                  return a.id < b.id;
+              });
+    for (BatteryRecord &inserted : m_batteryRecords) {
+        if (inserted.id == id) {
+            return &inserted;
+        }
+    }
+    return nullptr;
+}
+
+QVariantList VehicleState::batteries() const
+{
+    QVariantList list;
+    for (const BatteryRecord &rec : m_batteryRecords) {
+        if (!rec.valid) {
+            continue;
+        }
+        QVariantMap entry;
+        entry.insert(QStringLiteral("id"), rec.id);
+        entry.insert(QStringLiteral("source"), QStringLiteral("BATTERY_STATUS"));
+        entry.insert(QStringLiteral("voltage"), rec.voltage);
+        entry.insert(QStringLiteral("voltageValid"), rec.voltageValid);
+        entry.insert(QStringLiteral("cellVoltages"), rec.cellVoltages);
+        entry.insert(QStringLiteral("current"), rec.current);
+        entry.insert(QStringLiteral("currentValid"), rec.currentValid);
+        entry.insert(QStringLiteral("remaining"), rec.remaining);
+        entry.insert(QStringLiteral("remainingValid"), rec.remainingValid);
+        entry.insert(QStringLiteral("consumedMah"), rec.consumedMah);
+        entry.insert(QStringLiteral("consumedValid"), rec.consumedValid);
+        list.append(entry);
+    }
+    // 从未收到 BATTERY_STATUS 时，SYS_STATUS 提供标明来源的聚合回退项
+    if (!m_batteryStatusSeen && m_batteryValid) {
+        QVariantMap entry;
+        entry.insert(QStringLiteral("id"), 0);
+        entry.insert(QStringLiteral("source"), QStringLiteral("SYS_STATUS"));
+        entry.insert(QStringLiteral("voltage"), m_batteryVoltage);
+        entry.insert(QStringLiteral("voltageValid"), m_sysVoltageValid);
+        entry.insert(QStringLiteral("cellVoltages"), QVariantList());
+        entry.insert(QStringLiteral("current"), m_batteryCurrent);
+        entry.insert(QStringLiteral("currentValid"), m_sysCurrentValid);
+        entry.insert(QStringLiteral("remaining"), m_batteryRemaining);
+        entry.insert(QStringLiteral("remainingValid"), m_sysRemainingValid);
+        entry.insert(QStringLiteral("consumedMah"), -1);
+        entry.insert(QStringLiteral("consumedValid"), false);
+        list.append(entry);
+    }
+    return list;
+}
+
+void VehicleState::expireStaleData()
+{
+    if (m_navigationValid && m_navigationAge.isValid()
+        && m_navigationAge.elapsed() > m_staleTimeoutMs) {
+        m_navigationValid = false;
+        emit navigationValidChanged();
+        emit navigationChanged();
+    }
+    if (m_missionCurrentValid && m_missionCurrentAge.isValid()
+        && m_missionCurrentAge.elapsed() > m_staleTimeoutMs) {
+        m_missionCurrentValid = false;
+        emit missionChanged();
+    }
+    if (m_radioStatusValid && m_radioStatusAge.isValid()
+        && m_radioStatusAge.elapsed() > m_staleTimeoutMs) {
+        m_radioStatusValid = false;
+        emit radioStatusChanged();
+    }
+    if (m_sysStatusValid && m_sysStatusAge.isValid()
+        && m_sysStatusAge.elapsed() > m_staleTimeoutMs) {
+        m_sysStatusValid = false;
+        markSensorsUnknown();
+        emit sysStatusChanged();
+    }
+    if (m_ekfStatusValid && m_ekfStatusAge.isValid()
+        && m_ekfStatusAge.elapsed() > m_staleTimeoutMs) {
+        m_ekfStatusValid = false;
+        emit ekfStatusChanged();
+    }
+    if (m_navigationTargetValid && m_navigationTargetAge.isValid()
+        && m_navigationTargetAge.elapsed() > m_staleTimeoutMs) {
+        m_navigationTargetValid = false;
+        emit navigationTargetChanged();
+    }
+    if (m_attitudeValid && m_attitudeAge.isValid()
+        && m_attitudeAge.elapsed() > m_staleTimeoutMs) {
+        markAttitudeStale();
+    }
+    if (m_positionValid && m_positionAge.isValid()
+        && m_positionAge.elapsed() > m_staleTimeoutMs) {
+        markPositionStale();
+    }
+    if (m_heartbeatValid && m_heartbeatAge.isValid()
+        && m_heartbeatAge.elapsed() > m_staleTimeoutMs) {
+        markHeartbeatStale();
+    }
+    if (m_gpsValid && m_gpsAge.isValid()
+        && m_gpsAge.elapsed() > m_staleTimeoutMs) {
+        m_gpsValid = false;
+        m_hdopValid = false;
+        emit gpsValidChanged();
+        emit gpsChanged();
+    }
+    bool batteryInvalidated = false;
+    for (BatteryRecord &rec : m_batteryRecords) {
+        if (rec.valid && rec.age.isValid()
+            && rec.age.elapsed() > m_staleTimeoutMs) {
+            rec.valid = false;
+            batteryInvalidated = true;
+        }
+    }
+    if (batteryInvalidated) {
+        emit batteriesChanged();
+    }
+    if (m_batteryValid && m_batteryAge.isValid()
+        && m_batteryAge.elapsed() > m_staleTimeoutMs) {
+        m_batteryValid = false;
+        emit batteryValidChanged();
+        emit batteryChanged();
+    }
+    if (m_landedStateValid && m_landedStateAge.isValid()
+        && m_landedStateAge.elapsed() > m_staleTimeoutMs) {
+        m_landedState = MAV_LANDED_STATE_UNDEFINED;
+        m_landedStateValid = false;
+        emit landedStateChanged();
+    }
+}

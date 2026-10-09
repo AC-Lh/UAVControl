@@ -1,0 +1,347 @@
+#pragma once
+
+#include "../link/mavlinkchannel.h"
+
+#include <QElapsedTimer>
+#include <QObject>
+#include <QString>
+#include <QVariant>
+#include <QVector>
+
+class VehicleState : public QObject
+{
+    Q_OBJECT
+
+    Q_PROPERTY(int sysid READ sysid NOTIFY identityChanged)
+    Q_PROPERTY(int componentId READ componentId NOTIFY identityChanged)
+    Q_PROPERTY(int vehicleType READ vehicleType NOTIFY heartbeatChanged)
+    Q_PROPERTY(int autopilotType READ autopilotType NOTIFY heartbeatChanged)
+    Q_PROPERTY(QString flightMode READ flightMode NOTIFY heartbeatChanged)
+    Q_PROPERTY(quint32 customMode READ customMode NOTIFY heartbeatChanged)
+    Q_PROPERTY(bool armed READ armed NOTIFY heartbeatChanged)
+    Q_PROPERTY(bool heartbeatValid READ heartbeatValid NOTIFY heartbeatValidChanged)
+
+    Q_PROPERTY(double roll READ roll NOTIFY attitudeChanged)
+    Q_PROPERTY(double pitch READ pitch NOTIFY attitudeChanged)
+    Q_PROPERTY(double yaw READ yaw NOTIFY attitudeChanged)
+    Q_PROPERTY(bool attitudeReceived READ attitudeReceived NOTIFY attitudeChanged)
+    Q_PROPERTY(bool attitudeValid READ attitudeValid NOTIFY attitudeValidChanged)
+
+    Q_PROPERTY(double heading READ heading NOTIFY navigationChanged)
+    Q_PROPERTY(double groundSpeed READ groundSpeed NOTIFY navigationChanged)
+    Q_PROPERTY(double throttle READ throttle NOTIFY navigationChanged)
+    Q_PROPERTY(double climbRate READ climbRate NOTIFY navigationChanged)
+    Q_PROPERTY(double altitude READ altitude NOTIFY navigationChanged)
+    Q_PROPERTY(bool navigationValid READ navigationValid NOTIFY navigationValidChanged)
+    Q_PROPERTY(bool missionCurrentValid READ missionCurrentValid NOTIFY missionChanged)
+    Q_PROPERTY(int currentWaypoint READ currentWaypoint NOTIFY missionChanged)
+    Q_PROPERTY(int missionTotal READ missionTotal NOTIFY missionChanged)
+    Q_PROPERTY(bool navigationTargetValid READ navigationTargetValid NOTIFY navigationTargetChanged)
+    Q_PROPERTY(double targetDistance READ targetDistance NOTIFY navigationTargetChanged)
+    Q_PROPERTY(double targetBearing READ targetBearing NOTIFY navigationTargetChanged)
+    Q_PROPERTY(bool homeNavigationValid READ homeNavigationValid NOTIFY homeNavigationChanged)
+    Q_PROPERTY(double homeDistance READ homeDistance NOTIFY homeNavigationChanged)
+    Q_PROPERTY(double homeBearing READ homeBearing NOTIFY homeNavigationChanged)
+
+    Q_PROPERTY(double lat READ lat NOTIFY positionChanged)
+    Q_PROPERTY(double lon READ lon NOTIFY positionChanged)
+    Q_PROPERTY(double altRel READ altRel NOTIFY positionChanged)
+    Q_PROPERTY(double altMsl READ altMsl NOTIFY positionChanged)
+    Q_PROPERTY(int groundCourse READ groundCourse NOTIFY positionChanged)
+    Q_PROPERTY(bool positionValid READ positionValid NOTIFY positionValidChanged)
+
+    Q_PROPERTY(int gpsFixType READ gpsFixType NOTIFY gpsChanged)
+    Q_PROPERTY(int satellitesVisible READ satellitesVisible NOTIFY gpsChanged)
+    Q_PROPERTY(double hdop READ hdop NOTIFY gpsChanged)
+    Q_PROPERTY(bool hdopValid READ hdopValid NOTIFY gpsChanged)
+    Q_PROPERTY(QVariantList batteries READ batteries NOTIFY batteriesChanged)
+    Q_PROPERTY(bool gpsValid READ gpsValid NOTIFY gpsValidChanged)
+
+    Q_PROPERTY(double batteryVoltage READ batteryVoltage NOTIFY batteryChanged)
+    Q_PROPERTY(double batteryCurrent READ batteryCurrent NOTIFY batteryChanged)
+    Q_PROPERTY(int batteryRemaining READ batteryRemaining NOTIFY batteryChanged)
+    Q_PROPERTY(int batteryCellCount READ batteryCellCount NOTIFY batteryChanged)
+    Q_PROPERTY(bool batteryValid READ batteryValid NOTIFY batteryValidChanged)
+
+    Q_PROPERTY(bool radioStatusValid READ radioStatusValid NOTIFY radioStatusChanged)
+    Q_PROPERTY(int radioRssi READ radioRssi NOTIFY radioStatusChanged)
+    Q_PROPERTY(int radioRemoteRssi READ radioRemoteRssi NOTIFY radioStatusChanged)
+    Q_PROPERTY(int radioTxBuffer READ radioTxBuffer NOTIFY radioStatusChanged)
+    Q_PROPERTY(int radioNoise READ radioNoise NOTIFY radioStatusChanged)
+    Q_PROPERTY(int radioRemoteNoise READ radioRemoteNoise NOTIFY radioStatusChanged)
+    Q_PROPERTY(int radioRxErrors READ radioRxErrors NOTIFY radioStatusChanged)
+    Q_PROPERTY(int radioFixedErrors READ radioFixedErrors NOTIFY radioStatusChanged)
+
+    Q_PROPERTY(bool sysStatusValid READ sysStatusValid NOTIFY sysStatusChanged)
+    Q_PROPERTY(QVariantList sensorHealth READ sensorHealth NOTIFY sysStatusChanged)
+    Q_PROPERTY(bool ekfStatusValid READ ekfStatusValid NOTIFY ekfStatusChanged)
+    Q_PROPERTY(int ekfStatusFlags READ ekfStatusFlags NOTIFY ekfStatusChanged)
+
+    Q_PROPERTY(bool flightTimeValid READ flightTimeValid NOTIFY flightTimeChanged)
+    Q_PROPERTY(double flightTimeSeconds READ flightTimeSeconds NOTIFY flightTimeChanged)
+    Q_PROPERTY(QString flightTimeSource READ flightTimeSource NOTIFY flightTimeChanged)
+
+    Q_PROPERTY(double homeLat READ homeLat NOTIFY homeChanged)
+    Q_PROPERTY(double homeLon READ homeLon NOTIFY homeChanged)
+    Q_PROPERTY(bool homeValid READ homeValid NOTIFY homeChanged)
+    Q_PROPERTY(int landedState READ landedState NOTIFY landedStateChanged)
+    Q_PROPERTY(bool landedStateValid READ landedStateValid NOTIFY landedStateChanged)
+
+    Q_PROPERTY(QString lastStatustext READ lastStatustext NOTIFY statustextChanged)
+    Q_PROPERTY(int statustextSeverity READ statustextSeverity NOTIFY statustextChanged)
+
+public:
+    explicit VehicleState(QObject *parent = nullptr);
+    explicit VehicleState(quint8 sysid, QObject *parent);
+
+    void handleMessage(const mavlink_message_t &msg);
+    void setStaleTimeoutMs(int timeoutMs);
+    void setStaleTimeout(int timeoutMs) { setStaleTimeoutMs(timeoutMs); }
+    void expireStaleData();
+    void checkStale() { expireStaleData(); }
+
+    static QString flightModeName(quint32 customMode);
+
+    int sysid() const { return m_sysid; }
+    int componentId() const { return m_componentId; }
+    int vehicleType() const { return m_vehicleType; }
+    int autopilotType() const { return m_autopilotType; }
+    QString flightMode() const { return m_flightMode; }
+    quint32 customMode() const { return m_customMode; }
+    bool armed() const { return m_armed; }
+    bool heartbeatValid() const { return m_heartbeatValid; }
+
+    // 距上次心跳的静默时长（毫秒）。-1 = 从未收到心跳。
+    // 供 VehicleRegistry 判断"断开的车辆"（静默超宽限期 → 回收对象）。
+    qint64 heartbeatSilenceMs() const
+    {
+        return m_heartbeatAge.isValid() ? m_heartbeatAge.elapsed() : -1;
+    }
+
+    double roll() const { return m_roll; }
+    double pitch() const { return m_pitch; }
+    double yaw() const { return m_yaw; }
+    bool attitudeReceived() const { return m_attitudeReceived; }
+    bool attitudeValid() const { return m_attitudeValid; }
+
+    double heading() const { return m_heading; }
+    double groundSpeed() const { return m_groundSpeed; }
+    double throttle() const { return m_throttle; }
+    double climbRate() const { return m_climbRate; }
+    double altitude() const { return m_altitude; }
+    bool navigationValid() const { return m_navigationValid; }
+    bool missionCurrentValid() const { return m_missionCurrentValid; }
+    int currentWaypoint() const { return m_currentWaypoint; }
+    int missionTotal() const { return m_missionTotal; }
+    bool navigationTargetValid() const { return m_navigationTargetValid; }
+    double targetDistance() const { return m_targetDistance; }
+    double targetBearing() const { return m_targetBearing; }
+    bool homeNavigationValid() const { return m_homeNavigationValid; }
+    double homeDistance() const { return m_homeDistance; }
+    double homeBearing() const { return m_homeBearing; }
+
+    double lat() const { return m_lat; }
+    double lon() const { return m_lon; }
+    double altRel() const { return m_altRel; }
+    double altMsl() const { return m_altMsl; }
+    int groundCourse() const { return m_groundCourse; }
+    bool positionValid() const { return m_positionValid; }
+
+    int gpsFixType() const { return m_gpsFixType; }
+    int satellitesVisible() const { return m_satellitesVisible; }
+    double hdop() const { return m_hdop; }
+    bool hdopValid() const { return m_hdopValid; }
+    QVariantList batteries() const;
+    bool gpsValid() const { return m_gpsValid; }
+
+    double batteryVoltage() const { return m_batteryVoltage; }
+    double batteryCurrent() const { return m_batteryCurrent; }
+    int batteryRemaining() const { return m_batteryRemaining; }
+    int batteryCellCount() const { return m_batteryCellCount; }
+    bool batteryValid() const { return m_batteryValid; }
+
+    bool radioStatusValid() const { return m_radioStatusValid; }
+    int radioRssi() const { return m_radioRssi; }
+    int radioRemoteRssi() const { return m_radioRemoteRssi; }
+    int radioTxBuffer() const { return m_radioTxBuffer; }
+    int radioNoise() const { return m_radioNoise; }
+    int radioRemoteNoise() const { return m_radioRemoteNoise; }
+    int radioRxErrors() const { return m_radioRxErrors; }
+    int radioFixedErrors() const { return m_radioFixedErrors; }
+
+    bool sysStatusValid() const { return m_sysStatusValid; }
+    QVariantList sensorHealth() const { return m_sensorHealth; }
+    bool ekfStatusValid() const { return m_ekfStatusValid; }
+    int ekfStatusFlags() const { return m_ekfStatusFlags; }
+
+    bool flightTimeValid() const { return m_flightTimeValid; }
+    double flightTimeSeconds() const;
+    QString flightTimeSource() const { return m_flightTimeSource; }
+
+    double homeLat() const { return m_homeLat; }
+    double homeLon() const { return m_homeLon; }
+    bool homeValid() const { return m_homeValid; }
+    int landedState() const { return m_landedState; }
+    bool landedStateValid() const { return m_landedStateValid; }
+
+    QString lastStatustext() const { return m_lastStatustext; }
+    int statustextSeverity() const { return m_statustextSeverity; }
+
+signals:
+    void identityChanged();
+    void heartbeatChanged();
+    void heartbeatValidChanged();
+    void attitudeChanged();
+    void attitudeValidChanged();
+    void navigationChanged();
+    void navigationValidChanged();
+    void missionChanged();
+    void navigationTargetChanged();
+    void homeNavigationChanged();
+    void positionChanged();
+    void positionValidChanged();
+    void gpsChanged();
+    void gpsValidChanged();
+    void batteriesChanged();
+    void batteryChanged();
+    void batteryValidChanged();
+    void radioStatusChanged();
+    void sysStatusChanged();
+    void ekfStatusChanged();
+    void flightTimeChanged();
+    void homeChanged();
+    void landedStateChanged();
+    void statustextChanged();
+
+private:
+    struct BatteryRecord {
+        int id = 0;
+        double voltage = 0.0;
+        bool voltageValid = false;
+        QVariantList cellVoltages;
+        double current = -1.0;
+        bool currentValid = false;
+        int remaining = -1;
+        bool remainingValid = false;
+        int consumedMah = -1;
+        bool consumedValid = false;
+        QElapsedTimer age;
+        bool valid = false;
+    };
+
+    void updateIdentity(const mavlink_message_t &msg);
+    BatteryRecord *batteryRecordById(int id);
+    void updateSensorHealth(quint32 present, quint32 enabled, quint32 health);
+    void markSensorsUnknown();
+    void updateHomeNavigation();
+    void markAttitudeStale();
+    void markPositionStale();
+    void markHeartbeatStale();
+
+    int m_sysid = 0;
+    int m_componentId = 0;
+
+    int m_vehicleType = 0;
+    int m_autopilotType = 0;
+    QString m_flightMode = QStringLiteral("—");
+    quint32 m_customMode = 0;
+    bool m_armed = false;
+    bool m_heartbeatValid = false;
+    QElapsedTimer m_heartbeatAge;
+
+    double m_roll = 0.0;
+    double m_pitch = 0.0;
+    double m_yaw = 0.0;
+    bool m_attitudeReceived = false;
+    bool m_attitudeValid = false;
+    QElapsedTimer m_attitudeAge;
+
+    double m_heading = 0.0;
+    double m_groundSpeed = 0.0;
+    double m_throttle = 0.0;
+    double m_climbRate = 0.0;
+    double m_altitude = 0.0;
+    bool m_navigationValid = false;
+    QElapsedTimer m_navigationAge;
+
+    bool m_missionCurrentValid = false;
+    int m_currentWaypoint = -1;
+    int m_missionTotal = -1;
+    QElapsedTimer m_missionCurrentAge;
+
+    bool m_navigationTargetValid = false;
+    double m_targetDistance = 0.0;
+    double m_targetBearing = 0.0;
+    QElapsedTimer m_navigationTargetAge;
+
+    double m_lat = 0.0;
+    double m_lon = 0.0;
+    double m_altRel = 0.0;
+    double m_altMsl = 0.0;
+    int m_groundCourse = 0;
+    bool m_positionValid = false;
+    QElapsedTimer m_positionAge;
+
+    int m_gpsFixType = 0;
+    int m_satellitesVisible = 0;
+    double m_hdop = 0.0;
+    bool m_hdopValid = false;
+    bool m_gpsValid = false;
+    QElapsedTimer m_gpsAge;
+
+    double m_batteryVoltage = 0.0;
+    double m_batteryCurrent = 0.0;
+    int m_batteryRemaining = -1;
+    int m_batteryCellCount = 0;
+    bool m_batteryValid = false;
+    QElapsedTimer m_batteryAge;
+
+    QVector<BatteryRecord> m_batteryRecords;
+    bool m_batteryStatusSeen = false;
+    bool m_sysVoltageValid = false;
+    bool m_sysCurrentValid = false;
+    bool m_sysRemainingValid = false;
+
+    bool m_radioStatusValid = false;
+    int m_radioRssi = -1;
+    int m_radioRemoteRssi = -1;
+    int m_radioTxBuffer = -1;
+    int m_radioNoise = -1;
+    int m_radioRemoteNoise = -1;
+    int m_radioRxErrors = 0;
+    int m_radioFixedErrors = 0;
+    QElapsedTimer m_radioStatusAge;
+
+    bool m_sysStatusValid = false;
+    QVariantList m_sensorHealth;
+    QElapsedTimer m_sysStatusAge;
+
+    bool m_ekfStatusValid = false;
+    int m_ekfStatusFlags = 0;
+    QElapsedTimer m_ekfStatusAge;
+
+    bool m_flightTimeValid = false;
+    double m_flightBaseSeconds = 0.0;
+    QString m_flightTimeSource;
+    QElapsedTimer m_flightTimer;
+    bool m_flightTimerActive = false;
+    bool m_hasTakeoffReference = false;
+
+    double m_homeLat = 0.0;
+    double m_homeLon = 0.0;
+    bool m_homeValid = false;
+    QElapsedTimer m_homeAge;
+
+    bool m_homeNavigationValid = false;
+    double m_homeDistance = 0.0;
+    double m_homeBearing = 0.0;
+
+    int m_landedState = MAV_LANDED_STATE_UNDEFINED;
+    bool m_landedStateValid = false;
+    QElapsedTimer m_landedStateAge;
+
+    QString m_lastStatustext;
+    int m_statustextSeverity = 0;
+
+    int m_staleTimeoutMs = 3000;
+};
