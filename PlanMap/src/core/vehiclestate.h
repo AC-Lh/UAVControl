@@ -111,6 +111,13 @@ public:
     bool armed() const { return m_armed; }
     bool heartbeatValid() const { return m_heartbeatValid; }
 
+    // 距上次心跳的静默时长（毫秒）。-1 = 从未收到心跳。
+    // 供 VehicleRegistry 判断"断开的车辆"（静默超宽限期 → 回收对象）。
+    qint64 heartbeatSilenceMs() const
+    {
+        return m_heartbeatAge.isValid() ? m_heartbeatAge.elapsed() : -1;
+    }
+
     double roll() const { return m_roll; }
     double pitch() const { return m_pitch; }
     double yaw() const { return m_yaw; }

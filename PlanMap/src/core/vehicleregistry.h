@@ -22,6 +22,11 @@ public:
     void handleMessage(const mavlink_message_t &msg);
     void expireStaleData();
 
+    // 断开车辆的移除宽限期（心跳静默超过它 → 回收 VehicleState）。
+    // 默认 30000ms：远大于 staleTimeoutMs（3s，仅标数据失效），
+    // 避免把"换电池/重启飞控"的短暂静默当成永久断开。
+    void setRemovalTimeoutMs(int timeoutMs);
+
     VehicleState *current() const { return m_current; }
     QObject *currentObject() const;
     int vehicleCount() const { return m_vehicles.size(); }
@@ -36,8 +41,11 @@ signals:
 
 private:
     bool accepts(quint8 sysid) const;
+    void removeSilentVehicles();
+    void removeVehicle(quint8 sysid);
 
     QList<quint8> m_allowedSysIds;
     QHash<quint8, VehicleState *> m_vehicles;
     VehicleState *m_current = nullptr;
+    int m_removalTimeoutMs = 30000;
 };

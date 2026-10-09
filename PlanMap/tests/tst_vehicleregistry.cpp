@@ -90,3 +90,79 @@ void TestVehicleRegistry::vehiclesAreDestroyedWithRegistry()
     QVERIFY2(tracked.isNull(),
              "VehicleState 在 registry 析构后仍然存活 —— 内存泄漏成立");
 }
+
+void TestVehicleRegistry::silentVehicleIsRemovedAfterGracePeriod()
+{
+    // 断开的车辆：心跳静默超过移除宽限期后，VehicleState 必须被回收，
+    // 否则 7×24 运行的地面站会对每个接入过的 sysid 无界积累对象。
+    QPointer<VehicleState> tracked;
+    VehicleRegistry registry;
+    registry.setRemovalTimeoutMs(20);
+    registry.handleMessage(heartbeat(1));
+    tracked = registry.vehicle(1);
+    QVERIFY(tracked != nullptr);
+
+    QTest::qWait(60);              // 静默 60ms，远超 20ms 宽限期
+    registry.expireStaleData();
+
+    QVERIFY(registry.vehicle(1) == nullptr);
+    QVERIFY2(tracked.isNull(), "静默超宽限期的车辆未被移除 —— 无界增长成立");
+}
+
+void TestVehicleRegistry::activeVehicleIsNeverRemoved()
+{
+    // 心跳活跃的车辆绝不能被移除：周期性补心跳，静默从不超过宽限期
+    VehicleRegistry registry;
+    registry.setRemovalTimeoutMs(50);
+    registry.handleMessage(heartbeat(2));
+
+    for (int i = 0; i < 7; ++i) {
+        QTest::qWait(20);
+        registry.handleMessage(heartbeat(2));
+        registry.expireStaleData();
+    }
+    QVERIFY(registry.vehicle(2) != nullptr);
+}
+
+void TestVehicleRegistry::currentIsClearedWhenCurrentVehicleRemoved()
+{
+    // 当前车辆被移除时 current 必须回退（置空），否则下游持有悬垂引用
+    VehicleRegistry registry;
+    registry.setRemovalTimeoutMs(20);
+    registry.handleMessage(heartbeat(1));
+    QCOMPARE(registry.current(), registry.vehicle(1));
+
+    QSignalSpy currentSpy(&registry, &VehicleRegistry::currentChanged);
+    QTest::qWait(60);
+    registry.expireStaleData();
+
+    QVERIFY(registry.current() == nullptr);
+    QVERIFY(currentSpy.count() >= 1);
+}
+
+void TestVehicleRegistry::vehicleRemovedSignalFiresBeforeDeletion()
+{
+    // vehicleRemoved 必须在移除/删除之前发出：接收方（UI/控制器）
+    // 需要在对象仍可访问时断开引用、保存必要状态。
+    // 信号携带 sysid（既有契约），发出时对象还能通过 vehicle() 查到。
+    VehicleRegistry registry;
+    registry.setRemovalTimeoutMs(20);
+    registry.handleMessage(heartbeat(1));
+
+    quint8 seenSysid = 0;
+    int removedCount = 0;
+    bool stillListedAtSignalTime = false;
+    connect(&registry, &VehicleRegistry::vehicleRemoved,
+            [&](quint8 sysid) {
+                ++removedCount;
+                seenSysid = sysid;
+                stillListedAtSignalTime = (registry.vehicle(sysid) != nullptr);
+            });
+
+    QTest::qWait(60);
+    registry.expireStaleData();
+
+    QCOMPARE(removedCount, 1);
+    QCOMPARE(seenSysid, quint8(1));
+    QVERIFY(stillListedAtSignalTime);
+}

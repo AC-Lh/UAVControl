@@ -11,4 +11,8 @@ private slots:
     void ignoresGroundStationHeartbeat();
     void expiresDataForEveryVehicle();
     void vehiclesAreDestroyedWithRegistry();
+    void silentVehicleIsRemovedAfterGracePeriod();
+    void activeVehicleIsNeverRemoved();
+    void currentIsClearedWhenCurrentVehicleRemoved();
+    void vehicleRemovedSignalFiresBeforeDeletion();
 };
