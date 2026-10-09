@@ -20,12 +20,14 @@ HEADERS += \
     tst_mapqml.h \
     tst_flightcontrol.h \
     tst_missioncontrol.h \
+    tst_parametercontrol.h \
     ../src/link/mavlinkchannel.h \
     ../src/link/mavlinklink.h \
     ../src/core/vehiclestate.h \
     ../src/core/vehicleregistry.h \
     ../src/control/flightcontrol.h \
-    ../src/control/missioncontrol.h
+    ../src/control/missioncontrol.h \
+    ../src/control/parametercontrol.h
 
 SOURCES += \
     main.cpp \
@@ -36,10 +38,12 @@ SOURCES += \
     tst_mapqml.cpp \
     tst_flightcontrol.cpp \
     tst_missioncontrol.cpp \
+    tst_parametercontrol.cpp \
     ../src/link/mavlinklink.cpp \
     ../src/core/vehiclestate.cpp \
     ../src/core/vehicleregistry.cpp \
     ../src/control/flightcontrol.cpp \
-    ../src/control/missioncontrol.cpp
+    ../src/control/missioncontrol.cpp \
+    ../src/control/parametercontrol.cpp
 
 RESOURCES += ../qml.qrc

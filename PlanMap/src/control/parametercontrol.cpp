@@ -1,0 +1,448 @@
+#include "parametercontrol.h"
+
+#include "../core/vehiclestate.h"
+#include "../core/vehicleregistry.h"
+
+#include <QHash>
+
+namespace {
+
+// param_id 定长 16 字节（含终止 0）：名称最长 15 字符
+constexpr int kMaxParamNameLength = 15;
+
+// ArduPilot 值经 float 通道（约 7 位有效数字），写后回读用相对容差判定
+bool valueMatches(double actual, double expected)
+{
+    return qAbs(actual - expected)
+        <= 1e-4 * qMax(1.0, qAbs(expected));
+}
+
+QByteArray paramIdBytes(const QString &name)
+{
+    QByteArray id = name.toLatin1();
+    if (id.size() > kMaxParamNameLength) {
+        id.truncate(kMaxParamNameLength);
+    }
+    return id;
+}
+
+QString paramIdFromWire(const char *id)
+{
+    return QString::fromLatin1(id, static_cast<int>(qstrnlen(id, 16)))
+        .trimmed();
+}
+
+} // namespace
+
+ParameterControl::ParameterControl(MavlinkLink *link, VehicleRegistry *registry,
+                                   bool enabled, QObject *parent)
+    : QObject(parent)
+    , m_link(link)
+    , m_registry(registry)
+    , m_enabled(enabled)
+{
+    m_statusText = enabled
+        ? QStringLiteral("等待 MAVLink 链路")
+        : QStringLiteral("控制功能未启用，仅限 SITL：请设置 PLANMAP_SITL_CONTROLS=1");
+    m_quietTimer.setSingleShot(true);
+    m_quietTimer.setInterval(m_quietTimeoutMs);
+    connect(&m_quietTimer, &QTimer::timeout,
+            this, &ParameterControl::onQuietTimeout);
+    m_timeoutTimer.setSingleShot(true);
+    m_timeoutTimer.setInterval(m_stepTimeoutMs);
+    connect(&m_timeoutTimer, &QTimer::timeout,
+            this, &ParameterControl::onStepTimeout);
+
+    if (m_link) {
+        connect(m_link, &MavlinkLink::messageReceived,
+                this, &ParameterControl::handleMessage);
+        connect(m_link, &MavlinkLink::linkStateChanged,
+                this, &ParameterControl::onLinkStateChanged);
+    }
+    if (m_registry) {
+        connect(m_registry, &VehicleRegistry::currentChanged,
+                this, [this]() {
+            watchCurrentVehicle();
+            emit stateChanged();
+        });
+        watchCurrentVehicle();
+    }
+}
+
+bool ParameterControl::canControl() const
+{
+    return blockReason().isEmpty();
+}
+
+QString ParameterControl::blockReason() const
+{
+    if (!m_enabled) {
+        return QStringLiteral("控制功能未启用，仅限 SITL");
+    }
+    if (m_busy) {
+        return QStringLiteral("参数传输仍在进行中");
+    }
+    if (!m_link || m_link->linkState() != MavlinkLink::Connected) {
+        return QStringLiteral("MAVLink 链路未连接");
+    }
+    if (!m_registry || !m_registry->current()) {
+        return QStringLiteral("没有当前飞机");
+    }
+    if (!m_registry->current()->heartbeatValid()) {
+        return QStringLiteral("当前飞机心跳无效");
+    }
+    if (m_registry->current()->autopilotType() != MAV_AUTOPILOT_ARDUPILOTMEGA) {
+        return QStringLiteral("仅支持 ArduPilot 飞控模式");
+    }
+    return QString();
+}
+
+void ParameterControl::setQuietTimeoutMs(int timeoutMs)
+{
+    m_quietTimeoutMs = qMax(1, timeoutMs);
+    m_quietTimer.setInterval(m_quietTimeoutMs);
+}
+
+void ParameterControl::setStepTimeoutMs(int timeoutMs)
+{
+    m_stepTimeoutMs = qMax(1, timeoutMs);
+    m_timeoutTimer.setInterval(m_stepTimeoutMs);
+}
+
+bool ParameterControl::selectTargetVehicle()
+{
+    VehicleState *vehicle = m_registry ? m_registry->current() : nullptr;
+    if (!vehicle) {
+        return false;
+    }
+    m_targetSysid = static_cast<quint8>(vehicle->sysid());
+    m_targetComponent = static_cast<quint8>(
+        vehicle->componentId() > 0 ? vehicle->componentId() : 1);
+    return true;
+}
+
+bool ParameterControl::requestAll()
+{
+    const QString reason = blockReason();
+    if (!reason.isEmpty()) {
+        // busy 冲突：只拒绝本次请求，绝不能停进行中操作的定时器
+        //（quietTimer/timeoutTimer 被杀会让进行中的 bulk/单条操作永远
+        // 停在半途）。非 busy 时 timer 均未跑，统一收口等价且一致。
+        if (m_busy) {
+            m_statusText = reason;
+            emit stateChanged();
+            return false;
+        }
+        finishBulkFailure(reason);
+        return false;
+    }
+    if (!selectTargetVehicle()) {
+        // 与 blockReason 的门禁条件冗余，防将来门禁放宽后拿空目标发包
+        finishBulkFailure(QStringLiteral("没有当前飞机"));
+        return false;
+    }
+
+    m_progressReceived = 0;
+    m_busy = true;
+    m_direction = Direction::BulkRead;
+    m_bulkState = BulkReading;
+    m_statusText = QStringLiteral("开始读取全部参数");
+    emit stateChanged();
+
+    mavlink_message_t message{};
+    mavlink_msg_param_request_list_pack(
+        255, 190, &message, m_targetSysid, m_targetComponent);
+    if (!m_link->sendMessage(message)) {
+        finishBulkFailure(QStringLiteral("参数读取：MAVLink 报文发送失败"));
+        return false;
+    }
+    m_quietTimer.start();
+    return true;
+}
+
+bool ParameterControl::requestRead(const QString &name)
+{
+    const QString reason = blockReason();
+    if (!reason.isEmpty()) {
+        // busy 冲突：只拒绝本次请求，不碰进行中操作的定时器/状态机
+        if (m_busy) {
+            m_statusText = reason;
+            emit stateChanged();
+            return false;
+        }
+        finishSingleFailure(reason);
+        return false;
+    }
+    if (!selectTargetVehicle()) {
+        finishSingleFailure(QStringLiteral("没有当前飞机"));
+        return false;
+    }
+
+    // 超长名截断到线上宽度（15 字符），不整条拒绝 —— 与发送侧
+    // paramIdBytes / 写入侧 setParam 同一规则。后续回包匹配、缓存
+    // 查询全部用线上名，否则飞控回的截断名对不上原始名会超时。
+    const QString wireName = QString::fromLatin1(paramIdBytes(name));
+
+    m_pendingName = wireName;
+    m_busy = true;
+    m_direction = Direction::ReadOne;
+    m_singleState = SinglePending;
+    m_statusText = QStringLiteral("正在读取参数 %1").arg(wireName);
+    emit stateChanged();
+
+    sendRequestRead(wireName);
+    return true;
+}
+
+bool ParameterControl::setParam(const QString &name, double value)
+{
+    const QString reason = blockReason();
+    if (!reason.isEmpty()) {
+        // busy 冲突：只拒绝本次请求，不碰进行中操作的定时器/状态机
+        if (m_busy) {
+            m_statusText = reason;
+            emit stateChanged();
+            return false;
+        }
+        finishSingleFailure(reason);
+        return false;
+    }
+    if (!qIsFinite(value)) {
+        // QML 端 parseFloat 对非法输入回 NaN/Inf：不能把非有限数发给飞控
+        finishSingleFailure(QStringLiteral("参数值无效（非有限数）"));
+        return false;
+    }
+    if (!selectTargetVehicle()) {
+        finishSingleFailure(QStringLiteral("没有当前飞机"));
+        return false;
+    }
+
+    // 与 requestRead 同一规则：超长名截断到线上宽度（15 字符），
+    // 不整条拒绝。缓存查询 / 回包匹配 / 发送全部用线上名。
+    const QString wireName = QString::fromLatin1(paramIdBytes(name));
+
+    // 类型：缓存里有用缓存的，否则默认 REAL32（ArduPilot 值经 float 通道）
+    uint8_t type = MAV_PARAM_TYPE_REAL32;
+    if (m_params.contains(wireName)) {
+        type = m_params.value(wireName).type;
+    }
+
+    m_pendingName = wireName;
+    m_pendingValue = value;
+    m_busy = true;
+    m_direction = Direction::WriteOne;
+    m_singleState = SinglePending;
+    m_statusText = QStringLiteral("正在写入参数 %1").arg(wireName);
+    emit stateChanged();
+
+    sendParamSet(wireName, value, type);
+    return true;
+}
+
+QVariantList ParameterControl::paramList(const QString &filter) const
+{
+    QList<QString> names = m_params.keys();
+    std::sort(names.begin(), names.end());
+    QVariantList result;
+    for (const QString &name : names) {
+        if (!filter.isEmpty()
+            && !name.contains(filter, Qt::CaseInsensitive)) {
+            continue;
+        }
+        const ParamRecord &record = m_params.value(name);
+        QVariantMap item;
+        item.insert(QStringLiteral("name"), name);
+        item.insert(QStringLiteral("value"), record.value);
+        item.insert(QStringLiteral("type"), record.type);
+        result.append(item);
+    }
+    return result;
+}
+
+double ParameterControl::paramValue(const QString &name) const
+{
+    return m_params.contains(name) ? m_params.value(name).value : 0.0;
+}
+
+void ParameterControl::storeParam(const QString &name, double value,
+                                  uint8_t type)
+{
+    const bool changed = !m_params.contains(name)
+        || !valueMatches(m_params.value(name).value, value);
+    m_params.insert(name, ParamRecord{value, type});
+    if (changed) {
+        emit paramValueChanged(name);
+    }
+}
+
+void ParameterControl::sendRequestRead(const QString &name)
+{
+    mavlink_message_t message{};
+    mavlink_msg_param_request_read_pack(
+        255, 190, &message,
+        m_targetSysid, m_targetComponent,
+        paramIdBytes(name).constData(), -1);
+    if (!m_link->sendMessage(message)) {
+        finishSingleFailure(QStringLiteral("参数读取：MAVLink 报文发送失败"));
+        return;
+    }
+    m_timeoutTimer.start();
+}
+
+void ParameterControl::sendParamSet(const QString &name, double value,
+                                    uint8_t type)
+{
+    mavlink_message_t message{};
+    mavlink_msg_param_set_pack(
+        255, 190, &message,
+        m_targetSysid, m_targetComponent,
+        paramIdBytes(name).constData(),
+        static_cast<float>(value), type);
+    if (!m_link->sendMessage(message)) {
+        finishSingleFailure(QStringLiteral("参数写入：MAVLink 报文发送失败"));
+        return;
+    }
+    m_timeoutTimer.start();
+}
+
+// 入站：只认 PARAM_VALUE。bulk 靠静默判完成；单条读/写靠名称匹配收口。
+void ParameterControl::handleMessage(const mavlink_message_t &message)
+{
+    if (!m_busy
+        || message.msgid != MAVLINK_MSG_ID_PARAM_VALUE
+        || message.sysid != m_targetSysid
+        || message.compid != m_targetComponent) {
+        return;
+    }
+
+    mavlink_param_value_t value{};
+    mavlink_msg_param_value_decode(&message, &value);
+    const QString name = paramIdFromWire(value.param_id);
+
+    if (m_direction == Direction::BulkRead) {
+        storeParam(name, value.param_value, value.param_type);
+        ++m_progressReceived;
+        m_statusText = QStringLiteral("读取参数 %1").arg(name);
+        emit stateChanged();
+        m_quietTimer.start();   // 静默判完成：每收到一值重启
+        return;
+    }
+
+    if (name != m_pendingName) {
+        return;   // 非等待中的参数：忽略（bulk 之外的流式噪音）
+    }
+
+    if (m_direction == Direction::ReadOne) {
+        storeParam(name, value.param_value, value.param_type);
+        finishSingleSuccess();
+        return;
+    }
+
+    if (m_direction == Direction::WriteOne) {
+        if (!valueMatches(value.param_value, m_pendingValue)) {
+            finishSingleFailure(QStringLiteral(
+                "参数 %1 写入失败：回读 %2 不符期望 %3")
+                .arg(name)
+                .arg(value.param_value, 0, 'g', 7)
+                .arg(m_pendingValue, 0, 'g', 7));
+            return;
+        }
+        storeParam(name, value.param_value, value.param_type);
+        finishSingleSuccess();
+    }
+}
+
+void ParameterControl::onLinkStateChanged(MavlinkLink::LinkState state)
+{
+    if (state != MavlinkLink::Connected && m_busy) {
+        const QString message = m_direction == Direction::BulkRead
+            ? QStringLiteral("MAVLink 链路丢失，参数读取未完成")
+            : QStringLiteral("MAVLink 链路丢失，参数操作未完成");
+        if (m_direction == Direction::BulkRead) {
+            finishBulkFailure(message);
+        } else {
+            finishSingleFailure(message);
+        }
+    } else {
+        emit stateChanged();
+    }
+}
+
+void ParameterControl::onQuietTimeout()
+{
+    if (!m_busy || m_direction != Direction::BulkRead) {
+        return;
+    }
+    // 静默超时 = 飞控流式列表结束 → 全部收齐 → 成功
+    finishBulkSuccess();
+}
+
+void ParameterControl::onStepTimeout()
+{
+    if (!m_busy
+        || (m_direction != Direction::ReadOne
+            && m_direction != Direction::WriteOne)) {
+        return;
+    }
+    finishSingleFailure(QStringLiteral(
+        "参数 %1：飞控未确认，等待超时").arg(m_pendingName));
+}
+
+void ParameterControl::finishBulkSuccess()
+{
+    m_quietTimer.stop();
+    m_busy = false;
+    m_direction = Direction::None;
+    m_bulkState = BulkSucceeded;
+    m_statusText = QStringLiteral("已读取 %1 项参数").arg(m_progressReceived);
+    emit stateChanged();
+}
+
+void ParameterControl::finishBulkFailure(const QString &message)
+{
+    m_quietTimer.stop();
+    m_busy = false;
+    m_direction = Direction::None;
+    m_bulkState = BulkFailed;
+    m_statusText = message;
+    emit stateChanged();
+}
+
+void ParameterControl::finishSingleSuccess()
+{
+    m_timeoutTimer.stop();
+    m_busy = false;
+    m_direction = Direction::None;
+    m_singleState = SingleSucceeded;
+    m_statusText = QStringLiteral("参数 %1 已确认").arg(m_pendingName);
+    emit stateChanged();
+}
+
+void ParameterControl::finishSingleFailure(const QString &message)
+{
+    m_timeoutTimer.stop();
+    m_busy = false;
+    m_direction = Direction::None;
+    m_singleState = SingleFailed;
+    m_statusText = message;
+    emit stateChanged();
+}
+
+void ParameterControl::watchCurrentVehicle()
+{
+    for (const QMetaObject::Connection &connection : m_vehicleConnections) {
+        disconnect(connection);
+    }
+    m_vehicleConnections.clear();
+
+    VehicleState *vehicle = m_registry ? m_registry->current() : nullptr;
+    if (!vehicle) {
+        return;
+    }
+    m_vehicleConnections.append(connect(
+        vehicle, &VehicleState::heartbeatChanged,
+        this, &ParameterControl::stateChanged));
+    m_vehicleConnections.append(connect(
+        vehicle, &VehicleState::heartbeatValidChanged,
+        this, &ParameterControl::stateChanged));
+}

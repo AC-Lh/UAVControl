@@ -1,0 +1,497 @@
+#include "tst_parametercontrol.h"
+
+#include "control/parametercontrol.h"
+#include "core/vehicleregistry.h"
+#include "core/vehiclestate.h"
+#include "link/mavlinklink.h"
+
+#include <QUdpSocket>
+#include <QVariantMap>
+#include <QtTest>
+
+namespace {
+
+QByteArray serialize(const mavlink_message_t &message)
+{
+    unsigned char buffer[MAVLINK_MAX_PACKET_LEN] = {};
+    const uint16_t length = mavlink_msg_to_send_buffer(buffer, &message);
+    return QByteArray(reinterpret_cast<const char *>(buffer), length);
+}
+
+mavlink_message_t heartbeat(bool armed = false, quint32 mode = 0)
+{
+    mavlink_message_t message{};
+    const uint8_t flags = MAV_MODE_FLAG_CUSTOM_MODE_ENABLED
+        | (armed ? MAV_MODE_FLAG_SAFETY_ARMED : 0);
+    mavlink_msg_heartbeat_pack(1, 1, &message, MAV_TYPE_QUADROTOR,
+                               MAV_AUTOPILOT_ARDUPILOTMEGA,
+                               flags, mode, 4);
+    return message;
+}
+
+// 飞控 → GCS 的参数值
+mavlink_message_t paramValue(const char *name, float value, uint8_t type,
+                             uint16_t count, uint16_t index)
+{
+    mavlink_message_t message{};
+    mavlink_msg_param_value_pack(1, 1, &message, name, value, type,
+                                 count, index);
+    return message;
+}
+
+void inject(MavlinkLink &link, QUdpSocket &peer,
+            const mavlink_message_t &message)
+{
+    link.handleDatagram(serialize(message), QHostAddress::LocalHost,
+                        peer.localPort());
+}
+
+bool receiveMessage(QUdpSocket &peer, mavlink_message_t *message)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (!peer.hasPendingDatagrams() && timer.elapsed() < 500) {
+        QTest::qWait(5);
+    }
+    if (!peer.hasPendingDatagrams()) {
+        return false;
+    }
+    QByteArray datagram;
+    datagram.resize(static_cast<int>(peer.pendingDatagramSize()));
+    peer.readDatagram(datagram.data(), datagram.size());
+
+    *message = {};
+    mavlink_status_t status{};
+    bool parsed = false;
+    for (const char byte : datagram) {
+        if (mavlink_parse_char(MAVLINK_COMM_2,
+                               static_cast<uint8_t>(byte),
+                               message, &status)) {
+            parsed = true;
+            break;
+        }
+    }
+    return parsed;
+}
+
+struct Harness
+{
+    QUdpSocket peer;
+    MavlinkLink link;
+    VehicleRegistry registry;
+    ParameterControl params;
+
+    explicit Harness(bool enabled = true)
+        : params(&link, &registry, enabled)
+    {
+        peer.bind(QHostAddress(QHostAddress::LocalHost),
+                  static_cast<quint16>(0));
+        link.setHeartbeatIntervalMs(60000);
+        link.start(0);
+        QObject::connect(&link, &MavlinkLink::messageReceived,
+                         &registry, &VehicleRegistry::handleMessage);
+    }
+
+    void connectVehicle(bool armed = false, quint32 mode = 0)
+    {
+        inject(link, peer, heartbeat(armed, mode));
+    }
+};
+
+} // namespace
+
+// ===== 门禁 =====
+
+void TestParameterControl::rejectsWithoutConnectedVehicle()
+{
+    Harness harness;
+
+    QVERIFY(!harness.params.requestAll());
+    QCOMPARE(harness.params.bulkState(),
+             static_cast<int>(ParameterControl::BulkFailed));
+    QVERIFY(!harness.params.statusText().isEmpty());
+    QVERIFY(!harness.peer.hasPendingDatagrams());
+}
+
+// 超长名（16 字符）：线上截断为前 15 字符继续流程，不再整条拒绝。
+// 回包按截断名匹配 → 单条读正常收口。
+void TestParameterControl::oversizedNameTruncatedOnRead()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setStepTimeoutMs(200);
+
+    QVERIFY(harness.params.requestRead(QStringLiteral("ABCDEFGHIJKLMNOP"))); // 16 字符
+    QCOMPARE(harness.params.singleState(),
+             static_cast<int>(ParameterControl::SinglePending));
+
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_PARAM_REQUEST_READ));
+    mavlink_param_request_read_t read{};
+    mavlink_msg_param_request_read_decode(&message, &read);
+    QCOMPARE(QByteArray(read.param_id), QByteArray("ABCDEFGHIJKLMNO"));   // 截为 15 字符
+
+    // 飞控按截断名回值 → pendingName（也是截断名）匹配成功
+    inject(harness.link, harness.peer,
+           paramValue("ABCDEFGHIJKLMNO", 1.0f, MAV_PARAM_TYPE_REAL32, 1, 0));
+    QCOMPARE(harness.params.singleState(),
+             static_cast<int>(ParameterControl::SingleSucceeded));
+}
+
+// 超长名写入：PARAM_SET 的 param_id 同样截为 15 字符，
+// 回读校验/缓存键也用截断名（与写入侧处理完全一致）。
+void TestParameterControl::oversizedNameTruncatedOnWrite()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setStepTimeoutMs(200);
+
+    QVERIFY(harness.params.setParam(QStringLiteral("ABCDEFGHIJKLMNOP"), 2.0)); // 16 字符
+    QCOMPARE(harness.params.singleState(),
+             static_cast<int>(ParameterControl::SinglePending));
+
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_PARAM_SET));
+    mavlink_param_set_t set{};
+    mavlink_msg_param_set_decode(&message, &set);
+    QCOMPARE(QByteArray(set.param_id), QByteArray("ABCDEFGHIJKLMNO"));   // 截为 15 字符
+    QCOMPARE(set.param_value, 2.0f);
+
+    // 飞控按截断名回读值一致 → 写入成功，缓存键 = 截断名
+    inject(harness.link, harness.peer,
+           paramValue("ABCDEFGHIJKLMNO", 2.0f, MAV_PARAM_TYPE_REAL32, 1, 0));
+    QCOMPARE(harness.params.singleState(),
+             static_cast<int>(ParameterControl::SingleSucceeded));
+    QCOMPARE(harness.params.paramValue(QStringLiteral("ABCDEFGHIJKLMNO")), 2.0);
+}
+
+// ===== 读取全部 =====
+
+void TestParameterControl::requestAllCollectsValuesUntilQuiet()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setQuietTimeoutMs(20);
+
+    QVERIFY(harness.params.requestAll());
+    QVERIFY(harness.params.busy());
+    QCOMPARE(harness.params.bulkState(),
+             static_cast<int>(ParameterControl::BulkReading));
+
+    // GCS → PARAM_REQUEST_LIST，目标 = 当前飞机
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_PARAM_REQUEST_LIST));
+    mavlink_param_request_list_t list{};
+    mavlink_msg_param_request_list_decode(&message, &list);
+    QCOMPARE(static_cast<int>(list.target_system), 1);
+    QCOMPARE(static_cast<int>(list.target_component), 1);
+
+    // 飞控流式回 3 个不同类型的参数
+    inject(harness.link, harness.peer,
+           paramValue("WPNAV_SPEED", 100.0f, MAV_PARAM_TYPE_REAL32, 3, 0));
+    inject(harness.link, harness.peer,
+           paramValue("ARMING_CHECK", 1.0f, MAV_PARAM_TYPE_INT32, 3, 1));
+    inject(harness.link, harness.peer,
+           paramValue("ARMING_CHECK2", 2.0f, MAV_PARAM_TYPE_INT32, 3, 1));
+
+    // 静默超时 → 全部收齐 → 成功
+    QTest::qWait(150);
+    QCOMPARE(harness.params.bulkState(),
+             static_cast<int>(ParameterControl::BulkSucceeded));
+    QVERIFY(!harness.params.busy());
+    QCOMPARE(harness.params.paramCount(), 3);
+    QCOMPARE(harness.params.progressReceived(), 3);
+    QCOMPARE(harness.params.paramValue(QStringLiteral("WPNAV_SPEED")), 100.0);
+    QCOMPARE(harness.params.paramValue(QStringLiteral("ARMING_CHECK")), 1.0);
+}
+
+void TestParameterControl::duplicateValuesOverwrite()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setQuietTimeoutMs(20);
+
+    QVERIFY(harness.params.requestAll());
+    mavlink_message_t drained{};
+    QVERIFY(receiveMessage(harness.peer, &drained));   // 收走 REQUEST_LIST
+    inject(harness.link, harness.peer,
+           paramValue("WPNAV_SPEED", 100.0f, MAV_PARAM_TYPE_REAL32, 1, 0));
+    inject(harness.link, harness.peer,
+           paramValue("WPNAV_SPEED", 120.0f, MAV_PARAM_TYPE_REAL32, 1, 0));
+
+    QTest::qWait(150);
+    QCOMPARE(harness.params.bulkState(),
+             static_cast<int>(ParameterControl::BulkSucceeded));
+    QCOMPARE(harness.params.paramCount(), 1);
+    QCOMPARE(harness.params.paramValue(QStringLiteral("WPNAV_SPEED")), 120.0);
+}
+
+void TestParameterControl::requestAllRejectsWhileBusy()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setQuietTimeoutMs(3000);
+
+    QVERIFY(harness.params.requestAll());
+    QVERIFY(harness.params.busy());
+
+    // bulk 读取进行中：单读/写必须被拒
+    QVERIFY(!harness.params.requestRead(QStringLiteral("WPNAV_SPEED")));
+    QVERIFY(!harness.params.setParam(QStringLiteral("WPNAV_SPEED"), 1.0));
+    QVERIFY(harness.params.busy());
+}
+
+void TestParameterControl::paramListFiltersAndSorts()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setQuietTimeoutMs(20);
+
+    QVERIFY(harness.params.requestAll());
+    mavlink_message_t drained{};
+    QVERIFY(receiveMessage(harness.peer, &drained));
+    inject(harness.link, harness.peer,
+           paramValue("B_PARAM", 2.0f, MAV_PARAM_TYPE_REAL32, 3, 1));
+    inject(harness.link, harness.peer,
+           paramValue("A_PARAM", 1.0f, MAV_PARAM_TYPE_REAL32, 3, 0));
+    inject(harness.link, harness.peer,
+           paramValue("C_OTHER", 3.0f, MAV_PARAM_TYPE_REAL32, 3, 2));
+    QTest::qWait(150);
+
+    // 全量：按名称升序
+    const QVariantList all = harness.params.paramList(QStringLiteral(""));
+    QCOMPARE(all.size(), 3);
+    QCOMPARE(all.at(0).toMap().value(QStringLiteral("name")).toString(),
+             QStringLiteral("A_PARAM"));
+    QCOMPARE(all.at(1).toMap().value(QStringLiteral("name")).toString(),
+             QStringLiteral("B_PARAM"));
+    QCOMPARE(all.at(2).toMap().value(QStringLiteral("name")).toString(),
+             QStringLiteral("C_OTHER"));
+    // 过滤：子串匹配
+    const QVariantList filtered = harness.params.paramList(QStringLiteral("PARAM"));
+    QCOMPARE(filtered.size(), 2);
+}
+
+// ===== 单条读 =====
+
+void TestParameterControl::requestReadSucceedsOnMatch()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setStepTimeoutMs(200);
+
+    QVERIFY(harness.params.requestRead(QStringLiteral("WPNAV_SPEED")));
+    QVERIFY(harness.params.busy());
+    QCOMPARE(harness.params.singleState(),
+             static_cast<int>(ParameterControl::SinglePending));
+
+    // GCS → PARAM_REQUEST_READ（按 id 读，index=-1）
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_PARAM_REQUEST_READ));
+    mavlink_param_request_read_t read{};
+    mavlink_msg_param_request_read_decode(&message, &read);
+    QCOMPARE(QByteArray(read.param_id), QByteArray("WPNAV_SPEED"));
+    QCOMPARE(static_cast<int>(read.target_system), 1);
+
+    // 飞控回值 → 匹配成功
+    inject(harness.link, harness.peer,
+           paramValue("WPNAV_SPEED", 100.0f, MAV_PARAM_TYPE_REAL32, 1, 0));
+    QCOMPARE(harness.params.singleState(),
+             static_cast<int>(ParameterControl::SingleSucceeded));
+    QVERIFY(!harness.params.busy());
+    QCOMPARE(harness.params.paramValue(QStringLiteral("WPNAV_SPEED")), 100.0);
+}
+
+void TestParameterControl::requestReadTimesOut()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setStepTimeoutMs(20);
+
+    QVERIFY(harness.params.requestRead(QStringLiteral("WPNAV_SPEED")));
+    QTest::qWait(150);
+    QCOMPARE(harness.params.singleState(),
+             static_cast<int>(ParameterControl::SingleFailed));
+    QVERIFY(!harness.params.busy());
+    QVERIFY(harness.params.statusText().contains(QStringLiteral("超时")));
+}
+
+// ===== 写 =====
+
+void TestParameterControl::setParamSucceedsOnVerifiedValue()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setStepTimeoutMs(200);
+
+    QVERIFY(harness.params.setParam(QStringLiteral("WPNAV_SPEED"), 120.0));
+    QVERIFY(harness.params.busy());
+
+    // GCS → PARAM_SET：名称/值/类型（无缓存时默认 REAL32）
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_PARAM_SET));
+    mavlink_param_set_t set{};
+    mavlink_msg_param_set_decode(&message, &set);
+    QCOMPARE(QByteArray(set.param_id), QByteArray("WPNAV_SPEED"));
+    QCOMPARE(set.param_value, 120.0f);
+    QCOMPARE(static_cast<int>(set.param_type),
+             static_cast<int>(MAV_PARAM_TYPE_REAL32));
+
+    // 飞控回读值一致 → 成功
+    inject(harness.link, harness.peer,
+           paramValue("WPNAV_SPEED", 120.0f, MAV_PARAM_TYPE_REAL32, 1, 0));
+    QCOMPARE(harness.params.singleState(),
+             static_cast<int>(ParameterControl::SingleSucceeded));
+    QVERIFY(!harness.params.busy());
+}
+
+void TestParameterControl::setParamFailsOnMismatch()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setStepTimeoutMs(200);
+
+    QVERIFY(harness.params.setParam(QStringLiteral("WPNAV_SPEED"), 120.0));
+    mavlink_message_t drained{};
+    QVERIFY(receiveMessage(harness.peer, &drained));   // 收走 PARAM_SET
+
+    // 回读值与期望不符 → 失败（文案含期望/实际）
+    inject(harness.link, harness.peer,
+           paramValue("WPNAV_SPEED", 100.0f, MAV_PARAM_TYPE_REAL32, 1, 0));
+    QCOMPARE(harness.params.singleState(),
+             static_cast<int>(ParameterControl::SingleFailed));
+    QVERIFY(!harness.params.busy());
+    QVERIFY(harness.params.statusText().contains(QStringLiteral("120")));
+    QVERIFY(harness.params.statusText().contains(QStringLiteral("100")));
+}
+
+void TestParameterControl::setParamTimesOut()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setStepTimeoutMs(20);
+
+    QVERIFY(harness.params.setParam(QStringLiteral("WPNAV_SPEED"), 120.0));
+    QTest::qWait(150);
+    QCOMPARE(harness.params.singleState(),
+             static_cast<int>(ParameterControl::SingleFailed));
+    QVERIFY(!harness.params.busy());
+}
+
+void TestParameterControl::setParamRejectsWhileBusy()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setQuietTimeoutMs(3000);
+
+    QVERIFY(harness.params.requestAll());
+    QVERIFY(harness.params.busy());
+    QVERIFY(!harness.params.setParam(QStringLiteral("WPNAV_SPEED"), 1.0));
+}
+
+// busy 冲突：bulk 读取进行中再调 requestAll 必须被拒，但绝不能停
+// 进行中 bulk 的静默判完成定时器（否则 bulk 永远停在 Reading）。
+void TestParameterControl::busyConflictDoesNotAbortActiveOperation()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setQuietTimeoutMs(20);
+
+    QVERIFY(harness.params.requestAll());
+    QVERIFY(harness.params.busy());
+
+    // bulk 进行中：并发 requestAll 被拒
+    QVERIFY(!harness.params.requestAll());
+    QVERIFY(harness.params.busy());   // 进行中操作不受影响
+
+    // 注入一个值 → quietTimer 重启 → 静默超时后 bulk 正常收口
+    inject(harness.link, harness.peer,
+           paramValue("WPNAV_SPEED", 100.0f, MAV_PARAM_TYPE_REAL32, 1, 0));
+    QTest::qWait(150);
+    QCOMPARE(harness.params.bulkState(),
+             static_cast<int>(ParameterControl::BulkSucceeded));
+    QVERIFY(!harness.params.busy());
+}
+
+// QML 端 parseFloat 对非法输入回 NaN：不能把非有限数发给飞控
+void TestParameterControl::setParamRejectsNonFiniteValue()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setStepTimeoutMs(200);
+
+    QVERIFY(!harness.params.setParam(QStringLiteral("WPNAV_SPEED"),
+                                     qQNaN()));
+    QCOMPARE(harness.params.singleState(),
+             static_cast<int>(ParameterControl::SingleFailed));
+    QVERIFY(!harness.params.setParam(QStringLiteral("WPNAV_SPEED"),
+                                     qInf()));
+    QCOMPARE(harness.params.singleState(),
+             static_cast<int>(ParameterControl::SingleFailed));
+    QVERIFY(!harness.params.busy());
+    QVERIFY(!harness.peer.hasPendingDatagrams());   // 一个包都没发出去
+}
+
+// ===== 链路 =====
+
+void TestParameterControl::linkLossAbortsBulkRead()
+{
+    Harness harness;
+    harness.link.setHeartbeatTimeoutMs(30);
+    harness.connectVehicle();
+    harness.params.setQuietTimeoutMs(3000);
+
+    QVERIFY(harness.params.requestAll());
+    QVERIFY(harness.params.busy());
+
+    // 心跳超时 → 链路断开 → bulk 读取立即失败
+    QTest::qWait(300);
+    QCOMPARE(harness.params.bulkState(),
+             static_cast<int>(ParameterControl::BulkFailed));
+    QVERIFY(!harness.params.busy());
+    QVERIFY(harness.params.statusText().contains(QStringLiteral("链路")));
+}
+
+// ===== 整型经 float 通道往返 =====
+
+void TestParameterControl::integerRoundTrip()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setStepTimeoutMs(200);
+
+    // 先读一次：让缓存记录 ARMING_CHECK 的 INT32 类型
+    QVERIFY(harness.params.requestRead(QStringLiteral("ARMING_CHECK")));
+    mavlink_message_t probe{};
+    QVERIFY(receiveMessage(harness.peer, &probe));   // 收走 REQUEST_READ
+    inject(harness.link, harness.peer,
+           paramValue("ARMING_CHECK", 1.0f, MAV_PARAM_TYPE_INT32, 1, 0));
+    QCOMPARE(harness.params.singleState(),
+             static_cast<int>(ParameterControl::SingleSucceeded));
+
+    // 再写：PARAM_SET 应沿用缓存中的 INT32 类型
+    QVERIFY(harness.params.setParam(QStringLiteral("ARMING_CHECK"), 1.0));
+
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    mavlink_param_set_t set{};
+    mavlink_msg_param_set_decode(&message, &set);
+    QCOMPARE(static_cast<int>(set.param_type),
+             static_cast<int>(MAV_PARAM_TYPE_INT32));
+
+    inject(harness.link, harness.peer,
+           paramValue("ARMING_CHECK", 1.0f, MAV_PARAM_TYPE_INT32, 1, 0));
+    QCOMPARE(harness.params.singleState(),
+             static_cast<int>(ParameterControl::SingleSucceeded));
+    QCOMPARE(harness.params.paramValue(QStringLiteral("ARMING_CHECK")), 1.0);
+}

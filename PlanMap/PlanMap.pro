@@ -63,6 +63,7 @@ HEADERS += \
     src/link/mavlinklink.h \
     src/control/flightcontrol.h \
     src/control/missioncontrol.h \
+    src/control/parametercontrol.h \
     src/core/vehiclestate.h \
     src/core/vehicleregistry.h \
     src/mission/geometryfilehandler.h \
@@ -73,6 +74,7 @@ SOURCES += \
     src/link/mavlinklink.cpp \
     src/control/flightcontrol.cpp \
     src/control/missioncontrol.cpp \
+    src/control/parametercontrol.cpp \
     src/core/vehiclestate.cpp \
     src/core/vehicleregistry.cpp \
     src/mission/geometryfilehandler.cpp \

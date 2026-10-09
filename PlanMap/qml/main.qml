@@ -980,6 +980,25 @@ ApplicationWindow {
                                 Behavior on color { ColorAnimation { duration: 90 } }
                             }
                         }
+                        // 参数页：飞控参数的读取 / 过滤 / 写入。
+                        // 读取走 bulk 协议（PARAM_REQUEST_LIST + 静默判完成），
+                        // 写入先读类型再 SET —— 这套流程在 ParameterControl 里闭环。
+                        TabButton {
+                            id: tabParam
+                            text: "参数"
+                            horizontalPadding: 12
+                            contentItem: Text {
+                                text: tabParam.text; font.pixelSize: 12
+                                color: tabParam.checked ? Theme.textPrimary : Theme.textSecondary
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                radius: 7
+                                color: tabParam.checked ? Theme.surfaceRaised : "transparent"
+                                Behavior on color { ColorAnimation { duration: 90 } }
+                            }
+                        }
                     }
 
                     Rectangle {
@@ -1252,6 +1271,24 @@ ApplicationWindow {
                                         onClicked: missionControl.uploadMission(
                                                        root.missionToVariantList())
                                     }
+                        ActionButton {
+                            id: downloadMissionButton
+                            text: missionControl.busy ? "传输中…" : "从飞控下载"
+                            enabled: missionControl.canDownload
+                            onClicked: missionControl.downloadMission()
+                        }
+                        ActionButton {
+                            id: clearMissionButton
+                            text: "清除飞控任务"
+                            enabled: missionControl.canDownload && !missionControl.busy
+                            onClicked: missionControl.clearMission()
+                        }
+                        Connections {
+                            target: missionControl
+                            function onMissionDownloaded(waypoints) {
+                                replaceMission(waypoints)
+                            }
+                        }
                                     ActionButton {
                                         text: "航线文件"
                                         implicitHeight: 20; font.pixelSize: 11
@@ -1280,6 +1317,13 @@ ApplicationWindow {
                                               ? "#8BBF8E" : "#FFD54F")
                                     elide: Text.ElideRight
                                 }
+                        Text {
+                            visible: missionControl.downloadState !== 0
+                            text: missionControl.downloadState === 1
+                                  ? "下载中 " + missionControl.progressReceived + " / " + missionControl.downloadTotal
+                                  : missionControl.statusText
+                            color: missionControl.downloadState === 3 ? "#FF8A80" : "#E0E0E0"
+                        }
 
                                 // 航点表。列为 序号 / 命令 / 高度 / 距上一点。
                                 // 「距上一点」比总长更有用：规划时最常问的是"这一段多长"。
@@ -1678,6 +1722,192 @@ ApplicationWindow {
                                             onClicked: contentSwapped = !contentSwapped
                                         }
                                     }
+                                }
+                            }
+
+                            // ---- 参数页：飞控参数的读取 / 过滤 / 写入 ----
+                            // paramList() 是 Q_INVOKABLE，不能直接当绑定源：页面持一份
+                            // paramModel，stateChanged / 过滤词变化时命令式刷新。
+                            ColumnLayout {
+                                id: paramPage
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                spacing: root.panelGap
+
+                                property var paramModel: []
+                                function refreshParams() {
+                                    paramModel = parameterControl.paramList(
+                                        paramFilterField.text)
+                                }
+                                // MAV_PARAM_TYPE 数字 → 短标签（列表里只认这几种）
+                                function paramNameTypeLabel(type) {
+                                    switch (type) {
+                                        case 1: return "UINT8"
+                                        case 2: return "INT8"
+                                        case 3: return "UINT16"
+                                        case 4: return "INT16"
+                                        case 5: return "UINT32"
+                                        case 6: return "INT32"
+                                        case 9: return "REAL32"
+                                        default: return "T" + type
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: paramHeaderCol.implicitHeight + 16
+                                    radius: Theme.radiusCard
+                                    color: Theme.surfaceRaised
+                                    border.width: 1
+                                    border.color: parameterControl.canControl
+                                                 ? "#3E5C7E" : Theme.border
+
+                                    ColumnLayout {
+                                        id: paramHeaderCol
+                                        anchors { left: parent.left; right: parent.right; top: parent.top }
+                                        anchors.margins: 8
+                                        spacing: 6
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            Text {
+                                                text: "飞控参数"
+                                                font.pixelSize: 13; font.bold: true
+                                                color: Theme.textSecondary
+                                                Layout.fillWidth: true
+                                            }
+                                            Text {
+                                                text: parameterControl.paramCount > 0
+                                                      ? "已缓存 " + parameterControl.paramCount + " 项"
+                                                      : ""
+                                                font.pixelSize: 10
+                                                color: Theme.textSecondary
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+                                            ActionButton {
+                                                // bulkState: 0 Idle / 1 Reading / 2 Ok / 3 Fail
+                                                text: parameterControl.bulkState === 1
+                                                      ? "读取中 " + parameterControl.progressReceived + " 项…"
+                                                      : "读取全部参数"
+                                                implicitHeight: root.btnHeight
+                                                Layout.fillWidth: true
+                                                enabled: parameterControl.canControl
+                                                onClicked: parameterControl.requestAll()
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+                                            Text { text: "过滤"; font.pixelSize: 12; color: Theme.textSecondary }
+                                            TextField {
+                                                id: paramFilterField
+                                                Layout.fillWidth: true
+                                                placeholderText: "按名称过滤（大小写不敏感）"
+                                                color: Theme.textPrimary
+                                                font.pixelSize: 12
+                                                selectByMouse: true
+                                                background: Rectangle {
+                                                    color: "#1f2433"; radius: 4
+                                                    border.width: 1; border.color: Theme.border
+                                                }
+                                                onTextChanged: paramPage.refreshParams()
+                                            }
+                                        }
+
+                                        // 状态行：传输中 / 完成文案（失败红字）
+                                        Text {
+                                            visible: parameterControl.bulkState !== 0
+                                                     || parameterControl.singleState !== 0
+                                            text: parameterControl.statusText
+                                            font.pixelSize: 11
+                                            color: (parameterControl.bulkState === 3
+                                                    || parameterControl.singleState === 3)
+                                                   ? Theme.danger : Theme.textSecondary
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+                                }
+
+                                // 参数表：行内编辑 + 写入（ListView 自滚动）
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    radius: Theme.radiusCard
+                                    color: Theme.surface
+                                    border.color: Theme.border; border.width: 1
+
+                                    ListView {
+                                        id: paramListView
+                                        anchors.fill: parent; anchors.margins: 8
+                                        clip: true
+                                        model: paramPage.paramModel
+                                        boundsBehavior: Flickable.StopAtBounds
+                                        spacing: 2
+                                        ScrollBar.vertical: ScrollBar { }
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            visible: paramListView.count === 0
+                                            text: parameterControl.paramCount === 0
+                                                  ? "尚未读取参数（点击“读取全部参数”）"
+                                                  : "无匹配项"
+                                            color: Theme.textSecondary; font.pixelSize: 12
+                                        }
+
+                                        delegate: RowLayout {
+                                            width: paramListView.width
+                                            spacing: 6
+
+                                            Text {
+                                                text: modelData.name
+                                                font.pixelSize: 12
+                                                color: Theme.textPrimary
+                                                Layout.preferredWidth: paramListView.width * 0.38
+                                                elide: Text.ElideMiddle
+                                            }
+                                            Text {
+                                                text: paramPage.paramNameTypeLabel(modelData.type)
+                                                font.pixelSize: 10
+                                                color: Theme.textSecondary
+                                            }
+                                            TextField {
+                                                id: paramValueField
+                                                Layout.fillWidth: true
+                                                implicitHeight: 24
+                                                text: modelData.value
+                                                color: Theme.textPrimary
+                                                font.pixelSize: 12
+                                                selectByMouse: true
+                                                horizontalAlignment: Text.AlignRight
+                                                background: Rectangle {
+                                                    color: "#1f2433"; radius: 4
+                                                    border.width: 1; border.color: Theme.border
+                                                }
+                                            }
+                                            ActionButton {
+                                                text: "写入"
+                                                implicitHeight: 24
+                                                implicitWidth: 44
+                                                font.pixelSize: 11
+                                                enabled: parameterControl.canControl
+                                                onClicked: parameterControl.setParam(
+                                                    modelData.name,
+                                                    parseFloat(paramValueField.text))
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Component.onCompleted: refreshParams()
+                                Connections {
+                                    target: parameterControl
+                                    function onStateChanged() { paramPage.refreshParams() }
                                 }
                             }
                         }

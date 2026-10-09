@@ -6,6 +6,7 @@
 #include "link/mavlinklink.h"
 
 #include <QUdpSocket>
+#include <QSignalSpy>
 #include <QVariantMap>
 #include <QtTest>
 
@@ -52,6 +53,52 @@ mavlink_message_t missionAck(uint8_t type)
     mavlink_message_t message{};
     mavlink_msg_mission_ack_pack(1, 1, &message, 255, 190, type,
                                  MAV_MISSION_TYPE_MISSION);
+    return message;
+}
+
+// 下载用：飞控 → GCS 的任务条数
+mavlink_message_t missionCount(uint16_t count)
+{
+    mavlink_message_t message{};
+    mavlink_msg_mission_count_pack(1, 1, &message, 255, 190, count,
+                                   MAV_MISSION_TYPE_MISSION);
+    return message;
+}
+
+// 下载用：飞控回的 MISSION_ITEM_INT（seq0 是飞控 home）
+mavlink_message_t missionItemIntItem(uint16_t seq, uint16_t command,
+                                     int32_t x, int32_t y, float z)
+{
+    mavlink_message_t message{};
+    mavlink_msg_mission_item_int_pack(1, 1, &message, 255, 190,
+                                      seq, MAV_FRAME_GLOBAL_RELATIVE_ALT,
+                                      command, 0, 1,
+                                      0.0f, 0.0f, 0.0f, 0.0f,
+                                      x, y, z,
+                                      MAV_MISSION_TYPE_MISSION);
+    return message;
+}
+
+// 下载用：旧固件回的非 INT 版 MISSION_ITEM（lat/lon 为 float）
+mavlink_message_t missionItemFloat(uint16_t seq, uint16_t command,
+                                   float lat, float lon, float z)
+{
+    mavlink_message_t message{};
+    mavlink_msg_mission_item_pack(1, 1, &message, 255, 190,
+                                  seq, MAV_FRAME_GLOBAL_RELATIVE_ALT,
+                                  command, 0, 1,
+                                  0.0f, 0.0f, 0.0f, 0.0f,
+                                  lat, lon, z,
+                                  MAV_MISSION_TYPE_MISSION);
+    return message;
+}
+
+// 命令回执：飞控对 COMMAND_LONG 的 COMMAND_ACK
+mavlink_message_t commandAck(uint16_t command, uint8_t result)
+{
+    mavlink_message_t message{};
+    mavlink_msg_command_ack_pack(1, 1, &message, command, result,
+                                 0, 0, 255, 190);
     return message;
 }
 
@@ -394,4 +441,415 @@ void TestMissionControl::linkLossAbortsUpload()
              static_cast<int>(MissionControl::Failed));
     QVERIFY(!harness.mission.busy());
     QVERIFY(harness.mission.statusText().contains(QStringLiteral("链路丢失")));
+}
+
+// ===== 步骤 5：任务下载（飞控 → GCS）=====
+
+void TestMissionControl::downloadRejectsWithoutConnectedVehicle()
+{
+    Harness harness;
+
+    QVERIFY(!harness.mission.downloadMission());
+    QCOMPARE(harness.mission.downloadState(),
+             static_cast<int>(MissionControl::DownloadFailed));
+    QVERIFY(!harness.mission.busy());
+    QVERIFY(harness.mission.statusText().contains(QStringLiteral("链路")));
+    QVERIFY(!harness.peer.hasPendingDatagrams());
+}
+
+void TestMissionControl::downloadRequestsListThenItemsAndEmitsWaypoints()
+{
+    Harness harness;
+    harness.connectVehicle();
+    QSignalSpy downloaded(&harness.mission, &MissionControl::missionDownloaded);
+
+    QVERIFY(harness.mission.downloadMission());
+    QVERIFY(harness.mission.busy());
+    QCOMPARE(harness.mission.downloadState(),
+             static_cast<int>(MissionControl::Downloading));
+
+    // GCS → REQUEST_LIST，目标 = 当前飞机
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_MISSION_REQUEST_LIST));
+    mavlink_mission_request_list_t listRequest{};
+    mavlink_msg_mission_request_list_decode(&message, &listRequest);
+    QCOMPARE(static_cast<int>(listRequest.target_system), 1);
+    QCOMPARE(static_cast<int>(listRequest.target_component), 1);
+    QCOMPARE(static_cast<int>(listRequest.mission_type),
+             static_cast<int>(MAV_MISSION_TYPE_MISSION));
+
+    // FC → COUNT(3)：GCS 开始逐条请求
+    inject(harness.link, harness.peer, missionCount(3));
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_MISSION_REQUEST_INT));
+    mavlink_mission_request_int_t itemRequest{};
+    mavlink_msg_mission_request_int_decode(&message, &itemRequest);
+    QCOMPARE(static_cast<int>(itemRequest.seq), 0);
+
+    // item0 = 飞控 home：继续请求但不进编辑器
+    inject(harness.link, harness.peer,
+           missionItemIntItem(0, MAV_CMD_NAV_WAYPOINT, 0, 0, 0.0f));
+    QVERIFY(receiveMessage(harness.peer, &message));
+    mavlink_msg_mission_request_int_decode(&message, &itemRequest);
+    QCOMPARE(static_cast<int>(itemRequest.seq), 1);
+
+    inject(harness.link, harness.peer,
+           missionItemIntItem(1, MAV_CMD_NAV_WAYPOINT,
+                              399042000, 1164074000, 20.0f));
+    QVERIFY(receiveMessage(harness.peer, &message));
+    mavlink_msg_mission_request_int_decode(&message, &itemRequest);
+    QCOMPARE(static_cast<int>(itemRequest.seq), 2);
+
+    inject(harness.link, harness.peer,
+           missionItemIntItem(2, MAV_CMD_NAV_TAKEOFF,
+                              399050000, 1164080000, 15.0f));
+    QVERIFY(!harness.peer.hasPendingDatagrams());   // 收齐后等 ACK，不再请求
+
+    inject(harness.link, harness.peer, missionAck(MAV_MISSION_ACCEPTED));
+    QCOMPARE(harness.mission.downloadState(),
+             static_cast<int>(MissionControl::DownloadSucceeded));
+    QVERIFY(!harness.mission.busy());
+    QCOMPARE(harness.mission.progressReceived(), 3);
+    QCOMPARE(harness.mission.downloadTotal(), 3);
+    QVERIFY(harness.mission.statusText().contains(QStringLiteral("已下载")));
+
+    // missionDownloaded 载荷：2 项（home 已剥），字段与飞控报文一致
+    QCOMPARE(downloaded.count(), 1);
+    const QVariantList waypoints =
+        downloaded.first().first().value<QVariantList>();
+    QCOMPARE(waypoints.size(), 2);
+    const QVariantMap first = waypoints.at(0).toMap();
+    QCOMPARE(first.value(QStringLiteral("cmd")).toUInt(),
+             static_cast<uint>(MAV_CMD_NAV_WAYPOINT));
+    QCOMPARE(first.value(QStringLiteral("lat")).toDouble(), 39.9042);
+    QCOMPARE(first.value(QStringLiteral("lon")).toDouble(), 116.4074);
+    QCOMPARE(first.value(QStringLiteral("alt")).toDouble(), 20.0);
+    const QVariantMap second = waypoints.at(1).toMap();
+    QCOMPARE(second.value(QStringLiteral("cmd")).toUInt(),
+             static_cast<uint>(MAV_CMD_NAV_TAKEOFF));
+    QCOMPARE(second.value(QStringLiteral("alt")).toDouble(), 15.0);
+}
+
+void TestMissionControl::downloadAcceptsLegacyMissionItem()
+{
+    Harness harness;
+    harness.connectVehicle();
+    QSignalSpy downloaded(&harness.mission, &MissionControl::missionDownloaded);
+
+    QVERIFY(harness.mission.downloadMission());
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_MISSION_REQUEST_LIST));
+
+    inject(harness.link, harness.peer, missionCount(2));
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_MISSION_REQUEST_INT));
+
+    // 旧固件回非 INT 版 MISSION_ITEM(39)：GCS 同样接受
+    inject(harness.link, harness.peer,
+           missionItemFloat(0, MAV_CMD_NAV_WAYPOINT, 0.0f, 0.0f, 0.0f));
+    QVERIFY(receiveMessage(harness.peer, &message));
+    mavlink_mission_request_int_t request{};
+    mavlink_msg_mission_request_int_decode(&message, &request);
+    QCOMPARE(static_cast<int>(request.seq), 1);
+
+    // 飞控只有 home、没有航点：ACK 后成功，载荷为空
+    inject(harness.link, harness.peer, missionAck(MAV_MISSION_ACCEPTED));
+    QCOMPARE(harness.mission.downloadState(),
+             static_cast<int>(MissionControl::DownloadSucceeded));
+    QCOMPARE(downloaded.count(), 1);
+    QVERIFY(downloaded.first().first().value<QVariantList>().isEmpty());
+}
+
+void TestMissionControl::downloadCountZeroSucceedsWithEmptyList()
+{
+    Harness harness;
+    harness.connectVehicle();
+    QSignalSpy downloaded(&harness.mission, &MissionControl::missionDownloaded);
+
+    QVERIFY(harness.mission.downloadMission());
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));   // REQUEST_LIST
+
+    inject(harness.link, harness.peer, missionCount(0));
+    QCOMPARE(harness.mission.downloadState(),
+             static_cast<int>(MissionControl::DownloadSucceeded));
+    QVERIFY(!harness.mission.busy());
+    QVERIFY(harness.mission.statusText().contains(QStringLiteral("为空")));
+    QCOMPARE(downloaded.count(), 1);
+    QVERIFY(downloaded.first().first().value<QVariantList>().isEmpty());
+    QVERIFY(!harness.peer.hasPendingDatagrams());   // 空任务不再请求 item
+}
+
+void TestMissionControl::downloadTimeoutResendsRequestList()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.mission.setStepTimeoutMs(20);
+
+    QVERIFY(harness.mission.downloadMission());
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_MISSION_REQUEST_LIST));
+
+    // 飞控不回 COUNT：超时重发 REQUEST_LIST
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_MISSION_REQUEST_LIST));
+}
+
+void TestMissionControl::downloadItemTimeoutResendsSameRequest()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.mission.setStepTimeoutMs(20);
+
+    QVERIFY(harness.mission.downloadMission());
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));   // REQUEST_LIST
+    inject(harness.link, harness.peer, missionCount(2));
+
+    QVERIFY(receiveMessage(harness.peer, &message));   // REQUEST_INT(0)
+    inject(harness.link, harness.peer,
+           missionItemIntItem(0, MAV_CMD_NAV_WAYPOINT, 0, 0, 0.0f));
+    QVERIFY(receiveMessage(harness.peer, &message));   // REQUEST_INT(1)
+
+    // 飞控不回 item 1：超时后必须重发同 seq 的 REQUEST_INT(1)
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_MISSION_REQUEST_INT));
+    mavlink_mission_request_int_t request{};
+    mavlink_msg_mission_request_int_decode(&message, &request);
+    QCOMPARE(static_cast<int>(request.seq), 1);
+}
+
+void TestMissionControl::downloadWaitForAckTimesOutWithoutRetry()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.mission.setStepTimeoutMs(20);
+
+    QVERIFY(harness.mission.downloadMission());
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));   // REQUEST_LIST
+    inject(harness.link, harness.peer, missionCount(1));
+    QVERIFY(receiveMessage(harness.peer, &message));   // REQUEST_INT(0)
+    inject(harness.link, harness.peer,
+           missionItemIntItem(0, MAV_CMD_NAV_WAYPOINT, 0, 0, 0.0f));
+
+    // 收齐（1/1）后等 ACK：超时必须失败，且不能重发请求（重发会让飞控重发 item）
+    QTest::qWait(150);
+    QCOMPARE(harness.mission.downloadState(),
+             static_cast<int>(MissionControl::DownloadFailed));
+    QVERIFY(!harness.mission.busy());
+    QVERIFY(harness.mission.statusText().contains(QStringLiteral("确认")));
+    QVERIFY(!harness.peer.hasPendingDatagrams());
+}
+
+void TestMissionControl::rejectedAckFailsDownload()
+{
+    Harness harness;
+    harness.connectVehicle();
+
+    QVERIFY(harness.mission.downloadMission());
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));   // REQUEST_LIST
+    inject(harness.link, harness.peer, missionCount(1));
+    QVERIFY(receiveMessage(harness.peer, &message));   // REQUEST_INT(0)
+    inject(harness.link, harness.peer,
+           missionItemIntItem(0, MAV_CMD_NAV_WAYPOINT, 0, 0, 0.0f));
+
+    inject(harness.link, harness.peer, missionAck(MAV_MISSION_INVALID));
+    QCOMPARE(harness.mission.downloadState(),
+             static_cast<int>(MissionControl::DownloadFailed));
+    QVERIFY(!harness.mission.busy());
+    QVERIFY(harness.mission.statusText().contains(QStringLiteral("拒绝")));
+}
+
+void TestMissionControl::linkLossAbortsDownload()
+{
+    Harness harness;
+    harness.link.setHeartbeatTimeoutMs(30);
+    harness.connectVehicle();
+
+    QVERIFY(harness.mission.downloadMission());
+    QVERIFY(harness.mission.busy());
+
+    // 对端心跳超时 → 链路断开 → 进行中的下载必须立即失败
+    QTest::qWait(300);
+    QCOMPARE(harness.mission.downloadState(),
+             static_cast<int>(MissionControl::DownloadFailed));
+    QVERIFY(!harness.mission.busy());
+    QVERIFY(harness.mission.statusText().contains(QStringLiteral("链路丢失")));
+}
+
+void TestMissionControl::downloadRejectsWhileUploading()
+{
+    Harness harness;
+    harness.connectVehicle();
+
+    QVERIFY(harness.mission.uploadMission(sampleWaypoints()));
+    QVERIFY(harness.mission.busy());
+
+    // 上传进行中：下载必须被拒，且不得干扰上传状态
+    QVERIFY(!harness.mission.downloadMission());
+    QCOMPARE(harness.mission.downloadState(),
+             static_cast<int>(MissionControl::DownloadFailed));
+    QCOMPARE(harness.mission.uploadState(),
+             static_cast<int>(MissionControl::Uploading));
+    QVERIFY(harness.mission.busy());
+}
+
+// ===== 步骤 6：清除任务与设置当前航点 =====
+
+void TestMissionControl::clearRejectsWithoutConnectedVehicle()
+{
+    Harness harness;
+
+    QVERIFY(!harness.mission.clearMission());
+    QCOMPARE(harness.mission.commandState(),
+             static_cast<int>(MissionControl::CommandFailed));
+    QVERIFY(!harness.mission.busy());
+    QVERIFY(harness.mission.statusText().contains(QStringLiteral("链路")));
+    QVERIFY(!harness.peer.hasPendingDatagrams());
+}
+
+void TestMissionControl::clearSendsCommandAndSucceedsOnAck()
+{
+    Harness harness;
+    harness.connectVehicle();
+
+    QVERIFY(harness.mission.clearMission());
+    QVERIFY(harness.mission.busy());
+    QCOMPARE(harness.mission.commandState(),
+             static_cast<int>(MissionControl::CommandPending));
+
+    // GCS → MISSION_CLEAR_ALL（任务协议的清除消息，非 COMMAND_LONG），
+    // 目标 = 当前飞机，mission_type = MISSION
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_MISSION_CLEAR_ALL));
+    mavlink_mission_clear_all_t clearAll{};
+    mavlink_msg_mission_clear_all_decode(&message, &clearAll);
+    QCOMPARE(static_cast<int>(clearAll.target_system), 1);
+    QCOMPARE(static_cast<int>(clearAll.target_component), 1);
+    QCOMPARE(static_cast<int>(clearAll.mission_type),
+             static_cast<int>(MAV_MISSION_TYPE_MISSION));
+
+    // 飞控回 MISSION_ACK(ACCEPTED)（任务协议族应答，与上传/下载同族）
+    inject(harness.link, harness.peer, missionAck(MAV_MISSION_ACCEPTED));
+    QCOMPARE(harness.mission.commandState(),
+             static_cast<int>(MissionControl::CommandSucceeded));
+    QVERIFY(!harness.mission.busy());
+    QVERIFY(harness.mission.statusText().contains(QStringLiteral("清除")));
+}
+
+void TestMissionControl::clearRejectedAckFails()
+{
+    Harness harness;
+    harness.connectVehicle();
+
+    QVERIFY(harness.mission.clearMission());
+    inject(harness.link, harness.peer, missionAck(MAV_MISSION_INVALID));
+    QCOMPARE(harness.mission.commandState(),
+             static_cast<int>(MissionControl::CommandFailed));
+    QVERIFY(!harness.mission.busy());
+    QVERIFY(harness.mission.statusText().contains(QStringLiteral("拒绝")));
+}
+
+void TestMissionControl::clearTimeoutFails()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.mission.setStepTimeoutMs(20);
+
+    QVERIFY(harness.mission.clearMission());
+    // 先消费发出的 CLEAR_ALL：否则它一直留在对端队列里，
+    // 末尾"不再有数据报"的断言会把这个原始帧误判成"超时后又发了帧"
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_MISSION_CLEAR_ALL));
+    // 飞控不回 ACK：超时判失败，且命令类不重发（与 FlightControl 语义一致）
+    QTest::qWait(150);
+    QCOMPARE(harness.mission.commandState(),
+             static_cast<int>(MissionControl::CommandFailed));
+    QVERIFY(!harness.mission.busy());
+    QVERIFY(harness.mission.statusText().contains(QStringLiteral("超时")));
+    QVERIFY(!harness.peer.hasPendingDatagrams());
+}
+
+void TestMissionControl::setCurrentSendsCommandAndSucceeds()
+{
+    Harness harness;
+    harness.connectVehicle();
+
+    QVERIFY(harness.mission.setCurrentItem(2));
+    QVERIFY(harness.mission.busy());
+
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_COMMAND_LONG));
+    mavlink_command_long_t command{};
+    mavlink_msg_command_long_decode(&message, &command);
+    QCOMPARE(static_cast<int>(command.command),
+             static_cast<int>(MAV_CMD_DO_SET_MISSION_CURRENT));
+    QCOMPARE(command.param1, 2.0f);
+
+    inject(harness.link, harness.peer,
+           commandAck(MAV_CMD_DO_SET_MISSION_CURRENT, MAV_RESULT_ACCEPTED));
+    QCOMPARE(harness.mission.commandState(),
+             static_cast<int>(MissionControl::CommandSucceeded));
+    QVERIFY(!harness.mission.busy());
+    QVERIFY(harness.mission.statusText().contains(QStringLiteral("2")));
+}
+
+void TestMissionControl::setCurrentRejectsNegativeSeq()
+{
+    Harness harness;
+    harness.connectVehicle();
+
+    QVERIFY(!harness.mission.setCurrentItem(-1));
+    QCOMPARE(harness.mission.commandState(),
+             static_cast<int>(MissionControl::CommandFailed));
+    QVERIFY(!harness.mission.busy());
+    QVERIFY(!harness.peer.hasPendingDatagrams());
+}
+
+void TestMissionControl::clearRejectsWhileUploading()
+{
+    Harness harness;
+    harness.connectVehicle();
+
+    QVERIFY(harness.mission.uploadMission(sampleWaypoints()));
+    QVERIFY(harness.mission.busy());
+
+    // 上传进行中：清除必须被拒，且不得干扰上传状态
+    QVERIFY(!harness.mission.clearMission());
+    QCOMPARE(harness.mission.uploadState(),
+             static_cast<int>(MissionControl::Uploading));
+    QVERIFY(harness.mission.busy());
+}
+
+void TestMissionControl::setCurrentRejectsWhileDownloading()
+{
+    Harness harness;
+    harness.connectVehicle();
+
+    QVERIFY(harness.mission.downloadMission());
+    QVERIFY(harness.mission.busy());
+
+    // 下载进行中：设置当前航点必须被拒，且不得干扰下载状态
+    QVERIFY(!harness.mission.setCurrentItem(1));
+    QCOMPARE(harness.mission.downloadState(),
+             static_cast<int>(MissionControl::Downloading));
+    QVERIFY(harness.mission.busy());
 }
