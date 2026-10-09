@@ -49,7 +49,7 @@ Item {
                 var rad = (deg - 90) * Math.PI / 180     // 0° 指向正上方
                 var isCard = (deg % 90 === 0)
                 var len = isCard ? 10 : 6
-                ctx.strokeStyle = isCard ? "#e8eef4" : "#8fa0ae"
+                ctx.strokeStyle = isCard ? Theme.textPrimary : Theme.textSecondary
                 ctx.lineWidth = isCard ? 2 : 1
                 ctx.beginPath()
                 ctx.moveTo(cx + Math.cos(rad) * rOuter, cy + Math.sin(rad) * rOuter)
@@ -66,7 +66,7 @@ Item {
             for (var k in lbl) {
                 var a = (Number(k) - 90) * Math.PI / 180
                 var lr = rOuter - 19
-                ctx.fillStyle = "#e8eef4"
+                ctx.fillStyle = Theme.textPrimary
                 ctx.font = (k === "0") ? "bold 12px sans-serif" : "11px sans-serif"
                 ctx.fillText(lbl[k], cx + Math.cos(a) * lr, cy + Math.sin(a) * lr)
             }
@@ -131,7 +131,7 @@ Item {
             ctx.beginPath()
             ctx.moveTo(cx, 26); ctx.lineTo(cx - 5, 15); ctx.lineTo(cx + 5, 15)
             ctx.closePath()
-            ctx.fillStyle = "#e8eef4"
+            ctx.fillStyle = Theme.textPrimary
             ctx.strokeStyle = "#101010"
             ctx.lineWidth = 1.5
             ctx.fill(); ctx.stroke()
@@ -147,17 +147,16 @@ Item {
         font.pixelSize: 17
         font.bold: true
         font.family: "Consolas"
-        color: "#e8eef4"
+        color: Theme.textPrimary
     }
 
-    // ---- 外圈：与姿态仪一致，用 #909090 建立可见边界 ----
-    // （#555555 与面板底 #2d2d44 对比只有 1.79，仪表会看不出边界）
+    // ---- 外圈：与姿态仪一致，用 Theme.gaugeRing 建立可见边界 ----
     Rectangle {
         anchors.fill: parent
         radius: width / 2
         color: "transparent"
         border.width: 2
-        border.color: "#909090"
+        border.color: Theme.gaugeRing
     }
 
     // ---- 无数据提示 ----
@@ -167,6 +166,6 @@ Item {
         visible: !root.valid
         text: "无航向数据"
         font.pixelSize: 11
-        color: "#8fa0ae"
+        color: Theme.textSecondary
     }
 }
