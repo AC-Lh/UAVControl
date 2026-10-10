@@ -437,8 +437,28 @@ void ParameterControl::watchCurrentVehicle()
 
     VehicleState *vehicle = m_registry ? m_registry->current() : nullptr;
     if (!vehicle) {
+        // current 被清空（如飞机失联被回收）不立即丢缓存：短暂静默后
+        // 同一架飞机回来是常见场景（换电池/重启飞控）。真正切机由
+        // 下一次占用 current 时的 sysid 变化判定。
         return;
     }
+    const int sysid = vehicle->sysid();
+    if (m_watchedSysid != -1 && sysid != m_watchedSysid) {
+        // 切机：参数缓存按飞机隔离（名称/类型/值都可能不同），
+        // 旧缓存留着会显示并写入错误的飞机；进行中的传输目标已
+        // 不是这架飞机，同样必须中止。
+        if (m_busy) {
+            if (m_direction == Direction::BulkRead) {
+                finishBulkFailure(QStringLiteral("已切换飞机，参数读取中止"));
+            } else {
+                finishSingleFailure(QStringLiteral("已切换飞机，参数操作中止"));
+            }
+        }
+        m_params.clear();
+        m_statusText = QStringLiteral("已切换飞机，参数缓存已清空，请重新读取");
+        emit stateChanged();
+    }
+    m_watchedSysid = sysid;
     m_vehicleConnections.append(connect(
         vehicle, &VehicleState::heartbeatChanged,
         this, &ParameterControl::stateChanged));

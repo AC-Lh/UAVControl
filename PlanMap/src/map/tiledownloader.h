@@ -1,0 +1,88 @@
+#pragma once
+
+#include <QNetworkAccessManager>
+#include <QNetworkDiskCache>
+#include <QObject>
+#include <QTimer>
+#include <QUrl>
+#include <QVector>
+
+// 瓦片离线包预下载器。
+//
+// 背景：地图缓存是"浏览即落盘"（TileCacheAccessManager 强制 AlwaysCache），
+// 未浏览过的瓦片需要联网，断网时表现为空白块。本类把指定圆形区域 +
+// 缩放级别的瓦片批量下载进共享磁盘缓存（与显示层同一个 QNetworkDiskCache），
+// 完成后该区域完全离线可用。
+//
+// 关键约束：URL 必须与 qml/main.qml 瓦片 delegate 的模板逐字符一致
+//（含 srv = (realTx + ty) % 4 + 1 子域轮换），否则缓存键不匹配，
+// 下载了显示层也读不到。改 URL 模板时两处必须同步。
+//
+// 下载策略：串行 + 15ms 节流（避免打爆 DNS/连接池），失败不重试只计数
+//（重跑一遍即可补齐：已缓存的瓦片秒过）。
+class TileDownloader : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool downloading READ downloading NOTIFY progressChanged)
+    Q_PROPERTY(int done READ done NOTIFY progressChanged)
+    Q_PROPERTY(int total READ total NOTIFY progressChanged)
+    Q_PROPERTY(int failed READ failed NOTIFY progressChanged)
+
+public:
+    // sharedCache：与 QML 显示层共享的磁盘缓存（main.cpp 里全局唯一实例）
+    explicit TileDownloader(QNetworkDiskCache *sharedCache, QObject *parent = nullptr);
+
+    bool downloading() const { return m_downloading; }
+    // 进度 = 已处理数（含缓存命中与失败）。统一由 m_index 驱动——
+    // 曾经分设 m_done 导致进度条绑定的 done 恒为 0（"进度条不动"）。
+    int done() const { return m_index; }
+    int total() const { return m_total; }
+    int failed() const { return m_failed; }
+
+    // 区域预下载。includeRoadmap/includeSatellite 对应普通与卫星两层。
+    Q_INVOKABLE void start(double centerLat, double centerLon,
+                           int zoomMin, int zoomMax, double radiusKm,
+                           bool includeRoadmap, bool includeSatellite);
+    Q_INVOKABLE void cancel();
+
+    // 预估瓦片数（UI 显示用，与 start 同参数）
+    Q_INVOKABLE int estimateCount(double centerLat, double centerLon,
+                                  int zoomMin, int zoomMax,
+                                  double radiusKm) const;
+
+    // Web Mercator 换算（与 main.qml lngToPixelX/latToPixelY 同公式）。
+    // 独立成静态方法便于单测。
+    struct TileRange {
+        int xMin = 0;
+        int xMax = 0;
+        int yMin = 0;
+        int yMax = 0;
+        int count() const { return (xMax - xMin + 1) * (yMax - yMin + 1); }
+    };
+    static TileRange rangeForRadius(double lat, double lon, int zoom,
+                                    double radiusKm);
+
+signals:
+    void progressChanged();
+    void finished(bool cancelled);
+
+private slots:
+    void downloadNext();
+
+private:
+    QUrl tileUrl(int zoom, int x, int y, bool satellite) const;
+
+    QNetworkAccessManager m_nam;
+    QTimer m_paceTimer;
+    struct TileJob {
+        int z = 0;
+        int x = 0;
+        int y = 0;
+        bool satellite = false;
+    };
+    QVector<TileJob> m_queue;
+    int m_index = 0;
+    int m_total = 0;
+    int m_failed = 0;
+    bool m_downloading = false;
+};

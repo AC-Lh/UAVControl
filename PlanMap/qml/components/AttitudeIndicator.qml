@@ -112,25 +112,28 @@ Item {
                         height: parent.isPrimary ? 2 : 1
                         color: "white"
                     }
-                    // 俯仰刻度数字只在仪表够大时显示。
-                    // 两个原因：① 白字在天空上对比只有 3.12，低于正文所需的 4.5；
-                    //          ② 仪表只有 108px 时，这些 10px 数字挤在边缘本就难以辨认。
-                    // 刻度线本身是图形元素（3:1 标准），3.12 是够的，所以只隐藏数字。
-                    // 仪表放大到 150px 以上时数字自动出现，无需改代码。
+                    // 俯仰刻度数字分档显示：±10/±20 是扫视最常用的基准，≥100px
+                    // 即显示（106px 侧栏实例可见）；±30 在 106px 视口里横杠已
+                    // 贴近圆形边缘，数字放外侧会被裁成半截（实测），退回 ≥150px。
+                    // 字号随仪表宽度自适应（106px → 8px，240px → 14px）。
                     // ±10 的横杠加宽后（半宽 38），数字外移到 44 才不压线。
                     Text {
-                        visible: root.width >= 150
+                        visible: root.width >= (Math.abs(modelData) >= 30 ? 150 : 100)
                         anchors { right: parent.horizontalCenter
                                  rightMargin: parent.isPrimary ? 44 : 30
                                  verticalCenter: parent.verticalCenter }
-                        text: Math.abs(modelData); font.pixelSize: 10; color: "white"
+                        text: Math.abs(modelData)
+                        font.pixelSize: Math.max(8, Math.round(root.width * 0.065))
+                        color: "white"
                     }
                     Text {
-                        visible: root.width >= 150
+                        visible: root.width >= (Math.abs(modelData) >= 30 ? 150 : 100)
                         anchors { left: parent.horizontalCenter
                                  leftMargin: parent.isPrimary ? 44 : 30
                                  verticalCenter: parent.verticalCenter }
-                        text: Math.abs(modelData); font.pixelSize: 10; color: "white"
+                        text: Math.abs(modelData)
+                        font.pixelSize: Math.max(8, Math.round(root.width * 0.065))
+                        color: "white"
                     }
                 }
             }
@@ -225,18 +228,28 @@ Item {
                 ctx.lineTo(cx + Math.cos(rad) * (r - len), cy + Math.sin(rad) * (r - len))
                 ctx.stroke()
             }
-            // 横滚数字（±30/±60）：与俯仰数字同规则，只在仪表 ≥150px 时绘制，
-            // 106px 下这些 8-9px 数字挤在刻度环内侧糊成一片。
-            if (width >= 150) {
-                var lbl = [30, 60, -30, -60]
+            // 横滚数字分档：±30 ≥100px 显示；±60 位置贴近表盘边缘，106px 下
+            // 8px 数字压在刻度环上糊成一团（实测），退回 ≥150px 显示。
+            if (width >= 100) {
+                var lbl = [30, -30]
                 ctx.textAlign = "center"
                 ctx.textBaseline = "middle"
-                ctx.font = "9px sans-serif"
+                ctx.font = Math.max(8, Math.round(width * 0.055)) + "px sans-serif"
                 for (var k = 0; k < lbl.length; k++) {
                     var a = (lbl[k] - 90) * Math.PI / 180
                     var lr = r - 19
                     ctx.fillText(String(Math.abs(lbl[k])),
                                  cx + Math.cos(a) * lr, cy + Math.sin(a) * lr)
+                }
+            }
+            if (width >= 150) {
+                var lbl60 = [60, -60]
+                ctx.font = Math.max(8, Math.round(width * 0.055)) + "px sans-serif"
+                for (var k60 = 0; k60 < lbl60.length; k60++) {
+                    var a60 = (lbl60[k60] - 90) * Math.PI / 180
+                    var lr60 = r - 19
+                    ctx.fillText(String(Math.abs(lbl60[k60])),
+                                 cx + Math.cos(a60) * lr60, cy + Math.sin(a60) * lr60)
                 }
             }
         }

@@ -45,7 +45,9 @@ void TestMapQml::flightControlUiContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("root.requestControl(\"rtl\")")));
     QVERIFY(source.contains(QStringLiteral("root.requestControl(\"land\")")));
     QVERIFY(source.contains(QStringLiteral("root.requestControl(\"mode\", currentText)")));
-    QVERIFY(source.contains(QStringLiteral("onAccepted: root.executeConfirmedControl()")));
+    // 确认弹窗改为自绘按钮后，契约只要求确认动作必须经过
+    // executeConfirmedControl() 收口（按钮 onClicked 内调用）
+    QVERIFY(source.contains(QStringLiteral("root.executeConfirmedControl()")));
     QVERIFY(source.contains(QStringLiteral("function executeConfirmedControl()")));
     QVERIFY(source.contains(QStringLiteral("case \"arm\": flightControl.arm(); break")));
     QVERIFY(source.contains(QStringLiteral("case \"disarm\": flightControl.disarm(); break")));

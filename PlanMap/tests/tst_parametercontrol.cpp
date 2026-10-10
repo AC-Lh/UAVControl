@@ -29,6 +29,16 @@ mavlink_message_t heartbeat(bool armed = false, quint32 mode = 0)
     return message;
 }
 
+// 指定 sysid 的心跳：切机用例需要第二架飞机
+mavlink_message_t heartbeatFrom(quint8 sysid)
+{
+    mavlink_message_t message{};
+    mavlink_msg_heartbeat_pack(sysid, 1, &message, MAV_TYPE_QUADROTOR,
+                               MAV_AUTOPILOT_ARDUPILOTMEGA,
+                               MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, 4);
+    return message;
+}
+
 // 飞控 → GCS 的参数值
 mavlink_message_t paramValue(const char *name, float value, uint8_t type,
                              uint16_t count, uint16_t index)
@@ -460,6 +470,56 @@ void TestParameterControl::linkLossAbortsBulkRead()
              static_cast<int>(ParameterControl::BulkFailed));
     QVERIFY(!harness.params.busy());
     QVERIFY(harness.params.statusText().contains(QStringLiteral("链路")));
+}
+
+// 切机：参数缓存按飞机隔离。A 机参数不能在切到 B 机后继续显示/写入。
+void TestParameterControl::switchingVehicleClearsCache()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setQuietTimeoutMs(20);
+
+    // A 机（sysid 1）读取到 1 项参数
+    QVERIFY(harness.params.requestAll());
+    inject(harness.link, harness.peer,
+           paramValue("WPNAV_SPEED", 100.0f, MAV_PARAM_TYPE_REAL32, 1, 0));
+    QTest::qWait(150);
+    QCOMPARE(harness.params.bulkState(),
+             static_cast<int>(ParameterControl::BulkSucceeded));
+    QCOMPARE(harness.params.paramCount(), 1);
+
+    // A 机失联被回收（current → nullptr），B 机上线占用 current
+    harness.registry.setRemovalTimeoutMs(20);
+    QTest::qWait(60);
+    harness.registry.expireStaleData();
+    QVERIFY(harness.registry.current() == nullptr);
+    inject(harness.link, harness.peer, heartbeatFrom(2));
+
+    // 切机后缓存必须清空
+    QCOMPARE(harness.params.paramCount(), 0);
+    QVERIFY(harness.params.statusText().contains(QStringLiteral("切换飞机")));
+}
+
+// 切机时进行中的 bulk 读取必须中止（目标 sysid 已换，继续等只会
+// 收到错机的包或永远静默）。
+void TestParameterControl::switchingVehicleAbortsActiveOperation()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setQuietTimeoutMs(3000);   // bulk 不被静默收口
+
+    QVERIFY(harness.params.requestAll());
+    QVERIFY(harness.params.busy());
+
+    // bulk 进行中：A 机被回收、B 机上线 → 切机中止
+    harness.registry.setRemovalTimeoutMs(20);
+    QTest::qWait(60);
+    harness.registry.expireStaleData();
+    inject(harness.link, harness.peer, heartbeatFrom(2));
+
+    QCOMPARE(harness.params.bulkState(),
+             static_cast<int>(ParameterControl::BulkFailed));
+    QVERIFY(!harness.params.busy());
 }
 
 // ===== 整型经 float 通道往返 =====

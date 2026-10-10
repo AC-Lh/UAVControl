@@ -258,6 +258,8 @@ bool MissionControl::setCurrentItem(int seq)
         finishFailure(QStringLiteral("任务命令：MAVLink 报文发送失败"));
         return false;
     }
+    qInfo() << "[Mission] SET_CURRENT sent: seq =" << seq
+            << "target sysid =" << m_targetSysid;
     m_timeoutTimer.start();
     return true;
 }
@@ -295,6 +297,8 @@ void MissionControl::sendMissionCount()
         finishFailure(QStringLiteral("任务上传：MAVLink 报文发送失败"));
         return;
     }
+    qInfo() << "[Mission] COUNT sent: items =" << m_items.size()
+            << "target sysid =" << m_targetSysid;
     m_timeoutTimer.start();
 }
 
@@ -371,6 +375,8 @@ void MissionControl::handleMessage(const mavlink_message_t &message)
         if (message.msgid == MAVLINK_MSG_ID_COMMAND_ACK) {
             mavlink_command_ack_t ack{};
             mavlink_msg_command_ack_decode(&message, &ack);
+            qInfo() << "[Mission] command ACK: command =" << ack.command
+                    << "result =" << ack.result << "(0 = ACCEPTED)";
             if (ack.result == MAV_RESULT_ACCEPTED) {
                 finishCommandSuccess();
             } else if (ack.result == MAV_RESULT_IN_PROGRESS) {
@@ -389,6 +395,7 @@ void MissionControl::handleMessage(const mavlink_message_t &message)
             if (seq >= static_cast<uint16_t>(m_items.size())) {
                 return;
             }
+            qInfo() << "[Mission] REQUEST seq =" << seq << "-> sending item";
             sendItem(seq);
             if (seq == m_currentSeq) {
                 m_currentSeq = seq + 1;
@@ -402,6 +409,8 @@ void MissionControl::handleMessage(const mavlink_message_t &message)
         if (message.msgid == MAVLINK_MSG_ID_MISSION_ACK) {
             mavlink_mission_ack_t ack{};
             mavlink_msg_mission_ack_decode(&message, &ack);
+            qInfo() << "[Mission] upload ACK type =" << ack.type
+                    << "(0 = ACCEPTED)";
             if (ack.type == MAV_MISSION_ACCEPTED) {
                 finishSuccess(QStringLiteral("任务已上传 %1 个航点")
                                   .arg(m_items.size() - 1));

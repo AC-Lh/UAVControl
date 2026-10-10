@@ -139,6 +139,7 @@ private:
 
     quint8 m_targetSysid = 0;
     quint8 m_targetComponent = 1;
+    int m_watchedSysid = -1;   // -1 = 尚未 watch 过任何飞机
 
     QList<QMetaObject::Connection> m_vehicleConnections;
 };

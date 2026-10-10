@@ -49,6 +49,8 @@ class VehicleState : public QObject
     Q_PROPERTY(double altMsl READ altMsl NOTIFY positionChanged)
     Q_PROPERTY(int groundCourse READ groundCourse NOTIFY positionChanged)
     Q_PROPERTY(bool positionValid READ positionValid NOTIFY positionValidChanged)
+    // 飞行轨迹（历史位置点）：[{lat, lon}, ...]，解锁沿清空重新累积
+    Q_PROPERTY(QVariantList flightTrail READ flightTrail NOTIFY trailChanged)
 
     Q_PROPERTY(int gpsFixType READ gpsFixType NOTIFY gpsChanged)
     Q_PROPERTY(int satellitesVisible READ satellitesVisible NOTIFY gpsChanged)
@@ -146,6 +148,9 @@ public:
     double altMsl() const { return m_altMsl; }
     int groundCourse() const { return m_groundCourse; }
     bool positionValid() const { return m_positionValid; }
+    QVariantList flightTrail() const { return m_trail; }
+    // 手动清空轨迹（自动清空在解锁沿，见 HEARTBEAT 处理）
+    Q_INVOKABLE void clearTrail();
 
     int gpsFixType() const { return m_gpsFixType; }
     int satellitesVisible() const { return m_satellitesVisible; }
@@ -200,6 +205,7 @@ signals:
     void homeNavigationChanged();
     void positionChanged();
     void positionValidChanged();
+    void trailChanged();
     void gpsChanged();
     void gpsValidChanged();
     void batteriesChanged();
@@ -237,6 +243,7 @@ private:
     void markAttitudeStale();
     void markPositionStale();
     void markHeartbeatStale();
+    void appendTrailPoint(double lat, double lon);
 
     int m_sysid = 0;
     int m_componentId = 0;
@@ -281,6 +288,10 @@ private:
     int m_groundCourse = 0;
     bool m_positionValid = false;
     QElapsedTimer m_positionAge;
+
+    // 飞行轨迹环形缓冲：解锁沿清空，超上限丢最旧
+    QVariantList m_trail;
+    static constexpr int kMaxTrailPoints = 600;
 
     int m_gpsFixType = 0;
     int m_satellitesVisible = 0;

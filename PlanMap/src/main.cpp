@@ -1,4 +1,5 @@
 #include <QGuiApplication>
+#include <QApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlNetworkAccessManagerFactory>
@@ -17,8 +18,10 @@
 #include "core/vehicleregistry.h"
 #include "core/vehiclestate.h"
 #include "link/mavlinklink.h"
+#include "map/tiledownloader.h"
 #include "mission/geometryfilehandler.h"
 #include "mission/missionfile.h"
+#include "ui/QfiQuickInstruments.h"
 
 namespace {
 
@@ -67,22 +70,35 @@ void tileCacheWarningFilter(QtMsgType type, const QMessageLogContext &context,
 // 给 QML 的 Image 网络加载装磁盘缓存。
 // 不装的话只有 QML 内存图像缓存（默认约 2 MB ≈ 8 张 256×256 瓦片），
 // 而一个 1600×900 窗口需要约 28 张 —— 平移时瓦片会被反复重新下载。
+//
+// 缓存是全局共享单例：QML 显示层与 TileDownloader（离线包预下载）必须
+// 读写同一个 QNetworkDiskCache 实例——多个实例指向同一目录会互相破坏
+// 缓存索引。共享后，预下载的瓦片显示层直接 AlwaysCache 命中。
+QNetworkDiskCache *g_tileCache = nullptr;
+QNetworkDiskCache *sharedTileCache()
+{
+    if (!g_tileCache) {
+        g_tileCache = new QNetworkDiskCache(qApp);
+        g_tileCache->setCacheDirectory(QStandardPaths::writableLocation(
+                                           QStandardPaths::CacheLocation)
+                                       + QStringLiteral("/tiles"));
+        // QNetworkDiskCache 默认只有 50 MB，对瓦片地图远远不够。
+        // 一张瓦片约 30-80 KB，2 GB 可存数万张，足以覆盖常用作业区域。
+        g_tileCache->setMaximumCacheSize(2LL * 1024 * 1024 * 1024);
+        qInfo() << "[Tiles] disk cache at" << g_tileCache->cacheDirectory()
+                << "max" << (g_tileCache->maximumCacheSize() / (1024 * 1024)) << "MB"
+                << "(cache-first: browsed tiles work offline)";
+    }
+    return g_tileCache;
+}
+
 class CachingNetworkAccessManagerFactory : public QQmlNetworkAccessManagerFactory
 {
 public:
     QNetworkAccessManager *create(QObject *parent) override
     {
         auto *nam = new TileCacheAccessManager(parent);
-        auto *cache = new QNetworkDiskCache(nam);
-        cache->setCacheDirectory(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
-                                 + QStringLiteral("/tiles"));
-        // QNetworkDiskCache 默认只有 50 MB，对瓦片地图远远不够。
-        // 一张瓦片约 30-80 KB，2 GB 可存数万张，足以覆盖常用作业区域。
-        cache->setMaximumCacheSize(2LL * 1024 * 1024 * 1024);
-        nam->setCache(cache);
-        qInfo() << "[Tiles] disk cache at" << cache->cacheDirectory()
-                << "max" << (cache->maximumCacheSize() / (1024 * 1024)) << "MB"
-                << "(cache-first: browsed tiles work offline)";
+        nam->setCache(sharedTileCache());
         return nam;
     }
 };
@@ -94,11 +110,16 @@ int main(int argc, char *argv[])
     QGuiApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QGuiApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
 
-    // Controls 2 不需要 QtWidgets，故用 QGuiApplication（M2 步骤一已完成控件迁移）。
-    QGuiApplication app(argc, argv);
+    // Controls 2 + qfi 飞行仪表（QWidget 系）都需要 QApplication：QWidget 在
+    // QGuiApplication 下构造会直接 fatal。QGC 同样是 QApplication + QML 组合。
+    QApplication app(argc, argv);
     app.setFont(QFont("Microsoft YaHei"));
     // 装在引擎初始化之前，保证首批瓦片请求就已经在过滤之下（见过滤函数注释）。
     g_defaultMessageHandler = qInstallMessageHandler(tileCacheWarningFilter);
+
+    // QFlightInstruments（MIT）仪表的 QML 类型：import QFlightInstruments 1.0
+    qmlRegisterType<QfiQuickEadi>("QFlightInstruments", 1, 0, "Eadi");
+    qmlRegisterType<QfiQuickEhsi>("QFlightInstruments", 1, 0, "Ehsi");
 
     // 在线瓦片（高德）是 HTTPS-only，TLS 是硬依赖。Qt 官方不附带 OpenSSL 二进制，
     // 缺失时表现为「地图全白且无任何报错」，极难排查 —— 所以启动就把实情打出来。
@@ -124,6 +145,9 @@ int main(int argc, char *argv[])
     MissionFile missionFile;
     engine.rootContext()->setContextProperty("missionFile", &missionFile);
     qInfo() << "[Mission] root =" << missionFile.missionsRoot() << "(每机一个子目录)";
+
+    TileDownloader tileDownloader(sharedTileCache(), &app);
+    engine.rootContext()->setContextProperty("tileDownloader", &tileDownloader);
 
     MavlinkLink mavlinkLink(&app);
     VehicleRegistry vehicleRegistry(&app);

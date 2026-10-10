@@ -31,6 +31,9 @@ private slots:
     void setParamRejectsNonFiniteValue();
     // 链路
     void linkLossAbortsBulkRead();
+    // 切机：缓存按飞机隔离，进行中传输中止
+    void switchingVehicleClearsCache();
+    void switchingVehicleAbortsActiveOperation();
     // 整型经 float 通道往返
     void integerRoundTrip();
 };
