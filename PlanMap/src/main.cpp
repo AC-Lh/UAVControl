@@ -1,5 +1,4 @@
 #include <QGuiApplication>
-#include <QApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlNetworkAccessManagerFactory>
@@ -21,7 +20,6 @@
 #include "map/tiledownloader.h"
 #include "mission/geometryfilehandler.h"
 #include "mission/missionfile.h"
-#include "ui/QfiQuickInstruments.h"
 
 namespace {
 
@@ -110,16 +108,11 @@ int main(int argc, char *argv[])
     QGuiApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QGuiApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
 
-    // Controls 2 + qfi 飞行仪表（QWidget 系）都需要 QApplication：QWidget 在
-    // QGuiApplication 下构造会直接 fatal。QGC 同样是 QApplication + QML 组合。
-    QApplication app(argc, argv);
+    // Controls 2 不需要 QtWidgets，故用 QGuiApplication（M2 步骤一已完成控件迁移）。
+    QGuiApplication app(argc, argv);
     app.setFont(QFont("Microsoft YaHei"));
     // 装在引擎初始化之前，保证首批瓦片请求就已经在过滤之下（见过滤函数注释）。
     g_defaultMessageHandler = qInstallMessageHandler(tileCacheWarningFilter);
-
-    // QFlightInstruments（MIT）仪表的 QML 类型：import QFlightInstruments 1.0
-    qmlRegisterType<QfiQuickEadi>("QFlightInstruments", 1, 0, "Eadi");
-    qmlRegisterType<QfiQuickEhsi>("QFlightInstruments", 1, 0, "Ehsi");
 
     // 在线瓦片（高德）是 HTTPS-only，TLS 是硬依赖。Qt 官方不附带 OpenSSL 二进制，
     // 缺失时表现为「地图全白且无任何报错」，极难排查 —— 所以启动就把实情打出来。

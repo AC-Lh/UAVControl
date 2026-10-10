@@ -3,16 +3,12 @@
         <file>qml/main.qml</file>
         <file>qml/components/ActionButton.qml</file>
         <file>qml/components/AttitudeIndicator.qml</file>
-        <file>qml/components/QFIAttitudeIndicator.qml</file>
         <file>qml/components/TelemetryRow.qml</file>
+        <file>qml/components/TelemetryChart.qml</file>
         <file>qml/components/CompassGauge.qml</file>
         <file>qml/components/MapToolButton.qml</file>
         <file>qml/components/GpsStatusBadge.qml</file>
         <file>qml/components/Theme.qml</file>
         <file>qml/components/qmldir</file>
-        <file>qml/components/qfi/ai_back.svg</file>
-        <file>qml/components/qfi/ai_face.svg</file>
-        <file>qml/components/qfi/ai_ring.svg</file>
-        <file>qml/components/qfi/ai_case.svg</file>
     </qresource>
 </RCC>

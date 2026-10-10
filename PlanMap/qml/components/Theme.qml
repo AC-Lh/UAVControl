@@ -48,6 +48,19 @@ QtObject {
     // 仪表外圈：与 bgDeep/surface 的对比约 5.7，比旧 #909090（4.19）更清楚。
     readonly property color gaugeRing: "#94A3B8"
 
+    // ---- 航空 HUD 军标色板（姿态仪/罗盘专用，Canvas 内绘制）----
+    // hudPrimary 青绿主色：刻度/地平线/航向窗，对玻璃暗底对比约 10:1；
+    // hudGold 金色：W 形机身参考符号（固定中心，最不能丢的元素）；
+    // hudWarning 橙：±30° 俯仰限位、横滚 >60° 超限告警（与项目黄/红语义区分）；
+    // hudMinor 暗青：次级刻度（辅助图形，对暗底约 3.4:1）；
+    // hudSky/hudGround：姿态球天地，分离约 3.4:1（接近旧版 3.62 的结论）。
+    readonly property color hudPrimary: "#00E5FF"
+    readonly property color hudGold:    "#FFD166"
+    readonly property color hudWarning: "#FFA24D"
+    readonly property color hudMinor:   "#4E93A8"
+    readonly property color hudSky:     "#22689F"
+    readonly property color hudGround:  "#402415"
+
     // ---- 圆角 ----
     readonly property int radiusCard: 10              // 面板/卡片/对话框
     readonly property int radiusControl: 8            // 按钮/输入框/工具按钮

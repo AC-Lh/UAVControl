@@ -188,4 +188,14 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("姿态数据超时")));
     QVERIFY(source.contains(QStringLiteral("v.batteryRemaining < 20")));
     QVERIFY(source.contains(QStringLiteral("v.attitudeReceived && !v.attitudeValid")));
+
+    // 遥测曲线：TelemetryChart 组件 + "曲线"页签 + 采样定时器缺一不可。
+    // 图表是纯接收端 —— VehicleState 无历史序列，缓冲由 UI 层 2Hz 采样累积。
+    const QString chart = qmlSource(QStringLiteral(":/qml/components/TelemetryChart.qml"));
+    QVERIFY2(!chart.isEmpty(), "TelemetryChart.qml must be available to the test");
+    QVERIFY(chart.contains(QStringLiteral("property var samples")));
+    QVERIFY(chart.contains(QStringLiteral("function refresh()")));
+    QVERIFY(source.contains(QStringLiteral("id: tabChart")));
+    QVERIFY(source.contains(QStringLiteral("function pushChartSample()")));
+    QVERIFY(source.contains(QStringLiteral("root.clearChartSamples()")));
 }

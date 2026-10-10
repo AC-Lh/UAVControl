@@ -3,7 +3,6 @@ import QtQuick.Window 2.12
 import QtQuick.Controls 2.12
 import QtQuick.Layouts 1.12
 import QtPositioning 5.12
-import QFlightInstruments 1.0
 import "components"
 
 // M2 步骤一：已从 QtQuick.Controls 1.4 + Controls.Styles 1.4 迁到 Controls 2.12。
@@ -89,12 +88,6 @@ ApplicationWindow {
         vehicle && vehicle.positionValid ? vehicle.altRel.toFixed(1) : "—"
     property string hudSpeed:
         vehicle && vehicle.navigationValid ? vehicle.groundSpeed.toFixed(1) : "—"
-
-    // 图传区 PFD（QFlightInstruments EADI）可见性：姿态有效才显示。
-    // qfi 没有"无效"概念，数据缺失时画 0 姿态会把"没有数据"伪装成"平飞"，
-    // 与右栏姿态仪的"等待姿态"遮罩是同一条安全规则。
-    readonly property bool videoEadiVisible:
-        vehicle ? vehicle.attitudeValid : false
 
     // ---- 尺寸令牌（单点控制整体尺度）----
     // 集中在一处，是为了让"触摸屏 / 鼠标键盘"这个决策可以晚点定：
@@ -362,6 +355,8 @@ ApplicationWindow {
         target: vehicleRegistry
         onCurrentChanged: {
             root.vehicle = vehicleRegistry.current
+            // 曲线缓冲按飞机会话隔离：上一架的历史画在新机的图里是假趋势
+            root.clearChartSamples()
             root.refreshTelemetryModels()
         }
     }
@@ -370,11 +365,18 @@ ApplicationWindow {
         target: root.vehicle
         onHeartbeatChanged: root.refreshTelemetryModels()
         onHeartbeatValidChanged: root.refreshTelemetryModels()
-        onAttitudeChanged: root.refreshTelemetryModels()
+        onPositionChanged: {
+            // 跟随模式：位置更新把飞机钉在地图中心（仅位置有效时；
+            // 无效坐标会把地图拽到 (0,0) 几内亚湾）
+            if (root.followVehicle && root.vehicle && root.vehicle.positionValid) {
+                mapCenterLat = root.vehicle.lat
+                mapCenterLon = root.vehicle.lon
+            }
+            root.refreshTelemetryModels()
+        }
         onAttitudeValidChanged: root.refreshTelemetryModels()
         onNavigationChanged: root.refreshTelemetryModels()
         onNavigationValidChanged: root.refreshTelemetryModels()
-        onPositionChanged: root.refreshTelemetryModels()
         onPositionValidChanged: root.refreshTelemetryModels()
         onGpsChanged: root.refreshTelemetryModels()
         onGpsValidChanged: root.refreshTelemetryModels()
@@ -458,11 +460,60 @@ ApplicationWindow {
 
     // 视口坐标 → 经纬度。拖拽航点和单击加点都靠它，
     // 避免各处重复同一段换算（重复处越多越容易有一处写错）。
+    // 输出必须钳制在 Web Mercator 有效域内：拖航点越过反子午线/极区时，
+    // 无钳制会把 |lon|>180 或 |lat|>85 的脏值写进 missionModel ——
+    // 航线距离、WPL 上传全部跟着错（下游无从校验，必须源头挡住）。
+    // 经度用回卷（跨 ±180 是合法地理位置），纬度用钳制（Mercator 无极区）。
     function containerToLon(cx) {
-        return pixelXToLng(lngToPixelX(mapCenterLon, mapZoom) - mapContainer.width / 2 + cx, mapZoom)
+        var lng = pixelXToLng(lngToPixelX(mapCenterLon, mapZoom) - mapContainer.width / 2 + cx, mapZoom)
+        return ((lng + 180.0) % 360.0 + 360.0) % 360.0 - 180.0
     }
     function containerToLat(cy) {
-        return pixelYToLat(latToPixelY(mapCenterLat, mapZoom) - mapContainer.height / 2 + cy, mapZoom)
+        var lat = pixelYToLat(latToPixelY(mapCenterLat, mapZoom) - mapContainer.height / 2 + cy, mapZoom)
+        return Math.max(-85.0, Math.min(85.0, lat))
+    }
+
+    // ---- 地图跟随（定位飞机）----
+    // 开启后每次位置更新把飞机移到地图中心；任何手动拖图立即退出 ——
+    // "跟随"与"自由浏览"必须互斥，否则拖开又被拽回，地图根本没法看。
+    property bool followVehicle: false
+
+    // ---- 遥测曲线（详情区"曲线"页签）----
+    // VehicleState 只保留"当前值"（单值属性 + NOTIFY），没有历史序列 ——
+    // 曲线的历史缓冲只能由 UI 层采样累积。2 Hz × 600 点 = 最近 5 分钟，
+    // Canvas 绘制 600 点 @2Hz 重绘开销可忽略；再长对趋势判读没有增益。
+    // 无效样本存 null（图表断线显示），不伪装成 0。
+    readonly property int chartCapacity: 600
+    property var chartSamples: []
+    property var chartSnapshot: []      // 浅拷贝引用，赋新值触发图表重绘
+
+    function pushChartSample() {
+        var v = root.vehicle
+        chartSamples.push({
+            alt:  v && v.positionValid   ? v.altRel : null,
+            spd:  v && v.navigationValid ? v.groundSpeed : null,
+            climb:v && v.navigationValid ? v.climbRate : null,
+            volt: v && v.batteryValid && v.batteryVoltage > 0 ? v.batteryVoltage : null,
+            rem:  v && v.batteryValid && v.batteryRemaining >= 0 ? v.batteryRemaining : null
+        })
+        if (chartSamples.length > chartCapacity)
+            chartSamples.shift()        // 环形语义：丢最旧（600 元素 shift 开销可忽略）
+        chartSnapshot = chartSamples.slice()
+    }
+
+    function clearChartSamples() {
+        chartSamples = []
+        chartSnapshot = []
+    }
+
+    Timer {
+        id: chartTimer
+        interval: 500                   // 2 Hz
+        repeat: true
+        // 只在曲线页可见且有数据源时采样；后台页签不积累无意义的点
+        running: root.vehicle && root.vehicle.heartbeatValid
+                 && detailTabs.currentIndex === 1
+        onTriggered: root.pushChartSample()
     }
 
     // MAV_CMD 常用任务命令。只放多旋翼任务真正会用到的，
@@ -864,9 +915,7 @@ ApplicationWindow {
 
                         // 姿态仪由当前飞机的 ATTITUDE 消息驱动。无效姿态不是
                         // "水平飞行"，遮罩交给组件的 valid 状态呈现。
-                        // QFIAttitudeIndicator：QFlightInstruments（MIT）视觉规格，
-                        // 四层 SVG + 物理正确的横滚轴俯仰位移。
-                        QFIAttitudeIndicator {
+                        AttitudeIndicator {
                             Layout.preferredWidth: root.gaugeSize
                             Layout.preferredHeight: root.gaugeSize
                             Layout.alignment: Qt.AlignTop
@@ -935,7 +984,7 @@ ApplicationWindow {
 
                         TabButton {
                             id: tabDetail
-                            text: "遥测详情"
+                            text: "详情"
                             // 不再写死宽度：标签数会变（加"航线"后是三个），
                             // 写死宽度在窄窗口下会溢出且看不出来。改用内容宽度 + 内边距自适应。
                             horizontalPadding: 12
@@ -948,6 +997,22 @@ ApplicationWindow {
                             background: Rectangle {
                                 radius: 7
                                 color: tabDetail.checked ? Theme.surfaceRaised : "transparent"
+                                Behavior on color { ColorAnimation { duration: 90 } }
+                            }
+                        }
+                        TabButton {
+                            id: tabChart
+                            text: "曲线"
+                            horizontalPadding: 12
+                            contentItem: Text {
+                                text: tabChart.text; font.pixelSize: 12
+                                color: tabChart.checked ? Theme.textPrimary : Theme.textSecondary
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                radius: 7
+                                color: tabChart.checked ? Theme.surfaceRaised : "transparent"
                                 Behavior on color { ColorAnimation { duration: 90 } }
                             }
                         }
@@ -1242,6 +1307,67 @@ ApplicationWindow {
                                                                   ? root.vehicle.radioRxErrors : "—" }
                                         }
                                     }
+                                }
+                            }
+
+                            // ---- 曲线页：遥测趋势图 ----
+                            // 数据流：chartTimer(2Hz) 采样 VehicleState 当前值 →
+                            // chartSamples 环形缓冲 → chartSnapshot 浅拷贝触发重绘。
+                            // 两图双轴：高度(m)/地速(m·s⁻¹) 与 电压(V)/剩余(%)，
+                            // 量纲相近的序列同轴会互相压扁，必须分轴。
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                spacing: 6
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text {
+                                        text: root.vehicle
+                                              ? (root.chartSnapshot.length
+                                                 ? "最近 " + (root.chartSnapshot.length / 2 / 60).toFixed(1) + " 分钟 · 2 Hz"
+                                                 : "采样中 — 曲线随时间积累")
+                                              : "未连接 — 连接飞机后开始记录"
+                                        font.pixelSize: 11; color: Theme.textSecondary
+                                        Layout.fillWidth: true; elide: Text.ElideRight
+                                    }
+                                    ActionButton {
+                                        text: "清空"
+                                        implicitHeight: 22
+                                        font.pixelSize: 11
+                                        Layout.preferredWidth: 48
+                                        baseColor: Theme.border; pressedColor: Theme.accentDeep
+                                        onClicked: root.clearChartSamples()
+                                    }
+                                }
+
+                                TelemetryChart {
+                                    id: flightChart
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    samples: root.chartSnapshot
+                                    windowLabel: "相对高度 / 地速"
+                                    fields: [
+                                        { key: "alt",  name: "高度", color: "#38BDF8", unit: "m",   axis: "l" },
+                                        { key: "spd",  name: "地速", color: "#FBBF24", unit: "m/s", axis: "r" },
+                                        { key: "climb",name: "升降", color: "#34D399", unit: "m/s", axis: "r" }
+                                    ]
+                                    Component.onCompleted: refresh()
+                                    onSamplesChanged: refresh()
+                                }
+
+                                TelemetryChart {
+                                    id: batteryChart
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    samples: root.chartSnapshot
+                                    windowLabel: "电池电压 / 剩余电量"
+                                    fields: [
+                                        { key: "volt", name: "电压", color: "#F87171", unit: "V", axis: "l" },
+                                        { key: "rem",  name: "剩余", color: "#34D399", unit: "%", axis: "r" }
+                                    ]
+                                    Component.onCompleted: refresh()
+                                    onSamplesChanged: refresh()
                                 }
                             }
 
@@ -2300,6 +2426,8 @@ ApplicationWindow {
                                 || Math.abs(mouse.y - pressY) > clickSlop))
                     dragMoved = true
                 if (dragMoved) {
+                    // 手动拖图 = 用户要自由浏览，立即退出跟随（按钮态同步回落）
+                    if (root.followVehicle) root.followVehicle = false
                     mapCenterLon = pixelXToLng(lngToPixelX(dragStartCenterLon, mapZoom) - (mouse.x - pressX), mapZoom)
                     mapCenterLat = pixelYToLat(latToPixelY(dragStartCenterLat, mapZoom) - (mouse.y - pressY), mapZoom)
                 }
@@ -2541,6 +2669,12 @@ ApplicationWindow {
                     // 隐式语法（Qt 5.12；function 语法 5.15 才支持）
                     onNavigationChanged: vehicleArrow.requestPaint()
                 }
+                // 切换飞机会改变识别色（activeDroneColor），Canvas 不因绘制用到的
+                // 外部属性变化而自动重绘 —— 不补这条，新机的箭头会沿用上一架的颜色。
+                Connections {
+                    target: root
+                    onActiveDroneColorChanged: vehicleArrow.requestPaint()
+                }
             }
 
             Rectangle {
@@ -2615,6 +2749,19 @@ ApplicationWindow {
                 glyph: "−"
                 onClicked: root.zoomBy(-1)
             }
+            // 定位/跟随飞机。无飞机或位置无效时禁用态（点了也没意义）。
+            // 按下即居中一次并进入跟随；再次按下退出。拖图自动退出（见 mapInput）。
+            MapToolButton {
+                glyph: "⌖"
+                enabled: root.vehicle && root.vehicle.positionValid
+                onClicked: {
+                    root.followVehicle = !root.followVehicle
+                    if (root.followVehicle && root.vehicle) {
+                        mapCenterLat = root.vehicle.lat
+                        mapCenterLon = root.vehicle.lon
+                    }
+                }
+            }
             MapToolButton {
                 // 全屏只在"地图位于左栏"时出现：内容互换后地图在右上角，
                 // 全屏语义由视频区那个按钮承担，两个都显示会让人不知道全屏的是什么。
@@ -2646,31 +2793,10 @@ ApplicationWindow {
         Image { id: videoImage; anchors.fill: parent; source: ""; fillMode: Image.PreserveAspectFit
                 visible: source != "" }
 
-        // QFlightInstruments EADI（MIT，third_party/QFlightInstruments）：
-        // 玻璃风格主飞行仪表，叠加在图传区左上（QGC/Auterion 的 PFD-over-video 惯例）。
-        // 正方形 150x150：qfi 内部按 300x300 设计尺寸等比缩放（scaleX/scaleY 分开算，
-        // 非正方形会拉伸表盘）。显示时 HUD 三个数字角标自动隐藏 ——
-        // HDG/ALT/GS 已在仪表内，重复即噪音；姿态无效时 EADI 隐藏、角标回归兜底。
-        Eadi {
-            id: videoEadi
-            anchors { left: parent.left; top: parent.top; margins: 8 }
-            width: 150
-            height: 150
-            visible: root.videoEadiVisible
-            pitch: root.vehicle ? root.vehicle.pitch : 0
-            roll: root.vehicle ? root.vehicle.roll : 0
-            heading: root.vehicle ? root.vehicle.heading : 0
-            altitude: root.vehicle && root.vehicle.positionValid ? root.vehicle.altRel : 0
-            speed: root.vehicle && root.vehicle.navigationValid ? root.vehicle.groundSpeed : 0
-            climbRate: root.vehicle && root.vehicle.navigationValid ? root.vehicle.climbRate : 0
-        }
-
         // 常驻角标：无论区内是视频还是空占位，都能一眼认出这是视频区。
         // 原先只有一句居中文本、且 visible 条件写反（只在内容互换后才显示），
         // 默认态下区里没有任何标识，看不出这里是视频区。
-        // EADI 显示时让位（EADI 占据本角标的位置）。
         Rectangle {
-            visible: !root.videoEadiVisible
             anchors.left: parent.left; anchors.top: parent.top; anchors.margins: 8
             width: videoHint.width + 12; height: videoHint.height + 6
             radius: 8; color: Theme.overlay
@@ -2693,14 +2819,11 @@ ApplicationWindow {
         //
         // 当前没有视频源，HUD 仍显示（值为"—"）以便确认布局。
         // M5 接上视频后若只想在有画面时显示，加 visible: videoImage.source != "" 即可。
-        // EADI 显示时三个角标隐藏：HDG/ALT/GS 已在仪表内，重复即噪音；
-        // 姿态无效（EADI 隐藏）时角标回归兜底。
         Item {
             anchors.fill: parent
 
             // 顶部居中：航向
             Rectangle {
-                visible: !root.videoEadiVisible
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.top: parent.top; anchors.topMargin: 8
                 width: hudHdgText.width + 16; height: hudHdgText.height + 6
@@ -2716,7 +2839,6 @@ ApplicationWindow {
 
             // 左下：相对高度
             Rectangle {
-                visible: !root.videoEadiVisible
                 anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: 8
                 width: hudAltText.width + 16; height: hudAltText.height + 6
                 radius: 3; color: "#66000000"
@@ -2731,7 +2853,6 @@ ApplicationWindow {
 
             // 右下：地速
             Rectangle {
-                visible: !root.videoEadiVisible
                 anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 8
                 width: hudSpdText.width + 16; height: hudSpdText.height + 6
                 radius: 3; color: "#66000000"
