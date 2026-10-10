@@ -1,6 +1,7 @@
 singleton Theme 1.0 Theme.qml
 ActionButton 1.0 ActionButton.qml
 AttitudeIndicator 1.0 AttitudeIndicator.qml
+QFIAttitudeIndicator 1.0 QFIAttitudeIndicator.qml
 CompassGauge 1.0 CompassGauge.qml
 GpsStatusBadge 1.0 GpsStatusBadge.qml
 MapToolButton 1.0 MapToolButton.qml

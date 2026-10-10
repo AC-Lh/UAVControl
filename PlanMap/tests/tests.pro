@@ -10,6 +10,7 @@ INCLUDEPATH += $$PWD/../src
 INCLUDEPATH += $$PWD/../src/link
 INCLUDEPATH += $$PWD/../src/core
 INCLUDEPATH += $$PWD/../src/control
+INCLUDEPATH += $$PWD/../src/map
 INCLUDEPATH += $$PWD/../src/link/mavlink
 
 HEADERS += \
@@ -20,12 +21,16 @@ HEADERS += \
     tst_mapqml.h \
     tst_flightcontrol.h \
     tst_missioncontrol.h \
+    tst_parametercontrol.h \
+    tst_tiledownloader.h \
     ../src/link/mavlinkchannel.h \
     ../src/link/mavlinklink.h \
     ../src/core/vehiclestate.h \
     ../src/core/vehicleregistry.h \
     ../src/control/flightcontrol.h \
-    ../src/control/missioncontrol.h
+    ../src/control/missioncontrol.h \
+    ../src/control/parametercontrol.h \
+    ../src/map/tiledownloader.h
 
 SOURCES += \
     main.cpp \
@@ -36,10 +41,14 @@ SOURCES += \
     tst_mapqml.cpp \
     tst_flightcontrol.cpp \
     tst_missioncontrol.cpp \
+    tst_parametercontrol.cpp \
+    tst_tiledownloader.cpp \
     ../src/link/mavlinklink.cpp \
     ../src/core/vehiclestate.cpp \
     ../src/core/vehicleregistry.cpp \
     ../src/control/flightcontrol.cpp \
-    ../src/control/missioncontrol.cpp
+    ../src/control/missioncontrol.cpp \
+    ../src/control/parametercontrol.cpp \
+    ../src/map/tiledownloader.cpp
 
 RESOURCES += ../qml.qrc

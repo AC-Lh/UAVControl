@@ -39,13 +39,18 @@ bool MissionControl::canUpload() const
     return blockReason().isEmpty();
 }
 
+bool MissionControl::canDownload() const
+{
+    return blockReason().isEmpty();
+}
+
 QString MissionControl::blockReason() const
 {
     if (!m_enabled) {
         return QStringLiteral("控制功能未启用，仅限 SITL");
     }
     if (m_busy) {
-        return QStringLiteral("任务上传仍在进行中");
+        return QStringLiteral("任务传输仍在进行中");
     }
     if (!m_link || m_link->linkState() != MavlinkLink::Connected) {
         return QStringLiteral("MAVLink 链路未连接");
@@ -77,21 +82,33 @@ bool MissionControl::uploadMission(const QVariantList &waypoints)
 {
     const QString reason = blockReason();
     if (!reason.isEmpty()) {
+        // 统一走 finishFailure：非 busy 时 m_direction 必为 None（所有
+        // 收口函数都会重置），switch 走 default → m_uploadState = Failed，
+        // 与下方空航点分支的处理完全一致。
         finishFailure(reason);
         return false;
     }
+    m_direction = Direction::Upload;
     if (waypoints.isEmpty()) {
         finishFailure(QStringLiteral("航线为空，没有可上传的航点"));
         return false;
     }
 
     VehicleState *vehicle = m_registry->current();
+    if (!vehicle) {
+        // 与 blockReason 的门禁条件冗余，防将来门禁放宽后拿空目标解引用
+        m_timeoutTimer.stop();
+        m_uploadState = Failed;
+        m_statusText = QStringLiteral("没有当前飞机");
+        emit stateChanged();
+        return false;
+    }
     m_targetSysid = static_cast<quint8>(vehicle->sysid());
     m_targetComponent = static_cast<quint8>(
         vehicle->componentId() > 0 ? vehicle->componentId() : 1);
 
     buildItems(waypoints);
-    m_progressTotal = m_items.size();   // N+1（含 seq 0 占位 home）
+    m_progressTotal = m_items.size();
     m_progressSent = 0;
     m_currentSeq = 0;
     m_retries = 0;
@@ -104,12 +121,153 @@ bool MissionControl::uploadMission(const QVariantList &waypoints)
     return true;
 }
 
+bool MissionControl::downloadMission()
+{
+    const QString reason = blockReason();
+    if (!reason.isEmpty()) {
+        m_timeoutTimer.stop();
+        m_downloadState = DownloadFailed;
+        m_statusText = reason;
+        emit stateChanged();
+        return false;
+    }
+
+    VehicleState *vehicle = m_registry->current();
+    if (!vehicle) {
+        m_timeoutTimer.stop();
+        m_downloadState = DownloadFailed;
+        m_statusText = QStringLiteral("没有当前飞机");
+        emit stateChanged();
+        return false;
+    }
+    m_targetSysid = static_cast<quint8>(vehicle->sysid());
+    m_targetComponent = static_cast<quint8>(
+        vehicle->componentId() > 0 ? vehicle->componentId() : 1);
+
+    m_downloaded.clear();
+    m_progressReceived = 0;
+    m_downloadTotal = 0;
+    m_downloadSeq = 0;
+    m_downloadAwaitingAck = false;
+    m_retries = 0;
+    m_busy = true;
+    m_direction = Direction::Download;
+    m_downloadState = Downloading;
+    m_statusText = QStringLiteral("开始下载任务");
+    emit stateChanged();
+
+    sendRequestList();
+    return true;
+}
+
+// 清除：MISSION_CLEAR_ALL 消息 + 等 MISSION_ACK(ACCEPTED)。只清飞控侧。
+bool MissionControl::clearMission()
+{
+    const QString reason = blockReason();
+    if (!reason.isEmpty()) {
+        m_timeoutTimer.stop();
+        m_commandState = CommandFailed;
+        m_statusText = reason;
+        emit stateChanged();
+        return false;
+    }
+
+    VehicleState *vehicle = m_registry->current();
+    if (!vehicle) {
+        m_timeoutTimer.stop();
+        m_commandState = CommandFailed;
+        m_statusText = QStringLiteral("没有当前飞机");
+        emit stateChanged();
+        return false;
+    }
+    m_targetSysid = static_cast<quint8>(vehicle->sysid());
+    m_targetComponent = static_cast<quint8>(
+        vehicle->componentId() > 0 ? vehicle->componentId() : 1);
+
+    m_busy = true;
+    m_direction = Direction::Clear;
+    m_commandState = CommandPending;
+    m_commandSuccessText = QStringLiteral("飞控任务已清除（本地草稿未动）");
+    m_statusText = QStringLiteral("正在清除飞控任务");
+    emit stateChanged();
+
+    sendClearAll();
+    return true;
+}
+
+void MissionControl::sendClearAll()
+{
+    mavlink_message_t message{};
+    mavlink_msg_mission_clear_all_pack(
+        255, 190, &message,
+        m_targetSysid, m_targetComponent, MAV_MISSION_TYPE_MISSION);
+    if (!m_link->sendMessage(message)) {
+        finishFailure(QStringLiteral("任务清除：MAVLink 报文发送失败"));
+        return;
+    }
+    m_timeoutTimer.start();
+}
+
+// 设置当前航点：COMMAND_LONG + 等 COMMAND_ACK。命令语义不重试。
+bool MissionControl::setCurrentItem(int seq)
+{
+    const QString reason = blockReason();
+    if (!reason.isEmpty()) {
+        m_timeoutTimer.stop();
+        m_commandState = CommandFailed;
+        m_statusText = reason;
+        emit stateChanged();
+        return false;
+    }
+    if (seq < 0) {
+        m_timeoutTimer.stop();
+        m_commandState = CommandFailed;
+        m_statusText = QStringLiteral("航点序号无效：%1").arg(seq);
+        emit stateChanged();
+        return false;
+    }
+
+    VehicleState *vehicle = m_registry->current();
+    if (!vehicle) {
+        m_timeoutTimer.stop();
+        m_commandState = CommandFailed;
+        m_statusText = QStringLiteral("没有当前飞机");
+        emit stateChanged();
+        return false;
+    }
+    m_targetSysid = static_cast<quint8>(vehicle->sysid());
+    m_targetComponent = static_cast<quint8>(
+        vehicle->componentId() > 0 ? vehicle->componentId() : 1);
+
+    m_commandSuccessText = QStringLiteral("已请求从第 %1 项继续").arg(seq);
+    m_pendingAckCommand = MAV_CMD_DO_SET_MISSION_CURRENT;
+    m_retries = 0;
+    m_busy = true;
+    m_direction = Direction::Command;
+    m_commandState = CommandPending;
+    m_statusText = QStringLiteral("正在发送任务命令");
+    emit stateChanged();
+
+    mavlink_message_t message{};
+    mavlink_msg_command_long_pack(
+        255, 190, &message,
+        m_targetSysid, m_targetComponent,
+        MAV_CMD_DO_SET_MISSION_CURRENT, 0,
+        static_cast<float>(seq), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    if (!m_link->sendMessage(message)) {
+        finishFailure(QStringLiteral("任务命令：MAVLink 报文发送失败"));
+        return false;
+    }
+    qInfo() << "[Mission] SET_CURRENT sent: seq =" << seq
+            << "target sysid =" << m_targetSysid;
+    m_timeoutTimer.start();
+    return true;
+}
+
 void MissionControl::buildItems(const QVariantList &waypoints)
 {
     m_items.clear();
 
-    // seq 0：占位 home（ArduPilot 惯例，item0 坐标不校验）。
-    // 本地航点 seq 1..N 由此与飞控 WP1..N 对齐。
     MissionItemRecord home{};
     home.command = MAV_CMD_NAV_WAYPOINT;
     m_items.append(home);
@@ -118,16 +276,11 @@ void MissionControl::buildItems(const QVariantList &waypoints)
         const QVariantMap wp = entry.toMap();
         MissionItemRecord item{};
         item.command = static_cast<uint16_t>(wp.value(QStringLiteral("cmd")).toUInt());
-        // 1e7 缩放必须四舍五入：39.9042 * 1e7 在二进制浮点里是
-        // 399041999.99999...，直接截断会丢 1（约 1e-6 度 ≈ 0.1 米偏差）
         item.x = static_cast<int32_t>(
             qRound64(wp.value(QStringLiteral("lat")).toDouble() * 1e7));
         item.y = static_cast<int32_t>(
             qRound64(wp.value(QStringLiteral("lon")).toDouble() * 1e7));
         item.z = static_cast<float>(wp.value(QStringLiteral("alt")).toDouble());
-        // param1-4 一律 0：UI 没有编辑任务项参数，不发明值。
-        // 起飞高度走 z（param7 槽位），与 FlightControl::takeoff 一致；
-        // 悬停（cmd 19 = LOITER_TIME）param1=0 即 ArduPilot 的无限悬停语义。
         m_items.append(item);
     }
 }
@@ -144,6 +297,8 @@ void MissionControl::sendMissionCount()
         finishFailure(QStringLiteral("任务上传：MAVLink 报文发送失败"));
         return;
     }
+    qInfo() << "[Mission] COUNT sent: items =" << m_items.size()
+            << "target sysid =" << m_targetSysid;
     m_timeoutTimer.start();
 }
 
@@ -166,6 +321,33 @@ void MissionControl::sendItem(uint16_t seq)
     m_timeoutTimer.start();
 }
 
+void MissionControl::sendRequestList()
+{
+    mavlink_message_t message{};
+    mavlink_msg_mission_request_list_pack(
+        255, 190, &message,
+        m_targetSysid, m_targetComponent, MAV_MISSION_TYPE_MISSION);
+    if (!m_link->sendMessage(message)) {
+        finishFailure(QStringLiteral("任务下载：MAVLink 报文发送失败"));
+        return;
+    }
+    m_timeoutTimer.start();
+}
+
+void MissionControl::sendRequestInt(uint16_t seq)
+{
+    mavlink_message_t message{};
+    mavlink_msg_mission_request_int_pack(
+        255, 190, &message,
+        m_targetSysid, m_targetComponent, seq, MAV_MISSION_TYPE_MISSION);
+    if (!m_link->sendMessage(message)) {
+        finishFailure(QStringLiteral("任务下载：MAVLink 报文发送失败"));
+        return;
+    }
+    m_timeoutTimer.start();
+}
+
+// 入站分发：方向互斥，else-if 链保证每个方向都可达自己的分支。
 void MissionControl::handleMessage(const mavlink_message_t &message)
 {
     if (!m_busy
@@ -174,24 +356,134 @@ void MissionControl::handleMessage(const mavlink_message_t &message)
         return;
     }
 
-    // MISSION_REQUEST(40) 与 MISSION_REQUEST_INT(51) 载荷前缀一致
-    // （target_system, target_component, seq[, mission_type]），
-    // 用 INT 版 decode 读两者：len 截断时扩展字段保持 0，不影响 seq。
-    if (message.msgid == MAVLINK_MSG_ID_MISSION_REQUEST
-        || message.msgid == MAVLINK_MSG_ID_MISSION_REQUEST_INT) {
-        mavlink_mission_request_int_t request{};
-        mavlink_msg_mission_request_int_decode(&message, &request);
-        const uint16_t seq = request.seq;
-        if (seq >= static_cast<uint16_t>(m_items.size())) {
-            return;   // 越界请求：对端状态异常，忽略
+    if (m_direction == Direction::Download) {
+        handleDownloadMessage(message);
+    } else if (m_direction == Direction::Clear) {
+        if (message.msgid == MAVLINK_MSG_ID_MISSION_ACK) {
+            mavlink_mission_ack_t ack{};
+            mavlink_msg_mission_ack_decode(&message, &ack);
+            if (ack.type == MAV_MISSION_ACCEPTED) {
+                finishCommandSuccess();
+            } else {
+                finishFailure(QStringLiteral("任务清除被飞控拒绝：%1")
+                                  .arg(missionAckText(ack.type)));
+            }
         }
-        sendItem(seq);
-        if (seq == m_currentSeq) {
-            // 正常推进；对端重发旧 seq（< m_currentSeq）说明它丢了包，
-            // 重发该 item 但不推进本地游标
-            m_currentSeq = seq + 1;
-            m_retries = 0;
-            m_progressSent = m_currentSeq;
+    } else if (m_direction == Direction::Command) {
+        // busy 互斥 + !m_busy 入口过滤保证任一时刻至多一条命令在途，
+        // COMMAND_ACK 无需再按命令 id 过滤迟到包。
+        if (message.msgid == MAVLINK_MSG_ID_COMMAND_ACK) {
+            mavlink_command_ack_t ack{};
+            mavlink_msg_command_ack_decode(&message, &ack);
+            qInfo() << "[Mission] command ACK: command =" << ack.command
+                    << "result =" << ack.result << "(0 = ACCEPTED)";
+            if (ack.result == MAV_RESULT_ACCEPTED) {
+                finishCommandSuccess();
+            } else if (ack.result == MAV_RESULT_IN_PROGRESS) {
+                m_timeoutTimer.start();
+            } else {
+                finishFailure(QStringLiteral(
+                    "任务命令被飞控拒绝（结果码 %1）").arg(ack.result));
+            }
+        }
+    } else {
+        if (message.msgid == MAVLINK_MSG_ID_MISSION_REQUEST
+            || message.msgid == MAVLINK_MSG_ID_MISSION_REQUEST_INT) {
+            mavlink_mission_request_int_t request{};
+            mavlink_msg_mission_request_int_decode(&message, &request);
+            const uint16_t seq = request.seq;
+            if (seq >= static_cast<uint16_t>(m_items.size())) {
+                return;
+            }
+            qInfo() << "[Mission] REQUEST seq =" << seq << "-> sending item";
+            sendItem(seq);
+            if (seq == m_currentSeq) {
+                m_currentSeq = seq + 1;
+                m_retries = 0;
+                m_progressSent = m_currentSeq;
+            }
+            emit stateChanged();
+            return;
+        }
+
+        if (message.msgid == MAVLINK_MSG_ID_MISSION_ACK) {
+            mavlink_mission_ack_t ack{};
+            mavlink_msg_mission_ack_decode(&message, &ack);
+            qInfo() << "[Mission] upload ACK type =" << ack.type
+                    << "(0 = ACCEPTED)";
+            if (ack.type == MAV_MISSION_ACCEPTED) {
+                finishSuccess(QStringLiteral("任务已上传 %1 个航点")
+                                  .arg(m_items.size() - 1));
+            } else {
+                finishFailure(QStringLiteral("任务上传被飞控拒绝：%1")
+                                  .arg(missionAckText(ack.type)));
+            }
+        }
+    }
+}
+
+void MissionControl::handleDownloadMessage(const mavlink_message_t &message)
+{
+    if (message.msgid == MAVLINK_MSG_ID_MISSION_COUNT) {
+        mavlink_mission_count_t count{};
+        mavlink_msg_mission_count_decode(&message, &count);
+        m_downloadTotal = count.count;
+        m_downloadSeq = 0;
+        m_downloaded.clear();
+        m_retries = 0;
+        m_downloadAwaitingAck = false;
+        if (m_downloadTotal == 0) {
+            finishDownloadSuccess(QStringLiteral("飞控任务为空"),
+                                  QVariantList());
+            return;
+        }
+        m_statusText = QStringLiteral("开始下载任务：飞控共 %1 项")
+                           .arg(m_downloadTotal);
+        sendRequestInt(0);
+        emit stateChanged();
+        return;
+    }
+
+    if (message.msgid == MAVLINK_MSG_ID_MISSION_ITEM_INT
+        || message.msgid == MAVLINK_MSG_ID_MISSION_ITEM) {
+        MissionItemRecord item{};
+        if (message.msgid == MAVLINK_MSG_ID_MISSION_ITEM_INT) {
+            mavlink_mission_item_int_t raw{};
+            mavlink_msg_mission_item_int_decode(&message, &raw);
+            if (raw.seq != m_downloadSeq) {
+                return;
+            }
+            item.command = raw.command;
+            item.param1 = raw.param1;
+            item.param2 = raw.param2;
+            item.param3 = raw.param3;
+            item.param4 = raw.param4;
+            item.x = raw.x;
+            item.y = raw.y;
+            item.z = raw.z;
+        } else {
+            mavlink_mission_item_t raw{};
+            mavlink_msg_mission_item_decode(&message, &raw);
+            if (raw.seq != m_downloadSeq) {
+                return;
+            }
+            item.command = raw.command;
+            item.param1 = raw.param1;
+            item.param2 = raw.param2;
+            item.param3 = raw.param3;
+            item.param4 = raw.param4;
+            item.x = static_cast<int32_t>(qRound64(raw.x * 1e7));
+            item.y = static_cast<int32_t>(qRound64(raw.y * 1e7));
+            item.z = raw.z;
+        }
+        m_downloaded.append(item);
+        ++m_downloadSeq;
+        m_progressReceived = m_downloadSeq;
+        m_retries = 0;
+        if (m_downloadSeq >= m_downloadTotal) {
+            m_downloadAwaitingAck = true;
+        } else {
+            sendRequestInt(static_cast<uint16_t>(m_downloadSeq));
         }
         emit stateChanged();
         return;
@@ -201,10 +493,21 @@ void MissionControl::handleMessage(const mavlink_message_t &message)
         mavlink_mission_ack_t ack{};
         mavlink_msg_mission_ack_decode(&message, &ack);
         if (ack.type == MAV_MISSION_ACCEPTED) {
-            finishSuccess(QStringLiteral("任务已上传 %1 个航点")
-                              .arg(m_items.size() - 1));
+            QVariantList waypoints;
+            for (int i = 1; i < m_downloaded.size(); ++i) {
+                const MissionItemRecord &item = m_downloaded.at(i);
+                QVariantMap wp;
+                wp.insert(QStringLiteral("cmd"), item.command);
+                wp.insert(QStringLiteral("lat"), item.x / 1e7);
+                wp.insert(QStringLiteral("lon"), item.y / 1e7);
+                wp.insert(QStringLiteral("alt"), static_cast<double>(item.z));
+                waypoints.append(wp);
+            }
+            finishDownloadSuccess(
+                QStringLiteral("任务已下载 %1 个航点").arg(waypoints.size()),
+                waypoints);
         } else {
-            finishFailure(QStringLiteral("任务上传被飞控拒绝：%1")
+            finishFailure(QStringLiteral("任务下载被飞控拒绝：%1")
                               .arg(missionAckText(ack.type)));
         }
     }
@@ -213,7 +516,22 @@ void MissionControl::handleMessage(const mavlink_message_t &message)
 void MissionControl::onLinkStateChanged(MavlinkLink::LinkState state)
 {
     if (state != MavlinkLink::Connected && m_busy) {
-        finishFailure(QStringLiteral("MAVLink 链路丢失，任务上传未完成"));
+        QString message;
+        switch (m_direction) {
+        case Direction::Download:
+            message = QStringLiteral("MAVLink 链路丢失，任务下载未完成");
+            break;
+        case Direction::Clear:
+            message = QStringLiteral("MAVLink 链路丢失，任务清除未完成");
+            break;
+        case Direction::Command:
+            message = QStringLiteral("MAVLink 链路丢失，任务命令未完成");
+            break;
+        default:
+            message = QStringLiteral("MAVLink 链路丢失，任务上传未完成");
+            break;
+        }
+        finishFailure(message);
     } else {
         emit stateChanged();
     }
@@ -224,6 +542,14 @@ void MissionControl::onTimeout()
     if (!m_busy) {
         return;
     }
+    if (m_direction == Direction::Download) {
+        onDownloadTimeout();
+        return;
+    }
+    if (m_direction == Direction::Clear || m_direction == Direction::Command) {
+        finishFailure(QStringLiteral("任务命令：飞控未确认，等待超时"));
+        return;
+    }
     ++m_retries;
     if (m_retries > m_maxRetries) {
         finishFailure(QStringLiteral("任务上传：飞控未确认，已重试 %1 次")
@@ -231,11 +557,30 @@ void MissionControl::onTimeout()
         return;
     }
     if (m_currentSeq == 0) {
-        // 飞控没对 COUNT 做出反应：重发 COUNT
         sendMissionCount();
     } else {
-        // 飞控没确认上一个 item（大概率它没收到，丢包）：重发同一 item
         sendItem(static_cast<uint16_t>(m_currentSeq - 1));
+    }
+}
+
+void MissionControl::onDownloadTimeout()
+{
+    if (m_downloadAwaitingAck) {
+        finishFailure(QStringLiteral(
+            "任务下载：飞控未确认，已收齐 %1 项，请重试")
+            .arg(m_progressReceived));
+        return;
+    }
+    ++m_retries;
+    if (m_retries > m_maxRetries) {
+        finishFailure(QStringLiteral("任务下载：飞控未响应，已重试 %1 次")
+                          .arg(m_maxRetries));
+        return;
+    }
+    if (m_downloadTotal == 0) {
+        sendRequestList();
+    } else {
+        sendRequestInt(static_cast<uint16_t>(m_downloadSeq));
     }
 }
 
@@ -263,6 +608,7 @@ void MissionControl::finishSuccess(const QString &message)
     m_timeoutTimer.stop();
     m_busy = false;
     m_uploadState = Succeeded;
+    m_direction = Direction::None;
     m_progressSent = m_progressTotal;
     m_statusText = message;
     emit stateChanged();
@@ -272,9 +618,43 @@ void MissionControl::finishFailure(const QString &message)
 {
     m_timeoutTimer.stop();
     m_busy = false;
-    m_uploadState = Failed;
+    switch (m_direction) {
+    case Direction::Download:
+        m_downloadState = DownloadFailed;
+        break;
+    case Direction::Clear:
+    case Direction::Command:
+        m_commandState = CommandFailed;
+        break;
+    default:
+        m_uploadState = Failed;
+        break;
+    }
+    m_direction = Direction::None;
     m_statusText = message;
     emit stateChanged();
+}
+
+void MissionControl::finishCommandSuccess()
+{
+    m_timeoutTimer.stop();
+    m_busy = false;
+    m_commandState = CommandSucceeded;
+    m_direction = Direction::None;
+    m_statusText = m_commandSuccessText;
+    emit stateChanged();
+}
+
+void MissionControl::finishDownloadSuccess(const QString &message,
+                                           const QVariantList &waypoints)
+{
+    m_timeoutTimer.stop();
+    m_busy = false;
+    m_downloadState = DownloadSucceeded;
+    m_direction = Direction::None;
+    m_statusText = message;
+    emit stateChanged();
+    emit missionDownloaded(waypoints);
 }
 
 QString MissionControl::missionAckText(uint8_t type) const

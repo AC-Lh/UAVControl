@@ -22,4 +22,26 @@ private slots:
     void retryLimitFailsUpload();
     void rejectedAckFailsUpload();
     void linkLossAbortsUpload();
+
+    // 步骤 5：任务下载（飞控 → GCS）
+    void downloadRejectsWithoutConnectedVehicle();
+    void downloadRequestsListThenItemsAndEmitsWaypoints();
+    void downloadAcceptsLegacyMissionItem();
+    void downloadCountZeroSucceedsWithEmptyList();
+    void downloadTimeoutResendsRequestList();
+    void downloadItemTimeoutResendsSameRequest();
+    void downloadWaitForAckTimesOutWithoutRetry();
+    void rejectedAckFailsDownload();
+    void linkLossAbortsDownload();
+    void downloadRejectsWhileUploading();
+
+    // 步骤 6：清除任务与设置当前航点（COMMAND_LONG + COMMAND_ACK）
+    void clearRejectsWithoutConnectedVehicle();
+    void clearSendsCommandAndSucceedsOnAck();
+    void clearRejectedAckFails();
+    void clearTimeoutFails();
+    void setCurrentSendsCommandAndSucceeds();
+    void setCurrentRejectsNegativeSeq();
+    void clearRejectsWhileUploading();
+    void setCurrentRejectsWhileDownloading();
 };

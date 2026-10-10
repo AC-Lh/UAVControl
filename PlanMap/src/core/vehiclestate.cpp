@@ -115,6 +115,12 @@ void VehicleState::handleMessage(const mavlink_message_t &msg)
         // 无飞控起飞基准时，用解锁沿启动地面站观测计时，上锁沿固定时长
         if (!m_hasTakeoffReference) {
             if (m_armed && !wasArmed) {
+                // 解锁沿：轨迹清空重新累积 —— 轨迹语义 = 本次飞行，
+                // 与"上一次飞行"的轨迹不混在一条线上
+                if (!m_trail.isEmpty()) {
+                    m_trail.clear();
+                    emit trailChanged();
+                }
                 m_flightTimeSource = QStringLiteral("ground_station_armed");
                 m_flightBaseSeconds = 0.0;
                 m_flightTimer.start();
@@ -192,6 +198,7 @@ void VehicleState::handleMessage(const mavlink_message_t &msg)
             m_positionValid = true;
             emit positionValidChanged();
         }
+        appendTrailPoint(m_lat, m_lon);
         emit positionChanged();
         emit navigationChanged();
         updateHomeNavigation();
@@ -450,6 +457,48 @@ void VehicleState::updateHomeNavigation()
     // 缺少有效 Home 或位置时结果保持无效，distance/bearing 保留旧值由 valid 门禁
     m_homeNavigationValid = valid;
     emit homeNavigationChanged();
+}
+
+void VehicleState::clearTrail()
+{
+    if (m_trail.isEmpty()) {
+        return;
+    }
+    m_trail.clear();
+    emit trailChanged();
+}
+
+void VehicleState::appendTrailPoint(double lat, double lon)
+{
+    // 与上一点几乎重合（< 0.3 m）不追加：SITL/悬停时位置有微小抖动，
+    // 不设阈值会让静止目标把缓冲灌满低价值点。
+    if (!m_trail.isEmpty()) {
+        const QVariantMap last = m_trail.last().toMap();
+        constexpr double kEarthRadiusM = 6371000.0;
+        const double lat1 = qDegreesToRadians(last.value(QStringLiteral("lat")).toDouble());
+        const double lat2 = qDegreesToRadians(lat);
+        const double dLat = lat2 - lat1;
+        const double dLon = qDegreesToRadians(lon
+            - last.value(QStringLiteral("lon")).toDouble());
+        const double sinLatHalf = std::sin(dLat / 2.0);
+        const double sinLonHalf = std::sin(dLon / 2.0);
+        const double a = sinLatHalf * sinLatHalf
+            + std::cos(lat1) * std::cos(lat2) * sinLonHalf * sinLonHalf;
+        const double distanceM = kEarthRadiusM * 2.0
+            * std::atan2(std::sqrt(a), std::sqrt(1.0 - a));
+        if (distanceM < 0.3) {
+            return;
+        }
+    }
+
+    QVariantMap point;
+    point.insert(QStringLiteral("lat"), lat);
+    point.insert(QStringLiteral("lon"), lon);
+    m_trail.append(point);
+    while (m_trail.size() > kMaxTrailPoints) {
+        m_trail.removeFirst();   // 环形语义：丢最旧
+    }
+    emit trailChanged();
 }
 
 void VehicleState::markPositionStale()

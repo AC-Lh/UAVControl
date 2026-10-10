@@ -11,17 +11,21 @@ Rectangle {
 
     implicitWidth: 32
     implicitHeight: 32
-    radius: 4
-    // 半透明底 + 描边：#000000 全透明底在地图影像上会糊掉，看不出是个按钮。
-    color: hover.containsMouse ? "#E61a1a2e" : "#CC000000"
+    radius: Theme.radiusControl
+    // 玻璃底：半透明深色 + 细描边。全透明底在地图影像上会糊掉看不出是按钮，
+    // 全不透明又会打断地图的沉浸感 —— 角标类元素统一用 Theme.overlay。
+    color: hover.pressed ? "#E60B1220"
+         : hover.containsMouse ? "#E62B3A52"
+         : Theme.overlay
     border.width: 1
-    border.color: "#5a5a7a"
+    border.color: Theme.borderStrong
+    Behavior on color { ColorAnimation { duration: 90 } }
 
     Text {
         anchors.centerIn: parent
         text: root.glyph
         font.pixelSize: 16
-        color: "#ECEFF1"
+        color: Theme.textPrimary
     }
 
     MouseArea {

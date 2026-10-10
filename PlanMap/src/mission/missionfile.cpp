@@ -15,6 +15,14 @@ namespace {
 //   seq current frame command param1 param2 param3 param4 x y z autocontinue
 constexpr int kWplColumns = 12;
 
+// Qt 6 兼容：QString::SkipEmptyParts 在 Qt 5.14 起迁移到 Qt::SkipEmptyParts
+//（Qt 6 已彻底移除 QString 版）。按版本选择枚举，两代 Qt 编译均通过。
+#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
+const auto kSkipEmptyParts = Qt::SkipEmptyParts;
+#else
+const auto kSkipEmptyParts = QString::SplitBehavior::SkipEmptyParts;
+#endif
+
 // MAV_FRAME_GLOBAL_RELATIVE_ALT —— 我们的 alt 是相对起飞点高度。
 // 写成 MSL(0) 会让航点高度语义整个错掉：飞控会把它当成海拔。
 constexpr int kFrameRelativeAlt = 3;
@@ -162,7 +170,7 @@ QVariantList MissionFile::loadWpl(const QString &droneKey, const QString &name)
     const QString all = QString::fromUtf8(file.readAll());
     file.close();
 
-    const QStringList lines = all.split(QLatin1Char('\n'), QString::SkipEmptyParts);
+    const QStringList lines = all.split(QLatin1Char('\n'), kSkipEmptyParts);
     if (lines.isEmpty()) {
         setMessage(false, QStringLiteral("文件为空"));
         return {};
@@ -182,7 +190,7 @@ QVariantList MissionFile::loadWpl(const QString &droneKey, const QString &name)
         QStringList f = line.split(QLatin1Char('\t'));
         // 兼容用空格分隔的文件（手改过或别的工具导出）
         if (f.size() < kWplColumns)
-            f = line.split(QRegularExpression(QStringLiteral("\\s+")), QString::SkipEmptyParts);
+            f = line.split(QRegularExpression(QStringLiteral("\\s+")), kSkipEmptyParts);
         if (f.size() < kWplColumns) {
             ++badLines;
             continue;

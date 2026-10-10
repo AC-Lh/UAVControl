@@ -276,6 +276,49 @@ void TestVehicleState::globalPositionUpdatesLocationAndAltitude()
     QCOMPARE(state.groundCourse(), 90);
 }
 
+// 轨迹：位置沿累积、同点去重、解锁沿清空（轨迹语义 = 本次飞行）
+void TestVehicleState::flightTrailAccumulatesAndClearsOnArm()
+{
+    VehicleState state;
+    QSignalSpy trailSpy(&state, &VehicleState::trailChanged);
+
+    // 两点纬度差 0.0001 度 ≈ 11.1 m，远超 0.3 m 去重阈值
+    state.handleMessage(positionMessageAt(399042000, 1164074000));
+    state.handleMessage(positionMessageAt(399052000, 1164074000));
+    QCOMPARE(state.flightTrail().size(), 2);
+    QVERIFY(trailSpy.count() >= 2);
+
+    // 与上一点完全相同 → 去重
+    state.handleMessage(positionMessageAt(399052000, 1164074000));
+    QCOMPARE(state.flightTrail().size(), 2);
+
+    // 首点值正确
+    const QVariantMap first = state.flightTrail().first().toMap();
+    QVERIFY(qAbs(first.value(QStringLiteral("lat")).toDouble() - 39.9042)
+            < 0.00001);
+
+    // 解锁沿 → 轨迹清空重新累积
+    state.handleMessage(heartbeatMessage());
+    QCOMPARE(state.flightTrail().size(), 0);
+}
+
+// 轨迹环形缓冲：超过 600 点丢最旧
+void TestVehicleState::flightTrailCapsAtLimit()
+{
+    VehicleState state;
+    const int32_t baseLat = 399000000;
+    const int32_t baseLon = 1164000000;
+    // 每点纬度 +100（1e-5 度 ≈ 1.11 m > 0.3 m 去重阈值），605 点注入
+    for (int i = 0; i < 605; ++i) {
+        state.handleMessage(positionMessageAt(baseLat + i * 100, baseLon));
+    }
+    QCOMPARE(state.flightTrail().size(), 600);
+    // 最旧的 5 点被丢：当前首点 = i=5 的位置
+    const QVariantMap first = state.flightTrail().first().toMap();
+    QCOMPARE(first.value(QStringLiteral("lat")).toDouble(),
+             (baseLat + 500) / 1.0e7);
+}
+
 void TestVehicleState::batteryUpdatesPowerState()
 {
     VehicleState state;

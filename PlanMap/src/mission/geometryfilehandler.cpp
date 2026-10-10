@@ -9,7 +9,8 @@ GeometryFileHandler::GeometryFileHandler(QObject *parent) : QObject(parent) {}
 
 bool GeometryFileHandler::saveToFile(const QString &filePath, const QVariant &geometryData)
 {
-    QVariantList list = geometryData.toList();
+    // Qt 6 兼容：QVariant::toList() 已废弃，改用模板取值
+    QVariantList list = geometryData.value<QVariantList>();
     QJsonArray items;
     for (const QVariant &v : list) {
         QVariantMap m = v.toMap();

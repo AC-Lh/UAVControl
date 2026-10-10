@@ -3,6 +3,7 @@ import QtQuick.Window 2.12
 import QtQuick.Controls 2.12
 import QtQuick.Layouts 1.12
 import QtPositioning 5.12
+import QFlightInstruments 1.0
 import "components"
 
 // M2 步骤一：已从 QtQuick.Controls 1.4 + Controls.Styles 1.4 迁到 Controls 2.12。
@@ -27,7 +28,10 @@ ApplicationWindow {
     // 上面那些 minimumWidth / 断点回流全是摆设。改用系统标题栏后
     // 「用户缩放窗口 → 布局实时回流」才真正成立。
     title: "UAV Mission Planner"
-    color: "#2d2d44"
+    color: Theme.bgDeep
+    // 统一 UI 字体：Controls 2 子控件（按钮/页签/下拉框）继承此设置。
+    // 中文按字形回退到系统字体（微软雅黑），数值读数仍单独用 Consolas 等宽。
+    font.family: "Segoe UI"
 
     // 退出时停掉自己的 QML Timer。
     // 背景：偶尔（实测约 6 次里 1 次）退出时会打印
@@ -62,14 +66,35 @@ ApplicationWindow {
     property bool contentSwapped: false
     property bool showExitDialog: false
 
+    // ---- 离线包（瓦片预下载）----
+    property int  offlinePackRadiusKm: 5
+    property int  offlinePackZoomMax: 17
+    // zoomMin 自动 = zoomMax - 3（低缩放瓦片数少、覆盖大，多下几层不亏）
+    readonly property int offlinePackZoomMin:
+        Math.max(9, offlinePackZoomMax - 3)
+    property bool offlinePackRoadmap: true
+    property bool offlinePackSatellite: true
+    property bool offlinePackDone: false
+
     // 视频 HUD 叠加的数值（半透明小字压在画面上）。
     // M3 接入 MAVLink 后绑定到当前飞机的 C++ 状态属性（带 NOTIFY 信号）。
     // 注：这里没有直接复用 keyTelemetryModel —— QML 里用 get(i) 读 ListModel
     // 不会建立依赖，值变了界面不刷新；ListModel 只有在 Repeater delegate 内
     // 按 model.role 访问才具备响应性。故 HUD 走独立属性。
-    property string hudHeading: "—"     // 航向，源自 VFR_HUD.heading
-    property string hudAltitude: "—"    // 相对高度，源自 GLOBAL_POSITION_INT.relative_alt
-    property string hudSpeed: "—"       // 地速，源自 VFR_HUD.groundspeed
+    property var vehicle: (typeof vehicleRegistry !== "undefined")
+                          ? vehicleRegistry.current : null
+    property string hudHeading:
+        vehicle && vehicle.navigationValid ? Math.round(vehicle.heading).toString() : "—"
+    property string hudAltitude:
+        vehicle && vehicle.positionValid ? vehicle.altRel.toFixed(1) : "—"
+    property string hudSpeed:
+        vehicle && vehicle.navigationValid ? vehicle.groundSpeed.toFixed(1) : "—"
+
+    // 图传区 PFD（QFlightInstruments EADI）可见性：姿态有效才显示。
+    // qfi 没有"无效"概念，数据缺失时画 0 姿态会把"没有数据"伪装成"平飞"，
+    // 与右栏姿态仪的"等待姿态"遮罩是同一条安全规则。
+    readonly property bool videoEadiVisible:
+        vehicle ? vehicle.attitudeValid : false
 
     // ---- 尺寸令牌（单点控制整体尺度）----
     // 集中在一处，是为了让"触摸屏 / 鼠标键盘"这个决策可以晚点定：
@@ -81,7 +106,7 @@ ApplicationWindow {
     readonly property int  panelGap:  Math.round(10 * uiScale)    // 面板内间距
     // 强调色（控件选中态）。原先 TabBar 选中线、按钮选中态各自写死不同的蓝，
     // 散落的字面量迟早会不一致。新增控件请一律取这个值。
-    readonly property color accentColor: "#42A5F5"
+    readonly property color accentColor: Theme.accent
 
     // ---- 顶部状态栏：当前在控飞机 ----
     // 多机作业时这是最要命的缺失项：不知道自己在控哪一架，就可能把指令
@@ -89,11 +114,26 @@ ApplicationWindow {
     // 而"在控哪架"是其中后果最严重的一条。
     // M3 接入 DroneRegistry 后由选中机绑定：颜色取该机识别色（与地图机标、
     // 机队列表同色，三处必须一致，否则色彩编码就失去意义）。
-    property color  activeDroneColor: "#5a5a7a"   // 未连接时的中性色
-    property string activeDroneLabel: "— 未连接"
-    property string activeDroneLink:  "无链路"
-    property bool   activeDroneOnline: false
-    property int    activeDroneSysid: 0
+    property bool activeDroneOnline:
+        vehicle && vehicle.heartbeatValid && mavlinkLink && mavlinkLink.linkState === 2
+    property color activeDroneColor: activeDroneOnline ? Theme.accent : Theme.borderStrong
+    property string activeDroneLabel:
+        activeDroneOnline ? ("飞机 " + vehicle.sysid) : "— 未连接"
+    property string activeDroneLink: {
+        if (typeof mavlinkLink === "undefined") return "无链路"
+        switch (mavlinkLink.linkState) {
+        case 0: return "未监听"
+        case 1: return "等待心跳"
+        case 2: return "已连接"
+        case 3: return "链路丢失"
+        default: return "未知"
+        }
+    }
+    property int activeDroneSysid:
+        activeDroneOnline && vehicle ? vehicle.sysid : 0
+    property real controlTakeoffAltitude: 10
+    property string pendingControlAction: ""
+    property string pendingControlMode: ""
 
     // 任务归属的飞机标识 —— "每机一个航线任务"的落地方式。
     // 任务目录按它分：missions/<key>/。未连接时归入 unassigned，
@@ -102,6 +142,268 @@ ApplicationWindow {
         activeDroneOnline ? String(activeDroneSysid) : "unassigned"
     readonly property string currentDroneLabel:
         activeDroneOnline ? ("飞机 " + activeDroneSysid) : "未连接"
+
+    function telemetryValue(valid, value, decimals) {
+        return valid ? Number(value).toFixed(decimals) : "—"
+    }
+
+    function requestControl(action, mode) {
+        if (!controlActionEnabled(action))
+            return
+        pendingControlAction = action
+        pendingControlMode = mode || ""
+        controlConfirmDialog.open()
+    }
+
+    function controlActionEnabled(action) {
+        var v = root.vehicle
+        // controlConfirmCheck 判空：窗口关闭的拆除序列里绑定仍会重估，
+        // 此时该 CheckBox 已销毁（undefined），直接访问 .checked 会刷 TypeError
+        if (!flightControl.canControl || !controlConfirmCheck
+                || !controlConfirmCheck.checked || !v)
+            return false
+
+        switch (action) {
+        case "arm": return !v.armed
+        case "disarm": return v.armed && v.landedStateValid && v.landedState === 1
+        case "takeoff":
+            return v.armed && v.flightMode === "GUIDED"
+                    && v.gpsValid && v.positionValid
+                    && root.controlTakeoffAltitude >= 1
+                    && root.controlTakeoffAltitude <= 100
+        case "rtl": return v.armed && v.gpsValid && v.homeValid
+        case "land": return v.armed
+        case "mode": return true
+        default: return false
+        }
+    }
+
+    function controlActionDisabledReason(action) {
+        var v = root.vehicle
+        if (!flightControl.canControl)
+            return flightControl.blockReason
+        if (!controlConfirmCheck.checked)
+            return "请确认当前连接是 SITL 仿真"
+        if (!v)
+            return "没有当前飞机"
+
+        switch (action) {
+        case "arm":
+            return v.armed ? "飞机已经解锁" : ""
+        case "disarm":
+            if (!v.armed)
+                return "飞机尚未解锁"
+            if (!v.landedStateValid)
+                return "等待有效的落地状态"
+            return v.landedState === 1 ? "" : "仅允许飞机在地面时上锁"
+        case "takeoff":
+            if (!v.armed)
+                return "起飞前需要先解锁"
+            if (v.flightMode !== "GUIDED")
+                return "起飞前需要切换到 GUIDED 模式"
+            if (!v.gpsValid || !v.positionValid)
+                return "起飞前需要有效 GPS 和位置"
+            if (root.controlTakeoffAltitude < 1 || root.controlTakeoffAltitude > 100)
+                return "起飞高度必须在 1 到 100 米之间"
+            return ""
+        case "rtl":
+            if (!v.armed)
+                return "返航前需要先解锁"
+            if (!v.gpsValid)
+                return "返航前需要有效 GPS"
+            return v.homeValid ? "" : "返航前需要有效 Home 点"
+        case "land":
+            return v.armed ? "" : "降落前需要先解锁"
+        case "mode":
+            return ""
+        default:
+            return "不支持的控制操作"
+        }
+    }
+
+    function controlGateSummary() {
+        if (!flightControl.canControl || !controlConfirmCheck
+                || !controlConfirmCheck.checked)
+            return flightControl.canControl
+                    ? "请确认当前连接是 SITL 仿真"
+                    : flightControl.blockReason
+
+        var toggleAction = root.vehicle && root.vehicle.armed
+                ? ["disarm", "上锁"] : ["arm", "解锁"]
+        var actions = [
+            toggleAction,
+            ["takeoff", "起飞"],
+            ["rtl", "返航"],
+            ["land", "降落"]
+        ]
+        var reasons = []
+        for (var i = 0; i < actions.length; ++i) {
+            var reason = controlActionDisabledReason(actions[i][0])
+            if (reason)
+                reasons.push(actions[i][1] + "：" + reason)
+        }
+        return reasons.join("；")
+    }
+
+    function executeConfirmedControl() {
+        if (!controlConfirmCheck.checked
+                || !controlActionEnabled(pendingControlAction)) {
+            controlConfirmCheck.checked = false
+            pendingControlAction = ""
+            pendingControlMode = ""
+            return
+        }
+        switch (pendingControlAction) {
+        case "arm": flightControl.arm(); break
+        case "disarm": flightControl.disarm(); break
+        case "takeoff": flightControl.takeoff(controlTakeoffAltitude); break
+        case "rtl": flightControl.rtl(); break
+        case "land": flightControl.land(); break
+        case "mode": flightControl.setMode(pendingControlMode); break
+        }
+        controlConfirmCheck.checked = false
+        pendingControlAction = ""
+        pendingControlMode = ""
+    }
+
+    function controlActionLabel(action) {
+        switch (action) {
+        case "arm": return "解锁"
+        case "disarm": return "上锁"
+        case "takeoff": return "起飞"
+        case "rtl": return "返航"
+        case "land": return "降落"
+        case "mode": return "切换模式到 " + pendingControlMode
+        default: return "执行控制"
+        }
+    }
+
+    function refreshTelemetryModels() {
+        var v = root.vehicle
+        var hasPosition = v && v.positionValid
+        var hasNavigation = v && v.navigationValid
+        var hasHeartbeat = v && v.heartbeatValid
+        var hasBattery = v && v.batteryValid
+        var hasGps = v && v.gpsValid
+
+        keyTelemetryModel.setProperty(0, "value",
+                                      telemetryValue(hasPosition, v ? v.altRel : 0, 1))
+        keyTelemetryModel.setProperty(1, "value",
+                                      telemetryValue(hasNavigation, v ? v.groundSpeed : 0, 1))
+        keyTelemetryModel.setProperty(2, "value",
+                                      telemetryValue(hasBattery, v ? v.batteryVoltage : 0, 1))
+        keyTelemetryModel.setProperty(3, "value",
+                                      hasBattery && v.batteryRemaining >= 0
+                                      ? v.batteryRemaining.toString() : "—")
+        // GPS（星数/fix/HDOP）已移到顶部状态栏 GpsStatusBadge 直绑 VehicleState，
+        // 不再进本模型 —— 同一数据出现两处会让操作员扫视变慢（规范：避免重复数据）。
+        keyTelemetryModel.setProperty(4, "value", root.activeDroneLink)
+        keyTelemetryModel.setProperty(5, "value",
+                                      hasHeartbeat ? v.flightMode : "—")
+
+        navTelemetryModel.setProperty(0, "value",
+                                      telemetryValue(hasPosition, v ? v.lat : 0, 6))
+        navTelemetryModel.setProperty(1, "value",
+                                      telemetryValue(hasPosition, v ? v.lon : 0, 6))
+        navTelemetryModel.setProperty(2, "value",
+                                      telemetryValue(hasPosition, v ? v.altMsl : 0, 1))
+        navTelemetryModel.setProperty(3, "value",
+                                      telemetryValue(hasNavigation, v ? v.climbRate : 0, 1))
+        // HDOP：eph 哨兵（无估计值）必须显示 "—"，不能拿 0 冒充精度读数
+        statusTelemetryModel.setProperty(0, "value",
+                                         root.vehicle && root.vehicle.gpsValid
+                                             && root.vehicle.hdopValid
+                                         ? root.vehicle.hdop.toFixed(2) : "—")
+        statusTelemetryModel.setProperty(1, "value",
+                                         hasHeartbeat ? (v.armed ? "已解锁" : "已上锁") : "—")
+
+        droneModel.clear()
+        if (hasHeartbeat) {
+            droneModel.append({ sysid: v.sysid, callsign: v.flightMode })
+        }
+
+        alarmModel.clear()
+        if (typeof mavlinkLink !== "undefined" && mavlinkLink.linkState === 3) {
+            alarmModel.append({ text: "MAVLink 链路丢失" })
+        }
+        if (hasHeartbeat && !hasGps) {
+            alarmModel.append({ text: "GPS 数据无效或超时" })
+        }
+        if (hasHeartbeat && !hasPosition) {
+            alarmModel.append({ text: "位置数据无效或超时" })
+        }
+        // 低电告警：便捷属性（主电池）与 batteries 列表（多电池）任一命中即告警。
+        // BATTERY_STATUS 未报剩余 % 时（remainingValid=false）静默 —— 没有数据
+        // 不能推出"不低"，但反复弹无依据的告警更糟。
+        var lowBattery = hasBattery && v.batteryRemaining >= 0 && v.batteryRemaining < 20
+        if (v) {
+            var batts = v.batteries
+            for (var bi = 0; bi < batts.length && !lowBattery; ++bi) {
+                var batt = batts[bi]
+                lowBattery = batt.remainingValid && batt.remaining < 20
+            }
+        }
+        if (lowBattery) {
+            alarmModel.append({ text: "电池剩余电量低" })
+        }
+        if (v && v.attitudeReceived && !v.attitudeValid) {
+            alarmModel.append({ text: "姿态数据超时" })
+        }
+        if (v && v.lastStatustext !== "" && v.statustextSeverity <= 4) {
+            alarmModel.append({ text: "飞控告警：" + v.lastStatustext })
+        }
+    }
+
+    // Connections 用 Qt 5.12 的隐式 onXxx 属性语法。
+    // 注意：function onXxx() 函数语法是 Qt 5.15 才加入的，5.12 下会
+    // **静默失效**（不报错也不连信号）——曾因此导致航线编辑不重绘、
+    // 遥测模型停更。Qt 6 迁移时需统一改为 function 语法（见迁移清单）。
+    Connections {
+        target: vehicleRegistry
+        onCurrentChanged: {
+            root.vehicle = vehicleRegistry.current
+            root.refreshTelemetryModels()
+        }
+    }
+
+    Connections {
+        target: root.vehicle
+        onHeartbeatChanged: root.refreshTelemetryModels()
+        onHeartbeatValidChanged: root.refreshTelemetryModels()
+        onAttitudeChanged: root.refreshTelemetryModels()
+        onAttitudeValidChanged: root.refreshTelemetryModels()
+        onNavigationChanged: root.refreshTelemetryModels()
+        onNavigationValidChanged: root.refreshTelemetryModels()
+        onPositionChanged: root.refreshTelemetryModels()
+        onPositionValidChanged: root.refreshTelemetryModels()
+        onGpsChanged: root.refreshTelemetryModels()
+        onGpsValidChanged: root.refreshTelemetryModels()
+        onBatteryChanged: root.refreshTelemetryModels()
+        onBatteryValidChanged: root.refreshTelemetryModels()
+        onHomeChanged: root.refreshTelemetryModels()
+        onStatustextChanged: root.refreshTelemetryModels()
+        // Phase 1 新增数据源的刷新触发。详情页各节直绑这些属性，
+        // 绑定本身会自动更新；这里再刷一次是让常驻关键项与告警重估，
+        // 例如电池列表变化会影响"剩余"关键行与低电告警。
+        onNavigationTargetChanged: root.refreshTelemetryModels()
+        onHomeNavigationChanged: root.refreshTelemetryModels()
+        onMissionChanged: root.refreshTelemetryModels()
+        onRadioStatusChanged: root.refreshTelemetryModels()
+        onSysStatusChanged: root.refreshTelemetryModels()
+        onEkfStatusChanged: root.refreshTelemetryModels()
+        onFlightTimeChanged: root.refreshTelemetryModels()
+        onBatteriesChanged: root.refreshTelemetryModels()
+    }
+
+    Connections {
+        target: mavlinkLink
+        onLinkStateChanged: root.refreshTelemetryModels()
+    }
+
+    Connections {
+        target: flightControl
+        onStateChanged: root.refreshTelemetryModels()
+    }
 
     function lngToPixelX(lng, zoom) {
         return (lng + 180.0) / 360.0 * Math.pow(2, zoom) * tileSize
@@ -142,6 +444,18 @@ ApplicationWindow {
         return m >= 1000.0 ? (m / 1000.0).toFixed(2) + " km" : Math.round(m) + " m"
     }
 
+    // 飞行时间 → HH:MM:SS。适航报告与 QGC 惯例都是这个格式，
+    // 秒数裸显（"3725 s"）读不出量级。
+    function fmtHms(seconds) {
+        var s = Math.max(0, Math.floor(seconds))
+        var h = Math.floor(s / 3600)
+        var m = Math.floor((s % 3600) / 60)
+        var sec = s % 60
+        var mm = (m < 10 ? "0" : "") + m
+        var ss = (sec < 10 ? "0" : "") + sec
+        return h > 0 ? h + ":" + mm + ":" + ss : m + ":" + ss
+    }
+
     // 视口坐标 → 经纬度。拖拽航点和单击加点都靠它，
     // 避免各处重复同一段换算（重复处越多越容易有一处写错）。
     function containerToLon(cx) {
@@ -156,7 +470,9 @@ ApplicationWindow {
     readonly property var cmdTable: [
         { cmd: 16, label: "航点",   glyph: "W" },   // MAV_CMD_NAV_WAYPOINT
         { cmd: 22, label: "起飞",   glyph: "T" },   // MAV_CMD_NAV_TAKEOFF
-        { cmd: 19, label: "悬停",   glyph: "H" },   // MAV_CMD_NAV_LOITER_UNLIM
+        // 19 是 LOITER_TIME 不是 LOITER_UNLIM（17 才是 UNLIM）；
+        // ArduPilot Copter 用 19 + param1=0 表示无限悬停，语义等价。
+        { cmd: 19, label: "悬停",   glyph: "H" },   // MAV_CMD_NAV_LOITER_TIME (p1=0: 无限)
         { cmd: 20, label: "返航",   glyph: "R" },   // MAV_CMD_NAV_RETURN_TO_LAUNCH
         { cmd: 21, label: "降落",   glyph: "L" }    // MAV_CMD_NAV_LAND
     ]
@@ -354,13 +670,13 @@ ApplicationWindow {
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: 30
-            color: "#23233a"
+            color: Theme.surface
 
             // 底部一条分隔线，避免状态栏和下方内容糊在一起
             Rectangle {
                 anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
                 height: 1
-                color: "#3a3a55"
+                color: Theme.border
             }
 
             RowLayout {
@@ -371,14 +687,14 @@ ApplicationWindow {
                 Text {
                     text: "UAV Mission Planner"
                     font.pixelSize: 12
-                    color: "#8fa0ae"
+                    color: Theme.textSecondary
                 }
 
                 Rectangle {
                     Layout.preferredWidth: 1
                     Layout.fillHeight: true
                     Layout.topMargin: 7; Layout.bottomMargin: 7
-                    color: "#3a3a55"
+                    color: Theme.border
                 }
 
                 // 当前飞机：色块 + 呼号 + 链路状态
@@ -396,14 +712,25 @@ ApplicationWindow {
                         text: "当前飞机  " + root.activeDroneLabel
                         font.pixelSize: 13
                         font.bold: true
-                        color: "#ECEFF1"
+                        color: Theme.textPrimary
                     }
                     Text {
                         // 链路状态用"符号 + 文字"双重编码，不靠颜色单独表意
                         text: (root.activeDroneOnline ? "● " : "○ ") + root.activeDroneLink
                         font.pixelSize: 12
-                        color: root.activeDroneOnline ? "#8bbf8e" : "#ff8a80"
+                        color: root.activeDroneOnline ? Theme.success : Theme.danger
                     }
+                }
+
+                // GPS 状态徽章：定位质量是"能不能飞"的判据，提升到全局状态栏
+                // 余光可读（原先埋在右栏遥测一行文本里）。数据由 VehicleState
+                // 直绑；无 GPS_RAW_INT / 超时时由徽章显示"无数据"。
+                GpsStatusBadge {
+                    valid: root.vehicle ? root.vehicle.gpsValid : false
+                    fixType: root.vehicle ? root.vehicle.gpsFixType : 0
+                    satellites: root.vehicle ? root.vehicle.satellitesVisible : 0
+                    hdopValid: root.vehicle ? root.vehicle.hdopValid : false
+                    hdop: root.vehicle ? root.vehicle.hdop : 0
                 }
 
                 Item { Layout.fillWidth: true }
@@ -411,7 +738,7 @@ ApplicationWindow {
                 Text {
                     text: "机队在线 " + droneModel.count
                     font.pixelSize: 12
-                    color: "#8fa0ae"
+                    color: Theme.textSecondary
                 }
             }
         }
@@ -462,7 +789,7 @@ ApplicationWindow {
                 id: controlPanel
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                color: "#2d2d44"
+                color: Theme.bgDeep
 
                 ColumnLayout {
                     id: controlColumn
@@ -480,7 +807,7 @@ ApplicationWindow {
                     Rectangle {
                         Layout.fillWidth: true
                         implicitHeight: 22
-                        radius: 3
+                        radius: 8
                         color: alarmModel.count > 0 ? "#5c1f1f" : "#1f2b22"
 
                         // 左侧色条 —— 不是装饰，是必需的。
@@ -493,7 +820,7 @@ ApplicationWindow {
                             anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
                             width: 4
                             radius: 2
-                            color: alarmModel.count > 0 ? "#ff6b6b" : "#7CC47F"
+                            color: alarmModel.count > 0 ? Theme.danger : Theme.success
                         }
 
                         // 文字本身也带语义（"系统正常" / 告警内容），不靠颜色单独表意
@@ -503,17 +830,18 @@ ApplicationWindow {
                             verticalAlignment: Text.AlignVCenter
                             text: alarmModel.count > 0 ? root.alarmText : "系统正常 · 无告警"
                             font.pixelSize: 12
-                            color: alarmModel.count > 0 ? "#FFCDD2" : "#8bbf8e"
+                            color: alarmModel.count > 0 ? "#FCA5A5" : Theme.success
                             elide: Text.ElideRight
                         }
                     }
 
                     // ================= 常驻关键遥测 =================
-                    // 这 8 项是"飞的时候必须盯着的"，不吃滚动、永远可见。
-                    // 详情项放下面的标签页里，平铺一定放不下。
+                    // 这 6 项是"飞的时候必须盯着的"，不吃滚动、永远可见。
+                    // GPS 已移到顶部状态栏徽章；详情项放下面的标签页里，
+                    // 平铺一定放不下。
                     RowLayout {
                         Layout.fillWidth: true
-                        Text { text: "遥测"; font.pixelSize: 13; font.bold: true; color: "#90A4AE"
+                        Text { text: "遥测"; font.pixelSize: 13; font.bold: true; color: Theme.textSecondary
                                Layout.fillWidth: true }
 
                         // 「退出程序」从操作按钮区移到这里。规范点名的 GCS 常见人因缺陷之一
@@ -525,7 +853,7 @@ ApplicationWindow {
                             implicitHeight: 22
                             font.pixelSize: 11
                             Layout.preferredWidth: 48
-                            baseColor: "#3a3a55"; pressedColor: "#8c3b3b"
+                            baseColor: Theme.border; pressedColor: "#8c3b3b"
                             onClicked: showExitDialog = true
                         }
                     }
@@ -534,12 +862,17 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         spacing: 12
 
-                        // 姿态仪：pitch/roll 现为 0，M6 由 ATTITUDE 消息驱动。
-                        // 需要目视核对仪表本身时可打开其 demoDrive（默认关闭）。
-                        AttitudeIndicator {
+                        // 姿态仪由当前飞机的 ATTITUDE 消息驱动。无效姿态不是
+                        // "水平飞行"，遮罩交给组件的 valid 状态呈现。
+                        // QFIAttitudeIndicator：QFlightInstruments（MIT）视觉规格，
+                        // 四层 SVG + 物理正确的横滚轴俯仰位移。
+                        QFIAttitudeIndicator {
                             Layout.preferredWidth: root.gaugeSize
                             Layout.preferredHeight: root.gaugeSize
                             Layout.alignment: Qt.AlignTop
+                            valid: root.vehicle ? root.vehicle.attitudeValid : false
+                            pitch: root.vehicle && root.vehicle.attitudeValid ? root.vehicle.pitch : 0
+                            roll: root.vehicle && root.vehicle.attitudeValid ? root.vehicle.roll : 0
                         }
 
                         // 航向罗盘：额外承载"返航方位"和"下一航点方位"两个标记 ——
@@ -549,6 +882,12 @@ ApplicationWindow {
                             Layout.preferredWidth: root.gaugeSize
                             Layout.preferredHeight: root.gaugeSize
                             Layout.alignment: Qt.AlignTop
+                            valid: root.vehicle ? root.vehicle.navigationValid : false
+                            heading: root.vehicle && root.vehicle.navigationValid ? root.vehicle.heading : 0
+                            homeBearing: root.vehicle && root.vehicle.homeNavigationValid
+                                         ? root.vehicle.homeBearing : -1
+                            waypointBearing: root.vehicle && root.vehicle.navigationTargetValid
+                                             ? root.vehicle.targetBearing : -1
                         }
 
                         // 阈值由 480 提到 560：两个 106px 仪表占掉约 236px，
@@ -566,12 +905,12 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     spacing: 6
                                     // 颜色同 TelemetryRow.qml：对比度算过，单位不能用 #5c6b7a（仅 2.80）
-                                    Text { text: model.label; font.pixelSize: 12; color: "#8fa0ae"
+                                    Text { text: model.label; font.pixelSize: 12; color: Theme.textSecondary
                                            Layout.preferredWidth: 52 }
-                                    Text { text: model.value; font.pixelSize: 12; color: "#ECEFF1"
+                                    Text { text: model.value; font.pixelSize: 12; color: Theme.textPrimary
                                            font.family: "Consolas"
                                            Layout.fillWidth: true; elide: Text.ElideRight }
-                                    Text { text: model.unit; font.pixelSize: 11; color: "#8797a5"
+                                    Text { text: model.unit; font.pixelSize: 11; color: Theme.textSecondary
                                            Layout.preferredWidth: 32 }
                                 }
                             }
@@ -581,10 +920,18 @@ ApplicationWindow {
                     // ================= 详情 / 机队（标签页）=================
                     // 让每页独占剩余空间，而不是把 14 项详情和机队列表一起挤在竖排里。
                     // 也留出日后加「日志」「参数」页的位置。
+                    // 分段式页签（segmented control）：选中页签用整块药丸高亮，
+                    // 不再用底部下划线 —— 药丸的命中区域感更强，页签间的边界
+                    // 由容器凹槽表达，是现代桌面/移动端通用控件形态。
                     TabBar {
                         id: detailTabs
                         Layout.fillWidth: true
-                        background: Rectangle { color: "transparent" }
+                        background: Rectangle {
+                            radius: 9
+                            color: Theme.bgDeep
+                            border.width: 1
+                            border.color: Theme.border
+                        }
 
                         TabButton {
                             id: tabDetail
@@ -594,17 +941,14 @@ ApplicationWindow {
                             horizontalPadding: 12
                             contentItem: Text {
                                 text: tabDetail.text; font.pixelSize: 12
-                                color: tabDetail.checked ? "#ECEFF1" : "#8fa0ae"
+                                color: tabDetail.checked ? Theme.textPrimary : Theme.textSecondary
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
                             background: Rectangle {
-                                color: "transparent"
-                                Rectangle {
-                                    anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-                                    height: 2
-                                    color: tabDetail.checked ? "#42A5F5" : "transparent"
-                                }
+                                radius: 7
+                                color: tabDetail.checked ? Theme.surfaceRaised : "transparent"
+                                Behavior on color { ColorAnimation { duration: 90 } }
                             }
                         }
                         TabButton {
@@ -613,17 +957,14 @@ ApplicationWindow {
                             horizontalPadding: 12
                             contentItem: Text {
                                 text: tabFleet.text; font.pixelSize: 12
-                                color: tabFleet.checked ? "#ECEFF1" : "#8fa0ae"
+                                color: tabFleet.checked ? Theme.textPrimary : Theme.textSecondary
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
                             background: Rectangle {
-                                color: "transparent"
-                                Rectangle {
-                                    anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-                                    height: 2
-                                    color: tabFleet.checked ? root.accentColor : "transparent"
-                                }
+                                radius: 7
+                                color: tabFleet.checked ? Theme.surfaceRaised : "transparent"
+                                Behavior on color { ColorAnimation { duration: 90 } }
                             }
                         }
                         // 航线页：任务航点表 + 属性编辑。
@@ -636,17 +977,53 @@ ApplicationWindow {
                             horizontalPadding: 12
                             contentItem: Text {
                                 text: tabRoute.text; font.pixelSize: 12
-                                color: tabRoute.checked ? "#ECEFF1" : "#8fa0ae"
+                                color: tabRoute.checked ? Theme.textPrimary : Theme.textSecondary
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
                             background: Rectangle {
-                                color: "transparent"
-                                Rectangle {
-                                    anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-                                    height: 2
-                                    color: tabRoute.checked ? root.accentColor : "transparent"
-                                }
+                                radius: 7
+                                color: tabRoute.checked ? Theme.surfaceRaised : "transparent"
+                                Behavior on color { ColorAnimation { duration: 90 } }
+                            }
+                        }
+                        // 控制页：飞控命令与辅助操作独占一页。
+                        // 原先这些控件直接排在详情下方，把导航/健康/电池详情挤到
+                        // 视口外还互相争抢高度；收进页签后详情区可以安心滚动，
+                        // 控制逻辑（requestControl/SITL 门禁/确认框）一行不动。
+                        TabButton {
+                            id: tabControl
+                            text: "控制"
+                            horizontalPadding: 12
+                            contentItem: Text {
+                                text: tabControl.text; font.pixelSize: 12
+                                color: tabControl.checked ? Theme.textPrimary : Theme.textSecondary
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                radius: 7
+                                color: tabControl.checked ? Theme.surfaceRaised : "transparent"
+                                Behavior on color { ColorAnimation { duration: 90 } }
+                            }
+                        }
+                        // 参数页：飞控参数的读取 / 过滤 / 写入。
+                        // 读取走 bulk 协议（PARAM_REQUEST_LIST + 静默判完成），
+                        // 写入先读类型再 SET —— 这套流程在 ParameterControl 里闭环。
+                        TabButton {
+                            id: tabParam
+                            text: "参数"
+                            horizontalPadding: 12
+                            contentItem: Text {
+                                text: tabParam.text; font.pixelSize: 12
+                                color: tabParam.checked ? Theme.textPrimary : Theme.textSecondary
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                radius: 7
+                                color: tabParam.checked ? Theme.surfaceRaised : "transparent"
+                                Behavior on color { ColorAnimation { duration: 90 } }
                             }
                         }
                     }
@@ -654,9 +1031,9 @@ ApplicationWindow {
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        radius: 4
-                        color: "#23233a"
-                        border.color: "#3a3a55"; border.width: 1
+                        radius: Theme.radiusCard
+                        color: Theme.surface
+                        border.color: Theme.border; border.width: 1
 
                         StackLayout {
                             anchors.fill: parent; anchors.margins: 8
@@ -685,7 +1062,11 @@ ApplicationWindow {
                                     spacing: 3
 
                                     // ---------- 导航 ----------
-                                    Text { text: "导航"; font.pixelSize: 12; font.bold: true; color: "#90A4AE"
+                                    // 前四行随位置/导航消息高频刷新（走模型）；
+                                    // 任务与 Home 行是 Phase 1 新增的独立有效性标记，
+                                    // 直接绑定 VehicleState —— 值与有效性同源，不会出现
+                                    // "数值刷新了、有效性忘更新"的两处状态漂移。
+                                    Text { text: "导航"; font.pixelSize: 12; font.bold: true; color: Theme.textSecondary
                                            Layout.fillWidth: true }
                                     Repeater {
                                         model: navTelemetryModel
@@ -694,44 +1075,171 @@ ApplicationWindow {
                                             label: model.label; value: model.value; unit: model.unit
                                         }
                                     }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "距 Home"
+                                        value: root.vehicle && root.vehicle.homeNavigationValid
+                                               ? root.fmtDistance(root.vehicle.homeDistance) : "—"
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "到下一航点"
+                                        value: root.vehicle && root.vehicle.navigationTargetValid
+                                               ? root.fmtDistance(root.vehicle.targetDistance) : "—"
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "航点方位"
+                                        value: root.vehicle && root.vehicle.navigationTargetValid
+                                               ? Math.round(root.vehicle.targetBearing) + "°" : "—"
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "返航方位"
+                                        value: root.vehicle && root.vehicle.homeNavigationValid
+                                               ? Math.round(root.vehicle.homeBearing) + "°" : "—"
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "当前航点"
+                                        value: root.vehicle && root.vehicle.missionCurrentValid
+                                               ? (root.vehicle.currentWaypoint + " / " + root.vehicle.missionTotal)
+                                               : "—"
+                                    }
 
                                     // ---------- 动力 ----------
-                                    // 每块电池一组。M3 从 BATTERY_STATUS 按 id 分组后
-                                    // 增删 batteryModel，分组自动跟着变 —— 加电池不用改 UI。
-                                    Text { text: "动力"; font.pixelSize: 12; font.bold: true; color: "#90A4AE"
+                                    // 每块电池一组，直接吃 VehicleState.batteries（按 id 升序，
+                                    // stale 项已由 C++ 剔除）。多电池 = 多条 BATTERY_STATUS 流，
+                                    // 加电池不需要改 UI。
+                                    Text { text: "动力"; font.pixelSize: 12; font.bold: true; color: Theme.textSecondary
                                            Layout.topMargin: 6; Layout.fillWidth: true }
                                     Repeater {
-                                        model: batteryModel
+                                        model: root.vehicle ? root.vehicle.batteries : []
                                         delegate: ColumnLayout {
                                             Layout.fillWidth: true
                                             spacing: 3
 
                                             // 只有一块电池时不显示编号，避免多余标题
                                             Text {
-                                                visible: batteryModel.count > 1
-                                                text: "电池 " + (model.batteryIndex + 1)
-                                                font.pixelSize: 11; color: "#8797a5"
+                                                visible: root.vehicle && root.vehicle.batteries.length > 1
+                                                text: "电池 " + (index + 1) + "（id " + modelData.id + "）"
+                                                font.pixelSize: 11; color: Theme.textSecondary
                                                 Layout.fillWidth: true
                                             }
                                             TelemetryRow { Layout.fillWidth: true
-                                                           label: "电压"; value: model.voltage; unit: "V" }
+                                                           label: "电压"
+                                                           value: modelData.voltageValid
+                                                                  ? modelData.voltage.toFixed(1) : "—"
+                                                           unit: "V" }
                                             TelemetryRow { Layout.fillWidth: true
-                                                           label: "电流"; value: model.current; unit: "A" }
+                                                           label: "电流"
+                                                           value: modelData.currentValid
+                                                                  ? modelData.current.toFixed(1) : "—"
+                                                           unit: "A" }
                                             TelemetryRow { Layout.fillWidth: true
-                                                           label: "剩余"; value: model.remaining; unit: "%" }
+                                                           label: "剩余"
+                                                           value: modelData.remainingValid
+                                                                  ? modelData.remaining : "—"
+                                                           unit: "%" }
                                             TelemetryRow { Layout.fillWidth: true
-                                                           label: "已耗容量"; value: model.consumed; unit: "mAh" }
+                                                           label: "已耗容量"
+                                                           value: modelData.consumedValid
+                                                                  ? modelData.consumedMah : "—"
+                                                           unit: "mAh" }
                                         }
                                     }
 
                                     // ---------- 状态 ----------
-                                    Text { text: "状态"; font.pixelSize: 12; font.bold: true; color: "#90A4AE"
+                                    // HDOP 是"能不能飞"的判据之一：eph 哨兵（无估计值）必须
+                                    // 显示 "—" 而不是 0。飞行时间/传感器/EKF/链路同段直绑。
+                                    Text { text: "状态"; font.pixelSize: 12; font.bold: true; color: Theme.textSecondary
                                            Layout.topMargin: 6; Layout.fillWidth: true }
                                     Repeater {
                                         model: statusTelemetryModel
                                         delegate: TelemetryRow {
                                             Layout.fillWidth: true
                                             label: model.label; value: model.value; unit: model.unit
+                                        }
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "飞行时间"
+                                        value: root.vehicle && root.vehicle.flightTimeValid
+                                               ? root.fmtHms(root.vehicle.flightTimeSeconds) : "—"
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "计时来源"
+                                        value: root.vehicle && root.vehicle.flightTimeValid
+                                               ? (root.vehicle.flightTimeSource === "flight_information"
+                                                  ? "飞控上报" : "地面站计时") : "—"
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "EKF"
+                                        value: root.vehicle && root.vehicle.ekfStatusValid
+                                               ? "正常 (0x" + ("0000" + root.vehicle.ekfStatusFlags.toString(16)).slice(-4) + ")"
+                                               : "—"
+                                    }
+
+                                    // ---------- 传感器健康 ----------
+                                    // 六项固定顺序由 C++ 提供（陀螺仪/加速度计/罗盘/气压计/GPS/RC接收机），
+                                    // SYS_STATUS 超时后 C++ 会把全部项置为"未知"。
+                                    Text { text: "传感器健康"; font.pixelSize: 12; font.bold: true; color: Theme.textSecondary
+                                           Layout.topMargin: 6; Layout.fillWidth: true }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "上报状态"
+                                        value: root.vehicle && root.vehicle.sysStatusValid
+                                               ? "已上报" : "未上报 / 超时"
+                                    }
+                                    Repeater {
+                                        model: root.vehicle ? root.vehicle.sensorHealth : []
+                                        delegate: RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+                                            Text { text: modelData.name; font.pixelSize: 12; color: Theme.textSecondary
+                                                   Layout.preferredWidth: 52 }
+                                            Text { text: modelData.status; font.pixelSize: 12
+                                                   font.family: "Consolas"
+                                                   color: modelData.status === "正常" ? Theme.success
+                                                          : (modelData.status === "故障" ? Theme.danger : Theme.textSoft)
+                                                   Layout.fillWidth: true }
+                                        }
+                                    }
+
+                                    // ---------- 链路详情 ----------
+                                    // RSSI 等来自 RADIO_STATUS。数传未上报（很多链路不发这条消息）
+                                    // 时明确说"无无线电数据"，不能拿 0% 冒充读数。
+                                    Text { text: "链路详情"; font.pixelSize: 12; font.bold: true; color: Theme.textSecondary
+                                           Layout.topMargin: 6; Layout.fillWidth: true }
+                                    Text {
+                                        visible: !(root.vehicle && root.vehicle.radioStatusValid)
+                                        text: "无无线电数据"
+                                        font.pixelSize: 11; color: Theme.textSecondary
+                                        Layout.fillWidth: true
+                                    }
+                                    Repeater {
+                                        // 空模型 + visible 组合：未上报时整组行直接不渲染
+                                        model: root.vehicle && root.vehicle.radioStatusValid ? 1 : 0
+                                        delegate: ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 3
+                                            TelemetryRow { Layout.fillWidth: true
+                                                           label: "RSSI"
+                                                           value: root.vehicle.radioRssi + " %" }
+                                            TelemetryRow { Layout.fillWidth: true
+                                                           label: "远端 RSSI"
+                                                           value: root.vehicle.radioRemoteRssi >= 0
+                                                                  ? root.vehicle.radioRemoteRssi + " %" : "—" }
+                                            TelemetryRow { Layout.fillWidth: true
+                                                           label: "TX 缓冲"
+                                                           value: root.vehicle.radioTxBuffer >= 0
+                                                                  ? root.vehicle.radioTxBuffer + " %" : "—" }
+                                            TelemetryRow { Layout.fillWidth: true
+                                                           label: "接收错误"
+                                                           value: root.vehicle.radioRxErrors >= 0
+                                                                  ? root.vehicle.radioRxErrors : "—" }
                                         }
                                     }
                                 }
@@ -749,7 +1257,7 @@ ApplicationWindow {
                                     spacing: 2
                                     delegate: Text {
                                         text: "#" + model.sysid + "   " + model.callsign
-                                        font.pixelSize: 12; color: "#B0BEC5"
+                                        font.pixelSize: 12; color: Theme.textSoft
                                     }
                                 }
                                 // 空态提示：必须放在 ListView 之后才叠在它上层
@@ -757,7 +1265,7 @@ ApplicationWindow {
                                     anchors.centerIn: parent
                                     visible: droneModel.count === 0
                                     text: "未连接 — MAVLink 于 M3 接入"
-                                    font.pixelSize: 11; color: "#8797a5"
+                                    font.pixelSize: 11; color: Theme.textSecondary
                                 }
                             }
 
@@ -775,20 +1283,154 @@ ApplicationWindow {
                                         text: root.currentDroneLabel + " · " + missionModel.count + " 航点"
                                               + (missionModel.count > 1
                                                  ? " · " + root.fmtDistance(root.missionDistanceM) : "")
-                                        font.pixelSize: 11; color: "#8fa0ae"
+                                        font.pixelSize: 11; color: Theme.textSecondary
                                         Layout.fillWidth: true; elide: Text.ElideRight
+                                    }
+                                    // 上传任务：把本地编辑的航线经 MAVLink Mission Protocol
+                                    // 写进飞控。上传后需手动切 AUTO 模式才开始按航线飞行
+                                    // （不上传/不切模式，飞控根本不知道这条航线的存在）。
+                                    ActionButton {
+                                        text: missionControl.busy ? "上传中…" : "上传任务"
+                                        implicitHeight: 20; font.pixelSize: 11
+                                        Layout.preferredWidth: 74
+                                        baseColor: Theme.border; pressedColor: Theme.accentBright
+                                        enabled: missionControl.canUpload && missionModel.count > 0
+                                        onClicked: missionControl.uploadMission(
+                                                       root.missionToVariantList())
+                                    }
+                                    ActionButton {
+                                        id: downloadMissionButton
+                                        text: missionControl.busy ? "传输中…" : "从飞控下载"
+                                        implicitHeight: 20; font.pixelSize: 11
+                                        Layout.preferredWidth: 74
+                                        baseColor: Theme.border; pressedColor: Theme.accentBright
+                                        enabled: missionControl.canDownload
+                                        onClicked: missionControl.downloadMission()
+                                    }
+                                    ActionButton {
+                                        id: clearMissionButton
+                                        text: "清除飞控任务"
+                                        implicitHeight: 20; font.pixelSize: 11
+                                        // 6 个汉字内容（66px）+ 16px 内边距，74 放不下会截字
+                                        Layout.preferredWidth: 86
+                                        baseColor: Theme.border; pressedColor: Theme.accentBright
+                                        enabled: missionControl.canDownload && !missionControl.busy
+                                        // 清除飞控侧任务是不可逆操作：误触一次按钮就把
+                                        // 飞控里整条任务抹掉（本地草稿不受影响但需要
+                                        // 重新上传）。弹确认框，与控制页危险操作一致。
+                                        onClicked: clearMissionConfirmDialog.open()
+                                    }
+                                    Connections {
+                                        target: missionControl
+                                        // 隐式语法（Qt 5.12；function 语法 5.15 才支持）
+                                        onMissionDownloaded: {
+                                            replaceMission(waypoints)
+                                        }
+                                    }
+                                    Dialog {
+                                        id: clearMissionConfirmDialog
+                                        modal: true
+                                        visible: false
+                                        padding: 16
+                                        background: Rectangle {
+                                            color: Theme.surface
+                                            radius: 12
+                                            border.width: 1
+                                            border.color: Theme.borderStrong
+                                        }
+                                        contentItem: ColumnLayout {
+                                            implicitWidth: 320
+                                            spacing: 14
+                                            Text {
+                                                text: "确认清除飞控任务"
+                                                font.pixelSize: 14; font.bold: true
+                                                color: Theme.textPrimary
+                                                Layout.fillWidth: true
+                                            }
+                                            Text {
+                                                text: "将清除飞控内存中的任务航线（本地航线草稿不受影响）。\n该操作不可撤销，确定继续吗？"
+                                                font.pixelSize: 12
+                                                color: Theme.textPrimary
+                                                wrapMode: Text.WordWrap
+                                                Layout.fillWidth: true
+                                            }
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 10
+                                                Item { Layout.fillWidth: true }
+                                                ActionButton {
+                                                    text: "取消"
+                                                    implicitHeight: 30
+                                                    Layout.preferredWidth: 88
+                                                    font.pixelSize: 12
+                                                    baseColor: Theme.border
+                                                    pressedColor: Theme.accentBright
+                                                    onClicked: clearMissionConfirmDialog.close()
+                                                }
+                                                // 危险操作主按钮用暗红系，与中性的"取消"拉开层级
+                                                ActionButton {
+                                                    text: "清除"
+                                                    implicitHeight: 30
+                                                    Layout.preferredWidth: 88
+                                                    font.pixelSize: 12
+                                                    baseColor: "#7F1D1D"
+                                                    pressedColor: "#A1263A"
+                                                    onClicked: {
+                                                        missionControl.clearMission()
+                                                        clearMissionConfirmDialog.close()
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                     ActionButton {
                                         text: "航线文件"
                                         implicitHeight: 20; font.pixelSize: 11
                                         Layout.preferredWidth: 74
-                                        baseColor: "#3a3a55"; pressedColor: "#90CAF9"
+                                        baseColor: Theme.border; pressedColor: Theme.accentBright
                                         onClicked: {
                                             root.reloadMissionList()
                                             missionFileDialog.open()
                                         }
                                     }
                                 }
+
+                                // 上传状态行：Idle 时完全隐藏，不占据视线的注意力；
+                                // 上传中带进度计数（x / N+1，含飞控侧 WP0 占位）。
+                                Text {
+                                    Layout.fillWidth: true
+                                    visible: missionControl.uploadState !== 0
+                                    text: missionControl.uploadState === 1
+                                          ? missionControl.statusText + "  "
+                                            + missionControl.progressSent + " / "
+                                            + missionControl.progressTotal
+                                          : missionControl.statusText
+                                    font.pixelSize: 11
+                                    color: missionControl.uploadState === 3 ? "#FF8A80"
+                                           : (missionControl.uploadState === 2
+                                              ? "#8BBF8E" : "#FFD54F")
+                                    elide: Text.ElideRight
+                                }
+                        Text {
+                            visible: missionControl.downloadState !== 0
+                            text: missionControl.downloadState === 1
+                                  ? "下载中 " + missionControl.progressReceived + " / " + missionControl.downloadTotal
+                                  : missionControl.statusText
+                            color: missionControl.downloadState === 3 ? "#FF8A80" : "#E0E0E0"
+                        }
+                        // 命令类操作（清除任务 / 设置当前航点）的状态反馈。
+                        // 之前 commandState 没有任何显示位置，操作后用户看不到
+                        // "已请求从第 N 项继续"或失败原因。
+                        Text {
+                            visible: missionControl.commandState !== 0
+                            text: missionControl.statusText
+                            font.pixelSize: 11
+                            color: missionControl.commandState === 3 ? "#FF8A80"
+                                   : (missionControl.commandState === 2
+                                      ? "#8BBF8E" : "#FFD54F")
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
 
                                 // 航点表。列为 序号 / 命令 / 高度 / 距上一点。
                                 // 「距上一点」比总长更有用：规划时最常问的是"这一段多长"。
@@ -805,7 +1447,7 @@ ApplicationWindow {
                                         height: 22
                                         radius: 2
                                         color: root.selectedWaypoint === model.seq
-                                               ? "#2f4a63" : "transparent"
+                                               ? Theme.selection : "transparent"
 
                                         RowLayout {
                                             anchors.fill: parent
@@ -814,16 +1456,16 @@ ApplicationWindow {
 
                                             Text { text: model.seq
                                                    font.pixelSize: 11; font.family: "Consolas"
-                                                   color: "#8fa0ae"; Layout.preferredWidth: 20 }
+                                                   color: Theme.textSecondary; Layout.preferredWidth: 20 }
                                             Text { text: root.cmdLabel(model.cmd)
-                                                   font.pixelSize: 11; color: "#ECEFF1"
+                                                   font.pixelSize: 11; color: Theme.textPrimary
                                                    Layout.preferredWidth: 36 }
                                             Text { text: Number(model.alt).toFixed(0) + " m"
                                                    font.pixelSize: 11; font.family: "Consolas"
-                                                   color: "#ECEFF1"; Layout.preferredWidth: 54 }
+                                                   color: Theme.textPrimary; Layout.preferredWidth: 54 }
                                             Text { text: root.legDistanceText(index)
                                                    font.pixelSize: 11; font.family: "Consolas"
-                                                   color: "#8fa0ae"
+                                                   color: Theme.textSecondary
                                                    Layout.fillWidth: true; elide: Text.ElideRight }
                                         }
                                         MouseArea {
@@ -836,7 +1478,7 @@ ApplicationWindow {
                                         anchors.centerIn: parent
                                         visible: missionModel.count === 0
                                         text: "航线为空 — 打开「编辑航线」后单击地图添加航点"
-                                        font.pixelSize: 11; color: "#8797a5"
+                                        font.pixelSize: 11; color: Theme.textSecondary
                                     }
                                 }
 
@@ -848,22 +1490,23 @@ ApplicationWindow {
                                     visible: root.selectedWaypoint > 0
 
                                     Text { text: "航点 " + root.selectedWaypoint
-                                           font.pixelSize: 11; color: "#8fa0ae" }
+                                           font.pixelSize: 11; color: Theme.textSecondary }
                                     Item { Layout.fillWidth: true }
 
                                     // 命令类型用按钮而非下拉框：只有五项，全展开比"点开再选"
                                     // 少一次操作，而且当前类型始终可见（下拉框收起时看不到当前值）。
-                                    // 宽度 36 而非 40：这一行还要放下删除按钮，窄窗口下才不至于溢出。
+                                    // 宽度 40 与删除/步进按钮一致：36px 减 16px 内边距只剩
+                                    // 20px 内容区，两个汉字约需 22px，会被 elide 截成单字。
                                     Repeater {
                                         model: root.cmdTable
                                         delegate: ActionButton {
                                             text: modelData.label
                                             implicitHeight: 20
                                             font.pixelSize: 11
-                                            Layout.preferredWidth: 36
+                                            Layout.preferredWidth: 40
                                             baseColor: root.selectedCmd === modelData.cmd
-                                                       ? root.accentColor : "#3a3a55"
-                                            pressedColor: "#90CAF9"
+                                                       ? root.accentColor : Theme.border
+                                            pressedColor: Theme.accentBright
                                             onClicked: root.setSelectedCmd(modelData.cmd)
                                         }
                                     }
@@ -893,84 +1536,662 @@ ApplicationWindow {
                                     visible: root.selectedWaypoint > 0
 
                                     Text { text: "相对高度"
-                                           font.pixelSize: 11; color: "#8fa0ae" }
+                                           font.pixelSize: 11; color: Theme.textSecondary }
                                     ActionButton {
                                         text: "−50"; implicitHeight: 20; font.pixelSize: 11
                                         Layout.preferredWidth: 40
-                                        baseColor: "#3a3a55"; pressedColor: "#90CAF9"
+                                        baseColor: Theme.border; pressedColor: Theme.accentBright
                                         onClicked: root.stepSelectedAlt(-50)
                                     }
                                     ActionButton {
                                         text: "−10"; implicitHeight: 20; font.pixelSize: 11
                                         Layout.preferredWidth: 40
-                                        baseColor: "#3a3a55"; pressedColor: "#90CAF9"
+                                        baseColor: Theme.border; pressedColor: Theme.accentBright
                                         onClicked: root.stepSelectedAlt(-10)
                                     }
                                     Text {
                                         text: root.selectedAlt.toFixed(0) + " m"
                                         font.pixelSize: 12; font.family: "Consolas"
-                                        color: "#ECEFF1"
+                                        color: Theme.textPrimary
                                         Layout.preferredWidth: 56
                                         horizontalAlignment: Text.AlignHCenter
                                     }
                                     ActionButton {
                                         text: "+10"; implicitHeight: 20; font.pixelSize: 11
                                         Layout.preferredWidth: 40
-                                        baseColor: "#3a3a55"; pressedColor: "#90CAF9"
+                                        baseColor: Theme.border; pressedColor: Theme.accentBright
                                         onClicked: root.stepSelectedAlt(10)
                                     }
                                     ActionButton {
                                         text: "+50"; implicitHeight: 20; font.pixelSize: 11
                                         Layout.preferredWidth: 40
-                                        baseColor: "#3a3a55"; pressedColor: "#90CAF9"
+                                        baseColor: Theme.border; pressedColor: Theme.accentBright
                                         onClicked: root.stepSelectedAlt(50)
                                     }
                                     Item { Layout.fillWidth: true }
+                                }
+
+                                // 设置当前航点：让飞控从选中航点继续执行任务
+                                //（MAV_CMD_DO_SET_MISSION_CURRENT）。这是飞行中命令，
+                                // 影响真实飞机的任务进程，走确认对话框（与清除任务同级防护）。
+                                // seq 0 是 home 占位不可选（编辑行 visible 门禁已排除）。
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    visible: root.selectedWaypoint > 0
+
+                                    ActionButton {
+                                        text: "从此航点继续"
+                                        implicitHeight: 20; font.pixelSize: 11
+                                        // 6 汉字（66px）+ 16px 内边距
+                                        Layout.preferredWidth: 88
+                                        baseColor: Theme.border; pressedColor: Theme.accentBright
+                                        enabled: missionControl.canDownload && !missionControl.busy
+                                        onClicked: setCurrentItemConfirmDialog.open()
+                                    }
+                                    Text {
+                                        text: "让飞控跳转到航点 " + root.selectedWaypoint
+                                              + " 并从那里继续执行任务"
+                                        font.pixelSize: 10
+                                        color: Theme.textSecondary
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                    }
+                                }
+
+                                Dialog {
+                                    id: setCurrentItemConfirmDialog
+                                    modal: true
+                                    visible: false
+                                    padding: 16
+                                    background: Rectangle {
+                                        color: Theme.surface
+                                        radius: 12
+                                        border.width: 1
+                                        border.color: Theme.borderStrong
+                                    }
+                                    contentItem: ColumnLayout {
+                                        implicitWidth: 320
+                                        spacing: 14
+                                        Text {
+                                            text: "确认从航点 " + root.selectedWaypoint + " 继续？"
+                                            font.pixelSize: 14; font.bold: true
+                                            color: Theme.textPrimary
+                                            Layout.fillWidth: true
+                                        }
+                                        Text {
+                                            text: "飞行中的飞机将中止当前航段，直接飞向航点 "
+                                                  + root.selectedWaypoint + " 并继续执行后续任务。\n"
+                                                  + "请确认飞机位置适合切换航线。"
+                                            font.pixelSize: 12
+                                            color: Theme.textPrimary
+                                            wrapMode: Text.WordWrap
+                                            Layout.fillWidth: true
+                                        }
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 10
+                                            Item { Layout.fillWidth: true }
+                                            ActionButton {
+                                                text: "取消"
+                                                implicitHeight: 30
+                                                Layout.preferredWidth: 88
+                                                font.pixelSize: 12
+                                                baseColor: Theme.border
+                                                pressedColor: Theme.accentBright
+                                                onClicked: setCurrentItemConfirmDialog.close()
+                                            }
+                                            // 主操作按钮：accentDeep 底（与控制确认同级惯例）
+                                            ActionButton {
+                                                text: "继续"
+                                                implicitHeight: 30
+                                                Layout.preferredWidth: 88
+                                                font.pixelSize: 12
+                                                baseColor: Theme.accentDeep
+                                                pressedColor: Theme.accent
+                                                onClicked: {
+                                                    missionControl.setCurrentItem(root.selectedWaypoint)
+                                                    setCurrentItemConfirmDialog.close()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // ---- 控制页：飞控命令与辅助操作独占一页 ----
+                            // 详情区改为内部滚动后，控制块不再与详情争抢右栏高度。
+                            // 控制逻辑（requestControl/SITL 门禁/确认框）一行未改。
+                            Flickable {
+                                id: controlFlick
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+                                contentWidth: width
+                                contentHeight: controlTabCol.implicitHeight + 16
+                                boundsBehavior: Flickable.StopAtBounds
+                                ScrollBar.vertical: ScrollBar { }
+
+                                ColumnLayout {
+                                    id: controlTabCol
+                                    width: controlFlick.width
+                                    spacing: root.panelGap
+
+                                    // ================= P0 飞行控制 =================
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        implicitHeight: controlGroup.implicitHeight + 16
+                                        radius: Theme.radiusCard
+                                        color: Theme.surfaceRaised
+                                        border.width: 1
+                                        border.color: flightControl.canControl ? "#3E5C7E" : Theme.border
+
+                                        ColumnLayout {
+                                            id: controlGroup
+                                            anchors { left: parent.left; right: parent.right; top: parent.top }
+                                            anchors.margins: 8
+                                            spacing: 6
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                Text {
+                                                    text: "飞行控制"
+                                                    font.pixelSize: 13
+                                                    font.bold: true
+                                                    color: Theme.textSecondary
+                                                    Layout.fillWidth: true
+                                                }
+                                                Text {
+                                                    text: flightControl.enabled
+                                                          ? "SITL 专用，不自动识别飞控"
+                                                          : "控制已关闭"
+                                                    font.pixelSize: 10
+                                                    color: flightControl.enabled ? Theme.warning : Theme.danger
+                                                }
+                                            }
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 6
+                                                Text {
+                                                    text: "当前模式：" + (root.vehicle && root.vehicle.heartbeatValid
+                                                                          ? root.vehicle.flightMode : "—")
+                                                    font.pixelSize: 11
+                                                    color: Theme.textSecondary
+                                                    Layout.fillWidth: true
+                                                    elide: Text.ElideRight
+                                                }
+                                                Text {
+                                                    text: "目标模式"
+                                                    font.pixelSize: 11
+                                                    color: Theme.textSecondary
+                                                }
+                                                ComboBox {
+                                                    id: controlModeBox
+                                                    Layout.fillWidth: true
+                                                    model: flightControl.availableModes
+                                                    currentIndex: {
+                                                        var modes = flightControl.availableModes
+                                                        // 拆除序列防御：availableModes 可能在
+                                                        // 对象树拆除期变 undefined
+                                                        var index = (modes && modes.length)
+                                                            ? modes.indexOf(root.vehicle
+                                                                ? root.vehicle.flightMode : "")
+                                                            : 0
+                                                        return index >= 0 ? index : 0
+                                                    }
+                                                    implicitHeight: 28
+                                                    enabled: root.controlActionEnabled("mode")
+                                                    onActivated: root.requestControl("mode", currentText)
+                                                }
+                                                ActionButton {
+                                                    text: flightControl.busy ? "处理中" : "清除状态"
+                                                    implicitHeight: 28
+                                                    font.pixelSize: 11
+                                                    Layout.preferredWidth: 76
+                                                    enabled: !flightControl.busy && flightControl.statusCode !== 0
+                                                    baseColor: Theme.border
+                                                    pressedColor: Theme.accentBright
+                                                    onClicked: flightControl.clearStatus()
+                                                }
+                                            }
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 6
+                                                Text {
+                                                    text: "起飞高度"
+                                                    font.pixelSize: 11
+                                                    color: Theme.textSecondary
+                                                }
+                                                ActionButton {
+                                                    text: "−"
+                                                    implicitHeight: 28
+                                                    font.pixelSize: 14
+                                                    Layout.preferredWidth: 32
+                                                    baseColor: Theme.border
+                                                    pressedColor: Theme.accentBright
+                                                    onClicked: root.controlTakeoffAltitude =
+                                                               Math.max(1, root.controlTakeoffAltitude - 1)
+                                                }
+                                                Text {
+                                                    text: root.controlTakeoffAltitude.toFixed(0) + " m"
+                                                    font.pixelSize: 12
+                                                    font.family: "Consolas"
+                                                    color: Theme.textPrimary
+                                                    horizontalAlignment: Text.AlignHCenter
+                                                    Layout.preferredWidth: 52
+                                                }
+                                                ActionButton {
+                                                    text: "+"
+                                                    implicitHeight: 28
+                                                    font.pixelSize: 14
+                                                    Layout.preferredWidth: 32
+                                                    baseColor: Theme.border
+                                                    pressedColor: Theme.accentBright
+                                                    onClicked: root.controlTakeoffAltitude =
+                                                               Math.min(100, root.controlTakeoffAltitude + 1)
+                                                }
+                                                CheckBox {
+                                                    id: controlConfirmCheck
+                                                    text: "我确认这是 SITL 仿真"
+                                                    font.pixelSize: 10
+                                                    enabled: flightControl.enabled
+                                                    Layout.fillWidth: true
+                                                }
+                                            }
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 6
+                                                ActionButton {
+                                                    text: root.vehicle && root.vehicle.armed ? "上锁" : "解锁"
+                                                    implicitHeight: 32
+                                                    font.pixelSize: 11
+                                                    Layout.fillWidth: true
+                                                    enabled: root.controlActionEnabled(
+                                                                 root.vehicle && root.vehicle.armed
+                                                                 ? "disarm" : "arm")
+                                                    baseColor: "#2E7D32"
+                                                    pressedColor: "#66BB6A"
+                                                    onClicked: root.requestControl(
+                                                                   root.vehicle && root.vehicle.armed
+                                                                   ? "disarm" : "arm")
+                                                }
+                                                ActionButton {
+                                                    text: "起飞"
+                                                    implicitHeight: 32
+                                                    font.pixelSize: 11
+                                                    Layout.fillWidth: true
+                                                    enabled: root.controlActionEnabled("takeoff")
+                                                    baseColor: "#8A6D1D"
+                                                    pressedColor: "#C5A43A"
+                                                    onClicked: root.requestControl("takeoff")
+                                                }
+                                                ActionButton {
+                                                    text: "返航"
+                                                    implicitHeight: 32
+                                                    font.pixelSize: 11
+                                                    Layout.fillWidth: true
+                                                    enabled: root.controlActionEnabled("rtl")
+                                                    baseColor: "#7A4A1D"
+                                                    pressedColor: "#C47F3A"
+                                                    onClicked: root.requestControl("rtl")
+                                                }
+                                                ActionButton {
+                                                    text: "降落"
+                                                    implicitHeight: 32
+                                                    font.pixelSize: 11
+                                                    Layout.fillWidth: true
+                                                    enabled: root.controlActionEnabled("land")
+                                                    baseColor: "#7A2E2E"
+                                                    pressedColor: "#C94D4D"
+                                                    onClicked: root.requestControl("land")
+                                                }
+                                            }
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: flightControl.statusText
+                                                font.pixelSize: 11
+                                                color: flightControl.statusCode === 3
+                                                       ? Theme.danger
+                                                       : (flightControl.statusCode === 2
+                                                          ? Theme.success : Theme.textSoft)
+                                                wrapMode: Text.WordWrap
+                                                elide: Text.ElideRight
+                                            }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                visible: root.vehicle && root.vehicle.lastStatustext !== ""
+                                                text: "飞控：" + (root.vehicle ? root.vehicle.lastStatustext : "")
+                                                font.pixelSize: 10
+                                                color: Theme.warning
+                                                elide: Text.ElideRight
+                                            }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                visible: root.controlGateSummary() !== ""
+                                                text: "操作受限：" + root.controlGateSummary()
+                                                font.pixelSize: 10
+                                                color: "#FFB3B3"
+                                                wrapMode: Text.WordWrap
+                                            }
+                                        }
+                                    }
+
+                                    // 只剩操作类按钮 —— 「退出程序」已移到标题行右侧，不再与高频操作相邻。
+                                    // 随可用宽度回流：够宽一行 3 个，窄了自动折成 2 列。
+                                    GridLayout {
+                                        Layout.fillWidth: true
+                                        columns: controlPanel.width < 360 ? 2 : 3
+                                        columnSpacing: 12
+                                        rowSpacing: 10
+
+                                        // 尺寸走 root.btnHeight 令牌：触摸/鼠标的选择确定后
+                                        // 只需改 uiScale 一个值即可整体放大，不必逐个改按钮。
+                                        // 原来叫"放置航点"，但只是生成假航点链。现在改为航点编辑模式的开关：
+                                        // 开启后单击地图即在该处追加航点。
+                                        // 用模式而不是"每点一次加一个"是因为加点的位置必须有意义 ——
+                                        // 必须由用户在地图上指定，不能由程序猜。
+                                        ActionButton {
+                                            text: root.waypointEditMode ? "结束编辑" : "编辑航线"
+                                            checkable: true
+                                            implicitHeight: root.btnHeight
+                                            Layout.fillWidth: true; Layout.minimumWidth: 96
+                                            onClicked: {
+                                                // 不把 checked 绑定到 waypointEditMode —— Button 会命令式改写
+                                                // checked，绑定会被破坏。改为以 checked 作为唯一模式来源；
+                                                // 模式只能由本按钮切换，两边不会失步。
+                                                // 若日后加入别的入口（快捷键/菜单），这里要改成双向同步。
+                                                root.waypointEditMode = checked
+                                                if (!checked) root.selectedWaypoint = -1
+                                            }
+                                        }
+                                        ActionButton {
+                                            text: satelliteMode ? "切换地图" : "切换卫星"
+                                            implicitHeight: root.btnHeight
+                                            Layout.fillWidth: true; Layout.minimumWidth: 96
+                                            onClicked: satelliteMode = !satelliteMode
+                                        }
+                                        ActionButton {
+                                            text: "互换内容"
+                                            implicitHeight: root.btnHeight
+                                            Layout.fillWidth: true; Layout.minimumWidth: 96
+                                            onClicked: contentSwapped = !contentSwapped
+                                        }
+                                    }
+                                }
+                            }
+
+                            // ---- 参数页：飞控参数的读取 / 过滤 / 写入 ----
+                            // paramList() 是 Q_INVOKABLE，不能直接当绑定源：页面持一份
+                            // paramModel，stateChanged / 过滤词变化时命令式刷新。
+                            ColumnLayout {
+                                id: paramPage
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                spacing: root.panelGap
+
+                                property var paramModel: []
+                                function refreshParams() {
+                                    // model 整体替换会把 ListView 拉回顶部：
+                                    // 单条写入触发的刷新不能打断用户浏览，
+                                    // 保存并恢复浏览位置（首次无内容时是 0，无副作用）
+                                    const savedY = paramListView.contentY
+                                    const savedIndex = paramListView.currentIndex
+                                    paramModel = parameterControl.paramList(
+                                        paramFilterField.text)
+                                    paramListView.currentIndex = savedIndex
+                                    paramListView.contentY = savedY
+                                }
+                                // MAV_PARAM_TYPE 数字 → 短标签（列表里只认这几种）
+                                function paramNameTypeLabel(type) {
+                                    switch (type) {
+                                        case 1: return "UINT8"
+                                        case 2: return "INT8"
+                                        case 3: return "UINT16"
+                                        case 4: return "INT16"
+                                        case 5: return "UINT32"
+                                        case 6: return "INT32"
+                                        case 9: return "REAL32"
+                                        default: return "T" + type
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: paramHeaderCol.implicitHeight + 16
+                                    radius: Theme.radiusCard
+                                    color: Theme.surfaceRaised
+                                    border.width: 1
+                                    border.color: parameterControl.canControl
+                                                 ? "#3E5C7E" : Theme.border
+
+                                    ColumnLayout {
+                                        id: paramHeaderCol
+                                        anchors { left: parent.left; right: parent.right; top: parent.top }
+                                        anchors.margins: 8
+                                        spacing: 6
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            Text {
+                                                text: "飞控参数"
+                                                font.pixelSize: 13; font.bold: true
+                                                color: Theme.textSecondary
+                                                Layout.fillWidth: true
+                                            }
+                                            Text {
+                                                text: parameterControl.paramCount > 0
+                                                      ? "已缓存 " + parameterControl.paramCount + " 项"
+                                                      : ""
+                                                font.pixelSize: 10
+                                                color: Theme.textSecondary
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+                                            ActionButton {
+                                                // bulkState: 0 Idle / 1 Reading / 2 Ok / 3 Fail
+                                                text: parameterControl.bulkState === 1
+                                                      ? "读取中 " + parameterControl.progressReceived + " 项…"
+                                                      : "读取全部参数"
+                                                implicitHeight: root.btnHeight
+                                                Layout.fillWidth: true
+                                                enabled: parameterControl.canControl
+                                                onClicked: parameterControl.requestAll()
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+                                            Text { text: "过滤"; font.pixelSize: 12; color: Theme.textSecondary }
+                                            TextField {
+                                                id: paramFilterField
+                                                Layout.fillWidth: true
+                                                placeholderText: "按名称过滤（大小写不敏感）"
+                                                color: Theme.textPrimary
+                                                font.pixelSize: 12
+                                                selectByMouse: true
+                                                background: Rectangle {
+                                                    color: "#1f2433"; radius: 4
+                                                    border.width: 1; border.color: Theme.border
+                                                }
+                                                onTextChanged: paramPage.refreshParams()
+                                            }
+                                        }
+
+                                        // 状态行：传输中 / 完成文案（失败红字）
+                                        Text {
+                                            visible: parameterControl.bulkState !== 0
+                                                     || parameterControl.singleState !== 0
+                                            text: parameterControl.statusText
+                                            font.pixelSize: 11
+                                            color: (parameterControl.bulkState === 3
+                                                    || parameterControl.singleState === 3)
+                                                   ? Theme.danger : Theme.textSecondary
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+                                }
+
+                                // 参数表：行内编辑 + 写入（ListView 自滚动）
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    radius: Theme.radiusCard
+                                    color: Theme.surface
+                                    border.color: Theme.border; border.width: 1
+
+                                    ListView {
+                                        id: paramListView
+                                        anchors.fill: parent; anchors.margins: 8
+                                        clip: true
+                                        model: paramPage.paramModel
+                                        boundsBehavior: Flickable.StopAtBounds
+                                        spacing: 2
+                                        ScrollBar.vertical: ScrollBar { }
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            // 空态判定用 paramModel（refreshParams 同步刷新）
+                                            // 而非 paramCount：bulk 完成瞬间 paramCount 先变、
+                                            // 模型后到，用 count 判定会闪一帧"无匹配项"（实测）。
+                                            // 且"无匹配项"只在确有过滤词时显示——
+                                            // 读取完成的瞬时空模型不再误导。
+                                            visible: paramPage.paramModel.length === 0
+                                                     && (parameterControl.paramCount === 0
+                                                         || paramFilterField.text !== "")
+                                            text: parameterControl.paramCount === 0
+                                                  ? "尚未读取参数（点击“读取全部参数”）"
+                                                  : "无匹配项"
+                                            color: Theme.textSecondary; font.pixelSize: 12
+                                        }
+
+                                        delegate: RowLayout {
+                                            width: paramListView.width
+                                            spacing: 6
+
+                                            Text {
+                                                text: modelData.name
+                                                font.pixelSize: 12
+                                                color: Theme.textPrimary
+                                                Layout.preferredWidth: paramListView.width * 0.38
+                                                elide: Text.ElideMiddle
+                                            }
+                                            Text {
+                                                text: paramPage.paramNameTypeLabel(modelData.type)
+                                                font.pixelSize: 10
+                                                color: Theme.textSecondary
+                                            }
+                                            TextField {
+                                                id: paramValueField
+                                                Layout.fillWidth: true
+                                                implicitHeight: 24
+                                                text: modelData.value
+                                                color: Theme.textPrimary
+                                                font.pixelSize: 12
+                                                selectByMouse: true
+                                                horizontalAlignment: Text.AlignRight
+                                                background: Rectangle {
+                                                    color: "#1f2433"; radius: 4
+                                                    border.width: 1; border.color: Theme.border
+                                                }
+                                            }
+                                            ActionButton {
+                                                text: "写入"
+                                                implicitHeight: 24
+                                                implicitWidth: 44
+                                                font.pixelSize: 11
+                                                enabled: parameterControl.canControl
+                                                onClicked: parameterControl.setParam(
+                                                    modelData.name,
+                                                    parseFloat(paramValueField.text))
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Component.onCompleted: refreshParams()
+                                Connections {
+                                    target: parameterControl
+                                    // 隐式语法（Qt 5.12；function 语法 5.15 才支持）
+                                    onStateChanged: paramPage.refreshParams()
                                 }
                             }
                         }
                     }
 
-                    // ================= 操作按钮 =================
-                    // 只剩操作类按钮 —— 「退出程序」已移到标题行右侧，不再与高频操作相邻。
-                    // 随可用宽度回流：够宽一行 3 个，窄了自动折成 2 列。
-                    GridLayout {
-                        Layout.fillWidth: true
-                        columns: controlPanel.width < 360 ? 2 : 3
-                        columnSpacing: 12
-                        rowSpacing: 10
-
-                        // 尺寸走 root.btnHeight 令牌：触摸/鼠标的选择确定后
-                        // 只需改 uiScale 一个值即可整体放大，不必逐个改按钮。
-                        // 原来叫"放置航点"，但只是生成假航点链。现在改为航点编辑模式的开关：
-                        // 开启后单击地图即在该处追加航点。
-                        // 用模式而不是"每点一次加一个"是因为加点的位置必须有意义 ——
-                        // 必须由用户在地图上指定，不能由程序猜。
-                        ActionButton {
-                            text: root.waypointEditMode ? "结束编辑" : "编辑航线"
-                            checkable: true
-                            implicitHeight: root.btnHeight
-                            Layout.fillWidth: true; Layout.minimumWidth: 96
-                            onClicked: {
-                                // 不把 checked 绑定到 waypointEditMode —— Button 会命令式改写
-                                // checked，绑定会被破坏。改为以 checked 作为唯一模式来源；
-                                // 模式只能由本按钮切换，两边不会失步。
-                                // 若日后加入别的入口（快捷键/菜单），这里要改成双向同步。
-                                root.waypointEditMode = checked
-                                if (!checked) root.selectedWaypoint = -1
+                    // 控制确认层保留为独立对象，后续扩展真实飞机确认流程时不必重做布局。
+                    Dialog {
+                        id: controlConfirmDialog
+                        modal: true
+                        visible: false
+                        padding: 16
+                        background: Rectangle {
+                            color: Theme.surface
+                            radius: 12
+                            border.width: 1
+                            border.color: Theme.borderStrong
+                        }
+                        contentItem: ColumnLayout {
+                            implicitWidth: 340
+                            spacing: 14
+                            Text {
+                                text: "确认" + root.controlActionLabel(root.pendingControlAction)
+                                font.pixelSize: 14; font.bold: true
+                                color: Theme.textPrimary
+                                Layout.fillWidth: true
                             }
-                        }
-                        ActionButton {
-                            text: satelliteMode ? "切换地图" : "切换卫星"
-                            implicitHeight: root.btnHeight
-                            Layout.fillWidth: true; Layout.minimumWidth: 96
-                            onClicked: satelliteMode = !satelliteMode
-                        }
-                        ActionButton {
-                            text: "互换内容"
-                            implicitHeight: root.btnHeight
-                            Layout.fillWidth: true; Layout.minimumWidth: 96
-                            onClicked: contentSwapped = !contentSwapped
+                            Text {
+                                text: "当前连接必须是 SITL 仿真。此开关不会自动识别飞控类型。\n"
+                                      + "确认执行："
+                                      + root.controlActionLabel(root.pendingControlAction)
+                                      + (root.pendingControlAction === "takeoff"
+                                         ? " 至 " + root.controlTakeoffAltitude.toFixed(0) + " 米？"
+                                         : "？")
+                                font.pixelSize: 12
+                                color: Theme.textPrimary
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Item { Layout.fillWidth: true }
+                                ActionButton {
+                                    text: "取消"
+                                    implicitHeight: 30
+                                    Layout.preferredWidth: 88
+                                    font.pixelSize: 12
+                                    baseColor: Theme.border
+                                    pressedColor: Theme.accentBright
+                                    onClicked: {
+                                        controlConfirmCheck.checked = false
+                                        root.pendingControlAction = ""
+                                        root.pendingControlMode = ""
+                                        controlConfirmDialog.close()
+                                    }
+                                }
+                                // 主操作按钮：accentDeep 底（与航线保存同层级惯例）
+                                ActionButton {
+                                    text: "确认执行"
+                                    implicitHeight: 30
+                                    Layout.preferredWidth: 96
+                                    font.pixelSize: 12
+                                    baseColor: Theme.accentDeep
+                                    pressedColor: Theme.accent
+                                    onClicked: {
+                                        root.executeConfirmedControl()
+                                        controlConfirmDialog.close()
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1118,10 +2339,17 @@ ApplicationWindow {
             property int _trigger: 0
             Connections {
                 target: root
+                // 隐式语法（Qt 5.12；function 语法 5.15 才支持）
                 onMapCenterLatChanged:    lineCanvas._trigger++
                 onMapCenterLonChanged:    lineCanvas._trigger++
                 onMapZoomChanged:         lineCanvas._trigger++
                 onMissionRevisionChanged: lineCanvas._trigger++
+            }
+            // 飞行轨迹：飞机位置历史沿（解锁沿自动清空，VehicleState 维护）
+            Connections {
+                target: root.vehicle
+                ignoreUnknownSignals: true
+                onTrailChanged: lineCanvas._trigger++
             }
 
             // 合并重绘：平移/缩放时视口变化是高频的，但整屏 Canvas 重新栅格化 + 纹理上传
@@ -1138,9 +2366,34 @@ ApplicationWindow {
             onPaint: {
                 var ctx = getContext("2d")
                 ctx.clearRect(0, 0, width, height)
+
+                // ---- 飞行轨迹（实线橙色，与蓝色规划航线区分）----
+                // 先画轨迹再画航线：航线是"计划"，视觉层级在已飞事实之上。
+                var trail = (root.vehicle && root.vehicle.flightTrail)
+                            ? root.vehicle.flightTrail : []
+                if (trail.length > 1) {
+                    ctx.strokeStyle = "#FF9800"
+                    ctx.lineWidth = 2
+                    ctx.setLineDash([])
+                    ctx.beginPath()
+                    for (var t = 0; t < trail.length; ++t) {
+                        var tp = trail[t]
+                        var tx = lngToPixelX(tp.lon, mapZoom)
+                                 - lngToPixelX(mapCenterLon, mapZoom)
+                                 + mapContainer.width / 2
+                        var ty = latToPixelY(tp.lat, mapZoom)
+                                 - latToPixelY(mapCenterLat, mapZoom)
+                                 + mapContainer.height / 2
+                        if (t === 0) ctx.moveTo(tx, ty); else ctx.lineTo(tx, ty)
+                    }
+                    ctx.stroke()
+                }
+
+                // ---- 规划航线 ----
                 if (missionModel.count < 2) return
-                ctx.strokeStyle = "#4FC3F7"
+                ctx.strokeStyle = Theme.info
                 ctx.lineWidth = 2
+                ctx.setLineDash([])
                 ctx.beginPath()
                 for (var i = 0; i < missionModel.count; ++i) {
                     var m = missionModel.get(i)
@@ -1175,7 +2428,7 @@ ApplicationWindow {
                     width: 26; height: 26; radius: 13
                     color: "transparent"
                     border.width: 2
-                    border.color: "#FFD54F"
+                    border.color: Theme.warning
                     visible: root.selectedWaypoint === model.seq
                 }
                 // 标记本体。2px 白环是必需的：地图影像底色任意，
@@ -1227,13 +2480,99 @@ ApplicationWindow {
             }
         }
 
+        // ============ 当前飞机标记（真实遥测位置）============
+        // 位置来自 GLOBAL_POSITION_INT，航向来自 VFR_HUD。
+        // 标记放在航点之上，但不拦截地图拖拽；地图仍由 mapInput 负责平移和编辑。
+        Item {
+            id: vehicleMarker
+            visible: root.vehicle
+                     && root.vehicle.positionValid
+                     && root.activeDroneOnline
+            width: 56
+            height: 56
+            z: 20
+
+            x: root.lngToPixelX(root.vehicle ? root.vehicle.lon : 0, root.mapZoom)
+               - root.lngToPixelX(root.mapCenterLon, root.mapZoom)
+               + mapContainer.width / 2 - width / 2
+            y: root.latToPixelY(root.vehicle ? root.vehicle.lat : 0, root.mapZoom)
+               - root.latToPixelY(root.mapCenterLat, root.mapZoom)
+               + mapContainer.height / 2 - height / 2
+
+            // 轻微光晕用于把飞机从复杂底图中分离出来。
+            Rectangle {
+                anchors.centerIn: parent
+                width: 34
+                height: 34
+                radius: 17
+                color: "transparent"
+                border.width: 2
+                border.color: "#FFFFFFFF"
+                opacity: 0.9
+            }
+
+            // Canvas 中的箭头默认朝正北，旋转后与飞控航向一致。
+            Canvas {
+                id: vehicleArrow
+                anchors.centerIn: parent
+                width: 30
+                height: 38
+                rotation: root.vehicle ? root.vehicle.heading : 0
+                antialiasing: true
+
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.reset()
+                    ctx.beginPath()
+                    ctx.moveTo(width / 2, 2)
+                    ctx.lineTo(width - 4, height - 5)
+                    ctx.lineTo(width / 2, height - 12)
+                    ctx.lineTo(4, height - 5)
+                    ctx.closePath()
+                    ctx.fillStyle = root.activeDroneColor
+                    ctx.fill()
+                    ctx.lineWidth = 2
+                    ctx.strokeStyle = "#FFFFFFFF"
+                    ctx.stroke()
+                }
+
+                Connections {
+                    target: root.vehicle
+                    // 隐式语法（Qt 5.12；function 语法 5.15 才支持）
+                    onNavigationChanged: vehicleArrow.requestPaint()
+                }
+            }
+
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.top: parent.bottom
+                anchors.topMargin: -2
+                width: vehicleLabel.implicitWidth + 10
+                height: vehicleLabel.implicitHeight + 4
+                radius: 3
+                color: Theme.overlay
+                border.width: 1
+                border.color: "#FFFFFFFF"
+
+                Text {
+                    id: vehicleLabel
+                    anchors.centerIn: parent
+                    text: root.activeDroneLabel
+                    color: "#FFFFFFFF"
+                    font.pixelSize: 10
+                    font.bold: true
+                }
+            }
+        }
+
         // 地图状态角标（左上）
         // 「航点数」是任务状态、「卫星/普通」是地图状态，两者都不属于遥测。
         // 原先放在遥测标题行里是分类错误：操作员找地图信息不该去遥测面板找。
         Rectangle {
             anchors.left: parent.left; anchors.top: parent.top; anchors.margins: 8
             width: mapInfoText.width + 16; height: mapInfoText.height + 6
-            color: "#CC000000"; radius: 4
+            color: Theme.overlay; radius: 8
+            border.width: 1; border.color: Theme.border
             Text {
                 id: mapInfoText
                 anchors.centerIn: parent
@@ -1244,14 +2583,16 @@ ApplicationWindow {
                       + " · " + (satelliteMode ? "卫星" : "普通")
                       + (root.waypointEditMode ? "   ● 编辑中" : "")
                 font.pixelSize: 12
-                color: root.waypointEditMode ? "#FFD54F" : "#ECF0F1"
+                color: root.waypointEditMode ? Theme.warning : Theme.textPrimary
             }
         }
 
         // 坐标叠加（左下）
         Rectangle {
             anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: 8
-            width: coordText.width + 16; height: coordText.height + 8; color: "#CC000000"; radius: 4
+            width: coordText.width + 16; height: coordText.height + 8
+            color: Theme.overlay; radius: 8
+            border.width: 1; border.color: Theme.border
             Text { id: coordText; anchors.centerIn: parent
                 text: "Lat: " + cursorLat.toFixed(6) + "  Lon: " + cursorLon.toFixed(6) + "  Zoom: " + mapZoom
                 font.pixelSize: 12; font.family: "Consolas"; color: "white" }
@@ -1281,6 +2622,17 @@ ApplicationWindow {
                 glyph: mapFullscreen ? "⊟" : "⊞"
                 onClicked: mapFullscreen = !mapFullscreen
             }
+            // 离线包：预下载当前视野周边的瓦片到磁盘缓存，
+            // 之后断网也能浏览该区域（根治"未浏览区域空白"）。
+            MapToolButton {
+                glyph: "⤓"
+                onClicked: {
+                    offlinePackRadiusKm = 5
+                    offlinePackZoomMax = Math.max(15, Math.min(18, mapZoom + 1))
+                    offlinePackDone = false
+                    offlinePackDialog.open()
+                }
+            }
         }
     }
 
@@ -1289,20 +2641,42 @@ ApplicationWindow {
         id: videoContainer
         parent: contentSwapped ? leftPanel : rightTopArea
         anchors.fill: parent
-        color: "#1a1a2e"
+        color: Theme.bgDeep
 
         Image { id: videoImage; anchors.fill: parent; source: ""; fillMode: Image.PreserveAspectFit
                 visible: source != "" }
 
+        // QFlightInstruments EADI（MIT，third_party/QFlightInstruments）：
+        // 玻璃风格主飞行仪表，叠加在图传区左上（QGC/Auterion 的 PFD-over-video 惯例）。
+        // 正方形 150x150：qfi 内部按 300x300 设计尺寸等比缩放（scaleX/scaleY 分开算，
+        // 非正方形会拉伸表盘）。显示时 HUD 三个数字角标自动隐藏 ——
+        // HDG/ALT/GS 已在仪表内，重复即噪音；姿态无效时 EADI 隐藏、角标回归兜底。
+        Eadi {
+            id: videoEadi
+            anchors { left: parent.left; top: parent.top; margins: 8 }
+            width: 150
+            height: 150
+            visible: root.videoEadiVisible
+            pitch: root.vehicle ? root.vehicle.pitch : 0
+            roll: root.vehicle ? root.vehicle.roll : 0
+            heading: root.vehicle ? root.vehicle.heading : 0
+            altitude: root.vehicle && root.vehicle.positionValid ? root.vehicle.altRel : 0
+            speed: root.vehicle && root.vehicle.navigationValid ? root.vehicle.groundSpeed : 0
+            climbRate: root.vehicle && root.vehicle.navigationValid ? root.vehicle.climbRate : 0
+        }
+
         // 常驻角标：无论区内是视频还是空占位，都能一眼认出这是视频区。
         // 原先只有一句居中文本、且 visible 条件写反（只在内容互换后才显示），
         // 默认态下区里没有任何标识，看不出这里是视频区。
+        // EADI 显示时让位（EADI 占据本角标的位置）。
         Rectangle {
+            visible: !root.videoEadiVisible
             anchors.left: parent.left; anchors.top: parent.top; anchors.margins: 8
             width: videoHint.width + 12; height: videoHint.height + 6
-            radius: 3; color: "#80000000"
+            radius: 8; color: Theme.overlay
+            border.width: 1; border.color: Theme.border
             Text { id: videoHint; anchors.centerIn: parent
-                   text: "视频 / 图像"; font.pixelSize: 12; color: "#B0BEC5" }
+                   text: "视频 / 图像"; font.pixelSize: 12; color: Theme.textSoft }
         }
 
         // 空占位文字：没有视频源时就显示。M5 接上视频后 source 非空，它自动消失。
@@ -1319,11 +2693,14 @@ ApplicationWindow {
         //
         // 当前没有视频源，HUD 仍显示（值为"—"）以便确认布局。
         // M5 接上视频后若只想在有画面时显示，加 visible: videoImage.source != "" 即可。
+        // EADI 显示时三个角标隐藏：HDG/ALT/GS 已在仪表内，重复即噪音；
+        // 姿态无效（EADI 隐藏）时角标回归兜底。
         Item {
             anchors.fill: parent
 
             // 顶部居中：航向
             Rectangle {
+                visible: !root.videoEadiVisible
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.top: parent.top; anchors.topMargin: 8
                 width: hudHdgText.width + 16; height: hudHdgText.height + 6
@@ -1339,6 +2716,7 @@ ApplicationWindow {
 
             // 左下：相对高度
             Rectangle {
+                visible: !root.videoEadiVisible
                 anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: 8
                 width: hudAltText.width + 16; height: hudAltText.height + 6
                 radius: 3; color: "#66000000"
@@ -1353,6 +2731,7 @@ ApplicationWindow {
 
             // 右下：地速
             Rectangle {
+                visible: !root.videoEadiVisible
                 anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 8
                 width: hudSpdText.width + 16; height: hudSpdText.height + 6
                 radius: 3; color: "#66000000"
@@ -1370,7 +2749,7 @@ ApplicationWindow {
         Rectangle {
             visible: contentSwapped
             anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 8
-            width: 32; height: 32; radius: 4; color: "#CC000000"
+            width: 32; height: 32; radius: 4; color: Theme.overlay
             Text { anchors.centerIn: parent; text: videoFullscreen ? "⊟" : "⊞"; font.pixelSize: 18; color: "white" }
             MouseArea { anchors.fill: parent; onClicked: videoFullscreen = !videoFullscreen; cursorShape: Qt.PointingHandCursor }
         }
@@ -1402,54 +2781,40 @@ ApplicationWindow {
     // HDOP 与解锁状态是"能不能飞"的判据；告警是安全关键项。
     // M3 接入 MAVLink 后只需更新 value，面板结构不用动。
 
-    // 常驻关键 7 项 —— "飞的时候必须盯着"
+    // 常驻关键 6 项 —— "飞的时候必须盯着"
     // 注意没有"航向"：航向已由罗盘承载。规范要求"最小化信息密度、避免重复数据"，
     // 仪表与数值并存会让面板变成两套重复信息，扫视反而更慢。
-    // 加垂直高度带时同理，届时应删掉"相对高度"这一行。
+    // 也没有 GPS：定位质量（fix/星数/HDOP）已提升到顶部状态栏 GpsStatusBadge，
+    // 飞行中余光可读，无需再把视线移到右栏。加垂直高度带时同理，
+    // 届时应删掉"相对高度"这一行。
     ListModel {
         id: keyTelemetryModel
         ListElement { label: "相对高度"; value: "—"; unit: "m" }     // GLOBAL_POSITION_INT.relative_alt
         ListElement { label: "地速";     value: "—"; unit: "m/s" }   // VFR_HUD.groundspeed
         ListElement { label: "电压";     value: "—"; unit: "V" }     // BATTERY_STATUS
         ListElement { label: "剩余";     value: "—"; unit: "%" }     // BATTERY_STATUS
-        ListElement { label: "GPS";      value: "—"; unit: "" }      // GPS_RAW_INT 星数/fix
         ListElement { label: "链路";     value: "—"; unit: "%" }     // RADIO_STATUS
         ListElement { label: "模式";     value: "—"; unit: "" }      // HEARTBEAT.custom_mode
     }
 
-    // 详情·导航（8 项）
-    // 注意：没有"空速"—— 本项目是多旋翼，没有空速计，显示空速只会在
-    // 那一栏看到 0 或"—"，属误导。若日后要支持固定翼，按 HEARTBEAT.type ==
-    // MAV_TYPE_FIXED_WING 条件插入该行即可。
+    // 详情·导航（前 4 项走模型，随位置/导航消息高频刷新）。
+    // 任务与 Home 相关行已改为直绑 VehicleState（见详情页"导航"节）——
+    // 它们有独立的有效性标记（missionCurrentValid / navigationTargetValid /
+    // homeNavigationValid），放在模型里还得手动同步有效性，直绑更不易漂移。
     ListModel {
         id: navTelemetryModel
         ListElement { label: "纬度";       value: "—"; unit: "°" }
         ListElement { label: "经度";       value: "—"; unit: "°" }
         ListElement { label: "海拔 MSL";   value: "—"; unit: "m" }
         ListElement { label: "升降速度";   value: "—"; unit: "m/s" }
-        ListElement { label: "距 Home";    value: "—"; unit: "m" }
-        ListElement { label: "到下一航点"; value: "—"; unit: "m" }
-        ListElement { label: "航点方位";   value: "—"; unit: "°" }
-        ListElement { label: "当前航点";   value: "—"; unit: "" }
     }
 
-    // 详情·电池 —— 一架机一块。
-    // 现在是单电池，与机型匹配；但结构是数据驱动的：M3 收到 BATTERY_STATUS 时
-    // 按 id 字段分组，有新的 id 就 append 一项，消失就 remove。
-    // 面板用 Repeater 渲染，所以「加电池 / 自动识别」不需要改任何 UI 代码。
-    // 这也是 MAVLink 的原生语义：多电池 = 多条不同 id 的 BATTERY_STATUS 流。
-    ListModel {
-        id: batteryModel
-        ListElement { batteryIndex: 0; voltage: "—"; current: "—"; remaining: "—"; consumed: "—" }
-    }
-
-    // 详情·状态（4 项）
+    // 详情·状态（HDOP / 解锁状态走模型）。飞行时间、传感器健康、EKF、
+    // 链路详情有各自的独立有效性，已直绑 VehicleState，不再进模型。
     ListModel {
         id: statusTelemetryModel
         ListElement { label: "HDOP";       value: "—"; unit: "" }
         ListElement { label: "解锁状态";   value: "—"; unit: "" }
-        ListElement { label: "飞行时间";   value: "—"; unit: "" }
-        ListElement { label: "传感器健康"; value: "—"; unit: "" }
     }
 
     // 告警：低压 / 丢星 / 链路断 / 传感器异常。空 = 无告警，告警条自动隐藏。
@@ -1482,17 +2847,17 @@ ApplicationWindow {
         padding: 16
 
         background: Rectangle {
-            color: "#2d2d44"
-            radius: 8
+            color: Theme.surface
+            radius: 12
             border.width: 1
-            border.color: "#5a5a7a"
+            border.color: Theme.borderStrong
         }
 
         ColumnLayout {
             implicitWidth: Math.min(360, root.width - 100)
             spacing: 10
 
-            Text { text: "航线文件"; font.pixelSize: 14; font.bold: true; color: "#ECEFF1"
+            Text { text: "航线文件"; font.pixelSize: 14; font.bold: true; color: Theme.textPrimary
                    Layout.fillWidth: true }
 
             // 明确标出这条航线属于哪一架。每机一个任务，一旦操作员搞错对象，
@@ -1508,7 +2873,7 @@ ApplicationWindow {
                 Text {
                     text: "当前飞机 " + root.currentDroneLabel
                           + (root.activeDroneOnline ? "" : "（航线暂存于 unassigned）")
-                    font.pixelSize: 12; color: "#ECEFF1"
+                    font.pixelSize: 12; color: Theme.textPrimary
                     Layout.fillWidth: true; elide: Text.ElideRight
                 }
             }
@@ -1516,18 +2881,18 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
-                Text { text: "名称"; font.pixelSize: 12; color: "#8fa0ae" }
+                Text { text: "名称"; font.pixelSize: 12; color: Theme.textSecondary }
                 TextField {
                     id: missionNameField
                     Layout.fillWidth: true
                     placeholderText: "航线名称"
                     text: "mission"
-                    color: "#ECEFF1"
+                    color: Theme.textPrimary
                     font.pixelSize: 12
                     selectByMouse: true
                     background: Rectangle {
                         color: "#1f2433"; radius: 4
-                        border.width: 1; border.color: "#3a3a55"
+                        border.width: 1; border.color: Theme.border
                     }
                 }
             }
@@ -1539,18 +2904,20 @@ ApplicationWindow {
                     text: "保存"
                     implicitHeight: 28; font.pixelSize: 12
                     Layout.fillWidth: true
+                    // 主操作按钮：accentDeep 底 + 白字（对比 5.9），与次要按钮拉开层级
+                    baseColor: Theme.accentDeep; pressedColor: Theme.accent
                     onClicked: root.doSaveMission()
                 }
                 ActionButton {
                     text: "载入"
                     implicitHeight: 28; font.pixelSize: 12
                     Layout.fillWidth: true
-                    baseColor: "#3a3a55"; pressedColor: "#90CAF9"
+                    baseColor: Theme.border; pressedColor: Theme.accentBright
                     onClicked: root.doLoadMission(missionNameField.text)
                 }
             }
 
-            Text { text: "已有航线（单击载入）"; font.pixelSize: 11; color: "#8fa0ae"
+            Text { text: "已有航线（单击载入）"; font.pixelSize: 11; color: Theme.textSecondary
                    Layout.fillWidth: true }
 
             Item {
@@ -1567,12 +2934,12 @@ ApplicationWindow {
                         width: missionListView.width
                         height: 22
                         radius: 2
-                        color: rowHover.containsMouse ? "#2f4a63" : "transparent"
+                        color: rowHover.containsMouse ? Theme.selection : "transparent"
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.left: parent.left; anchors.leftMargin: 4
                             text: model.name
-                            font.pixelSize: 12; color: "#ECEFF1"
+                            font.pixelSize: 12; color: Theme.textPrimary
                         }
                         MouseArea {
                             id: rowHover
@@ -1589,7 +2956,7 @@ ApplicationWindow {
                     anchors.centerIn: parent
                     visible: missionListModel.count === 0
                     text: "（目录下暂无航线）"
-                    font.pixelSize: 11; color: "#8797a5"
+                    font.pixelSize: 11; color: Theme.textSecondary
                 }
             }
 
@@ -1600,7 +2967,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 text: missionFile.lastMessage
                 font.pixelSize: 11
-                color: missionFile.lastOk ? "#8bbf8e" : "#ff8a80"
+                color: missionFile.lastOk ? Theme.success : Theme.danger
                 wrapMode: Text.WordWrap
             }
 
@@ -1608,7 +2975,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 text: "目录：" + missionFile.droneDir(root.currentDroneKey)
                 font.pixelSize: 10
-                color: "#8797a5"
+                color: Theme.textSecondary
                 wrapMode: Text.WrapAnywhere
             }
 
@@ -1616,9 +2983,222 @@ ApplicationWindow {
                 text: "关闭"
                 implicitHeight: 28; font.pixelSize: 12
                 Layout.fillWidth: true
-                baseColor: "#3a3a55"; pressedColor: "#6b6b8a"
+                baseColor: Theme.border; pressedColor: "#6b6b8a"
                 onClicked: missionFileDialog.close()
             }
+        }
+    }
+
+    // ============ 离线包（瓦片预下载）对话框 ============
+    // 把当前地图中心周边 radiusKm 范围、zoomMin..zoomMax 的瓦片
+    // 预下载进磁盘缓存。完成后该区域断网可浏览（根治空白块）。
+    // 下载中不关窗也能继续（最小化即可），关闭按钮只在空闲/完成后可点。
+    Dialog {
+        id: offlinePackDialog
+        anchors.centerIn: parent
+        modal: true
+        visible: false
+        padding: 16
+        background: Rectangle {
+            color: Theme.surface
+            radius: 12
+            border.width: 1
+            border.color: Theme.borderStrong
+        }
+
+        ColumnLayout {
+            implicitWidth: 360
+            spacing: 10
+
+            Text { text: "离线地图包"
+                   font.pixelSize: 14; font.bold: true; color: Theme.textPrimary
+                   Layout.fillWidth: true }
+            Text {
+                text: "将当前地图中心周边区域预下载到本地缓存，"
+                      + "完成后断网也能正常浏览。下载时长取决于区域大小与网络。"
+                font.pixelSize: 11; color: Theme.textSecondary
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+
+            // 半径
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Text { text: "覆盖半径"; font.pixelSize: 12; color: Theme.textSecondary }
+                ActionButton {
+                    text: "−"; implicitHeight: 24
+                    Layout.preferredWidth: 28; font.pixelSize: 12
+                    enabled: !tileDownloader.downloading
+                             && root.offlinePackRadiusKm > 1
+                    onClicked: { root.offlinePackDone = false; root.offlinePackRadiusKm-- }
+                }
+                Text {
+                    text: root.offlinePackRadiusKm + " km"
+                    font.pixelSize: 12; font.family: "Consolas"
+                    color: Theme.textPrimary
+                    Layout.preferredWidth: 56
+                    horizontalAlignment: Text.AlignHCenter
+                }
+                ActionButton {
+                    text: "+"; implicitHeight: 24
+                    Layout.preferredWidth: 28; font.pixelSize: 12
+                    enabled: !tileDownloader.downloading
+                             && root.offlinePackRadiusKm < 30
+                    onClicked: { root.offlinePackDone = false; root.offlinePackRadiusKm++ }
+                }
+                Item { Layout.fillWidth: true }
+            }
+
+            // 最大缩放级别（zoomMin 自动 = zoomMax-3）
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Text { text: "细节级别"; font.pixelSize: 12; color: Theme.textSecondary }
+                ActionButton {
+                    text: "−"; implicitHeight: 24
+                    Layout.preferredWidth: 28; font.pixelSize: 12
+                    enabled: !tileDownloader.downloading
+                             && root.offlinePackZoomMax > 12
+                    onClicked: { root.offlinePackDone = false; root.offlinePackZoomMax-- }
+                }
+                Text {
+                    text: "z " + root.offlinePackZoomMin + " – " + root.offlinePackZoomMax
+                    font.pixelSize: 12; font.family: "Consolas"
+                    color: Theme.textPrimary
+                    Layout.preferredWidth: 70
+                    horizontalAlignment: Text.AlignHCenter
+                }
+                ActionButton {
+                    text: "+"; implicitHeight: 24
+                    Layout.preferredWidth: 28; font.pixelSize: 12
+                    enabled: !tileDownloader.downloading
+                             && root.offlinePackZoomMax < 18
+                    onClicked: { root.offlinePackDone = false; root.offlinePackZoomMax++ }
+                }
+                Item { Layout.fillWidth: true }
+            }
+
+            // 图层选择
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 16
+                CheckBox {
+                    text: "普通地图"
+                    checked: root.offlinePackRoadmap
+                    enabled: !tileDownloader.downloading
+                    onToggled: root.offlinePackRoadmap = checked
+                    contentItem: Text {
+                        text: parent.text
+                        font.pixelSize: 12; color: Theme.textPrimary
+                        leftPadding: parent.indicator.width + parent.spacing
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+                CheckBox {
+                    text: "卫星影像"
+                    checked: root.offlinePackSatellite
+                    enabled: !tileDownloader.downloading
+                    onToggled: root.offlinePackSatellite = checked
+                    contentItem: Text {
+                        text: parent.text
+                        font.pixelSize: 12; color: Theme.textPrimary
+                        leftPadding: parent.indicator.width + parent.spacing
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+                Item { Layout.fillWidth: true }
+            }
+
+            // 预估 + 进度
+            Text {
+                Layout.fillWidth: true
+                visible: !tileDownloader.downloading
+                text: {
+                    var layers = (root.offlinePackRoadmap ? 1 : 0)
+                                 + (root.offlinePackSatellite ? 1 : 0)
+                    if (layers === 0) return "请至少选择一个图层"
+                    var n = tileDownloader.estimateCount(
+                                mapCenterLat, mapCenterLon,
+                                root.offlinePackZoomMin, root.offlinePackZoomMax,
+                                root.offlinePackRadiusKm) * layers
+                    return "预计 " + n + " 张瓦片 · 约 "
+                           + Math.round(n * 0.06) + " MB"
+                }
+                font.pixelSize: 11; color: Theme.textSecondary
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                ProgressBar {
+                    id: offlinePackBar
+                    Layout.fillWidth: true
+                    visible: tileDownloader.downloading
+                    from: 0; to: Math.max(1, tileDownloader.total)
+                    value: tileDownloader.done
+                }
+                Text {
+                    visible: tileDownloader.downloading
+                    text: tileDownloader.done + " / " + tileDownloader.total
+                          + (tileDownloader.failed > 0
+                             ? "（失败 " + tileDownloader.failed + "）" : "")
+                    font.pixelSize: 11; font.family: "Consolas"
+                    color: Theme.textPrimary
+                }
+                Text {
+                    visible: !tileDownloader.downloading && root.offlinePackDone
+                    text: tileDownloader.failed > 0
+                          ? "完成，" + tileDownloader.failed + " 张失败（可重跑补齐）"
+                          : "离线包已就绪 — 该区域断网可浏览"
+                    font.pixelSize: 11
+                    color: tileDownloader.failed > 0 ? "#FFD54F" : "#8BBF8E"
+                    Layout.fillWidth: true
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                Item { Layout.fillWidth: true }
+                ActionButton {
+                    text: tileDownloader.downloading ? "取消" : "关闭"
+                    implicitHeight: 30
+                    Layout.preferredWidth: 88
+                    font.pixelSize: 12
+                    baseColor: Theme.border
+                    pressedColor: Theme.accentBright
+                    onClicked: {
+                        if (tileDownloader.downloading) tileDownloader.cancel()
+                        offlinePackDialog.close()
+                    }
+                }
+                ActionButton {
+                    text: tileDownloader.downloading ? "下载中…" : "开始下载"
+                    implicitHeight: 30
+                    Layout.preferredWidth: 110
+                    font.pixelSize: 12
+                    baseColor: Theme.accentDeep; pressedColor: Theme.accent
+                    enabled: !tileDownloader.downloading
+                             && (root.offlinePackRoadmap || root.offlinePackSatellite)
+                    onClicked: {
+                        root.offlinePackDone = false
+                        tileDownloader.start(mapCenterLat, mapCenterLon,
+                                             root.offlinePackZoomMin,
+                                             root.offlinePackZoomMax,
+                                             root.offlinePackRadiusKm,
+                                             root.offlinePackRoadmap,
+                                             root.offlinePackSatellite)
+                    }
+                }
+            }
+        }
+    }
+
+    // 下载完成提示（隐式语法：Qt 5.12）
+    Connections {
+        target: tileDownloader
+        onFinished: {
+            if (!cancelled) root.offlinePackDone = true
         }
     }
 
@@ -1634,8 +3214,8 @@ ApplicationWindow {
         Rectangle {
             anchors.centerIn: parent
             width: 320; height: 160
-            radius: 8; color: "#2d2d44"
-            border.color: "#555"; border.width: 1
+            radius: 12; color: Theme.surface
+            border.color: Theme.borderStrong; border.width: 1
 
             MouseArea { anchors.fill: parent }
 
@@ -1660,7 +3240,7 @@ ApplicationWindow {
                     }
                     ActionButton {
                         text: "取消"
-                        baseColor: "#666"; pressedColor: "#999"
+                        baseColor: Theme.borderStrong; pressedColor: "#64748B"
                         Layout.fillWidth: true; Layout.preferredHeight: 40
                         onClicked: showExitDialog = false
                     }

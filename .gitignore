@@ -19,8 +19,10 @@ Makefile.Release
 *.log
 !tools/sim/logs/*.log
 
-# ---- 编辑器 / 系统 ----
+# ---- 编辑器 / AI 工具 ----
 .vscode/
 .idea/
+.trae/
+docs/superpowers/
 Thumbs.db
 desktop.ini

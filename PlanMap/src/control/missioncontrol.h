@@ -10,32 +10,46 @@
 class VehicleRegistry;
 class VehicleState;
 
-// 任务上传控制（MAVLink Mission Protocol 上传方向）。
+// 任务上传/下载控制（MAVLink Mission Protocol 双向）。
 //
 // 与 FlightControl 同构：同一 SITL 门禁（enabled）、同一发送方约定（sysid=255,
 // compid=190）、同一 finishSuccess/finishFailure 文案风格。上传是主动控制指令，
 // 不应绕开安全开关。
 //
-// 协议流程（ArduPilot / Mission Planner / QGC 惯例）：
+// 上传协议流程（ArduPilot / Mission Planner / QGC 惯例）：
 //   GCS 发 MISSION_COUNT(N+1) → 飞控逐条回 MISSION_REQUEST_INT(seq)（旧版回
 //   MISSION_REQUEST，载荷前缀与 INT 版一致，两者都接受）→ GCS 回
 //   MISSION_ITEM_INT(seq) → ... → 飞控回 MISSION_ACK(ACCEPTED)。
 //
+// 下载协议流程（与上传对称）：
+//   GCS 发 MISSION_REQUEST_LIST → 飞控回 MISSION_COUNT(N) → GCS 逐条发
+//   MISSION_REQUEST_INT(seq) → 飞控回 MISSION_ITEM_INT(seq)（旧版回
+//   MISSION_ITEM，坐标为浮点度数，两者都接受）→ 收齐后飞控回
+//   MISSION_ACK(ACCEPTED)。
+//
 // seq 0 是占位 home（cmd=16、坐标全 0）：ArduPilot 对 item0 的坐标不校验，
 // 这样本地航点 seq 1..N 与飞控 WP1..N 天然对齐，UI 的"当前航点 x / y"无需换算。
+// 下载方向对称：item0 是飞控 home，组装编辑器航点时剥掉。
 //
 // 状态机最小化：不设显式状态枚举，仅 busy + currentSeq + retries。
-// 任务下载/清除不在本次范围（handleMessage 的 msgid 分支即扩展点）。
+// 上传（uploadMission）与下载（downloadMission）共用 m_busy/m_timeoutTimer/
+// m_retries，用 m_direction 区分；两个方向各自持有独立的状态枚举、进度游标，
+// busy 互斥由 blockReason 统一把关。
 class MissionControl : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(bool enabled READ enabled NOTIFY stateChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
     Q_PROPERTY(bool canUpload READ canUpload NOTIFY stateChanged)
+    Q_PROPERTY(bool canDownload READ canDownload NOTIFY stateChanged)
     Q_PROPERTY(QString blockReason READ blockReason NOTIFY stateChanged)
     Q_PROPERTY(int uploadState READ uploadState NOTIFY stateChanged)
     Q_PROPERTY(int progressSent READ progressSent NOTIFY stateChanged)
     Q_PROPERTY(int progressTotal READ progressTotal NOTIFY stateChanged)
+    Q_PROPERTY(int downloadState READ downloadState NOTIFY stateChanged)
+    Q_PROPERTY(int progressReceived READ progressReceived NOTIFY stateChanged)
+    Q_PROPERTY(int downloadTotal READ downloadTotal NOTIFY stateChanged)
+    Q_PROPERTY(int commandState READ commandState NOTIFY stateChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
 
 public:
@@ -47,25 +61,53 @@ public:
     };
     Q_ENUM(UploadState)
 
+    // 下载方向独立枚举：QML 可同时绑定上传/下载两条状态行，互不踩踏。
+    enum DownloadState {
+        DownloadIdle = 0,
+        Downloading,
+        DownloadSucceeded,
+        DownloadFailed
+    };
+    Q_ENUM(DownloadState)
+
+    // 命令方向（清除任务/设置当前航点，COMMAND_LONG + COMMAND_ACK）独立枚举。
+    enum CommandState {
+        CommandIdle = 0,
+        CommandPending,
+        CommandSucceeded,
+        CommandFailed
+    };
+    Q_ENUM(CommandState)
+
     MissionControl(MavlinkLink *link, VehicleRegistry *registry,
                    bool enabled, QObject *parent = nullptr);
 
     bool enabled() const { return m_enabled; }
     bool busy() const { return m_busy; }
     bool canUpload() const;
+    bool canDownload() const;
     QString blockReason() const;
     int uploadState() const { return static_cast<int>(m_uploadState); }
     int progressSent() const { return m_progressSent; }
     int progressTotal() const { return m_progressTotal; }
+    int downloadState() const { return static_cast<int>(m_downloadState); }
+    int progressReceived() const { return m_progressReceived; }
+    int downloadTotal() const { return m_downloadTotal; }
+    int commandState() const { return static_cast<int>(m_commandState); }
     QString statusText() const { return m_statusText; }
 
     void setStepTimeoutMs(int timeoutMs);
     void setMaxRetries(int retries);
 
     Q_INVOKABLE bool uploadMission(const QVariantList &waypoints);
+    Q_INVOKABLE bool downloadMission();
+    Q_INVOKABLE bool clearMission();
+    Q_INVOKABLE bool setCurrentItem(int seq);
 
 signals:
     void stateChanged();
+    // 下载成功时发出（已剥掉 home 的航点）；失败/中断不发出。
+    void missionDownloaded(const QVariantList &waypoints);
 
 private slots:
     void handleMessage(const mavlink_message_t &message);
@@ -73,6 +115,18 @@ private slots:
     void onTimeout();
 
 private:
+    // 上传/下载共用同一定时器与重试计数，用方向区分 onTimeout 与
+    // handleMessage 的分支；None 表示空闲或门禁拒绝（未开始传输）。
+    // Clear：MISSION_CLEAR_ALL 消息 → 等 MISSION_ACK（与上传/下载同族）；
+    // Command：COMMAND_LONG → 等 COMMAND_ACK（命令语义，不重试）。
+    enum class Direction {
+        None,
+        Upload,
+        Download,
+        Clear,
+        Command
+    };
+
     // 单个任务项的已解析载荷。frame/current/autocontinue 对所有项固定
     // （MAV_FRAME_GLOBAL_RELATIVE_ALT / 0 / 1），不再逐项存储。
     struct MissionItemRecord {
@@ -89,6 +143,22 @@ private:
     void buildItems(const QVariantList &waypoints);
     void sendMissionCount();
     void sendItem(uint16_t seq);
+    void sendRequestList();
+    void sendRequestInt(uint16_t seq);
+    void sendClearAll();
+    bool beginCommand(const QString &successText, uint16_t command,
+                      float param1);
+    // 从当前选中机刷新目标地址（target sysid/compid）。四条入口
+    // （上传/下载/清除/命令）共用：自带判空与失败收尾，逻辑自足，
+    // 不依赖"调用方先过 blockReason 门禁"这个非局部约定。
+    // 每次入口调用都刷新 —— 换机后目标必须跟着换，否则应答会被
+    // handleMessage 的 sysid/compid 过滤挡掉，命令必然超时。
+    bool selectTargetVehicle();
+    void handleDownloadMessage(const mavlink_message_t &message);
+    void onDownloadTimeout();
+    void finishCommandSuccess();
+    void finishDownloadSuccess(const QString &message,
+                               const QVariantList &waypoints);
     void finishSuccess(const QString &message);
     void finishFailure(const QString &message);
     QString missionAckText(uint8_t type) const;
@@ -98,6 +168,7 @@ private:
     VehicleRegistry *m_registry = nullptr;
     bool m_enabled = false;
     bool m_busy = false;
+    Direction m_direction = Direction::None;
     UploadState m_uploadState = Idle;
     QString m_statusText;
 
@@ -108,6 +179,19 @@ private:
     int m_currentSeq = 0;        // 下一个等待被请求的 seq
     int m_progressSent = 0;
     int m_progressTotal = 0;
+
+    // 下载方向状态（与上传独立；busy/定时器/重试计数共用）
+    int m_downloadState = DownloadIdle;
+    int m_progressReceived = 0;
+    int m_downloadTotal = 0;
+    int m_downloadSeq = 0;               // 下一个要请求的 seq
+    bool m_downloadAwaitingAck = false;  // 收齐全部 item，等 MISSION_ACK
+    QVector<MissionItemRecord> m_downloaded;
+
+    // 命令方向（清除/设置当前航点）状态；应答匹配按 command id 严格过滤
+    int m_commandState = CommandIdle;
+    uint16_t m_pendingAckCommand = 0;    // 等待 COMMAND_ACK 的命令 id
+    QString m_commandSuccessText;
 
     quint8 m_targetSysid = 0;
     quint8 m_targetComponent = 1;

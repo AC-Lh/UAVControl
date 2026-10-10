@@ -1,0 +1,208 @@
+# PlanMap 无人机地面站
+
+基于 Qt 5.12（QML）的地面站：高德地图航迹显示、任务规划与上传、MAVLink 遥测与飞行控制。
+MAVLink 使用 ardupilotmega 方言（vendored 头文件，随仓库分发），默认监听 UDP 14550。
+
+> 本文档面向所有拉取代码的人：环境搭建、构建部署、启动运行、连数据源、跑测试、分发，
+> 以及每一步已知的坑。**请完整阅读对应章节再动手，多数"莫名其妙"都有前人踩过的记录。**
+
+## 1. 环境要求
+
+| 依赖 | 版本 | 硬编码路径 | 说明 |
+|---|---|---|---|
+| Qt | 5.12.12 mingw73_64 | `D:\Qt\5.12.12\mingw73_64` | 装其他路径必须改脚本（见下） |
+| MinGW | 7.3.0 64-bit | `D:\Qt\Tools\mingw730_64` | Qt 安装器 Tools 组件里勾选 |
+| PowerShell | pwsh 7+ | — | 命令行 `pwsh` 可用即可 |
+| OpenSSL | 1.1.1h 及以上 | 自备 DLL | 见第 2 节 |
+
+注意事项：
+
+- **必须用 pwsh（PowerShell 7）运行所有 .ps1**。脚本是 UTF-8 无 BOM 编码，
+  Windows 自带的 PowerShell 5.1 会按 GBK 解析，直接报"语法错误"——这不是脚本坏了。
+- **重装 Qt 必须回到上述两个路径**，build.ps1 / deploy.ps1 / run-tests.ps1 三处脚本
+  硬编码了它们；路径不符时脚本第一道检查就会抛 `缺少工具链目录`。
+  若确需改动路径，三个脚本同步修改。
+- **MinGW 的 bin 必须在 PATH 最前**（脚本已自动处理，无需手动）。历史上缺失时的症状是：
+  g++ 以"退出码 1 + 零输出"静默失败——cc1plus.exe 依赖同目录运行库 DLL，
+  看起来像代码写错，实际是环境问题。
+- `build-*` 目录（build-release、build-tests 等）被 .gitignore 排除，**仓库里没有现成 exe**，
+  所有人拉取代码后必须自己构建（见第 3 节）。
+
+## 2. OpenSSL 准备
+
+程序用 TLS 拉高德在线瓦片，OpenSSL 是硬依赖，windeployqt **不会**代拷。
+
+- 需要两个 DLL：`libssl-1_1-x64.dll`、`libcrypto-1_1-x64.dll`。
+- **版本必须 ≥ 1.1.1h**（早于 h 缺 CVE-2022-0778 等修复，正落在 TLS 攻击面上；
+  1.1.1w 是 1.1.1 系列最终版）。deploy.ps1 会自动校验，版本不符直接拒绝部署。
+- **不要用 1.0.2 的 libeay32/ssleay32**——Qt 5.12.12 不认。
+- **两个 DLL 必须同版本配对**，混用属未定义行为；脚本会先整体校验再统一拷贝，
+  避免留下"只换了一个"的半成品。
+- 建议把可信来源的 DLL 放入 `PlanMap\third_party\openssl\bin\`（该目录有占位说明），
+  部署时显式指定来源：
+  ```powershell
+  pwsh -NoProfile -File tools\deploy.ps1 -OpenSslSource PlanMap\third_party\openssl\bin
+  ```
+- **对外发布前必须换成可信来源的 DLL，并记录版本号 + SHA256**。
+  开发期若从本机第三方应用里临时取用，仅限解封自用。
+
+## 3. 构建与部署
+
+### 3.1 一条命令（推荐）
+
+```powershell
+pwsh -NoProfile -File tools\build.ps1 -Deploy
+```
+
+依次执行：qmake + mingw32-make 编译 → windeployqt 部署 Qt 运行时与 QML 插件
+→ 拷贝 OpenSSL → **启动自检**（自动拉起一次应用，断言 8 秒后进程仍存活、
+`[SSL] supportsSsl = true`、无 `TLS initialization failed`）。
+结束时窗口短暂闪出属正常，那是自检，不是程序自己启动了。
+
+产物：`build-release\release\PlanMap.exe`。
+
+### 3.2 build.ps1 参数与陷阱
+
+| 参数 | 作用 | 陷阱 |
+|---|---|---|
+| （无参数） | release 构建 | 构建完若没部署会提示缺 Qt5Core.dll，此时直接运行 exe 必失败 |
+| `-Deploy` | 构建后自动跑 deploy.ps1 | 推荐，一步到位 |
+| `-Config debug` | debug 构建 | 产物在 `build-release\debug\`，部署也要 `-Config debug`，两套目录互不相通 |
+| `-Clean` | 只删构建产物（*.o / moc / exe / Makefile） | **保留已部署运行时**，可放心用 |
+| `-Purge` | 整目录删除 `build-release\` | **会连部署一起删掉**，必须显式加 `-Force` 才执行；删后必须重新 deploy.ps1，否则程序无法启动 |
+| `-Jobs N` | 并行编译数 | 默认取 CPU 核数 |
+
+关键教训（脚本注释里也写了）：`build-release\<config>\` 同时是 windeployqt 的部署目录，
+里面是 Qt 运行时 DLL、QML 插件目录（platforms\、QtQuick\ …）、opengl32sw.dll 和 OpenSSL。
+qmake/make 只重建 .o 与 exe，**永远不会重建这些运行时**。曾经整目录删除把部署连同应用
+一起删掉，导致程序再也打不开。
+
+### 3.3 deploy.ps1
+
+单独执行部署（改了 OpenSSL 或 windeployqt 出问题时）：
+
+```powershell
+pwsh -NoProfile -File tools\deploy.ps1                 # release
+pwsh -NoProfile -File tools\deploy.ps1 -Config debug   # debug
+pwsh -NoProfile -File tools\deploy.ps1 -SkipLaunchCheck # 跳过启动自检
+```
+
+它做三件事：windeployqt（`--qmldir` 指向 `PlanMap\qml`，保证 QML 插件被扫到）→
+校验并拷贝 OpenSSL → 后置断言 + 真实启动一次。
+**deploy 是"能双击运行"的最后一步**，缺了它 exe 一启动就因找不到 Qt5Core.dll
+以 0xC0000135 退出，且没有任何输出。
+
+## 4. 启动与控制门禁
+
+- **直接双击 `PlanMap.exe`：飞行控制是关闭的**（安全门禁，默认设计）。
+  遥测、地图、任务编辑正常，控制按钮灰置，日志打 `[Control] SITL controls enabled = 0`。
+- **开启飞行控制**（SITL 场景专用）：运行 `tools\start-planmap-sitl.bat`，
+  它内部设 `PLANMAP_SITL_CONTROLS=1` 后启动；或
+  `setx PLANMAP_SITL_CONTROLS 1` 持久化（之后双击 exe 即带控制）。
+  该变量只对设置了它的进程生效——批处理里 `setlocal` 不会污染全局。
+- **同一时间只跑一个实例**。第二个实例绑定 UDP 14550 失败，日志会打
+  `[MAVLink] UDP listener unavailable; telemetry disabled`，表现为界面正常但收不到任何车。
+- **抓 GUI 程序日志**：Qt GUI 应用默认不写 stderr，排查时：
+  ```powershell
+  $env:QT_FORCE_STDERR_LOGGING = "1"
+  Start-Process -FilePath build-release\release\PlanMap.exe -RedirectStandardError err.log
+  ```
+  另有 `QT_ASSUME_STDERR_HAS_CONSOLE=1`（deploy.ps1 自检用的就是它）。
+- **"闪退"先别急着认定崩溃**：常见情况是旧实例退出、或控制门禁造成的困惑
+  （没开门禁时控制区全灰，像"没起来"）。真崩溃查 Windows 事件日志
+  （事件 ID 1000，来源 Application Error），本项目无已知崩溃记录。
+
+## 5. 连接数据源
+
+程序监听 **UDP 14550**（可用环境变量 `MAVLINK_PORT` 覆盖，取值 1–65535，非法值回落 14550）。
+
+- **SITL 仿真**：VM 内 ArduPilot SITL 侧加 `--out=udp:<宿主机IP>:14550`。
+  宿主机 IP 按虚拟网络而定（VMware NAT 网卡通常是 VMnet8 的宿主侧地址）。
+  仓库自带仿真脚本：`tools\sim\start_sim.sh`（统一启动 + 四项自检）、
+  `stop_sim.sh`、`check_sim.sh`（链路一键诊断）、宿主侧部署用 `deploy-to-vm.ps1`。
+- **mavproxy 转发的坑**：非交互式 SSH 下跑 mavproxy 必须带 `--daemon`（外加
+  `nohup` 与 `< /dev/null`），否则 stdin 是管道、EOF 后立即退出——表现为
+  SITL"起来了"却一个 MAVLink 都发不出、tlog 0 字节。
+- **实际飞控**：数传对接到本机 UDP 14550。
+- **防火墙**：Windows 防火墙实测无需额外放行规则（UDP 入站已验证可达）。
+- 链路诊断工具：`tools\udp_probe.py`（限时抓包 + 消息类型统计 + 退出码判定）。
+
+## 6. 测试
+
+```powershell
+# 全量
+pwsh -NoProfile -File tools\run-tests.ps1 -Incremental
+
+# 单个测试类
+pwsh -NoProfile -File tools\run-tests.ps1 -Incremental -Class TestVehicleState
+```
+
+- **本环境下 QtTest 的 stdout 会被吞**，脚本统一用 `-o <file>,txt` 把结果落盘再读，
+  不要直接盯着控制台等输出。
+- **exit code = 失败数**，0 = 全过。
+- `build-tests\` 里是历次验收留下的测试日志证据，**不要清理**。
+- 截至 2026-10-09 全量 94 项全绿（Smoke 4 / MavlinkLink 12 / VehicleState 30 /
+  VehicleRegistry 6 / MapQml 8 / FlightControl 22 / MissionControl 12）。
+
+## 7. 分发给不用编译的人
+
+`build-release\release\` 是**自包含目录**（含 Qt 运行时、MinGW 运行库、OpenSSL、QML 插件），
+直接打成 zip 发给对方，解压双击 `PlanMap.exe` 即可，无需装 Qt。
+
+- 前提：对方是 Windows x64、能联网（在线瓦片走 TLS）。
+- 发出去的包同样受控制门禁约束：默认控制关闭，需要控制就用同一个 bat 方式启动。
+- 对外发布前按第 2 节要求更换可信来源的 OpenSSL 并记录版本与 SHA256。
+- 更新代码后重新 `build.ps1 -Deploy`，再重新打包。
+
+## 8. 开发者注意事项（改代码前必读）
+
+- **新增 QML 组件必须同步登记两处**：`qml\components\qmldir` 与 `qml.qrc`，
+  否则运行时"目录导入找不到该类型"。
+- **qmllint 不报未知类型错误**——QML 能否真正加载，裁决手段是真实窗口启动
+  （存活 + stderr 无 QML 报错 = 成功）。
+- **MAVLink 用 ardupilotmega 方言**（mavlinkchannel.h include
+  `<ardupilotmega/mavlink.h>`），EKF_STATUS_REPORT 等消息只在此方言里。
+- **vendored 头文件不要手改**，同步用 `tools\sync-mavlink-headers.ps1`。
+  已知方言差异：vendored nav_controller_output 是旧字段序（nav_bearing、
+  target_bearing、wp_dist 相邻，target_bearing 单位是 deg）；mission_current 的
+  mission_mode 字面值 1 = In mission mode（头文件无 MISSION_MODE_AUTO 枚举）；
+  vendored MISSION 系列 pack 函数均带扩展尾参 mission_type，统一传
+  MAV_MISSION_TYPE_MISSION(0)。
+- **控制类约定**：FlightControl / MissionControl 同构——SITL 门禁、255-190 发送方、
+  超时重发 2 秒×3 次、finish 文案风格。新增控制类沿用同一套结构。
+- 测试先红后绿（TDD）；改数据层记得同步测试里的字面值（如 MISSION_MODE_AUTO→1）。
+
+## 9. 常见问题速查
+
+| 症状 | 原因 | 处理 |
+|---|---|---|
+| 双击 exe 没反应，退出码 0xC0000135 | 没跑 deploy.ps1，缺 Qt5Core.dll | `build.ps1 -Deploy` 或 `deploy.ps1` |
+| 地图全白 | OpenSSL 缺失/过老，TLS 初始化失败 | 按第 2 节重新部署，看 stderr 是否有 `TLS initialization failed` |
+| 控制页签灰置 | 控制门禁未开（默认如此） | 第 4 节，`PLANMAP_SITL_CONTROLS=1` |
+| 收到数据但界面没车 | 端口不一致 / SITL `--out` 指错 IP / 双实例抢端口 | 第 4、5 节逐项核对，用 udp_probe.py 抓包验证 |
+| 收不到任何数据 | mavproxy 缺 `--daemon` 已退出 | 第 5 节，VM 侧重启脚本 |
+| g++ 退出码 1 且零输出 | MinGW 运行库 DLL 不在 PATH | 确认用 build.ps1 构建，勿手动绕过 PATH 设置 |
+| pwsh 跑 .ps1 报语法错误 | 用了 Windows PowerShell 5.1 | 装/用 pwsh 7 |
+| 测试跑完控制台没输出 | stdout 被吞，正常现象 | 看 run-tests.ps1 落盘的结果文件 |
+| 程序"闪退" | 多为旧实例退出或门禁困惑 | 查事件日志 ID 1000，抓 stderr 日志定位 |
+
+## 10. 目录结构
+
+```
+PlanMap/            应用源码（.pro 工程：QML 界面 + MAVLink 链路 + 任务/控制）
+  src/link/         MAVLink 链路与 vendored 方言头文件
+  src/core/         VehicleState / VehicleRegistry 等数据层
+  src/control/      FlightControl / MissionControl（控制门禁在 main.cpp）
+  src/mission/      任务文件 / 几何文件处理
+  qml/              QML 界面（components/ 内含 qmldir 与 Theme 单例）
+  tests/            QtTest 单元测试
+  third_party/      vendored 依赖（含 OpenSSL DLL 占位说明）
+tools/
+  build.ps1         构建脚本
+  deploy.ps1        运行时部署 + 启动自检
+  run-tests.ps1     测试脚本
+  start-planmap-sitl.bat   带控制开关启动
+  sync-mavlink-headers.ps1  MAVLink 头文件同步
+  udp_probe.py      UDP/MAVLink 链路诊断
+  sim/              VM 内 SITL 仿真脚本与验收证据
+```

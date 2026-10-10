@@ -3,8 +3,7 @@
   libssl-1_1-x64.dll
   libcrypto-1_1-x64.dll
 
-版本要求见 ../../README.md 第 0 节：1.1.1 系列，且必须是最新补丁版
-（1.1.1w 为最终版）。不要用 1.0.2 的 libeay32/ssleay32 —— Qt 5.12.12 不认。
+版本要求见 ..\..\..\README.md「快速开始 → OpenSSL 准备」：1.1.1 系列，且必须是 1.1.1h 及以上
 
 发布时需把这两个文件拷到 PlanMap.exe 同级目录（windeployqt 不会代劳）。
 
