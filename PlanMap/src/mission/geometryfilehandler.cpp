@@ -5,9 +5,42 @@
 #include <QJsonArray>
 #include <QDateTime>
 
+namespace {
+
+// 条目关键字段校验（排查轮 C4）：缺字段/值非法的条目跳过计数，
+// 不再静默填默认值——"半径 0 的圆""无坐标的点"画到地图上是假图形。
+bool itemFieldsValid(const QJsonObject &obj, const QString &type)
+{
+    if (type == QStringLiteral("point"))
+        return obj.contains(QStringLiteral("lat"))
+            && obj.contains(QStringLiteral("lon"));
+    if (type == QStringLiteral("line"))
+        return obj[QStringLiteral("linePath")].toArray().size() >= 2;
+    if (type == QStringLiteral("circle"))
+        return obj[QStringLiteral("radius")].toDouble() > 0
+            && obj.contains(QStringLiteral("centerLat"))
+            && obj.contains(QStringLiteral("centerLon"));
+    if (type == QStringLiteral("rectangle"))
+        return obj.contains(QStringLiteral("topLeftLat"))
+            && obj.contains(QStringLiteral("topLeftLon"))
+            && obj.contains(QStringLiteral("bottomRightLat"))
+            && obj.contains(QStringLiteral("bottomRightLon"));
+    return false;
+}
+
+} // namespace
+
 GeometryFileHandler::GeometryFileHandler(QObject *parent) : QObject(parent) {}
 
-bool GeometryFileHandler::saveToFile(const QString &filePath, const QVariant &geometryData)
+void GeometryFileHandler::setMessage(bool ok, const QString &msg)
+{
+    m_lastOk = ok;
+    m_lastMessage = msg;
+    emit lastMessageChanged();
+}
+
+bool GeometryFileHandler::saveToFile(const QString &filePath,
+                                     const QVariant &geometryData)
 {
     // Qt 6 兼容：QVariant::toList() 已废弃，改用模板取值
     QVariantList list = geometryData.value<QVariantList>();
@@ -52,33 +85,65 @@ bool GeometryFileHandler::saveToFile(const QString &filePath, const QVariant &ge
     root["geometries"] = items;
 
     QFile file(filePath);
-    if (!file.open(QIODevice::WriteOnly))
+    if (!file.open(QIODevice::WriteOnly)) {
+        setMessage(false, QStringLiteral("无法写入 %1：%2")
+                              .arg(filePath, file.errorString()));
         return false;
+    }
     file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    // 写后必须查设备错误（排查轮 C4/C3 同族）：磁盘满时不查就静默成功
+    const bool writeOk = file.error() == QFileDevice::NoError;
     file.close();
+    if (!writeOk) {
+        setMessage(false, QStringLiteral("保存失败（写入未完成）：%1")
+                              .arg(file.errorString()));
+        return false;
+    }
+    setMessage(true, QStringLiteral("已保存 %1 项几何 → %2")
+                         .arg(items.size()).arg(filePath));
     return true;
 }
 
 QVariant GeometryFileHandler::loadFromFile(const QString &filePath)
 {
     QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly))
+    if (!file.open(QIODevice::ReadOnly)) {
+        setMessage(false, QStringLiteral("无法读取 %1：%2")
+                              .arg(filePath, file.errorString()));
         return QVariantList();
+    }
 
     QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
     file.close();
 
-    if (!doc.isObject())
+    if (!doc.isObject()) {
+        setMessage(false, QStringLiteral("%1 不是有效的几何 JSON").arg(filePath));
         return QVariantList();
+    }
 
     QJsonObject root = doc.object();
+    // version 校验（排查轮 C4）：此前写入 version=1 却从不校验，
+    // 未来格式升级时旧代码会把新文件静默解析成垃圾
+    if (root[QStringLiteral("version")].toInt() != 1) {
+        setMessage(false, QStringLiteral("%1 的几何格式版本不受支持")
+                              .arg(filePath));
+        return QVariantList();
+    }
+
     QJsonArray items = root["geometries"].toArray();
     QVariantList result;
+    int skipped = 0;
 
     for (const QJsonValue &v : items) {
         QJsonObject obj = v.toObject();
+        const QString type = obj[QStringLiteral("type")].toString();
+        if (!itemFieldsValid(obj, type)) {
+            ++skipped;   // 未知类型或缺关键字段：跳过并计数，不生成默认项
+            continue;
+        }
+
         QVariantMap m;
-        m["type"] = obj["type"].toString();
+        m["type"] = type;
         m["id"] = obj["id"].toInt();
         m["name"] = obj["name"].toString();
         m["color"] = obj["color"].toString();
@@ -86,7 +151,6 @@ QVariant GeometryFileHandler::loadFromFile(const QString &filePath)
         m["altitude"] = obj["altitude"].toDouble(0);
         m["label"] = obj["label"].toString();
 
-        QString type = obj["type"].toString();
         if (type == "point") {
             m["lat"] = obj["lat"].toDouble();
             m["lon"] = obj["lon"].toDouble();
@@ -106,5 +170,10 @@ QVariant GeometryFileHandler::loadFromFile(const QString &filePath)
         }
         result.append(m);
     }
+
+    QString msg = QStringLiteral("已载入 %1 项几何").arg(result.size());
+    if (skipped > 0)
+        msg += QStringLiteral("（跳过 %1 项类型未知或字段不全的内容）").arg(skipped);
+    setMessage(true, msg);
     return result;
 }

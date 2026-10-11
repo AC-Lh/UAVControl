@@ -32,11 +32,16 @@ double radiansToDegrees(float value)
 
 double normalizedHeading(double heading)
 {
-    while (heading < 0.0) {
-        heading += 360.0;
+    // std::fmod 对任意大的有限值都是 O(1)。旧实现 while 循环在畸形 ATTITUDE 包
+    // （yaw≈3e38 弧度 → 度数≈1.7e40）下要做 ~1e37 次减法，事件循环直接挂死。
+    // 非有限输入（NaN/±Inf）返回 0 作纵深防御：ATTITUDE 分支已在源头整包拒绝
+    // 非有限值，其余调用点都是有界整型或 atan2 有界输出，正常不会走到这里。
+    if (!qIsFinite(heading)) {
+        return 0.0;
     }
-    while (heading >= 360.0) {
-        heading -= 360.0;
+    heading = std::fmod(heading, 360.0);
+    if (heading < 0.0) {
+        heading += 360.0;
     }
     return heading;
 }
@@ -144,6 +149,12 @@ void VehicleState::handleMessage(const mavlink_message_t &msg)
     case MAVLINK_MSG_ID_ATTITUDE: {
         mavlink_attitude_t attitude{};
         mavlink_msg_attitude_decode(&msg, &attitude);
+        // 畸形包防御：任一分量 NaN/Inf 说明数据不可信，整包丢弃——
+        // 不部分更新（避免渲染出混合姿态），也不推进有效性计时。
+        if (!qIsFinite(attitude.roll) || !qIsFinite(attitude.pitch)
+                || !qIsFinite(attitude.yaw)) {
+            break;
+        }
         m_roll = radiansToDegrees(attitude.roll);
         m_pitch = radiansToDegrees(attitude.pitch);
         m_yaw = normalizedHeading(radiansToDegrees(attitude.yaw));
@@ -159,6 +170,14 @@ void VehicleState::handleMessage(const mavlink_message_t &msg)
     case MAVLINK_MSG_ID_VFR_HUD: {
         mavlink_vfr_hud_t hud{};
         mavlink_msg_vfr_hud_decode(&msg, &hud);
+        // 畸形包防御（与 ATTITUDE 分支同族）：四个线上 float 任一 NaN/Inf
+        // 说明数据不可信，整包丢弃——不部分更新（避免高度/速度混入 NaN
+        // 扩散到曲线样本与压降速率），也不推进有效性计时。
+        // heading 是 int16、throttle 是 uint16，有界整型无需校验。
+        if (!qIsFinite(hud.airspeed) || !qIsFinite(hud.groundspeed)
+                || !qIsFinite(hud.alt) || !qIsFinite(hud.climb)) {
+            break;
+        }
         m_heading = normalizedHeading(hud.heading);
         m_groundSpeed = hud.groundspeed;
         m_throttle = hud.throttle;
@@ -175,6 +194,13 @@ void VehicleState::handleMessage(const mavlink_message_t &msg)
     case MAVLINK_MSG_ID_GLOBAL_POSITION_INT: {
         mavlink_global_position_int_t position{};
         mavlink_msg_global_position_int_decode(&msg, &position);
+        // 零坐标哨兵整包拒绝（排查轮 B1）：固件无 GPS/EKF 原点时发
+        // lat=lon=0 表示"未知全局位置"。不拒绝会把 (0,0) 画上地图、
+        // 污染飞行轨迹并误导 home 导航。线上坐标是 1e7 定点整型，
+        // 哨兵是精确的双零；唯一误伤是几内亚湾那一个点，可接受。
+        if (position.lat == 0 && position.lon == 0) {
+            break;
+        }
         m_lat = position.lat / 1.0e7;
         m_lon = position.lon / 1.0e7;
         m_altRel = position.relative_alt / 1000.0;

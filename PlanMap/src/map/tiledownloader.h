@@ -50,6 +50,15 @@ public:
                                   int zoomMin, int zoomMax,
                                   double radiusKm) const;
 
+    // 清空共享瓦片缓存：坏缓存（限流期被缓存的 200+非图片响应）无法自愈
+    //（显示层 AlwaysCache 永不重下），这是唯一的自愈入口
+    Q_INVOKABLE void clearTileCache();
+
+    // 瓦片响应有效性：Content-Type 必须是图片、字节数必须非零。
+    // 高德限流/封禁时可能返回 200 + HTML/JSON 错误页 —— QNAM 会把 200
+    // 自动写入共享缓存，显示层 AlwaysCache 永不重下，坏数据就永久呈现。
+    static bool isTileContentOk(const QString &contentType, qint64 bytes);
+
     // Web Mercator 换算（与 main.qml lngToPixelX/latToPixelY 同公式）。
     // 独立成静态方法便于单测。
     struct TileRange {
@@ -85,4 +94,5 @@ private:
     int m_total = 0;
     int m_failed = 0;
     bool m_downloading = false;
+    bool m_retrying = false;   // 当前 job 已重试过一次（每瓦片最多重试 1 次）
 };

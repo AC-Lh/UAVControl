@@ -49,6 +49,7 @@ public:
 
     void setAckTimeoutMs(int timeoutMs);
     void setModeTimeoutMs(int timeoutMs);
+    void setExecutingTimeoutMs(int timeoutMs);
 
     Q_INVOKABLE bool arm();
     Q_INVOKABLE bool disarm();
@@ -94,6 +95,9 @@ private:
     quint32 m_pendingMode = 0;
     int m_ackTimeoutMs = 3000;
     int m_modeTimeoutMs = 5000;
+    // IN_PROGRESS 之后飞控在"执行"（arm/takeoff 的前摇可达数秒），
+    // 确认窗口切换到本值 —— 仍用 ackTimeout 会在受理阶段误判超时
+    int m_executingTimeoutMs = 15000;
     StatusCode m_statusCode = Idle;
     QString m_statusText;
     QString m_lastCommand;

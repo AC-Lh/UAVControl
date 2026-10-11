@@ -8,6 +8,13 @@ class TestVehicleState : public QObject
 private slots:
     void heartbeatUpdatesModeAndArmed();
     void attitudeUpdatesDegrees();
+    // 畸形包防御：超大 yaw O(1) 归一化、非有限姿态包整包拒绝
+    void hugeYawNormalizesWithoutHang();
+    void nonFiniteAttitudePacketIsRejected();
+    // VFR_HUD 线上 float（airspeed/groundspeed/alt/climb）同族防御
+    void nonFiniteHudPacketIsRejected();
+    // GLOBAL_POSITION_INT 零坐标哨兵（无 GPS/EKF 原点）整包拒绝
+    void zeroCoordinatePositionPacketIsRejected();
     void globalPositionUpdatesLocationAndAltitude();
     // 飞行轨迹：累积/去重/解锁沿清空/上限截断
     void flightTrailAccumulatesAndClearsOnArm();

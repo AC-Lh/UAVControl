@@ -126,6 +126,7 @@ private:
     QTimer m_quietTimer;
     int m_quietTimeoutMs = 1500;
     int m_progressReceived = 0;
+    int m_bulkTotal = 0;   // 飞控在 PARAM_VALUE.param_count 里报告的总数
     int m_bulkState = BulkIdle;
 
     // 单条读/写：步进超时器

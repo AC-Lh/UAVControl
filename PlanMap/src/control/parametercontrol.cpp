@@ -143,6 +143,7 @@ bool ParameterControl::requestAll()
     }
 
     m_progressReceived = 0;
+    m_bulkTotal = 0;
     m_busy = true;
     m_direction = Direction::BulkRead;
     m_bulkState = BulkReading;
@@ -322,6 +323,11 @@ void ParameterControl::handleMessage(const mavlink_message_t &message)
     if (m_direction == Direction::BulkRead) {
         storeParam(name, value.param_value, value.param_type);
         ++m_progressReceived;
+        // param_count 是飞控报告的参数总数：静默判完成无法区分
+        // "全部收齐"与"流中途断"，完成时靠它与收到数对比暴露不完整
+        if (value.param_count > m_bulkTotal) {
+            m_bulkTotal = value.param_count;
+        }
         m_statusText = QStringLiteral("读取参数 %1").arg(name);
         emit stateChanged();
         m_quietTimer.start();   // 静默判完成：每收到一值重启
@@ -394,7 +400,10 @@ void ParameterControl::finishBulkSuccess()
     m_busy = false;
     m_direction = Direction::None;
     m_bulkState = BulkSucceeded;
-    m_statusText = QStringLiteral("已读取 %1 项参数").arg(m_progressReceived);
+    m_statusText = m_bulkTotal > m_progressReceived
+        ? QStringLiteral("已读取 %1 项 / 飞控共 %2 项 —— 流不完整，建议重读")
+              .arg(m_progressReceived).arg(m_bulkTotal)
+        : QStringLiteral("已读取 %1 项参数").arg(m_progressReceived);
     emit stateChanged();
 }
 
@@ -440,6 +449,16 @@ void ParameterControl::watchCurrentVehicle()
         // current 被清空（如飞机失联被回收）不立即丢缓存：短暂静默后
         // 同一架飞机回来是常见场景（换电池/重启飞控）。真正切机由
         // 下一次占用 current 时的 sysid 变化判定。
+        // 但进行中的传输必须中止（排查轮 C1）：目标机已从 registry 消失，
+        // bulk 的静默判完成会误报"读取成功"（回包永远不会来），单条则
+        // 空等超时还报出误导性文案。缓存保留——同机回来仍可续用。
+        if (m_busy) {
+            if (m_direction == Direction::BulkRead) {
+                finishBulkFailure(QStringLiteral("当前飞机已离线，参数读取中止"));
+            } else {
+                finishSingleFailure(QStringLiteral("当前飞机已离线，参数操作中止"));
+            }
+        }
         return;
     }
     const int sysid = vehicle->sysid();

@@ -13,6 +13,7 @@
 #include "tst_missioncontrol.h"
 #include "tst_parametercontrol.h"
 #include "tst_tiledownloader.h"
+#include "tst_chartexporter.h"
 
 namespace {
 
@@ -47,6 +48,7 @@ int main(int argc, char *argv[])
     runClass<TestMissionControl>("TestMissionControl", argc, argv);
     runClass<TestParameterControl>("TestParameterControl", argc, argv);
     runClass<TestTileDownloader>("TestTileDownloader", argc, argv);
+    runClass<TestChartExporter>("TestChartExporter", argc, argv);
 
     if (!g_wantClass.isEmpty() && g_matched == 0) {
         std::fprintf(stderr,

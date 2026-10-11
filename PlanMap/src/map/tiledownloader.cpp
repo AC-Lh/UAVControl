@@ -43,7 +43,10 @@ TileDownloader::TileDownloader(QNetworkDiskCache *sharedCache, QObject *parent)
         m_nam.setCache(sharedCache);
     }
     m_paceTimer.setSingleShot(true);
-    m_paceTimer.setInterval(15);
+    // 120ms（≈8 请求/秒）：裸 UA 高频请求会触发高德服务端限流（403/连接重置/
+    // 200+错误页），限流是"部分区域加载失败"的主要根因 —— 15ms（66/s）的
+    // 旧值跑一次预下载就会把整个 IP 拉黑几分钟，显示层同源同伤。
+    m_paceTimer.setInterval(120);
     connect(&m_paceTimer, &QTimer::timeout,
             this, &TileDownloader::downloadNext);
 }
@@ -151,6 +154,24 @@ void TileDownloader::cancel()
     qInfo() << "[Tiles] offline pack cancelled at" << m_index << "/" << m_total;
 }
 
+bool TileDownloader::isTileContentOk(const QString &contentType, qint64 bytes)
+{
+    if (bytes <= 0) {
+        return false;
+    }
+    // 高德瓦片为 image/jpeg（路网/卫星）；错误页是 text/html 或 application/json。
+    // 只接受 image/*，其余一律视为服务端异常（限流/封禁/节点故障）。
+    return contentType.startsWith(QStringLiteral("image/"), Qt::CaseInsensitive);
+}
+
+void TileDownloader::clearTileCache()
+{
+    if (m_nam.cache()) {
+        m_nam.cache()->clear();
+        qInfo() << "[Tiles] tile cache cleared by user";
+    }
+}
+
 void TileDownloader::downloadNext()
 {
     if (!m_downloading || m_index >= m_queue.size()) {
@@ -167,7 +188,7 @@ void TileDownloader::downloadNext()
     const QUrl url = tileUrl(job.z, job.x, job.y, job.satellite);
 
     // 已在缓存中的瓦片直接跳过（省流量：重跑补齐场景几乎零成本）。
-    // 跳过不节流、立即处理下一个——z12/13 层大量命中时若仍走 15ms
+    // 跳过不节流、立即处理下一个——z12/13 层大量命中时若仍走节流
     // 定时器，数百个命中会白等数秒，观感就是"进度条卡住"。
     if (m_nam.cache() && !m_nam.cache()->metaData(url).url().isEmpty()) {
         ++m_index;
@@ -180,17 +201,46 @@ void TileDownloader::downloadNext()
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
     QNetworkReply *reply = m_nam.get(request);
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, url]() {
         reply->deleteLater();
         if (!m_downloading) {
             return;   // 已取消：后续瓦片不再继续
         }
-        ++m_index;
-        // HTTP 200 且有数据才算成功；磁盘缓存的写入由 QNAM 自动完成
-        if (reply->error() != QNetworkReply::NoError
-            || reply->bytesAvailable() == 0) {
-            ++m_failed;
+
+        // 内容校验：200 但非图片 = 服务端异常页 —— QNAM 已把它写进共享缓存，
+        // 必须立即 remove，否则显示层 AlwaysCache 永不重下，坏数据永久呈现。
+        const bool ok = reply->error() == QNetworkReply::NoError
+            && isTileContentOk(reply->header(QNetworkRequest::ContentTypeHeader)
+                                   .toString(),
+                               reply->bytesAvailable());
+        if (!ok && reply->error() == QNetworkReply::NoError
+            && m_nam.cache()) {
+            m_nam.cache()->remove(url);
         }
+
+        if (ok) {
+            m_retrying = false;
+            ++m_index;
+            emit progressChanged();
+            m_paceTimer.start();
+            return;
+        }
+
+        // 失败/坏内容：每瓦片重试 1 次（500ms 后，限流瞬时抖动多数能过），
+        // 重试仍失败计 failed 继续 —— 不阻塞队列。
+        if (!m_retrying) {
+            m_retrying = true;
+            m_paceTimer.start(500);
+            return;   // m_index 不动：downloadNext 重发同一 job
+        }
+        m_retrying = false;
+        ++m_failed;
+        qWarning("[Tiles] tile failed z=%d x=%d y=%d err=%d ct=%s",
+                 m_queue.at(m_index).z, m_queue.at(m_index).x,
+                 m_queue.at(m_index).y, static_cast<int>(reply->error()),
+                 qPrintable(reply->header(QNetworkRequest::ContentTypeHeader)
+                                .toString()));
+        ++m_index;
         emit progressChanged();
         m_paceTimer.start();
     });

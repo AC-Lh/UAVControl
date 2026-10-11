@@ -146,6 +146,14 @@ bool MissionFile::saveWpl(const QString &droneKey, const QString &name,
     out.flush();
     file.close();
 
+    // 写后必须查设备错误（排查轮 C3）：磁盘满时 QTextStream 只置状态，
+    // 不查就报"已保存 N 个航点"的假成功——拿去上传的文件可能是截断的
+    if (file.error() != QFileDevice::NoError) {
+        setMessage(false, QStringLiteral("保存失败（写入未完成）：%1")
+                              .arg(file.errorString()));
+        return false;
+    }
+
     QString msg = QStringLiteral("已保存 %1 个航点 → %2")
                       .arg(waypoints.size())
                       .arg(QFileInfo(path).fileName());
@@ -206,10 +214,24 @@ QVariantList MissionFile::loadWpl(const QString &droneKey, const QString &name)
             continue;
 
         QVariantMap w;
-        w[QStringLiteral("cmd")] = f.at(3).toInt();
-        w[QStringLiteral("lat")] = f.at(8).toDouble();
-        w[QStringLiteral("lon")] = f.at(9).toDouble();
-        w[QStringLiteral("alt")] = f.at(10).toDouble();
+        // 数值必须可解析且经纬度在有效域（排查轮 D6 / 评估轮 R3）：
+        // 旧实现 toInt/toDouble 不查 ok，坏值静默变 0 会生成
+        // "航点在 (0,0) 海平面"的假任务并被上传飞控
+        bool cmdOk = false, latOk = false, lonOk = false, altOk = false;
+        const int cmd = f.at(3).toInt(&cmdOk);
+        const double lat = f.at(8).toDouble(&latOk);
+        const double lon = f.at(9).toDouble(&lonOk);
+        const double alt = f.at(10).toDouble(&altOk);
+        if (!cmdOk || !latOk || !lonOk || !altOk
+                || lat < -90.0 || lat > 90.0
+                || lon < -180.0 || lon > 180.0) {
+            ++badLines;
+            continue;
+        }
+        w[QStringLiteral("cmd")] = cmd;
+        w[QStringLiteral("lat")] = lat;
+        w[QStringLiteral("lon")] = lon;
+        w[QStringLiteral("alt")] = alt;
         result.append(w);
     }
 

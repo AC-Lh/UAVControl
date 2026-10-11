@@ -17,6 +17,8 @@ private slots:
     void duplicateValuesOverwrite();
     void requestAllRejectsWhileBusy();
     void paramListFiltersAndSorts();
+    // 流中途断（收到数 < 飞控报告总数）必须在文案里明示不完整
+    void bulkPartialStreamFlagsIncompleteness();
     // 单条读
     void requestReadSucceedsOnMatch();
     void requestReadTimesOut();
@@ -34,6 +36,8 @@ private slots:
     // 切机：缓存按飞机隔离，进行中传输中止
     void switchingVehicleClearsCache();
     void switchingVehicleAbortsActiveOperation();
+    // 当前机被回收（current→null）时中止进行中传输（排查轮 C1）
+    void vehicleRemovedAbortsActiveOperation();
     // 整型经 float 通道往返
     void integerRoundTrip();
 };

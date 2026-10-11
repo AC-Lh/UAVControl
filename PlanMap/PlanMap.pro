@@ -64,6 +64,7 @@ HEADERS += \
     src/control/flightcontrol.h \
     src/control/missioncontrol.h \
     src/control/parametercontrol.h \
+    src/core/chartexporter.h \
     src/core/vehiclestate.h \
     src/core/vehicleregistry.h \
     src/map/tiledownloader.h \
@@ -76,6 +77,7 @@ SOURCES += \
     src/control/flightcontrol.cpp \
     src/control/missioncontrol.cpp \
     src/control/parametercontrol.cpp \
+    src/core/chartexporter.cpp \
     src/core/vehiclestate.cpp \
     src/core/vehicleregistry.cpp \
     src/map/tiledownloader.cpp \

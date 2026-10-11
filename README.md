@@ -116,6 +116,18 @@ pwsh -NoProfile -File tools\deploy.ps1 -SkipLaunchCheck # 跳过启动自检
 
 程序监听 **UDP 14550**（可用环境变量 `MAVLINK_PORT` 覆盖，取值 1–65535，非法值回落 14550）。
 
+- **固定对端（可选，真机/复杂网络环境建议设置）**：环境变量 `MAVLINK_PEER`。
+  - `MAVLINK_PEER=192.168.150.101:14550`（或 `[::1]:14550`、`主机名:端口`）：
+    精确锁定——既预配置指令目标（免等待首包），又只接受该 ip:port 的入站数据报。
+  - `MAVLINK_PEER=192.168.150.101`（无端口）或 `[::1]` 或纯主机名：
+    仅按来源 IP 锁定，源端口不限（端口从首个合规数据报学习）。**SITL/mavproxy
+    的 UDP 源端口是临时的（重启即变），对接它们请用此形态**，否则重启后
+    数据会被全部拒收。
+  - 锁定后，其它来源的数据报一律丢弃并计入 `rej` 计数（诊断日志可见）。
+    这是防"同网段伪造心跳抢占指令目标"的唯一手段：不设置时程序按
+    last-writer-wins 自动学习对端（SITL 对接便利，但信任同网段所有主机）。
+  - 配置格式非法时告警并回落自动学习，不会导致程序无法启动。
+
 - **SITL 仿真**：VM 内 ArduPilot SITL 侧加 `--out=udp:<宿主机IP>:14550`。
   宿主机 IP 按虚拟网络而定（VMware NAT 网卡通常是 VMnet8 的宿主侧地址）。
   仓库自带仿真脚本：`tools\sim\start_sim.sh`（统一启动 + 四项自检）、
@@ -141,8 +153,11 @@ pwsh -NoProfile -File tools\run-tests.ps1 -Incremental -Class TestVehicleState
   不要直接盯着控制台等输出。
 - **exit code = 失败数**，0 = 全过。
 - `build-tests\` 里是历次验收留下的测试日志证据，**不要清理**。
-- 截至 2026-10-09 全量 94 项全绿（Smoke 4 / MavlinkLink 12 / VehicleState 30 /
-  VehicleRegistry 6 / MapQml 8 / FlightControl 22 / MissionControl 12）。
+- 截至 2026-10-11 全量 10 类全绿，逐类 Totals 合计 169 项（含各类自动的
+  initTestCase/cleanupTestCase 各 2 项，实际用例 149）：Smoke 4 / MavlinkLink 16 /
+  VehicleState 36 / VehicleRegistry 11 / MapQml 11 / FlightControl 24 /
+  MissionControl 30 / ParameterControl 23 / TileDownloader 6 / ChartExporter 8。
+  逐类数字以 `-o` 落盘文件的 Totals 行为准（exit code = 失败数）。
 
 ## 7. 分发给不用编译的人
 
@@ -180,6 +195,7 @@ pwsh -NoProfile -File tools\run-tests.ps1 -Incremental -Class TestVehicleState
 | 地图全白 | OpenSSL 缺失/过老，TLS 初始化失败 | 按第 2 节重新部署，看 stderr 是否有 `TLS initialization failed` |
 | 控制页签灰置 | 控制门禁未开（默认如此） | 第 4 节，`PLANMAP_SITL_CONTROLS=1` |
 | 收到数据但界面没车 | 端口不一致 / SITL `--out` 指错 IP / 双实例抢端口 | 第 4、5 节逐项核对，用 udp_probe.py 抓包验证 |
+| 设置 MAVLINK_PEER 后收不到数据，诊断日志 rej 持续增长 | 锁定源与实际数据源不符（典型：SITL 对接用了 ip:port 精确形态，而 SITL 重启后源端口已变） | 第 5 节：对接 SITL/mavproxy 用无端口的仅 IP 形态；用 udp_probe.py 核对实际来源 |
 | 收不到任何数据 | mavproxy 缺 `--daemon` 已退出 | 第 5 节，VM 侧重启脚本 |
 | g++ 退出码 1 且零输出 | MinGW 运行库 DLL 不在 PATH | 确认用 build.ps1 构建，勿手动绕过 PATH 设置 |
 | pwsh 跑 .ps1 报语法错误 | 用了 Windows PowerShell 5.1 | 装/用 pwsh 7 |

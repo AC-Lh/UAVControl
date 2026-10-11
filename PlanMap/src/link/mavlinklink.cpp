@@ -65,6 +65,8 @@ void MavlinkLink::stop()
         m_socket->close();
     }
     m_hasPeer = false;
+    m_peerLocked = false;
+    m_lockPort = 0;
     m_peerAddress.clear();
     m_peerPort = 0;
     m_lastHeartbeat.invalidate();
@@ -104,6 +106,23 @@ void MavlinkLink::setHeartbeatIntervalMs(int intervalMs)
     if (m_heartbeatTimer) {
         m_heartbeatTimer->setInterval(qMax(1, intervalMs));
     }
+}
+
+void MavlinkLink::setLockedPeer(const QHostAddress &addr, quint16 port)
+{
+    if (addr.isNull()) {
+        return;
+    }
+    m_peerAddress = addr;
+    m_peerPort = port;              // 0 = 仅按 IP 锁定，端口等首包学习
+    m_hasPeer = port != 0;
+    m_peerLocked = true;
+    m_lockPort = port;
+    qInfo() << "[MAVLink] peer locked:" << addr.toString()
+            << (port != 0 ? QStringLiteral("port %1").arg(port)
+                          : QStringLiteral("(any source port, learned on first packet)"))
+            << "-- inbound datagrams from other sources are rejected";
+    emit peerChanged();
 }
 
 quint16 MavlinkLink::localPort() const
@@ -146,6 +165,18 @@ void MavlinkLink::handleDatagram(const QByteArray &data,
                                  const QHostAddress &sender,
                                  quint16 senderPort)
 {
+    // 锁定模式下只接受已配置来源的数据报：last-writer-wins 的自动学习
+    // 意味着任何向本端口发包的主机都能成为指令目标，锁定是唯一的隔离手段。
+    // m_lockPort==0 表示仅按 IP 锁定（源端口不限，即使后续学习到了端口
+    // 也不收紧——SITL 重启换临时端口后必须仍能连上）。
+    if (m_peerLocked
+        && (sender != m_peerAddress
+            || (m_lockPort != 0 && senderPort != m_lockPort))) {
+        ++m_packetsRejected;
+        emit statisticsChanged();
+        return;
+    }
+
     rememberPeer(sender, senderPort);
 
     // 坏包计数只能从**通道状态**里读，有三条实测依据（都在 mavlink_helpers.h）：
@@ -216,37 +247,57 @@ void MavlinkLink::applyConfiguredPeer()
         return;
     }
 
+    // 两种形态：
+    //   ip:port / [v6]:port / 主机名:port —— 精确锁定 + 预配置指令目标；
+    //   ip / [v6] / 主机名                —— 仅按来源锁定。SITL 与 mavproxy 的
+    //      UDP 源端口是临时的（重启即变），精确端口锁定会误杀合法数据，
+    //      此形态下端口从该来源首个合规数据报学习。
+    //  裸 IPv6（不含方括号）不支持，与旧版一致。
     QString value = QString::fromLocal8Bit(configured);
-    QHostAddress address;
+    QString hostText;
     QString portText;
     if (value.startsWith(QLatin1Char('['))) {
         const int closing = value.indexOf(QLatin1Char(']'));
-        if (closing <= 1 || closing + 2 >= value.size()
-            || value.at(closing + 1) != QLatin1Char(':')) {
+        if (closing <= 1) {
             qWarning() << "[MAVLink] invalid MAVLINK_PEER:" << value;
             return;
         }
-        address = QHostAddress(value.mid(1, closing - 1));
-        portText = value.mid(closing + 2);
+        hostText = value.mid(1, closing - 1);
+        if (closing + 1 < value.size()) {
+            if (value.at(closing + 1) != QLatin1Char(':')
+                    || closing + 2 >= value.size()) {
+                qWarning() << "[MAVLink] invalid MAVLINK_PEER:" << value;
+                return;
+            }
+            portText = value.mid(closing + 2);
+        }
     } else {
         const int separator = value.lastIndexOf(QLatin1Char(':'));
-        if (separator <= 0 || separator + 1 >= value.size()) {
-            qWarning() << "[MAVLink] invalid MAVLINK_PEER:" << value;
+        if (separator > 0) {
+            hostText = value.left(separator);
+            portText = value.mid(separator + 1);
+            if (portText.isEmpty()) {
+                qWarning() << "[MAVLink] invalid MAVLINK_PEER:" << value;
+                return;
+            }
+        } else {
+            hostText = value;
+        }
+    }
+
+    quint16 port = 0;
+    if (!portText.isEmpty()) {
+        bool ok = false;
+        port = portText.toUShort(&ok);
+        if (!ok || port == 0) {
+            qWarning() << "[MAVLink] invalid MAVLINK_PEER port:" << value;
             return;
         }
-        address = QHostAddress(value.left(separator));
-        portText = value.mid(separator + 1);
     }
 
-    bool ok = false;
-    const quint16 port = portText.toUShort(&ok);
-    if (!ok || port == 0) {
-        qWarning() << "[MAVLink] invalid MAVLINK_PEER port:" << value;
-        return;
-    }
-
+    QHostAddress address(hostText);
     if (address.isNull()) {
-        const QHostInfo info = QHostInfo::fromName(value.left(value.lastIndexOf(':')));
+        const QHostInfo info = QHostInfo::fromName(hostText);
         if (!info.addresses().isEmpty()) {
             address = info.addresses().first();
         }
@@ -255,7 +306,9 @@ void MavlinkLink::applyConfiguredPeer()
         qWarning() << "[MAVLink] cannot resolve MAVLINK_PEER:" << value;
         return;
     }
-    rememberPeer(address, port);
+    // 显式配置对端 = 语义升级为"锁定"：既预配置指令目标（带端口时），
+    // 又过滤入站源。不配置时保持自动学习（SITL 对接便利）。
+    setLockedPeer(address, port);
 }
 
 void MavlinkLink::setLinkState(LinkState s)

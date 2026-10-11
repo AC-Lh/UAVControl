@@ -10,4 +10,6 @@ private slots:
     void rangeCoversExpectedTiles();
     void rangeClampsToWorldBounds();
     void estimateSumsAcrossZooms();
+    // 瓦片响应有效性：坏缓存防线（限流的 200+错误页不得进共享缓存）
+    void tileContentValidationRejectsNonImages();
 };

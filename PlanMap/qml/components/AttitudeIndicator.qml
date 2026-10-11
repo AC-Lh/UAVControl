@@ -78,7 +78,10 @@ Item {
             var R = Math.min(cx, cy) - 2
             var green = cPrimary.toString()
             var dim = cMinorTick.toString()
-            var ppd = R / 25          // 视场：半径 25 度俯仰
+            // 视场 ±34°：必须盖过 ±30° 限位刻度（ppd=R/25 时 30° 落在 1.2R
+            // 被圆形裁剪切掉，限位告警从未显示过），也符合真实地平仪
+            // ±30~40° 的视场惯例
+            var ppd = R / 34
             ctx.clearRect(0, 0, w, h)
 
             // ---- 玻璃拟态底盘（半透明径向渐变）----
@@ -166,12 +169,15 @@ Item {
                     ctx.fillText(Math.abs(a), cx + cosr * R * 0.68, cy + sinr * R * 0.68)
                 }
             }
-            // 横滚指针：随 roll 旋转的小三角，沿顶部弧滑动；|roll|>60° 超限转橙
+            // 横滚指针：随 roll 旋转的小三角，沿顶部弧滑动；|roll|>60° 超限转橙。
+            // 方向约定：右滚（roll+）指针必须移向右侧 +刻度 —— 与地平线的
+            // rotate(-roll)（世界相对飞机逆向旋转）符号相反，两者不能共用：
+            // 共用会让指针读数与地平线倾斜方向互相矛盾（曾因此报"异常倾斜"）。
             var over = Math.abs(_dispRoll) > 60
             var pc = over ? cWarning.toString() : green
             ctx.save()
             ctx.translate(cx, cy)
-            ctx.rotate(-_dispRoll * Math.PI / 180)
+            ctx.rotate(_dispRoll * Math.PI / 180)
             ctx.fillStyle = pc
             ctx.shadowColor = pc; ctx.shadowBlur = 2
             ctx.beginPath()

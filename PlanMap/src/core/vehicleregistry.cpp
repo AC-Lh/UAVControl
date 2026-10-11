@@ -65,18 +65,20 @@ void VehicleRegistry::removeVehicle(quint8 sysid)
     if (!state) {
         return;
     }
-    // 信号在移除哈希与 delete 之前发出：接收方（UI/控制器）需要在
-    // 对象仍可访问时断开引用、保存必要状态
-    emit vehicleRemoved(sysid);
-    m_vehicles.remove(sysid);
+    // 顺序（排查轮 D3，兼顾既有契约"信号发出时对象仍可查"）：
+    // 1) 先清 current 并发 currentChanged——接收方（控制类中止进行中操作）
+    //    从此刻起经 current() 拿不到将删对象（悬垂窗口关闭）；
+    // 2) vehicleRemoved 在移除哈希与 delete 之前发出——接收方仍可安全
+    //    访问 state 做收尾，且仍能通过 vehicle(sysid) 查到（既有测试契约）；
+    // 3) 移除哈希、delete、vehiclesChanged 收尾。
     const bool wasCurrent = (state == m_current);
     if (wasCurrent) {
         m_current = nullptr;
-    }
-    delete state;   // parent 是 registry，QObject 自动从 children 摘除
-    if (wasCurrent) {
         emit currentChanged();
     }
+    emit vehicleRemoved(sysid);
+    m_vehicles.remove(sysid);
+    delete state;   // parent 是 registry，QObject 自动从 children 摘除
     emit vehiclesChanged();
 }
 

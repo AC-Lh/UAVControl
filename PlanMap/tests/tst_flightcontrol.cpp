@@ -226,7 +226,9 @@ void TestFlightControl::disarmRequiresFreshOnGroundState()
 
     QVERIFY(!vehicle->landedStateValid());
     QVERIFY(!staleHarness.control.disarm());
-    QVERIFY(staleHarness.control.statusText().contains(QStringLiteral("地面")));
+    // landedState 过期 = 数据缺失：文案必须指向"落地状态无法确认"
+    // 而不是"不在地面"的操作违规（语义已随 disarm 文案拆分更新）
+    QVERIFY(staleHarness.control.statusText().contains(QStringLiteral("落地状态")));
     QVERIFY(!staleHarness.peer.hasPendingDatagrams());
 }
 
@@ -444,6 +446,54 @@ void TestFlightControl::deniedCommandAckExposesFailure()
     QVERIFY(!harness.control.busy());
     QCOMPARE(harness.control.statusCode(), FlightControl::Failed);
     QVERIFY(harness.control.statusText().contains(QStringLiteral("拒绝")));
+}
+
+// FC-INPROGRESS：ArduPilot 对 arm/takeoff 常先回 IN_PROGRESS 再回终态。
+// IN_PROGRESS 必须重启确认超时 —— 否则慢指令在受理阶段被误判超时失败，
+// 随后真正的 ACCEPTED 因 busy=false 被丢弃，UI 报失败而飞机实际执行。
+void TestFlightControl::inProgressAckKeepsWaitingForFinalAck()
+{
+    Harness harness;
+    harness.control.setAckTimeoutMs(60);
+    harness.connectVehicle();
+    QVERIFY(harness.control.arm());
+    mavlink_message_t sent{};
+    QVERIFY(receiveMessage(harness.peer, &sent));
+
+    mavlink_message_t ack{};
+    mavlink_msg_command_ack_pack(1, 1, &ack,
+                                 MAV_CMD_COMPONENT_ARM_DISARM,
+                                 MAV_RESULT_IN_PROGRESS, 0, 0, 255, 190);
+    inject(harness.link, harness.peer, ack);
+    QVERIFY(harness.control.busy());
+
+    // 越过 ACK 超时窗：IN_PROGRESS 应已重启超时，不能被判失败
+    QTest::qWait(120);
+    QVERIFY(harness.control.busy());
+    QCOMPARE(harness.control.statusCode(), FlightControl::Pending);
+
+    // 终态 ACK 仍能正常收口
+    mavlink_msg_command_ack_pack(1, 1, &ack,
+                                 MAV_CMD_COMPONENT_ARM_DISARM,
+                                 MAV_RESULT_ACCEPTED, 100, 0, 255, 190);
+    inject(harness.link, harness.peer, ack);
+    QVERIFY(!harness.control.busy());
+    QCOMPARE(harness.control.statusCode(), FlightControl::Succeeded);
+}
+
+// EXTENDED_SYS_STATE 缺失（部分飞控不流式发送）时，disarm 的失败文案
+// 必须区分"没有数据"与"不在地面"—— 统一文案会把可自愈的数据缺失
+// 报成操作违规，误导操作员。
+void TestFlightControl::disarmWithoutLandedStateGivesExplicitReason()
+{
+    Harness harness;
+    harness.connectVehicle();   // heartbeat armed=0
+    // 强制 armed：直接注入 armed 心跳
+    inject(harness.link, harness.peer, heartbeat(true, 0));
+
+    QVERIFY(harness.control.disarm() == false);
+    QVERIFY(harness.control.statusText().contains(QStringLiteral("落地状态")));
+    QVERIFY(!harness.control.statusText().contains(QStringLiteral("仅允许")));
 }
 
 void TestFlightControl::commandAckTimeoutExposesFailure()

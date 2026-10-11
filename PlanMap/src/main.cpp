@@ -14,6 +14,7 @@
 #include "control/flightcontrol.h"
 #include "control/missioncontrol.h"
 #include "control/parametercontrol.h"
+#include "core/chartexporter.h"
 #include "core/vehicleregistry.h"
 #include "core/vehiclestate.h"
 #include "link/mavlinklink.h"
@@ -139,6 +140,9 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("missionFile", &missionFile);
     qInfo() << "[Mission] root =" << missionFile.missionsRoot() << "(每机一个子目录)";
 
+    ChartExporter chartExporter;
+    engine.rootContext()->setContextProperty("chartExporter", &chartExporter);
+
     TileDownloader tileDownloader(sharedTileCache(), &app);
     engine.rootContext()->setContextProperty("tileDownloader", &tileDownloader);
 
@@ -185,11 +189,12 @@ int main(int argc, char *argv[])
     QObject::connect(&diagnosticsTimer, &QTimer::timeout,
                      &app, [&mavlinkLink, &vehicleRegistry]() {
         const VehicleState *vehicle = vehicleRegistry.current();
-        qInfo("[MAVLink] state=%d rx=%llu drop=%llu last=%u peer=%s "
+        qInfo("[MAVLink] state=%d rx=%llu drop=%llu rej=%llu last=%u peer=%s "
               "sysid=%d mode=%s armed=%d",
               static_cast<int>(mavlinkLink.linkState()),
               static_cast<unsigned long long>(mavlinkLink.packetsReceived()),
               static_cast<unsigned long long>(mavlinkLink.packetsDropped()),
+              static_cast<unsigned long long>(mavlinkLink.packetsRejected()),
               mavlinkLink.lastMessageId(),
               qPrintable(mavlinkLink.peerText()),
               vehicle ? vehicle->sysid() : -1,

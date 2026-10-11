@@ -23,10 +23,12 @@ HEADERS += \
     tst_missioncontrol.h \
     tst_parametercontrol.h \
     tst_tiledownloader.h \
+    tst_chartexporter.h \
     ../src/link/mavlinkchannel.h \
     ../src/link/mavlinklink.h \
     ../src/core/vehiclestate.h \
     ../src/core/vehicleregistry.h \
+    ../src/core/chartexporter.h \
     ../src/control/flightcontrol.h \
     ../src/control/missioncontrol.h \
     ../src/control/parametercontrol.h \
@@ -43,9 +45,11 @@ SOURCES += \
     tst_missioncontrol.cpp \
     tst_parametercontrol.cpp \
     tst_tiledownloader.cpp \
+    tst_chartexporter.cpp \
     ../src/link/mavlinklink.cpp \
     ../src/core/vehiclestate.cpp \
     ../src/core/vehicleregistry.cpp \
+    ../src/core/chartexporter.cpp \
     ../src/control/flightcontrol.cpp \
     ../src/control/missioncontrol.cpp \
     ../src/control/parametercontrol.cpp \

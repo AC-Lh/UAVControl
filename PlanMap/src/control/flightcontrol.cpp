@@ -107,6 +107,11 @@ void FlightControl::setModeTimeoutMs(int timeoutMs)
     m_modeTimeoutMs = qMax(1, timeoutMs);
 }
 
+void FlightControl::setExecutingTimeoutMs(int timeoutMs)
+{
+    m_executingTimeoutMs = qMax(1, timeoutMs);
+}
+
 bool FlightControl::ensureReady()
 {
     const QString reason = blockReason();
@@ -152,8 +157,14 @@ bool FlightControl::disarm()
         finishFailure(QStringLiteral("飞机已经上锁"));
         return false;
     }
-    if (!vehicle->landedStateValid()
-        || vehicle->landedState() != MAV_LANDED_STATE_ON_GROUND) {
+    if (!vehicle->landedStateValid()) {
+        // 数据缺失 ≠ 操作违规：EXTENDED_SYS_STATE 不是所有链路都流式发送，
+        // 拿不到落地状态时明确说"无法确认"，而不是让操作员以为点错了
+        finishFailure(QStringLiteral(
+            "无法确认落地状态（未收到 EXTENDED_SYS_STATE），已禁止上锁"));
+        return false;
+    }
+    if (vehicle->landedState() != MAV_LANDED_STATE_ON_GROUND) {
         finishFailure(QStringLiteral("仅允许飞机在地面时上锁"));
         return false;
     }
@@ -381,6 +392,12 @@ void FlightControl::handleMessage(const mavlink_message_t &message)
         }
         if (ack.result == MAV_RESULT_IN_PROGRESS) {
             m_statusText = QStringLiteral("%1 执行中").arg(m_lastCommand);
+            // 飞控已受理、正在执行：确认窗口切换到更长的执行超时。
+            // 只用 ackTimeout 会让 arm/takeoff 的数秒前摇被误判超时失败，
+            // 随后真正的 ACCEPTED 因 busy=false 被丢弃 —— UI 报失败而
+            // 飞机实际执行，状态背离（与 MissionControl 同规则）。
+            m_timeoutTimer.setInterval(m_executingTimeoutMs);
+            m_timeoutTimer.start();
             emit stateChanged();
             return;
         }

@@ -65,4 +65,12 @@ QtObject {
     readonly property int radiusCard: 10              // 面板/卡片/对话框
     readonly property int radiusControl: 8            // 按钮/输入框/工具按钮
     readonly property int radiusChip: 11              // 药丸徽章（高 22 的一半取整）
+
+    // ---- 间距体系（4pt 网格；布局优化的单一真相，禁止散落字面量）----
+    // XS=微调（图标与文字间）/ SM=角标与紧凑行 / MD=模块内行距与标准边距
+    // LG=区块间与对话框内边距
+    readonly property int spaceXS: 4
+    readonly property int spaceSM: 8
+    readonly property int spaceMD: 12
+    readonly property int spaceLG: 16
 }

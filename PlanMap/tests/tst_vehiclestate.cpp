@@ -263,6 +263,99 @@ void TestVehicleState::attitudeUpdatesDegrees()
     QVERIFY(qAbs(state.yaw() - 85.9437) < 0.01);
 }
 
+// 畸形包防御：超大有限 yaw（线上 float 可达 3.4e38）必须 O(1) 归一化。
+// 旧实现 while 循环要减 ~1e37 次，单包挂死事件循环——本用例若回退即整体卡死。
+void TestVehicleState::hugeYawNormalizesWithoutHang()
+{
+    VehicleState state;
+    mavlink_message_t msg{};
+    mavlink_msg_attitude_pack(1, 1, &msg, 1000, 0.0f, 0.0f, 3.0e38f,
+                              0.0f, 0.0f, 0.0f);
+    state.handleMessage(msg);
+
+    QVERIFY(state.attitudeValid());
+    QVERIFY(state.yaw() >= 0.0 && state.yaw() < 360.0);
+}
+
+// NaN/Inf 姿态包整包拒绝：不部分更新、不推进有效性、保留上次有效值
+void TestVehicleState::nonFiniteAttitudePacketIsRejected()
+{
+    VehicleState state;
+    state.handleMessage(attitudeMessage());
+    QVERIFY(state.attitudeValid());
+    const double rollBefore = state.roll();
+    const double yawBefore = state.yaw();
+
+    mavlink_message_t nanMsg{};
+    mavlink_msg_attitude_pack(1, 1, &nanMsg, 1000,
+                              qQNaN(), qQNaN(), qQNaN(), 0.0f, 0.0f, 0.0f);
+    state.handleMessage(nanMsg);
+
+    QCOMPARE(state.roll(), rollBefore);
+    QCOMPARE(state.yaw(), yawBefore);
+    QVERIFY(state.attitudeValid()); // 有效性来自上一包，未被坏包破坏
+
+    // 只有坏包的全新状态：不得被垃圾数据解锁有效性
+    VehicleState fresh;
+    fresh.handleMessage(nanMsg);
+    QVERIFY(!fresh.attitudeValid());
+    QVERIFY(!fresh.attitudeReceived());
+}
+
+// VFR_HUD 线上 float（airspeed/groundspeed/alt/climb）任一 NaN/Inf 整包拒绝：
+// 不部分更新（防 NaN 扩散到曲线样本与压降速率）、不推进有效性、保留上次值
+void TestVehicleState::nonFiniteHudPacketIsRejected()
+{
+    VehicleState state;
+    state.handleMessage(navigationMessage());
+    QVERIFY(state.navigationValid());
+    const double speedBefore = state.groundSpeed();
+    const double altBefore = state.altitude();
+    const double climbBefore = state.climbRate();
+
+    mavlink_message_t nanMsg{};
+    mavlink_msg_vfr_hud_pack(1, 1, &nanMsg,
+                             qQNaN(), qQNaN(), 180, 30, qQNaN(), qQNaN());
+    state.handleMessage(nanMsg);
+
+    QCOMPARE(state.groundSpeed(), speedBefore);
+    QCOMPARE(state.altitude(), altBefore);
+    QCOMPARE(state.climbRate(), climbBefore);
+    QVERIFY(state.navigationValid()); // 有效性来自上一包，未被坏包破坏
+
+    // 只有坏包的全新状态：不得被垃圾数据解锁导航有效性
+    VehicleState fresh;
+    fresh.handleMessage(nanMsg);
+    QVERIFY(!fresh.navigationValid());
+}
+
+// GLOBAL_POSITION_INT 零坐标哨兵（排查轮 B1）：固件无 GPS/EKF 原点时发
+// lat=lon=0，不拒绝会把 (0,0) 画上地图并污染轨迹。整包拒绝后坐标/轨迹
+// 保持上一包状态，有效性不被坏包清掉；全新状态不得被零坐标包解锁。
+void TestVehicleState::zeroCoordinatePositionPacketIsRejected()
+{
+    VehicleState state;
+    state.handleMessage(positionMessage());
+    QVERIFY(state.positionValid());
+    QCOMPARE(state.flightTrail().size(), 1);
+
+    mavlink_message_t zeroMsg{};
+    mavlink_msg_global_position_int_pack(1, 1, &zeroMsg, 1000,
+                                         0, 0, 51000, 50000, 1200, -300,
+                                         9000, 9000);
+    state.handleMessage(zeroMsg);
+
+    QVERIFY(qAbs(state.lat() - 39.9042) < 0.00001);
+    QCOMPARE(state.flightTrail().size(), 1);
+    QVERIFY(state.positionValid()); // 有效性来自上一包，未被坏包清掉
+
+    // 只有零坐标包的全新状态：不得解锁位置有效性
+    VehicleState fresh;
+    fresh.handleMessage(zeroMsg);
+    QVERIFY(!fresh.positionValid());
+    QCOMPARE(fresh.flightTrail().size(), 0);
+}
+
 void TestVehicleState::globalPositionUpdatesLocationAndAltitude()
 {
     VehicleState state;

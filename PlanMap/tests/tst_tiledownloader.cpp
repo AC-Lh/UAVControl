@@ -4,6 +4,24 @@
 
 #include <QtTest>
 
+// 瓦片响应有效性：坏缓存防线。
+// 限流/封禁时高德可能返回 200 + HTML/JSON 错误页，QNAM 会把 200 自动写入
+// 共享缓存，而显示层 AlwaysCache 永不重下 —— 校验函数必须只放行 image/*。
+void TestTileDownloader::tileContentValidationRejectsNonImages()
+{
+    // 放行：合法图片类型 + 非零体积
+    QVERIFY(TileDownloader::isTileContentOk(QStringLiteral("image/jpeg"), 30000));
+    QVERIFY(TileDownloader::isTileContentOk(QStringLiteral("image/png"), 1000));
+    QVERIFY(TileDownloader::isTileContentOk(QStringLiteral("Image/JPEG"), 500));   // 大小写不敏感
+
+    // 拒绝：服务端异常页与空响应
+    QVERIFY(!TileDownloader::isTileContentOk(QStringLiteral("text/html"), 500));
+    QVERIFY(!TileDownloader::isTileContentOk(QStringLiteral("application/json"), 80));
+    QVERIFY(!TileDownloader::isTileContentOk(QString(), 100));
+    QVERIFY(!TileDownloader::isTileContentOk(QStringLiteral("image/jpeg"), 0));
+    QVERIFY(!TileDownloader::isTileContentOk(QStringLiteral("image/jpeg"), -1));
+}
+
 // 瓦片范围计算的纯几何验证（不发任何网络请求）。
 // 换算公式必须与 main.qml 的 lngToPixelX/latToPixelY 一致——
 // 否则预下载的瓦片显示层读不到（缓存键不匹配）。

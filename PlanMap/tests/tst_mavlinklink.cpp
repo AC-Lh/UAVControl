@@ -205,3 +205,89 @@ void TestMavlinkLink::sendMessageFailsWithoutLearnedPeer()
     QVERIFY(!link.sendMessage(outbound));
     link.stop();
 }
+
+// 锁定对端后：配置源正常收包，同机异端口的外来源被丢弃——
+// 不解析、不计入 received、不抢占 peer（指令目标保持配置值）
+void TestMavlinkLink::lockedPeerRejectsForeignSources()
+{
+    MavlinkLink link;
+    QSignalSpy spy(&link, &MavlinkLink::messageReceived);
+    link.setLockedPeer(QHostAddress::LocalHost, 41000);
+
+    link.handleDatagram(makeVehicleHeartbeat(),
+                        QHostAddress::LocalHost, 41000);
+    QCOMPARE(spy.count(), 1);
+
+    link.handleDatagram(makeVehicleHeartbeat(),
+                        QHostAddress::LocalHost, 42000);
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(link.packetsRejected(), 1ULL);
+    QCOMPARE(link.peerText(), QStringLiteral("127.0.0.1:41000"));
+
+    // 外来源的垃圾数据同样被丢弃（不触发解析与计数路径）
+    link.handleDatagram(QByteArray("not a mavlink frame at all"),
+                        QHostAddress::LocalHost, 42000);
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(link.packetsRejected(), 2ULL);
+    QCOMPARE(link.packetsReceived(), 1ULL);
+}
+
+// stop() 清除锁定：重新 start 后回到自动学习语义（SITL 兼容）
+void TestMavlinkLink::stopClearsPeerLock()
+{
+    MavlinkLink link;
+    link.setLockedPeer(QHostAddress::LocalHost, 41000);
+    link.stop();
+    QVERIFY(!link.peerText().contains(QStringLiteral("41000")));
+
+    QSignalSpy spy(&link, &MavlinkLink::messageReceived);
+    link.handleDatagram(makeVehicleHeartbeat(),
+                        QHostAddress::LocalHost, 43000);
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(link.peerText(), QStringLiteral("127.0.0.1:43000"));
+}
+
+// 仅按 IP 锁定（port=0）：同 IP 任意源端口放行（SITL/mavproxy 源端口
+// 是临时的，重启即变），端口从首包学习；其它 IP 一律拒绝
+void TestMavlinkLink::ipOnlyLockAcceptsAnySourcePortFromSameHost()
+{
+    MavlinkLink link;
+    QSignalSpy spy(&link, &MavlinkLink::messageReceived);
+    link.setLockedPeer(QHostAddress::LocalHost, 0);
+
+    link.handleDatagram(makeVehicleHeartbeat(),
+                        QHostAddress::LocalHost, 44000);
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(link.peerText(), QStringLiteral("127.0.0.1:44000"));
+
+    link.handleDatagram(makeVehicleHeartbeat(),
+                        QHostAddress::LocalHost, 44001);
+    QCOMPARE(spy.count(), 2);
+
+    link.handleDatagram(makeVehicleHeartbeat(),
+                        QHostAddress(QHostAddress::LocalHostIPv6), 44000);
+    QCOMPARE(spy.count(), 2);
+    QCOMPARE(link.packetsRejected(), 1ULL);
+}
+
+// MAVLINK_PEER 环境变量经 start()->applyConfiguredPeer() 生效为锁定语义
+void TestMavlinkLink::mavlinkPeerEnvVarLocksPeer()
+{
+    qputenv("MAVLINK_PEER", "127.0.0.1:45123");
+    MavlinkLink link;
+    QVERIFY(link.start(0));
+    qputenv("MAVLINK_PEER", ""); // 立刻清理，避免污染同进程后续用例
+
+    // ip:port 形态：预配置指令目标，无需等待首包
+    QCOMPARE(link.peerText(), QStringLiteral("127.0.0.1:45123"));
+
+    QSignalSpy spy(&link, &MavlinkLink::messageReceived);
+    link.handleDatagram(makeVehicleHeartbeat(),
+                        QHostAddress::LocalHost, 45123);
+    QCOMPARE(spy.count(), 1);
+    link.handleDatagram(makeVehicleHeartbeat(),
+                        QHostAddress::LocalHost, 45999);
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(link.packetsRejected(), 1ULL);
+    link.stop();
+}

@@ -2,12 +2,18 @@
     <qresource prefix="/">
         <file>qml/main.qml</file>
         <file>qml/components/ActionButton.qml</file>
+        <file>qml/components/AltitudeTape.qml</file>
         <file>qml/components/AttitudeIndicator.qml</file>
         <file>qml/components/TelemetryRow.qml</file>
         <file>qml/components/TelemetryChart.qml</file>
         <file>qml/components/CompassGauge.qml</file>
         <file>qml/components/MapToolButton.qml</file>
         <file>qml/components/GpsStatusBadge.qml</file>
+        <file>qml/components/BatteryBadge.qml</file>
+        <file>qml/components/HealthMatrix.qml</file>
+        <file>qml/components/PieChart.qml</file>
+        <file>qml/components/BarChart.qml</file>
+        <file>qml/components/DashboardPage.qml</file>
         <file>qml/components/Theme.qml</file>
         <file>qml/components/qmldir</file>
     </qresource>

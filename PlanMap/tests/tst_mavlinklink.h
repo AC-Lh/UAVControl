@@ -16,4 +16,9 @@ private slots:
     void sendsGcsHeartbeatToLearnedPeer();
     void sendsMessageToLearnedPeer();
     void sendMessageFailsWithoutLearnedPeer();
+    // 锁定对端：入站仅接受配置源，其余丢弃（防伪造心跳劫持指令目标）
+    void lockedPeerRejectsForeignSources();
+    void ipOnlyLockAcceptsAnySourcePortFromSameHost();
+    void mavlinkPeerEnvVarLocksPeer();
+    void stopClearsPeerLock();
 };

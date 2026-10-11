@@ -20,6 +20,7 @@ class MavlinkLink : public QObject
     Q_PROPERTY(QString peerText READ peerText NOTIFY peerChanged)
     Q_PROPERTY(qulonglong packetsReceived READ packetsReceived NOTIFY statisticsChanged)
     Q_PROPERTY(qulonglong packetsDropped READ packetsDropped NOTIFY statisticsChanged)
+    Q_PROPERTY(qulonglong packetsRejected READ packetsRejected NOTIFY statisticsChanged)
 
 public:
     enum LinkState {
@@ -45,6 +46,14 @@ public:
     void setHeartbeatTimeoutMs(int timeoutMs);
     void setHeartbeatIntervalMs(int intervalMs);
 
+    // 锁定对端（MAVLINK_PEER 配置成功时由 applyConfiguredPeer 调用）：
+    // 入站数据报仅接受该来源，其余源丢弃并计入 packetsRejected，
+    // 指令目标不可能被同网段伪造心跳的第三方抢占。
+    // port != 0：精确锁定 ip:port（并预配置指令目标，免等待首包）。
+    // port == 0：仅按 IP 锁定（SITL/mavproxy 源端口是临时的，重启即变，
+    //            精确端口锁定会误杀；此形态下端口从该 IP 的首包学习）。
+    void setLockedPeer(const QHostAddress &addr, quint16 port);
+
     // 已学到的 peer 的本地端口（测试用）
     quint16 localPort() const;
 
@@ -53,6 +62,7 @@ public:
     quint32 lastMessageId() const { return m_lastMessageId; }
     qulonglong packetsReceived() const { return m_packetsReceived; }
     qulonglong packetsDropped() const { return m_packetsDropped; }
+    qulonglong packetsRejected() const { return m_packetsRejected; }
 
 signals:
     void messageReceived(const mavlink_message_t &msg);
@@ -79,10 +89,13 @@ private:
     QHostAddress m_peerAddress;
     quint16 m_peerPort = 0;
     bool m_hasPeer = false;
+    bool m_peerLocked = false;
+    quint16 m_lockPort = 0;   // 锁定时配置的端口；0 = 仅按 IP 锁定（源端口不限）
     LinkState m_state = Disconnected;
     quint32 m_lastMessageId = 0;
     qulonglong m_packetsReceived = 0;
     qulonglong m_packetsDropped = 0;
+    qulonglong m_packetsRejected = 0;
     QElapsedTimer m_lastHeartbeat;
     int m_heartbeatTimeoutMs = 3000;
 };

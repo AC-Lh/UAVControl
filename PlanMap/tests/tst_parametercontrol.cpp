@@ -242,6 +242,35 @@ void TestParameterControl::duplicateValuesOverwrite()
     QCOMPARE(harness.params.paramValue(QStringLiteral("WPNAV_SPEED")), 120.0);
 }
 
+// PC-BULK：静默判完成无法区分"全部收齐"与"流中途断"。
+// PARAM_VALUE 自带 param_count（飞控报告总数）—— 收到数 < 总数时，
+// 文案必须明示不完整，不能把"已读取 3 项"包装成完整结果。
+void TestParameterControl::bulkPartialStreamFlagsIncompleteness()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setQuietTimeoutMs(20);
+
+    QVERIFY(harness.params.requestAll());
+    mavlink_message_t drained{};
+    QVERIFY(receiveMessage(harness.peer, &drained));   // 收走 REQUEST_LIST
+    // 飞控报告共 10 项，但流在第 3 项后中断
+    inject(harness.link, harness.peer,
+           paramValue("A_PARAM", 1.0f, MAV_PARAM_TYPE_REAL32, 10, 0));
+    inject(harness.link, harness.peer,
+           paramValue("B_PARAM", 2.0f, MAV_PARAM_TYPE_REAL32, 10, 1));
+    inject(harness.link, harness.peer,
+           paramValue("C_PARAM", 3.0f, MAV_PARAM_TYPE_REAL32, 10, 2));
+
+    QTest::qWait(150);
+    QCOMPARE(harness.params.bulkState(),
+             static_cast<int>(ParameterControl::BulkSucceeded));
+    QCOMPARE(harness.params.paramCount(), 3);
+    // 不完整必须在状态文案里可见
+    QVERIFY(harness.params.statusText().contains(QStringLiteral("10")));
+    QVERIFY(harness.params.statusText().contains(QStringLiteral("不完整")));
+}
+
 void TestParameterControl::requestAllRejectsWhileBusy()
 {
     Harness harness;
@@ -520,6 +549,29 @@ void TestParameterControl::switchingVehicleAbortsActiveOperation()
     QCOMPARE(harness.params.bulkState(),
              static_cast<int>(ParameterControl::BulkFailed));
     QVERIFY(!harness.params.busy());
+}
+
+// 当前机静默被回收（current→null）时进行中的 bulk 必须中止（排查轮 C1）：
+// 目标机已从 registry 消失，静默判完成会误报"读取成功"（回包永远不会来）。
+// 与切机中止的差异：缓存保留（换电池/重启场景同机会回来），文案明示离线。
+void TestParameterControl::vehicleRemovedAbortsActiveOperation()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setQuietTimeoutMs(3000);   // bulk 不被静默收口
+
+    QVERIFY(harness.params.requestAll());
+    QVERIFY(harness.params.busy());
+
+    // A 机静默超限被回收，无后继占用 → current→null
+    harness.registry.setRemovalTimeoutMs(20);
+    QTest::qWait(60);
+    harness.registry.expireStaleData();
+
+    QCOMPARE(harness.params.bulkState(),
+             static_cast<int>(ParameterControl::BulkFailed));
+    QVERIFY(!harness.params.busy());
+    QVERIFY(harness.params.statusText().contains(QStringLiteral("离线")));
 }
 
 // ===== 整型经 float 通道往返 =====

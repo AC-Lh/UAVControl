@@ -1,8 +1,14 @@
 singleton Theme 1.0 Theme.qml
 ActionButton 1.0 ActionButton.qml
+AltitudeTape 1.0 AltitudeTape.qml
 AttitudeIndicator 1.0 AttitudeIndicator.qml
 CompassGauge 1.0 CompassGauge.qml
 GpsStatusBadge 1.0 GpsStatusBadge.qml
+BatteryBadge 1.0 BatteryBadge.qml
+HealthMatrix 1.0 HealthMatrix.qml
 MapToolButton 1.0 MapToolButton.qml
 TelemetryRow 1.0 TelemetryRow.qml
 TelemetryChart 1.0 TelemetryChart.qml
+PieChart 1.0 PieChart.qml
+BarChart 1.0 BarChart.qml
+DashboardPage 1.0 DashboardPage.qml

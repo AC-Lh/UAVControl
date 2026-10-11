@@ -19,23 +19,41 @@ Item {
     property var samples: []          // 点数组，浅拷贝引用变化触发重绘
     property var fields: []           // 序列定义，见文件头
     property string windowLabel: ""   // 底部时间窗说明，如"最近 5 分钟 · 2 Hz"
+    // 触摸模式（B-2 第四批）：图例色块热区从 18px 扩到 30px（44 目标下
+    // 10px 色块做不到，靠扩展命中区逼近），调用方传 root.touchMode
+    property bool touchHints: false
+
+    // 悬停状态（F-3）：_hoverActive 悬停于绘图区时为真，_hoverX 为容器内 x。
+    // 只影响绘制（参考线 + 浮签），不参与任何计算管线。
+    property bool _hoverActive: false
+    property real _hoverX: 0
 
     readonly property real axisPad: 0.08
-    readonly property int padL: 40
-    readonly property int padR: 40
+    readonly property int padL: 46
+    readonly property int padR: 46
     readonly property int padT: 8
     readonly property int padB: 18
 
-    onSamplesChanged: canvas.requestPaint()
-    onFieldsChanged: canvas.requestPaint()
+    // 抽列 + 重绘全部内置在组件里 —— 实例侧绝不能再写 onSamplesChanged：
+    // QML 的实例级 handler 会覆盖组件级同名 handler（单一定义语义），
+    // 曾经把"抽列+重绘"挂在调用方侧，任何人加一个实例 handler 就会
+    // 静默吞掉整条重绘链。
+    onSamplesChanged: refresh()
+    onFieldsChanged: refresh()
+    Component.onCompleted: refresh()
     onWidthChanged: canvas.requestPaint()
     onHeightChanged: canvas.requestPaint()
 
-    // 某轴的值域。无效值（null/非有限数）不参与；无有效值回退 [0,1]。
+    // 某轴的值域。无效值（null/非有限数）与被关闭的序列不参与；无有效值回退 [0,1]。
+    // enabled 语义：未定义视为 true（调用方 fields 不必写该字段），显式 false 关闭。
+    function _fieldOn(f) {
+        return root.fields[f].enabled !== false
+    }
+
     function _axisRange(axis) {
         var lo = Number.POSITIVE_INFINITY, hi = Number.NEGATIVE_INFINITY
         for (var f = 0; f < fields.length; ++f) {
-            if (fields[f].axis !== axis) continue
+            if (fields[f].axis !== axis || !root._fieldOn(f)) continue
             var vals = fields[f]._values || []
             for (var i = 0; i < vals.length; ++i) {
                 var v = vals[i]
@@ -55,8 +73,8 @@ Item {
         return Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1)
     }
 
-    // 外部（main.qml）在采样后调用：把样本列抽到 fields._values 并重绘。
-    // 抽列放在组件里，调用方不必手写四份 map。
+    // 把样本列抽到 fields._values 并重绘。已由组件内 samples/fields 变化
+    // 自动触发；公开出来供外部在数组成员原地修改（引用不变）后手动驱动。
     function refresh() {
         for (var f = 0; f < fields.length; ++f) {
             var key = fields[f].key
@@ -65,6 +83,43 @@ Item {
             fields[f]._values = col
         }
         canvas.requestPaint()
+    }
+
+    // min/max 抽稀（性能）：样本数超过 maxPoints（≈绘图区像素数）时按桶
+    // 聚合，每桶输出 min/max 两点。返回值是**原始样本索引数组**（升序），
+    // null 桶以 -1 占位表示断线——绘制与悬停参考线共用同一套"原始索引→x"
+    // 映射，排查轮 C2 的两套坐标系错位（≤1 桶宽）从根上消除。
+    // 选 min/max 而不是等距抽样：等距抽样会削平尖峰——电池突降、RSSI
+    // 毛刺恰恰是最需要保留的告警形状。悬停读数与图例当前值走原始 _values。
+    function _decimate(values, maxPoints) {
+        var n = values.length
+        var out = []
+        if (n <= maxPoints) {
+            for (var i = 0; i < n; ++i) out.push(i)
+            return out
+        }
+        var bucket = Math.ceil(n / maxPoints)
+        for (var s = 0; s < n; s += bucket) {
+            var e = Math.min(s + bucket, n)
+            var lo = -1, hi = -1
+            for (var i = s; i < e; ++i) {
+                var v = values[i]
+                if (v === null || v === undefined || !isFinite(v)) continue
+                if (lo < 0 || v < values[lo]) lo = i
+                if (hi < 0 || v >= values[hi]) hi = i
+            }
+            if (lo < 0) { out.push(-1); continue }
+            // 桶内按索引升序输出（min/max 谁先出现谁在前）——
+            // x 用原始索引映射后时间单调，不产生回折线段
+            if (lo <= hi) {
+                out.push(lo)
+                if (hi !== lo) out.push(hi)
+            } else {
+                out.push(hi)
+                out.push(lo)
+            }
+        }
+        return out
     }
 
     Canvas {
@@ -110,20 +165,28 @@ Item {
             }
 
             var n = root.samples.length
-            // 折线：x 均匀铺满时间窗，null 断段
+            // 折线：x 均匀铺满时间窗，null 断段；关闭的序列不参与轴范围与绘制。
+            // 绘制走 min/max 抽稀（_decimate 返回原始索引数组），绘制点与
+            // 悬停参考线用同一套"原始索引→x"映射（C2）；轴范围/图例/悬停
+            // 读数仍基于原始 _values。
             for (var f = 0; f < root.fields.length; ++f) {
+                if (!root._fieldOn(f)) continue
                 var vals = root.fields[f]._values || []
                 if (vals.length === 0) continue
+                var pts = root._decimate(vals, Math.max(2, Math.floor(plotW)))
+                var m = pts.length
                 var range = root.fields[f].axis === "l" ? rangeL : rangeR
                 ctx.strokeStyle = root.fields[f].color
                 ctx.lineWidth = 1.6
                 ctx.beginPath()
                 var pen = false
-                for (var i = 0; i < vals.length; ++i) {
-                    var v = vals[i]
+                for (var i = 0; i < m; ++i) {
+                    var raw = pts[i]
+                    if (raw < 0) { pen = false; continue }   // null 桶断线
+                    var v = vals[raw]
                     if (v === null || v === undefined || !isFinite(v)) { pen = false; continue }
                     var px = (n <= 1) ? plotL + plotW / 2
-                                      : plotL + plotW * i / (n - 1)
+                                      : plotL + plotW * raw / (n - 1)
                     var py = plotB - plotH * (v - range[0]) / (range[1] - range[0])
                     if (!pen) { ctx.moveTo(px, py); pen = true }
                     else ctx.lineTo(px, py)
@@ -131,7 +194,40 @@ Item {
                 ctx.stroke()
             }
 
-            // 图例（右上角纵排）：名称 + 当前值 + 单位
+            // 悬停参考线 + 读数：hoverX 有效时按 x 反推最近样本索引，
+            // 参考线贯穿绘图区，顶部浮签列出各开启序列在该时刻的值。
+            // null 点不显示读数（不能拿 0 冒充）。
+            if (root._hoverActive && n > 0) {
+                var hi = Math.round((root._hoverX - plotL) / plotW * (n - 1))
+                hi = Math.max(0, Math.min(n - 1, hi))
+                var hx = (n <= 1) ? plotL + plotW / 2
+                                  : plotL + plotW * hi / (n - 1)
+                ctx.strokeStyle = "rgba(148,163,184,0.55)"
+                ctx.lineWidth = 1
+                ctx.beginPath()
+                ctx.moveTo(hx, plotT); ctx.lineTo(hx, plotB); ctx.stroke()
+
+                var tipY = plotT + 4
+                ctx.font = axisText + "px " + (Qt.platform.os === "windows" ? "Consolas" : "monospace")
+                ctx.textBaseline = "middle"
+                ctx.textAlign = "left"
+                for (var t = 0; t < root.fields.length; ++t) {
+                    if (!root._fieldOn(t)) continue
+                    var tv = (root.fields[t]._values || [])[hi]
+                    if (tv === null || tv === undefined || !isFinite(tv)) continue
+                    var tipText = root.fields[t].name + " " + root._fmt(tv) + " " + root.fields[t].unit
+                    var tipW = ctx.measureText(tipText).width + 10
+                    ctx.fillStyle = "rgba(11,16,32,0.88)"
+                    ctx.fillRect(Math.min(hx + 4, plotR - tipW), tipY, tipW, axisText + 6)
+                    ctx.fillStyle = root.fields[t].color
+                    ctx.fillText(tipText, Math.min(hx + 9, plotR - tipW + 5), tipY + (axisText + 6) / 2)
+                    tipY += axisText + 8
+                }
+            }
+
+            // 图例（右上角纵排）：名称 + 当前值 + 单位。
+            // 关闭的序列文字压暗 —— 色块开关是叠加在 Canvas 上的 QML 元素
+            //（见文件尾 legendBox Repeater），x 错位对齐本段文字。
             ctx.textBaseline = "middle"
             var ly = plotT + 4
             ctx.font = "bold " + axisText + "px sans-serif"
@@ -139,10 +235,12 @@ Item {
                 var fd = root.fields[l]
                 var vals2 = fd._values || []
                 var cur = vals2.length ? vals2[vals2.length - 1] : null
+                ctx.globalAlpha = root._fieldOn(l) ? 1.0 : 0.3
                 ctx.fillStyle = fd.color
                 ctx.textAlign = "right"
                 ctx.fillText(fd.name + " " + root._fmt(cur) + " " + fd.unit,
-                             plotR - 6, ly + l * (axisText + 4))
+                             plotR - 24, ly + l * (axisText + 4))
+                ctx.globalAlpha = 1.0
             }
 
             // 底部时间窗说明
@@ -150,6 +248,54 @@ Item {
                 ctx.fillStyle = Theme.textSecondary
                 ctx.textAlign = "center"
                 ctx.fillText(root.windowLabel, (plotL + plotR) / 2, h - root.padB / 2)
+            }
+        }
+    }
+
+    // 悬停捕获：只取 x（时间维），参考线 + 浮签由 paint 绘制
+    MouseArea {
+        anchors.fill: parent
+        hoverEnabled: true
+        acceptedButtons: Qt.NoButton
+        onPositionChanged: {
+            root._hoverActive = true
+            root._hoverX = mouse.x
+            canvas.requestPaint()
+        }
+        onExited: {
+            root._hoverActive = false
+            canvas.requestPaint()
+        }
+    }
+
+    // 图例色块开关（F-3）：叠在 Canvas 文字左侧，点击切换序列 enabled。
+    // enabled 用 !==false 语义，toggle 后直接写回 fields 元素并 refresh。
+    // 声明在 MouseArea 之后 —— 色块在上层接收自己的点击，不透传悬停层。
+    Repeater {
+        model: root.fields.length
+        Rectangle {
+            readonly property int fieldIndex: index
+            readonly property bool on: root._fieldOn(index)
+            // 与 paint 图例段同一套行距公式（axisText = max(10, h*0.062)），
+            // 保证色块与文字逐行对齐；x 在文字右侧（文字右对齐于 plotR-24）
+            readonly property real axisText: Math.max(10, root.height * 0.062)
+            x: root.width - root.padR - 16
+            y: root.padT + 4 + index * (axisText + 4) + axisText / 2 - 5
+            width: 10; height: 10
+            radius: 2
+            color: on ? root.fields[index].color : "transparent"
+            border.width: 1
+            border.color: root.fields[index].color
+            opacity: on ? 1.0 : 0.45
+
+            MouseArea {
+                anchors.fill: parent
+                anchors.margins: root.touchHints ? -10 : -4   // 10px 色块：触摸档热区 30px
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    root.fields[fieldIndex].enabled = !root._fieldOn(fieldIndex)
+                    root.refresh()
+                }
             }
         }
     }
