@@ -31,3 +31,10 @@ desktop.ini
 PlanMap/third_party/ffmpeg/
 # FFmpeg 下载中间产物
 ffmpeg-*.zip
+
+# ---- 硬件模块手册（本地资料，不入库）----
+CX577X-KQ-1W-0606-P21A2B 产品使用手册 V1.0.0.pdf
+二代模块WEBUI用户使用手册V1.0.1 (6).pdf
+
+# ---- 临时诊断输出 ----
+lint_main.txt
