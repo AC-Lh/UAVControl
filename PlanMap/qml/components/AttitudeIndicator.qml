@@ -1,11 +1,16 @@
 import QtQuick 2.12
 
-// 姿态仪（航空电子 HUD · 玻璃拟态风格，圆形仪表）。
+// 姿态仪（航空电子 PFD 风格，圆形仪表）。
 //
 // 2026-10 由 QML-Examples-Collection 风格组件完整替换旧实现：
 // 天地姿态球随横滚旋转、军标俯仰刻度梯（正俯仰实线/负俯仰虚线端帽）、
 // ±30° 俯仰限位告警橙、固定横滚弧 + 随 roll 滑动指针（超限转橙）、
-// 金色 W 形机身符号固定中心、玻璃高光与暗角。纯 Canvas 绘制，无图片素材。
+// 金色 W 形机身符号固定中心。纯 Canvas 绘制，无图片素材。
+//
+// 去装饰化（P3）：初版带"玻璃拟态"装饰——径向渐变底盘、每个刻度的
+// 2px 发光、全盘高光/暗角叠加、霓虹青主色。这些是装饰堆料而非判读
+// 信息，参考真实 PFD（波音/空客）回归朴素：纯色近黑盘面、白/灰刻度、
+// 零发光、1-2px 清晰线条。发光与渐变在强光野外的可读性反而更差。
 //
 // 契约（与 main.qml 绑定、tst_mapqml 锚定一致）：
 //   valid=false 不是"水平飞行"，必须显示"等待姿态"遮罩（不得伪装读数）。
@@ -39,6 +44,14 @@ Item {
     property real _dispRoll: valid ? roll : 0
     Behavior on _dispPitch { NumberAnimation { duration: 120; easing.type: Easing.InOutQuad } }
     Behavior on _dispRoll { NumberAnimation { duration: 120; easing.type: Easing.InOutQuad } }
+
+    // 读屏可达（P1 评审修复）：Canvas 是哑元素，读屏用户原本完全感知不到
+    // 仪表状态——包括 invalid 遮罩（"等待姿态"）。状态经 Accessible 语义层
+    // 报告，读数与遮罩互斥（与绘制契约一致：无效绝不伪装成读数）。
+    Accessible.role: Accessible.Graphic
+    Accessible.name: valid
+        ? "姿态指示器：俯仰 " + Math.round(pitch) + " 度，横滚 " + Math.round(roll) + " 度"
+        : "姿态指示器：等待姿态数据"
 
     // 合并重绘：Behavior 动画期间每帧都会触发，33ms 单次定时器把重绘
     // 封顶到约 30fps（与 main.qml lineRepaintTimer 同一模式）。
@@ -76,7 +89,7 @@ Item {
             var w = width, h = height
             var cx = w / 2, cy = h / 2
             var R = Math.min(cx, cy) - 2
-            var green = cPrimary.toString()
+            var ink = cPrimary.toString()   // 刻度/地平线主色（亮灰白）
             var dim = cMinorTick.toString()
             // 视场 ±34°：必须盖过 ±30° 限位刻度（ppd=R/25 时 30° 落在 1.2R
             // 被圆形裁剪切掉，限位告警从未显示过），也符合真实地平仪
@@ -84,11 +97,8 @@ Item {
             var ppd = R / 34
             ctx.clearRect(0, 0, w, h)
 
-            // ---- 玻璃拟态底盘（半透明径向渐变）----
-            var bg = ctx.createRadialGradient(cx, cy, R * 0.1, cx, cy, R)
-            bg.addColorStop(0, "rgba(18,28,52,0.94)")
-            bg.addColorStop(1, "rgba(6,10,24,0.97)")
-            ctx.fillStyle = bg
+            // ---- 盘面（纯色近黑，真实 PFD 惯例；替代旧径向渐变玻璃底）----
+            ctx.fillStyle = Theme.hudPanel.toString()
             ctx.beginPath(); ctx.arc(cx, cy, R, 0, 2 * Math.PI); ctx.fill()
 
             ctx.save()
@@ -108,13 +118,14 @@ Item {
             ctx.fillStyle = cGround.toString()
             ctx.fillRect(-w, pitchOffset, 2 * w, 3 * R)   // 地（旋转任意角盖满）
             // 地平线
-            ctx.strokeStyle = green
+            ctx.strokeStyle = ink
             ctx.lineWidth = 2
             ctx.beginPath()
             ctx.moveTo(-w, pitchOffset)
             ctx.lineTo(w, pitchOffset)
             ctx.stroke()
-            // 俯仰刻度梯（HUD 军标：上实线下虚线，端帽方向区分天地）
+            // 俯仰刻度梯（HUD 军标：上实线下虚线，端帽方向区分天地）。
+            // 零发光：发光让刻度边界发糊，强光野外可读性更差（P3 去装饰）。
             ctx.lineWidth = 1.5
             ctx.font = Math.max(12, h * 0.075) + "px " + monoFamily
             ctx.textBaseline = "middle"
@@ -124,16 +135,8 @@ Item {
                 var major = Math.abs(deg) % 10 === 0
                 var limit = Math.abs(deg) === 30
                 var halfW = major ? R * 0.30 : R * 0.18
-                if (limit) {
-                    ctx.strokeStyle = cWarning.toString()
-                    ctx.shadowColor = cWarning.toString(); ctx.shadowBlur = 2
-                } else if (major) {
-                    ctx.strokeStyle = green
-                    ctx.shadowColor = green; ctx.shadowBlur = 2
-                } else {
-                    ctx.strokeStyle = dim
-                    ctx.shadowColor = "transparent"; ctx.shadowBlur = 0
-                }
+                ctx.strokeStyle = limit ? cWarning.toString()
+                             : major ? ink : dim
                 var cap = R * 0.045
                 ctx.beginPath()
                 ctx.moveTo(-halfW, y); ctx.lineTo(halfW, y); ctx.stroke()
@@ -142,7 +145,7 @@ Item {
                 ctx.beginPath()
                 ctx.moveTo(halfW, y);  ctx.lineTo(halfW, y + (deg > 0 ? cap : -cap)); ctx.stroke()
                 if (major) {
-                    ctx.fillStyle = limit ? cWarning.toString() : green
+                    ctx.fillStyle = limit ? cWarning.toString() : ink
                     ctx.textAlign = "right"
                     ctx.fillText(Math.abs(deg), -halfW - h * 0.02, y)
                     ctx.textAlign = "left"
@@ -174,12 +177,10 @@ Item {
             // rotate(-roll)（世界相对飞机逆向旋转）符号相反，两者不能共用：
             // 共用会让指针读数与地平线倾斜方向互相矛盾（曾因此报"异常倾斜"）。
             var over = Math.abs(_dispRoll) > 60
-            var pc = over ? cWarning.toString() : green
+            ctx.fillStyle = over ? cWarning.toString() : ink
             ctx.save()
             ctx.translate(cx, cy)
             ctx.rotate(_dispRoll * Math.PI / 180)
-            ctx.fillStyle = pc
-            ctx.shadowColor = pc; ctx.shadowBlur = 2
             ctx.beginPath()
             ctx.moveTo(0, -R * 0.84)
             ctx.lineTo(-R * 0.05, -R * 0.94)
@@ -187,13 +188,11 @@ Item {
             ctx.closePath()
             ctx.fill()
             ctx.restore()
-            ctx.shadowColor = "transparent"; ctx.shadowBlur = 0
 
-            // ---- W 形机身参考符号（固定中央，金色高亮）----
+            // ---- W 形机身参考符号（固定中央，琥珀黄——军标惯例色）----
             ctx.strokeStyle = cGold.toString()
             ctx.lineWidth = 2.5
             ctx.lineCap = "round"
-            ctx.shadowColor = cGold.toString(); ctx.shadowBlur = 2
             var s = R * 0.16
             ctx.beginPath()
             ctx.moveTo(cx - s * 1.6, cy); ctx.lineTo(cx - s * 0.6, cy)
@@ -205,55 +204,47 @@ Item {
             ctx.lineTo(cx + s * 0.6, cy)
             ctx.stroke()
             ctx.lineCap = "butt"
-            ctx.shadowColor = "transparent"; ctx.shadowBlur = 0
 
             // ---- 航向数字窗（底部，heading>=0 时显示，图传区 PFD 复用）----
+            // 纯黑底 + 中性描边 + 白字（真实 PFD 读数窗惯例，无发光无玻璃）。
             if (heading >= 0) {
                 var hdgStr = Math.round(((heading % 360) + 360) % 360).toString().padStart(3, "0")
                 var bw = R * 0.5, bh = h * 0.12
-                ctx.fillStyle = "rgba(11,16,32,0.88)"
+                ctx.fillStyle = Theme.hudPanel.toString()
                 ctx.fillRect(cx - bw / 2, h - bh * 1.4, bw, bh)
-                ctx.strokeStyle = green
+                ctx.strokeStyle = Theme.hudBezel.toString()
                 ctx.lineWidth = 1
                 ctx.strokeRect(cx - bw / 2, h - bh * 1.4, bw, bh)
-                ctx.fillStyle = green
+                ctx.fillStyle = ink
                 ctx.font = "bold " + Math.max(12, h * 0.09) + "px " + monoFamily
                 ctx.textAlign = "center"
                 ctx.textBaseline = "middle"
                 ctx.fillText(hdgStr + "\u00B0", cx, h - bh * 0.9)
             }
-
-            // ---- 玻璃高光 + 暗角（覆盖全部图层，曲面玻璃质感）----
-            var sheen = ctx.createRadialGradient(cx, cy - R * 0.45, R * 0.05, cx, cy, R * 1.05)
-            sheen.addColorStop(0, "rgba(255,255,255,0.06)")
-            sheen.addColorStop(0.55, "rgba(255,255,255,0.012)")
-            sheen.addColorStop(1, "rgba(0,0,0,0.22)")
-            ctx.fillStyle = sheen
-            ctx.beginPath(); ctx.arc(cx, cy, R, 0, 2 * Math.PI); ctx.fill()
-
-            ctx.restore()
         }
     }
 
-    // 外环 + 无效遮罩：固定层
+    // 外环（中性深灰 bezel，替代旧青色玻璃描边）+ 无效遮罩：固定层。
+    // 遮罩用 hudMask/hudMaskText 固定暗色（仪表球不随 UI 主题，
+    // 遮罩跟着翻会造成暗盘白罩的混搭）。
     Rectangle {
         anchors.fill: parent
         radius: width / 2
         color: "transparent"
         border.width: 1
-        border.color: "#4700e5ff"   // 1px 低透明度青色玻璃描边（0.28 × #00e5ff）
+        border.color: Theme.hudBezel
     }
     Rectangle {
         anchors.fill: parent
         radius: width / 2
-        color: Theme.overlay
+        color: Theme.hudMask
         visible: !root.valid
         Text {
             anchors.centerIn: parent
             text: "等待姿态"
             font.pixelSize: 11
             font.bold: true
-            color: Theme.textSecondary
+            color: Theme.hudMaskText
         }
     }
 }

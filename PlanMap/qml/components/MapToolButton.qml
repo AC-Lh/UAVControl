@@ -21,19 +21,33 @@ Rectangle {
     implicitHeight: Math.round(32 * toolScale)
     radius: Theme.radiusControl
     // 玻璃底：半透明深色 + 细描边。全透明底在地图影像上会糊掉看不出是按钮，
-    // 全不透明又会打断地图的沉浸感 —— 角标类元素统一用 Theme.overlay。
+    // 全不透明又会打断地图的沉浸感 —— 角标类元素统一用 Theme.overlayDark。
+    // 固定暗玻璃组（不随 UI 主题翻转）：按钮压在任意亮暗的地图影像上，
+    // 浅色主题下翻成白玻璃会在亮影像上消失 —— 地图叠层跟随影像而非 UI。
     color: hover.pressed ? "#E60B1220"
          : hover.containsMouse ? "#E62B3A52"
-         : Theme.overlay
-    border.width: 1
-    border.color: Theme.borderStrong
+         : Theme.overlayDark
+    // 键盘可达（C2/WCAG 2.1.1 + 2.4.7）：glyph（"⌖""⤓"）对键盘/读屏用户
+    // 不自明 —— Tab 进入 + 回车/空格触发 + 焦点环，Accessible.name 用 toolTip 中文说明。
+    // 禁用态（如跟随按钮无位置数据）由 Item.enabled 统一拦截鼠标与按键。
+    activeFocusOnTab: true
+    border.width: activeFocus ? 2 : 1
+    border.color: activeFocus ? Theme.mapRoute : Theme.overlayBorder
+    Keys.onReturnPressed: root.clicked()
+    Keys.onEnterPressed: root.clicked()
+    Keys.onSpacePressed: root.clicked()
+    Accessible.role: Accessible.Button
+    Accessible.name: root.toolTip
+    Accessible.onPressAction: root.clicked()
     Behavior on color { ColorAnimation { duration: 90 } }
 
     Text {
         anchors.centerIn: parent
         text: root.glyph
-        font.pixelSize: 16
-        color: Theme.textPrimary
+        // 字形随热区一起缩放（W1）：toolScale 由调用方传 root.uiScale，
+        // 32px 按钮配 16px 字形、44px 配 ~22px，视觉比例保持一致
+        font.pixelSize: Math.round(16 * toolScale)
+        color: Theme.overlayForeground
     }
 
     ToolTip.visible: root.toolTip !== "" && hover.containsMouse

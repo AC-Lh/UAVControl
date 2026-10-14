@@ -47,6 +47,7 @@ bool MavlinkLink::start(quint16 port)
 
     applyConfiguredPeer();
     setLinkState(Bound);
+    m_listenPort = m_socket->localPort();
     m_heartbeatTimer->start();
     m_stateTimer->start();
     qInfo() << "[MAVLink] listening on udp:0.0.0.0:" << m_socket->localPort();
@@ -64,6 +65,7 @@ void MavlinkLink::stop()
     if (m_socket->state() == QAbstractSocket::BoundState) {
         m_socket->close();
     }
+    m_listenPort = 0;
     m_hasPeer = false;
     m_peerLocked = false;
     m_lockPort = 0;

@@ -74,7 +74,9 @@ Item {
                 Text {
                     anchors.centerIn: block
                     text: modelData.label
-                    font.pixelSize: 9
+                    // 排版令牌（P-typeset）：原 9px 低于可读下限，caption 档
+                    // 10px 起步且随大字档放大（强光可读）
+                    font.pixelSize: Theme.fontCaption
                     color: state === 0 ? Theme.success
                          : state === 1 ? Theme.danger
                          : Theme.textSecondary

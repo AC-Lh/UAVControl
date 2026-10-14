@@ -22,8 +22,22 @@ Item {
     readonly property real total: _totalOf(segments)
     property int _hoverIndex: -1
 
+    // 读屏可达（P1 评审修复）：Canvas 是哑元素。环心标题 + 分段数进入
+    // 语义层，悬停明细只活在画布上的问题至少给出结构性描述兜底。
+    Accessible.role: Accessible.Graphic
+    Accessible.name: !valid
+        ? "占比图：暂无数据"
+        : "占比图" + (centerTitle !== "" ? "：" + centerTitle : "")
+          + "，共 " + segments.length + " 段"
+
     onSegmentsChanged: canvas.requestPaint()
     onValidChanged: canvas.requestPaint()
+    // 主题过渡（P2 双主题）：图例文字消费 Theme token，Canvas 不追踪绑定
+    //（segments 色经调用方绑定自动更新，见 DashboardPage 的 segments 绑定链）
+    Connections {
+        target: Theme
+        onThemeProgressChanged: canvas.requestPaint()
+    }
     // _hoverIndex 变化的重绘由 MouseArea 手动驱动（Qt 5.12 不允许为
     // 下划线开头属性声明 on_XXXChanged 处理器——实测加载即报"无效属性名"）
     onWidthChanged: canvas.requestPaint()

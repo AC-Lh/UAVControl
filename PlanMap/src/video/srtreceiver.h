@@ -1,0 +1,48 @@
+#pragma once
+
+#include <QThread>
+#include <QUrl>
+#include <atomic>
+
+// SRT 拉流接收器（FFmpeg avformat 内建 libsrt 协议，BtbN 构建已确认）。
+//
+// 工作线程循环 av_read_frame 读 MPEG-TS 流（mediamtx 的 SRT 承载是 TS），
+// TS demux 出的 H.264 即 Annex-B，直接信号透出喂 AvDecoder——不经过
+// RTSP/RTP/Depacketizer 那条链。
+//
+// URL 约定：QML 侧给 srt://host:port[/path]，本类把 path（缺省 "stream"）
+// 映射为 SRT streamid（mediamtx 以 path 名作为 streamid），并追加
+// mode=caller（mediamtx 为 listener 监听 8890）与 timeout（防 read 永久阻塞）。
+//
+// 停止：stop() 置原子标志，read 阻塞由 URL timeout（3s）兜底唤醒，
+// 收口最多延迟 3s。断流（read 返回错误）→ failed 信号 → VideoController
+// 走既有的指数退避重连。
+class SrtReceiver : public QThread
+{
+    Q_OBJECT
+public:
+    explicit SrtReceiver(QObject *parent = nullptr);
+    ~SrtReceiver() override;
+
+    // 启动拉流（已在跑则先等旧循环退出，最多 3.5s）
+    void start(const QUrl &url);
+    void stop();
+    bool isRunning() const { return m_running.load(); }
+
+    static const int kStopWaitMs = 3500;
+
+signals:
+    // TS demux 出的 H.264 包（Annex-B），pts 为 MPEG-TS 90kHz 时间戳
+    void frameReady(QByteArray frame, qint64 pts);
+    void failed(const QString &message);
+    // 原始字节计数（码率统计用，每包累计）
+    void bytesReceived(qint64 bytes);
+
+protected:
+    void run() override;
+
+private:
+    QUrl m_url;
+    std::atomic_bool m_stop{false};
+    std::atomic_bool m_running{false};
+};

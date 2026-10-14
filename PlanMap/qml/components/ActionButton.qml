@@ -7,9 +7,14 @@ import QtQuick.Controls 2.12
 //
 // 现代化改版（Material Design 3 dark 的按钮模式）：
 //  · 圆角 8 + 1px 同色系描边：暗色 UI 里按钮靠"边界"而不是"高饱和底色"立起来；
-//  · 悬停提亮 15%——鼠标悬停要有反馈，但只给一层浅浅的提亮，不做大幅变色；
-//  · 选中态用 accent 底 + 深色文字：accent 底上白字对比只有 2.1，
-//    深色文字（#0B1220）有 9.1，同时这也是 M3 dark 的标准 primary 形态；
+//  · 悬停反馈随主题反转方向：深色主题提亮 15%（暗底上的惯例），
+//    浅色主题加深 8%——浅底上"提亮"根本看不见；
+//  · 选中态用 accent 底 + accentForeground：accent 底上直接用 textPrimary
+//    在浅色主题下对比只有 2.1（accent 换成中蓝后深字读不清），
+//    accentForeground 随主题给出深/白两套（深色 9.1 / 浅色 4.5）；
+//  · 普通态文字按底色亮度自适应：解锁/起飞/返航/降落这类深色底按钮
+//    必须配白字——浅色主题下 textPrimary 是近黑色，放在 #16A34A 绿底上
+//    对比只有 3.2（WCAG 失败），亮度阈值 0.5 自动切换深/白两套；
 //  · 颜色过渡 90ms：状态切换不闪烁。
 // 未传 baseColor 的调用方（编辑航线/切换卫星/互换内容等模式类按钮）
 // 默认走中性色——常驻按钮不再用高饱和绿，只有真正的主操作（如保存）显式传 accentDeep。
@@ -17,10 +22,25 @@ Button {
     id: control
 
     property color baseColor: Theme.surfaceRaised
-    property color pressedColor: "#3E5C7E"
+    property color pressedColor: Theme.surfacePressed
     // 选中态（checkable 按钮用）。模式类按钮必须能看出"当前是否处于该模式"，
     // 只靠按下反馈不够 —— 按下是瞬时的，模式是持续的。
     property color checkedColor: Theme.accent
+
+    // 底色亮度（Rec.709 加权）。< 0.5 视为深底 → 文字用白。
+    // baseColor 变化（含主题切换）时绑定自动重算。
+    readonly property bool _baseIsDark:
+        0.2126 * control.baseColor.r
+        + 0.7152 * control.baseColor.g
+        + 0.0722 * control.baseColor.b < 0.5
+    // 悬停底色：方向随主题（深色提亮 / 浅色加深），保证两种主题下都有可感知反馈
+    readonly property color _hoverColor: Theme.isDark
+        ? Qt.lighter(control.baseColor, 1.15)
+        : Qt.darker(control.baseColor, 1.08)
+    // 描边：与悬停同方向，比底色多走一步让边界可辨
+    readonly property color _edgeColor: Theme.isDark
+        ? Qt.lighter(control.baseColor, 1.25)
+        : Qt.darker(control.baseColor, 1.12)
 
     implicitHeight: 44
     font.pixelSize: 14
@@ -30,17 +50,23 @@ Button {
         radius: Theme.radiusControl
         color: control.checked ? control.checkedColor
              : control.pressed ? control.pressedColor
-             : control.hovered ? Qt.lighter(control.baseColor, 1.15)
+             : control.hovered ? control._hoverColor
              : control.baseColor
-        border.width: control.checked ? 0 : 1
-        border.color: Qt.lighter(control.baseColor, 1.25)
+        // 键盘焦点环（C2/WCAG 2.4.7）：visualFocus 只在键盘类焦点
+        //（Tab / 程序 forceActiveFocus）时为真，鼠标点击不亮环不干扰视觉。
+        border.width: control.visualFocus ? 2
+                    : control.checked ? 0 : 1
+        border.color: control.visualFocus ? Theme.accent
+                    : control._edgeColor
         Behavior on color { ColorAnimation { duration: 90 } }
     }
 
-    // 选中（accent 底）时文字必须换深色，白字在 accent 上读不清（对比 2.1）。
+    // 选中态文字走 accentForeground（随主题深/白）；
+    // 普通态按底色亮度选白字或主题正文色。
     contentItem: Text {
         text: control.text
-        color: control.checked ? "#0B1220" : Theme.textPrimary
+        color: control.checked ? Theme.accentForeground
+             : control._baseIsDark ? "#FFFFFF" : Theme.textPrimary
         font: control.font
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter

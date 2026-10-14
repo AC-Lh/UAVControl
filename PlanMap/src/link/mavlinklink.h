@@ -17,6 +17,9 @@ class MavlinkLink : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(int linkState READ linkState NOTIFY linkStateChanged)
+    // 当前监听端口（0 = 未监听）。随 linkState 变化通知——端口只在
+    // start/stop 时改变，二者必然伴随状态迁移，不必单开信号。
+    Q_PROPERTY(quint16 listenPort READ listenPort NOTIFY linkStateChanged)
     Q_PROPERTY(QString peerText READ peerText NOTIFY peerChanged)
     Q_PROPERTY(qulonglong packetsReceived READ packetsReceived NOTIFY statisticsChanged)
     Q_PROPERTY(qulonglong packetsDropped READ packetsDropped NOTIFY statisticsChanged)
@@ -34,9 +37,10 @@ public:
     explicit MavlinkLink(QObject *parent = nullptr);
     ~MavlinkLink() override;
 
-    // port = 0 时由系统分配（测试用）；返回是否绑定成功
-    bool start(quint16 port = 14550);
-    void stop();
+    // port = 0 时由系统分配（测试用）；返回是否绑定成功。
+    // Q_INVOKABLE：设置页改端口后原地重启（无需重启整个程序）。
+    Q_INVOKABLE bool start(quint16 port = 14550);
+    Q_INVOKABLE void stop();
 
     // 测试入口：直接喂入一个数据报，绕过 socket
     void handleDatagram(const QByteArray &data,
@@ -58,6 +62,10 @@ public:
     quint16 localPort() const;
 
     LinkState linkState() const { return m_state; }
+    // 监听端口（0 = 未监听）。缓存成员而非读 socket：头文件里 QUdpSocket
+    // 只有前置声明（内联解引用 incomplete type 编不过），且缓存值在
+    // start/stop 两处显式维护，与状态机同点变更。
+    quint16 listenPort() const { return m_listenPort; }
     QString peerText() const;
     quint32 lastMessageId() const { return m_lastMessageId; }
     qulonglong packetsReceived() const { return m_packetsReceived; }
@@ -91,6 +99,7 @@ private:
     bool m_hasPeer = false;
     bool m_peerLocked = false;
     quint16 m_lockPort = 0;   // 锁定时配置的端口；0 = 仅按 IP 锁定（源端口不限）
+    quint16 m_listenPort = 0; // 当前监听端口（0 = 未监听）；start 成功时记录
     LinkState m_state = Disconnected;
     quint32 m_lastMessageId = 0;
     qulonglong m_packetsReceived = 0;

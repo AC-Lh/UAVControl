@@ -1,0 +1,442 @@
+#include "videocontroller.h"
+
+#include "avdecoder.h"
+#include "rtpsession.h"
+#include "srtreceiver.h"
+
+#include <QDebug>
+#include <QDateTime>
+
+#ifdef HAVE_FFMPEG
+#include <libavcodec/avcodec.h>
+#endif
+
+namespace {
+const int kReconnectBaseMs = 2000;
+const int kReconnectCapMs = 30000;
+}
+
+VideoController::VideoController(QObject *parent)
+    : QObject(parent)
+{
+    m_rtsp = new RtspClient(this);
+    m_rtp = new RtpSession(this);
+    m_videoDepack = new RtpDepacketizer(this);
+    m_videoDepack->setCodec(RtpDepacketizer::H264);
+    m_audioDepack = new RtpDepacketizer(this);
+    m_audioDepack->setCodec(RtpDepacketizer::AAC);
+    m_videoDecoder = new AvDecoder(this);
+    m_audioDecoder = new AvDecoder(this);
+
+    // SRT 拉流通道：srt:// URL 时替代 RTSP/RTP 整条链，
+    // TS 包（Annex-B）直接喂 AvDecoder
+    m_srt = new SrtReceiver(this);
+    connect(m_srt, &SrtReceiver::frameReady, this,
+            [this](QByteArray frame, qint64 pts) {
+        if (m_videoDecoder->isOpen())
+            m_videoDecoder->feed(frame, quint32(pts));
+    });
+    connect(m_srt, &SrtReceiver::failed, this,
+            [this](const QString &message) {
+        finishFailure(message);
+    });
+    connect(m_srt, &SrtReceiver::bytesReceived, this,
+            [this](qint64 bytes) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        m_srtRateTotal += bytes;
+        m_srtRateTimesMs.append(now);
+        m_srtRateBytes.append(int(bytes));
+    });
+
+    m_statsTimer.setInterval(1000);
+    connect(&m_statsTimer, &QTimer::timeout, this, [this]() {
+        // 清理解码帧率窗（1s 滑动）
+        const qint64 cutoff = QDateTime::currentMSecsSinceEpoch() - 1000;
+        while (!m_frameTimesMs.isEmpty() && m_frameTimesMs.first() < cutoff)
+            m_frameTimesMs.removeFirst();
+        emit statsChanged();
+    });
+
+    m_reconnectTimer.setSingleShot(true);
+    connect(&m_reconnectTimer, &QTimer::timeout,
+            this, &VideoController::attemptReconnect);
+
+    // ---- RTSP 信令事件 ----
+    connect(m_rtsp, &RtspClient::logMessage, this, [this](const QString &line) {
+        emit logMessage(line);
+    });
+    connect(m_rtsp, &RtspClient::sdpReady, this,
+            [this](const QVector<RtspMediaTrack> &tracks, const QString &) {
+        m_sdpApplied = false;
+        m_hasVideoTrack = false;
+        m_videoPt = -1;
+        m_audioPt = -1;
+        bool videoSetup = false;
+        for (const RtspMediaTrack &track : tracks) {
+            if ((track.codec == QStringLiteral("H264")
+                    || track.codec == QStringLiteral("H265")
+                    || track.codec == QStringLiteral("HEVC"))
+                    && !videoSetup) {
+                m_videoPt = track.payloadType;
+                m_clockRate = track.clockRate > 0 ? track.clockRate : 90000;
+                m_rtp->setClockRate(m_clockRate);
+                m_videoDepack->setCodec(track.codec == QStringLiteral("H265")
+                                            || track.codec == QStringLiteral("HEVC")
+                                        ? RtpDepacketizer::H265
+                                        : RtpDepacketizer::H264);
+                m_videoCodec = m_videoDepack->codecEnum();
+                m_videoDepack->setFmtp(track.fmtp);
+                m_videoDepack->reset();
+                videoSetup = true;
+                m_hasVideoTrack = true;
+                emit logMessage(QStringLiteral("[CTRL] 视频轨 PT=%1 %2")
+                                    .arg(track.payloadType).arg(track.codec));
+            } else if (track.codec == QStringLiteral("MPEG4-GENERIC")
+                       && m_audioPt < 0) {
+                m_audioPt = track.payloadType;
+                m_audioDepack->setFmtp(track.fmtp);
+                m_audioDepack->reset();
+                emit logMessage(QStringLiteral("[CTRL] 音频轨 PT=%1 AAC")
+                                    .arg(track.payloadType));
+            }
+        }
+        m_sdpApplied = true;
+    });
+    connect(m_rtsp, &RtspClient::setupOk, this,
+            [this](const RtspMediaTrack &track, bool interleaved,
+                   int interleaveChannel, int, int) {
+        if (track.payloadType == m_videoPt) {
+            m_videoInterleaveChannel = interleaved ? interleaveChannel : -1;
+            emit logMessage(QStringLiteral("[CTRL] 视频 SETUP 完成（%1）")
+                                .arg(interleaved
+                                         ? QStringLiteral("interleaved ch%1")
+                                               .arg(interleaveChannel)
+                                         : QStringLiteral("udp")));
+        }
+    });
+    connect(m_rtsp, &RtspClient::playOk, this, [this]() {
+        m_reconnectAttempt = 0; // 连接成功，退避清零
+        if (m_hasVideoTrack && !m_videoDecoder->isOpen()) {
+            if (!decoderAvailable()) {
+                // 无 FFmpeg：不致命——保持连接让协议栈/统计照常工作，
+                // 仅无画面（不触发重连循环，否则每 2s 重试一次永远失败）
+                m_statusText = QStringLiteral("已连接（解码库未启用，无画面）");
+                emit stateChanged();
+                emit logMessage(QStringLiteral(
+                    "[CTRL] PLAY 确认，但 HAVE_FFMPEG 未定义——无画面"));
+                return;
+            }
+            // H26x 的 SDP 带外参数集由 depacketizer 首帧前置（Annex-B 内嵌），
+            // 解码器 extradata 可空
+            QString error;
+            const AvDecoder::Codec codec =
+                m_videoCodec == RtpDepacketizer::H265 ? AvDecoder::H265
+                                                      : AvDecoder::H264;
+            if (!m_videoDecoder->open(codec, QByteArray(), &error)) {
+                finishFailure(error);
+                return;
+            }
+        }
+        if (m_hasVideoTrack) {
+            m_statusText = QStringLiteral("等待画面…");
+        } else {
+            // 无视频轨（纯音频源）：对图传场景直接判失败
+            finishFailure(QStringLiteral("该 RTSP 源不含视频轨"));
+            return;
+        }
+        if (!m_streaming)
+            setStreaming(true);
+        emit stateChanged();
+        emit logMessage(QStringLiteral("[CTRL] PLAY 确认，等待媒体流"));
+    });
+    connect(m_rtsp, &RtspClient::failed, this, [this](const QString &message) {
+        finishFailure(message);
+    });
+
+    // ---- 传输数据入口（TCP interleaved / UDP 同一入口）----
+    // RTP 与 RTCP 混流（TCP 通道帧 / UDP 复用）由 session 内部判别分流；
+    // 通道与 track 的对应关系不区分（多 track 场景 PT 才是权威分派键）。
+    connect(m_rtsp, &RtspClient::interleavedData, this,
+            [this](int, const QByteArray &data) {
+        m_rtp->feedPacket(data);
+    });
+    connect(m_rtsp, &RtspClient::udpPayload, this,
+            [this](int, const QByteArray &data) {
+        m_rtp->feedPacket(data);
+    });
+
+    // ---- RTP → 组帧 ----
+    connect(m_rtp, &RtpSession::payloadReceived, this,
+            [this](int payloadType, quint32, quint16, quint32 timestamp,
+                   bool marker, QByteArray payload) {
+        if (payloadType == m_videoPt)
+            m_videoDepack->feed(payload, marker, timestamp);
+        else if (payloadType == m_audioPt)
+            m_audioDepack->feed(payload, marker, timestamp);
+    });
+    connect(m_rtp, &RtpSession::rtcpReceived, this,
+            [this](int packetType, QByteArray) {
+        if (packetType == 203) // BYE：服务器主动结束
+            finishFailure(QStringLiteral("服务器发送 BYE（媒体流结束）"));
+    });
+
+    // ---- 组帧 → 解码 ----
+    connect(m_videoDepack, &RtpDepacketizer::frameReady, this,
+            [this](QByteArray frame, quint32 timestamp) {
+        m_videoDecoder->feed(frame, timestamp);
+    });
+    connect(m_videoDepack, &RtpDepacketizer::malformed, this,
+            [](const QString &reason) {
+        qWarning() << "[RTP]" << reason;
+    });
+    connect(m_audioDepack, &RtpDepacketizer::frameReady, this,
+            [this](QByteArray frame, quint32 timestamp) {
+        m_audioDecoder->feed(frame, timestamp);
+    });
+
+    // ---- 解码输出 ----
+    connect(m_videoDecoder, &AvDecoder::videoFrame, this,
+            [this](const QImage &image, quint32) {
+        m_frame = image;
+        ++m_frameId;
+        ++m_frameCount;
+        m_frameTimesMs.append(QDateTime::currentMSecsSinceEpoch());
+        if (m_statusText != QStringLiteral("已连接")) {
+            m_statusText = QStringLiteral("已连接");
+            emit stateChanged();
+        }
+        if (!m_streaming)
+            setStreaming(true);
+        emit frameIdChanged();
+        emit videoFrameDecoded(image);
+    });
+    connect(m_videoDecoder, &AvDecoder::decodeError, this,
+            [](const QString &message) {
+        qWarning() << "[DEC]" << message;
+    });
+    connect(m_audioDecoder, &AvDecoder::audioPcm, this,
+            &VideoController::audioPcmDecoded);
+}
+
+VideoController::~VideoController()
+{
+    m_userStopped = true; // 析构不触发重连
+    m_rtsp->abortConnection();
+}
+
+void VideoController::setSourceUrl(const QString &url)
+{
+    if (m_sourceUrl == url)
+        return;
+    m_sourceUrl = url;
+    emit sourceUrlChanged();
+}
+
+QString VideoController::transportText() const
+{
+    return m_transport == RtspClient::TcpInterleaved
+        ? QStringLiteral("tcp") : QStringLiteral("udp");
+}
+
+void VideoController::setTransportText(const QString &text)
+{
+    m_transport = text.compare(QStringLiteral("udp"), Qt::CaseInsensitive) == 0
+        ? RtspClient::UdpUnicast : RtspClient::TcpInterleaved;
+}
+
+int VideoController::bitrateKbps()
+{
+    if (m_srtMode) {
+        // SRT 模式：1s 字节滑动窗（无 RTP 序号统计可依赖）
+        const qint64 cutoff = QDateTime::currentMSecsSinceEpoch() - 1000;
+        while (!m_srtRateTimesMs.isEmpty() && m_srtRateTimesMs.first() < cutoff) {
+            m_srtRateTotal -= m_srtRateBytes.first();
+            m_srtRateTimesMs.removeFirst();
+            m_srtRateBytes.removeFirst();
+        }
+        return int(m_srtRateTotal * 8 / 1000);
+    }
+    return m_rtp->bitrateKbps();
+}
+
+double VideoController::packetLossPercent() const
+{
+    return m_rtp->packetLossPercent();
+}
+
+quint64 VideoController::packetsReceived() const
+{
+    return m_rtp->packetsReceived();
+}
+
+quint64 VideoController::packetsLost() const
+{
+    return m_rtp->packetsLost();
+}
+
+double VideoController::jitterMs() const
+{
+    return m_rtp->jitterMs();
+}
+
+int VideoController::decodeFps()
+{
+    return m_frameTimesMs.size();
+}
+
+bool VideoController::decoderAvailable() const
+{
+#ifdef HAVE_FFMPEG
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool VideoController::rtpActive()
+{
+    return m_rtp->hasStream();
+}
+
+void VideoController::start(const QUrl &url)
+{
+    stop();
+    m_userStopped = false;
+
+    const QUrl target = url.isValid() && !url.isEmpty() ? url : QUrl(m_sourceUrl);
+    const bool isSrt = target.scheme().compare(QStringLiteral("srt"),
+                                                Qt::CaseInsensitive) == 0;
+    if (!target.isValid() || target.host().isEmpty()
+            || (!isSrt && target.scheme().compare(QStringLiteral("rtsp"),
+                                                   Qt::CaseInsensitive) != 0)) {
+        m_statusText = QStringLiteral("地址无效（需要 rtsp:// 或 srt://...）");
+        emit stateChanged();
+        return;
+    }
+    if (!decoderAvailable()) {
+        m_statusText = QStringLiteral("解码库未启用（缺 third_party/ffmpeg）");
+        emit stateChanged();
+        emit logMessage(QStringLiteral(
+            "[CTRL] HAVE_FFMPEG 未定义：协议栈可测，画面不可出"));
+        // 继续连接（协议栈/指标仍工作），解码端 feed 是空操作
+    }
+    setSourceUrl(target.toString());
+    m_url = target;
+    m_srtMode = isSrt;
+    m_statusText = QStringLiteral("连接中…");
+    emit stateChanged();
+
+    if (isSrt) {
+        // SRT 模式：FFmpeg 拉流直喂解码器（无 RTSP 信令），编码假定
+        // H.264（mediamtx 该 path 的实际编码，若换 HEVC 需扩编解码协商）
+        if (decoderAvailable() && !m_videoDecoder->isOpen()) {
+            QString error;
+            if (!m_videoDecoder->open(AvDecoder::H264, QByteArray(), &error)) {
+                finishFailure(error);
+                return;
+            }
+        }
+        m_statusText = QStringLiteral("等待画面…");
+        emit stateChanged();
+        emit logMessage(QStringLiteral("[CTRL] start %1 (srt)").arg(
+            target.toString()));
+        m_srt->start(target);
+        return;
+    }
+
+    m_rtsp->setUrl(target);
+    m_rtsp->setTransport(m_transport);
+    m_rtsp->setTimeoutMs(5000);
+    emit logMessage(QStringLiteral("[CTRL] start %1 (%2)")
+                        .arg(target.toString(), transportText()));
+    m_rtsp->connectToHost();
+}
+
+void VideoController::stop()
+{
+    m_userStopped = true;
+    m_reconnectTimer.stop();
+    resetPipeline();
+    m_rtsp->abortConnection();
+    m_srt->stop(); // SRT 通道同步收口（幂等，非 SRT 模式无害）
+    if (m_streaming || m_statusText != QStringLiteral("未连接")) {
+        m_statusText = QStringLiteral("未连接");
+        setStreaming(false);
+        emit stateChanged();
+    }
+}
+
+void VideoController::clearFrame()
+{
+    m_frame = QImage();
+    m_frameCount = 0;
+    m_frameId = 0;
+    m_frameTimesMs.clear();
+    emit frameIdChanged();
+}
+
+void VideoController::resetPipeline()
+{
+    m_rtp->resetStats();
+    m_videoDepack->reset();
+    m_audioDepack->reset();
+    m_videoDecoder->close();
+    m_audioDecoder->close();
+    m_videoPt = -1;
+    m_audioPt = -1;
+    m_sdpApplied = false;
+    m_srtMode = false;
+    m_srtRateTimesMs.clear();
+    m_srtRateBytes.clear();
+    m_srtRateTotal = 0;
+}
+
+void VideoController::finishFailure(const QString &message)
+{
+    m_rtsp->abortConnection();
+    m_srt->stop(); // SRT 通道同步收口（幂等）
+    resetPipeline();
+    m_lastFailure = message;
+    if (m_streaming)
+        setStreaming(false);
+    // 保留最后一帧画面（ImageProvider 仍可显示），状态明示断流
+    m_statusText = message;
+    emit stateChanged();
+    emit logMessage(QStringLiteral("[CTRL] FAILED: %1").arg(message));
+    if (!m_userStopped)
+        scheduleReconnect(message);
+}
+
+void VideoController::scheduleReconnect(const QString &reason)
+{
+    if (m_userStopped)
+        return;
+    ++m_reconnectAttempt;
+    // 2s、4s、8s … 30s 封顶
+    int delay = kReconnectBaseMs << qMin(m_reconnectAttempt - 1, 4);
+    delay = qMin(delay, kReconnectCapMs);
+    m_statusText = QStringLiteral("重连中（第 %1 次，%2s 后）：%3")
+        .arg(m_reconnectAttempt).arg(delay / 1000).arg(reason);
+    emit stateChanged();
+    m_reconnectTimer.start(delay);
+}
+
+void VideoController::attemptReconnect()
+{
+    if (m_userStopped)
+        return;
+    emit logMessage(QStringLiteral("[CTRL] 重连第 %1 次").arg(m_reconnectAttempt));
+    start(m_url);
+}
+
+void VideoController::setStreaming(bool on)
+{
+    if (m_streaming == on)
+        return;
+    m_streaming = on;
+    if (on)
+        m_statsTimer.start();
+    else
+        m_statsTimer.stop();
+    emit stateChanged();
+}

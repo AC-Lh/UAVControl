@@ -1,0 +1,142 @@
+#pragma once
+
+#include <QElapsedTimer>
+#include <QImage>
+#include <QObject>
+#include <QTimer>
+#include <QUrl>
+#include <QVector>
+
+#include "rtpdepacketizer.h"
+#include "rtspclient.h"
+
+class AvDecoder;
+class RtpSession;
+class SrtReceiver;
+
+// 图传链路编排器：RTSP 信令 → RTP 收流 → 组帧 → 解码 → 帧信号，
+// 外加自动重连、流质量指标聚合与统一日志。
+//
+// 组合关系（全部主线程，无锁）：
+//   RtspClient      信令与传输（TCP interleaved / UDP 数据报透出）
+//   RtpSession      RTP/RTCP 解析 + 丢包/码率/抖动统计
+//   RtpDepacketizer 视频与音频各一路（按 SDP rtpmap 分派）
+//   AvDecoder       视频 → QImage，音频 → PCM（不播放）
+//
+// 重连策略（默认开）：failed 后指数退避 2s→4s→…→30s 封顶，
+// 连上后清零；用户显式 stop() 不触发重连。重连期间状态 Reconnecting，
+// statusText 显示次数与原因。
+class VideoController : public QObject
+{
+    Q_OBJECT
+    // streaming 仅在"已解码出至少一帧视频"后为真（与 QML 折叠联动）
+    Q_PROPERTY(bool streaming READ streaming NOTIFY stateChanged)
+    Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
+    Q_PROPERTY(QString sourceUrl READ sourceUrl WRITE setSourceUrl
+                   NOTIFY sourceUrlChanged)
+    // "tcp" / "udp"（传输模式，start 前设置）
+    Q_PROPERTY(QString transport READ transportText WRITE setTransportText)
+    // 每解出一帧 +1：QML Image 绑定 "image://video/<frameId>" 驱动重取
+    Q_PROPERTY(quint64 frameId READ frameId NOTIFY frameIdChanged)
+    Q_PROPERTY(int frameCount READ frameCount NOTIFY frameIdChanged)
+    Q_PROPERTY(int bitrateKbps READ bitrateKbps NOTIFY statsChanged)
+    Q_PROPERTY(double packetLossPercent READ packetLossPercent NOTIFY statsChanged)
+    Q_PROPERTY(quint64 packetsReceived READ packetsReceived NOTIFY statsChanged)
+    Q_PROPERTY(quint64 packetsLost READ packetsLost NOTIFY statsChanged)
+    Q_PROPERTY(double jitterMs READ jitterMs NOTIFY statsChanged)
+    Q_PROPERTY(int decodeFps READ decodeFps NOTIFY statsChanged)
+    // HAVE_FFMPEG 编译开关（QML 据此提示"解码库未启用"）
+    Q_PROPERTY(bool decoderAvailable READ decoderAvailable CONSTANT)
+    // 统计是否已有 RTP 流数据（区分"信令通但无媒体"）
+    Q_PROPERTY(bool rtpActive READ rtpActive NOTIFY statsChanged)
+
+public:
+    explicit VideoController(QObject *parent = nullptr);
+    ~VideoController() override;
+
+    bool streaming() const { return m_streaming; }
+    QString statusText() const { return m_statusText; }
+    QString sourceUrl() const { return m_sourceUrl; }
+    void setSourceUrl(const QString &url);
+    QString transportText() const;
+    void setTransportText(const QString &text);
+    quint64 frameId() const { return m_frameId; }
+    int frameCount() const { return m_frameCount; }
+    int bitrateKbps();
+    double packetLossPercent() const;
+    quint64 packetsReceived() const;
+    quint64 packetsLost() const;
+    double jitterMs() const;
+    int decodeFps();
+    bool decoderAvailable() const;
+    bool rtpActive();
+    // 最新解码帧（无帧时空 QImage）
+    QImage frame() const { return m_frame; }
+    // 当前 URL 是否为 SRT 模式（srt:// 前缀）
+    bool isSrtMode() const { return m_srtMode; }
+
+    // 连接 rtsp://[user:pass@]host[:554]/path。空参用 sourceUrl。
+    Q_INVOKABLE void start(const QUrl &url = QUrl());
+    // 停止并禁用自动重连（下一次 start 重新启用）
+    Q_INVOKABLE void stop();
+    Q_INVOKABLE void clearFrame();
+
+signals:
+    void stateChanged();
+    void sourceUrlChanged();
+    void frameIdChanged();
+    void statsChanged();
+    // 解码出的视频帧（ImageProvider 之外，供全屏截图/测试用）
+    void videoFrameDecoded(const QImage &image);
+    // 音频 PCM（16bit 交错 LE）——不接扬声器，测试可写 WAV 验证
+    void audioPcmDecoded(const QByteArray &pcmS16, int sampleRate,
+                         int channels);
+    // 统一日志（[CTRL]/[RTSP]/[RTP]/[DEC] 前缀，UI 可显示）
+    void logMessage(const QString &line);
+
+private:
+    void finishFailure(const QString &message);
+    void scheduleReconnect(const QString &reason);
+    void attemptReconnect();
+    void resetPipeline();
+    void setStreaming(bool on);
+
+    RtspClient *m_rtsp = nullptr;
+    RtpSession *m_rtp = nullptr;
+    SrtReceiver *m_srt = nullptr;      // srt:// 拉流通道（FFmpeg avformat）
+    bool m_srtMode = false;            // 当前 URL 走 SRT 而非 RTSP/RTP
+    // SRT 模式码率滑动窗（SRT 无 RTP 序号统计，字节窗自算）
+    QVector<qint64> m_srtRateTimesMs;
+    QVector<int> m_srtRateBytes;
+    qint64 m_srtRateTotal = 0;
+    RtpDepacketizer *m_videoDepack = nullptr;
+    RtpDepacketizer *m_audioDepack = nullptr;
+    AvDecoder *m_videoDecoder = nullptr;
+    AvDecoder *m_audioDecoder = nullptr;
+
+    QUrl m_url;
+    QString m_sourceUrl;
+    QString m_statusText = QStringLiteral("未连接");
+    RtspClient::Transport m_transport = RtspClient::TcpInterleaved;
+
+    bool m_streaming = false;
+    bool m_userStopped = false;
+    bool m_sdpApplied = false;
+    int m_videoPt = -1;
+    int m_audioPt = -1;
+    RtpDepacketizer::Codec m_videoCodec = RtpDepacketizer::H264;
+    int m_videoInterleaveChannel = -1; // TCP 模式视频 RTP 通道
+    int m_videoUdpChannel = 0;         // UDP 模式 channel 标记恒 0
+    bool m_hasVideoTrack = false;
+    int m_clockRate = 90000;
+
+    QImage m_frame;
+    quint64 m_frameId = 0;
+    int m_frameCount = 0;
+    QVector<qint64> m_frameTimesMs;    // 解码帧率滑动窗
+
+    QTimer m_statsTimer;               // 1s 周期刷指标
+    QTimer m_reconnectTimer;           // 重连退避
+    int m_reconnectAttempt = 0;
+    QString m_lastFailure;
+};

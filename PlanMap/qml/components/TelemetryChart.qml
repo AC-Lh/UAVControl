@@ -28,6 +28,12 @@ Item {
     property bool _hoverActive: false
     property real _hoverX: 0
 
+    // 读屏可达（P1 评审修复）：Canvas 是哑元素。曲线当前值只活在悬停画布
+    // 上，读屏至少要能感知"有哪些序列、当前时间窗"。
+    Accessible.role: Accessible.Graphic
+    Accessible.name: "遥测曲线图" + (windowLabel !== "" ? "，" + windowLabel : "")
+                     + "，序列 " + fields.length + " 条"
+
     readonly property real axisPad: 0.08
     readonly property int padL: 46
     readonly property int padR: 46
@@ -43,6 +49,13 @@ Item {
     Component.onCompleted: refresh()
     onWidthChanged: canvas.requestPaint()
     onHeightChanged: canvas.requestPaint()
+    // 主题过渡（P2 双主题）：绘图区底/网格/参考线直接读 Theme token，
+    // Canvas 不追踪绑定——挂 themeProgress 每帧重绘一次（240ms 一次性成本）。
+    // 序列色经 fields 数组绑定自动更新（onFieldsChanged → refresh 已覆盖）。
+    Connections {
+        target: Theme
+        onThemeProgressChanged: canvas.requestPaint()
+    }
 
     // 某轴的值域。无效值（null/非有限数）与被关闭的序列不参与；无有效值回退 [0,1]。
     // enabled 语义：未定义视为 true（调用方 fields 不必写该字段），显式 false 关闭。
@@ -137,10 +150,10 @@ Item {
             ctx.clearRect(0, 0, w, h)
             if (plotW < 40 || plotH < 30) return
 
-            var bg = ctx.createLinearGradient(0, 0, 0, h)
-            bg.addColorStop(0, "rgba(17,24,39,0.55)")
-            bg.addColorStop(1, "rgba(17,24,39,0.85)")
-            ctx.fillStyle = bg
+            // 绘图区底：纯色随主题（深色暗板 / 浅色白板）——轴刻度文字走
+            // textSecondary 随主题翻转，底不跟着翻会在浅色下失去对比。
+            // 企业级终审（P3）：渐变已移除，专业图表绘图区一律纯色。
+            ctx.fillStyle = Theme.chartBg.toString()
             ctx.fillRect(plotL, plotT, plotW, plotH)
 
             var rangeL = root._axisRange("l")
@@ -153,7 +166,7 @@ Item {
             ctx.lineWidth = 1
             for (var g = 0; g <= 4; ++g) {
                 var gy = plotT + plotH * g / 4
-                ctx.strokeStyle = "rgba(148,163,184,0.16)"
+                ctx.strokeStyle = Theme.chartGrid.toString()
                 ctx.beginPath()
                 ctx.moveTo(plotL, gy); ctx.lineTo(plotR, gy); ctx.stroke()
                 var fr = 1 - g / 4
@@ -202,7 +215,7 @@ Item {
                 hi = Math.max(0, Math.min(n - 1, hi))
                 var hx = (n <= 1) ? plotL + plotW / 2
                                   : plotL + plotW * hi / (n - 1)
-                ctx.strokeStyle = "rgba(148,163,184,0.55)"
+                ctx.strokeStyle = Theme.chartGuide.toString()
                 ctx.lineWidth = 1
                 ctx.beginPath()
                 ctx.moveTo(hx, plotT); ctx.lineTo(hx, plotB); ctx.stroke()
@@ -287,6 +300,13 @@ Item {
             border.width: 1
             border.color: root.fields[index].color
             opacity: on ? 1.0 : 0.45
+
+            // 读屏可达（P1 评审修复）：这是真实的点击开关（切换序列显隐），
+            // 此前读屏完全不可达。语义说明开/关状态；不加入 Tab 序——
+            // 低频操作且逐图逐序列 Tab 化会拖累键盘主路径。
+            Accessible.role: Accessible.Button
+            Accessible.name: root.fields[index].name + " 显示开关"
+            Accessible.description: on ? "当前显示，点击隐藏" : "当前隐藏，点击显示"
 
             MouseArea {
                 anchors.fill: parent

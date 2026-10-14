@@ -1,0 +1,977 @@
+import QtQuick 2.12
+import QtQuick.Controls 2.12
+import QtQuick.Layouts 1.12
+
+// ============ 系统设置页（交互参照 QGroundControl 设置中心）============
+//
+// QGC 设置中心的三条交互惯例，此处照搬：
+//   1. 全窗独占页面 —— 设置时不与地图/遥测争空间，返回后现场原样保留
+//     （地图中心、页签选中态都是状态机属性，不被设置页触碰）；
+//   2. 左侧分类列表 + 右侧滚动内容 —— 分类按"用户意图"划分
+//     （外观 / 地图 / 图传 / 数传链路 / 关于），不按实现模块划分；
+//   3. 改动即时生效 + 即时持久化 —— 无"确定/应用"按钮，
+//     杜绝"改了但忘了点应用"的歧义（QGC 同款语义）。
+//
+// 持久化：store（main.qml 注入的 Qt.labs.settings 对象）是唯一落盘真相，
+// 与曲线配置/视频地址等既有键同库同惯例；运行态值（satelliteMode 等）
+// 仍归 main.qml 所有，本页通过信号请求修改，保证单一数据源。
+//
+// 表单词汇：输入框/下拉框统一走 ThemeField/ThemeComboBox（与按钮同一套
+// 底色/圆角/三态边框），设置页与主界面视频对话框是同一任务的镜像表面，
+// 两处控件词汇保持一致。
+//
+// 排版：全部字号走 Theme.font* 令牌（P-typeset），控件定宽按
+// Theme.screenScale 缩放（4K 上与文字同步放大，与 main.qml 同惯例）。
+//
+// 布局响应：设置行 Layout.fillWidth，窄窗口自动压缩；侧栏 190px 固定
+// （含内边距仍留 >120px 给内容区，窗口下限 1024 时内容区 ≈ 800px，
+// 不会出现横滚）。
+Rectangle {
+    id: root
+
+    color: Theme.bgDeep
+    visible: false
+
+    // ---- 注入（实例化处绑定）----
+    property var store: null              // Qt.labs.settings 对象（落盘真相）
+    property bool satelliteMode: false    // 运行态回显（main.qml 绑定）
+    property real uiScaleValue: 1.0       // 界面缩放展示（main.qml 绑定 uiScale）
+    // 图传预设：数据与落盘函数归 main.qml（单一真相），本页只做管理 UI。
+    // 默认值 []/null 保证测试探针不注入也能安全实例化
+    property var videoPresets: []
+    property var saveVideoPresets: null
+    // 请求主窗口修改运行态：底图切换。运行态归 main.qml，跨文件走信号。
+    signal setSatelliteModeRequested(bool satellite)
+    // 请求打开离线包对话框（对话框本体在 main.qml）
+    signal requestOfflinePack()
+    signal backRequested()
+
+    // 缓存占用（MB）：打开设置页/清缓存/下载完成后手动刷新，
+    // 不做绑定——遍历缓存目录是全目录 IO，绑到属性会高频重算。
+    property int cacheSizeMb: 0
+    readonly property int cacheLimitMb: 2048
+
+    function openPage() {
+        refreshCacheSize()
+        visible = true
+        categoryList.currentIndex = 0
+        categoryList.forceActiveFocus()
+    }
+
+    function refreshCacheSize() {
+        cacheSizeMb = tileDownloader.cacheSizeMB()
+    }
+
+    // 主题应用：与 main.qml 启动逻辑同一套语义（手动档直用，跟随系统档
+    // 读注册表探测）。放本页一份薄实现而非回调注入：三行逻辑不值得
+    // 为 DRY 引入双向依赖。
+    function applyThemeMode(mode) {
+        store.themeMode = mode
+        Theme.isDark = mode === 0 ? true
+                     : mode === 1 ? false
+                     : (typeof systemTheme !== "undefined"
+                        ? systemTheme.appUsesDarkTheme : true)
+    }
+
+    // 链路状态文案（与 main.qml activeDroneLink 同语义；独立实现是因为
+    // 本页不需要"当前飞机"上下文，只描述链路本身）
+    function linkStateText() {
+        switch (mavlinkLink.linkState) {
+        case 0: return "未监听"
+        case 1: return "等待心跳"
+        case 2: return "已连接"
+        case 3: return "链路丢失"
+        default: return "未知"
+        }
+    }
+
+    // ---- 分类定义（sidebar 与内容页共用一份顺序）----
+    readonly property var categories: [
+        { key: "general", name: "通用",   desc: "外观与显示" },
+        { key: "map",     name: "地图",   desc: "底图与缓存" },
+        { key: "video",   name: "图传",   desc: "RTSP/SRT 视频接入" },
+        { key: "link",    name: "数传链路", desc: "MAVLink UDP" },
+        { key: "about",   name: "关于",   desc: "版本与部署信息" }
+    ]
+
+    // ============ 头部：返回 + 标题 ============
+    Rectangle {
+        id: headerBar
+        anchors { top: parent.top; left: parent.left; right: parent.right }
+        height: Math.round(44 * Theme.screenScale)
+        color: Theme.surface
+
+        Rectangle {
+            anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+            height: 1
+            color: Theme.border
+        }
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: Theme.spaceMD; anchors.rightMargin: Theme.spaceMD
+            spacing: Theme.spaceMD
+
+            ActionButton {
+                text: "‹ 返回"
+                implicitHeight: Math.round(28 * Theme.screenScale)
+                font.pixelSize: Theme.fontBody
+                Layout.preferredWidth: Math.round(68 * Theme.screenScale)
+                baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                onClicked: root.backRequested()
+            }
+            Text {
+                text: "系统设置"
+                font.pixelSize: Theme.fontHeading; font.bold: true
+                color: Theme.textPrimary
+            }
+            Text {
+                // 当前分类的补充说明，帮助建立"在哪改什么"的心智地图
+                text: root.categories[categoryList.currentIndex]
+                      ? root.categories[categoryList.currentIndex].desc : ""
+                font.pixelSize: Theme.fontBody
+                color: Theme.textSecondary
+            }
+            Item { Layout.fillWidth: true }
+        }
+    }
+
+    // ============ 左侧分类栏 ============
+    Rectangle {
+        id: sidebar
+        anchors { top: headerBar.bottom; left: parent.left; bottom: parent.bottom }
+        width: 190
+        color: Theme.surface
+
+        Rectangle {
+            anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
+            width: 1
+            color: Theme.border
+        }
+
+        ListView {
+            id: categoryList
+            anchors.fill: parent
+            anchors.margins: Theme.spaceSM
+            model: root.categories
+            currentIndex: 0
+            spacing: 2
+            clip: true
+            // 键盘上下键切换分类（QGC 设置中心同款键盘路径）
+            keyNavigationEnabled: true
+            boundsBehavior: Flickable.StopAtBounds
+
+            delegate: ItemDelegate {
+                id: categoryDelegate
+                width: categoryList.width
+                height: Math.round(44 * Theme.screenScale)
+                highlighted: ListView.isCurrentItem
+                hoverEnabled: true
+
+                background: Rectangle {
+                    radius: Theme.radiusControl
+                    color: ListView.isCurrentItem ? Theme.surfaceRaised
+                         : categoryDelegate.hovered ? Theme.border
+                         : "transparent"
+                    border.width: ListView.isCurrentItem ? 1 : 0
+                    border.color: Theme.border
+                    Behavior on color { ColorAnimation { duration: 90 } }
+                }
+
+                contentItem: ColumnLayout {
+                    spacing: 1
+                    Text {
+                        text: modelData.name
+                        font.pixelSize: Theme.fontEmphasis
+                        font.bold: categoryDelegate.ListView.isCurrentItem
+                        color: categoryDelegate.ListView.isCurrentItem
+                               ? Theme.textPrimary : Theme.textSoft
+                    }
+                    Text {
+                        text: modelData.desc
+                        font.pixelSize: Theme.fontCaption
+                        color: Theme.textSecondary
+                    }
+                }
+
+                onClicked: categoryList.currentIndex = index
+                Accessible.role: Accessible.PageTab
+                Accessible.name: modelData.name
+            }
+
+            ScrollBar.vertical: ScrollBar { }
+        }
+    }
+
+    // ============ 右侧内容区 ============
+    Rectangle {
+        anchors { top: headerBar.bottom; left: sidebar.right; right: parent.right; bottom: parent.bottom }
+        color: Theme.bgDeep
+
+        StackLayout {
+            id: contentStack
+            anchors.fill: parent
+            anchors.margins: Theme.spaceLG
+            currentIndex: categoryList.currentIndex
+
+            // ================= 通用 =================
+            Flickable {
+                clip: true
+                contentWidth: width
+                contentHeight: generalCol.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { }
+
+                ColumnLayout {
+                    id: generalCol
+                    width: parent.width
+                    spacing: Theme.spaceLG
+
+                    // ---- 外观 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "外观"; font.pixelSize: Theme.fontEmphasis; font.bold: true
+                               color: Theme.textSecondary }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "主题"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            RowLayout {
+                                spacing: 6
+                                Repeater {
+                                    model: [
+                                        { label: "跟随系统", value: -1 },
+                                        { label: "深色", value: 0 },
+                                        { label: "浅色", value: 1 }
+                                    ]
+                                    delegate: ActionButton {
+                                        text: modelData.label
+                                        implicitHeight: Math.round(28 * Theme.screenScale)
+                                        font.pixelSize: Theme.fontBody
+                                        Layout.preferredWidth: Math.round((modelData.label.length > 2 ? 84 : 60)
+                                                                          * Theme.screenScale)
+                                        checked: store ? store.themeMode === modelData.value : false
+                                        baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                                        checkedColor: Theme.accentDeep
+                                        onClicked: root.applyThemeMode(modelData.value)
+                                    }
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        Text {
+                            text: "「跟随系统」随 Windows 深浅色设置自动切换；三档改动立即生效并持久化，下次启动恢复所选档。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    // ---- 显示 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "显示"; font.pixelSize: Theme.fontEmphasis; font.bold: true
+                               color: Theme.textSecondary }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "触摸模式"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            RowLayout {
+                                spacing: 6
+                                Repeater {
+                                    model: [
+                                        { label: "自动", value: -1 },
+                                        { label: "开启", value: 1 },
+                                        { label: "关闭", value: 0 }
+                                    ]
+                                    delegate: ActionButton {
+                                        text: modelData.label
+                                        implicitHeight: Math.round(28 * Theme.screenScale)
+                                        font.pixelSize: Theme.fontBody
+                                        Layout.preferredWidth: Math.round(60 * Theme.screenScale)
+                                        checked: store ? store.touchModeOverride === modelData.value : false
+                                        baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                                        checkedColor: Theme.accentDeep
+                                        onClicked: store.touchModeOverride = modelData.value
+                                    }
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        Text {
+                            text: "自动档按屏幕尺寸判定：2K/4K（界面缩放 ≥ 1.2）或触摸屏自动开启，所有可点元素热区抬升到 44px；手动开启/关闭将永久压过自动判定。当前界面缩放 "
+                                  + (uiScaleValue >= 1.2
+                                     ? uiScaleValue + "，触摸档已自动开启"
+                                     : uiScaleValue + "，未达触摸档阈值") + "。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                        // 数据字号档（P-typeset）：作用于全部数据面板文字
+                        //（遥测行/关键遥测/告警条/徽章/看板），三档即时生效。
+                        // 大字档面向强光/低视力——野外操作员可读性的文字侧冗余通道。
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "数据字号"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            RowLayout {
+                                spacing: 6
+                                Repeater {
+                                    model: [
+                                        { label: "紧凑", value: 0 },
+                                        { label: "标准", value: 1 },
+                                        { label: "大字", value: 2 }
+                                    ]
+                                    delegate: ActionButton {
+                                        text: modelData.label
+                                        implicitHeight: Math.round(28 * Theme.screenScale)
+                                        font.pixelSize: Theme.fontBody
+                                        Layout.preferredWidth: Math.round(60 * Theme.screenScale)
+                                        checked: store ? store.dataTextScale === modelData.value : false
+                                        baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                                        checkedColor: Theme.accentDeep
+                                        onClicked: store.dataTextScale = modelData.value
+                                    }
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        Text {
+                            text: "紧凑档省出约 10% 空间；大字档面向强光/低视力场景，关键遥测与告警 12px→14px，随屏幕缩放叠加。改动立即生效并持久化。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                        // ---- 详情页模块显示（P-distill 迁移模块的可见性偏好）----
+                        // 关闭 = 模块不渲染（省 Canvas/图表开销），非仅视觉隐藏。
+                        // 三档药丸即时生效并持久化；数据本体仍在详情页，这里只管
+                        // "要不要显示"。
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "详情页模块"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale)
+                                   Layout.alignment: Qt.AlignTop }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Repeater {
+                                    model: [
+                                        { label: "机队列表", key: "showFleetSection" },
+                                        { label: "电池对比条", key: "showBatteryBars" },
+                                        { label: "EKF 矩阵", key: "showEkfMatrix" }
+                                    ]
+                                    delegate: ActionButton {
+                                        text: modelData.label
+                                        checkable: true
+                                        implicitHeight: Math.round(28 * Theme.screenScale)
+                                        font.pixelSize: Theme.fontBody
+                                        Layout.preferredWidth: Math.round(96 * Theme.screenScale)
+                                        checked: store ? store[modelData.key] : true
+                                        baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                                        checkedColor: Theme.accentDeep
+                                        onClicked: store[modelData.key] = checked
+                                    }
+                                }
+                                Text {
+                                    text: "关闭的模块从详情页移除渲染（数据采集不受影响）；电池对比条还需 ≥2 块电池才会出现。"
+                                    font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                    }
+
+                    Item { Layout.fillHeight: true }
+                }
+            }
+
+            // ================= 地图 =================
+            Flickable {
+                clip: true
+                contentWidth: width
+                contentHeight: mapCol.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { }
+
+                ColumnLayout {
+                    id: mapCol
+                    width: parent.width
+                    spacing: Theme.spaceLG
+
+                    // ---- 底图 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "底图"; font.pixelSize: Theme.fontEmphasis; font.bold: true
+                               color: Theme.textSecondary }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "图源"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            RowLayout {
+                                spacing: 6
+                                Repeater {
+                                    model: [
+                                        { label: "街道", value: false },
+                                        { label: "卫星", value: true }
+                                    ]
+                                    delegate: ActionButton {
+                                        text: modelData.label
+                                        implicitHeight: Math.round(28 * Theme.screenScale)
+                                        font.pixelSize: Theme.fontBody
+                                        Layout.preferredWidth: Math.round(60 * Theme.screenScale)
+                                        checked: root.satelliteMode === modelData.value
+                                        baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                                        checkedColor: Theme.accentDeep
+                                        onClicked: root.setSatelliteModeRequested(modelData.value)
+                                    }
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        Text {
+                            text: "启动时恢复上次使用的图源；地图右栏「切换卫星/切换地图」按钮与本项实时联动。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    // ---- 视野记忆 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "视野记忆"; font.pixelSize: Theme.fontEmphasis; font.bold: true
+                               color: Theme.textSecondary }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "记住地图位置"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            // 用 checkable 药丸而非 CheckBox：CheckBox 的内部
+                            // setChecked 会打破 checked 绑定（BND-2），而药丸的
+                            // checked 绑定只读 store、点击只写 store——
+                            // 显示态与持久态始终同源。文字同时明示当前态。
+                            ActionButton {
+                                text: store && store.rememberMapView ? "已开启" : "已关闭"
+                                checkable: true
+                                checked: store ? store.rememberMapView : true
+                                implicitHeight: Math.round(28 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(84 * Theme.screenScale)
+                                baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                                checkedColor: Theme.accentDeep
+                                onToggled: store.rememberMapView = checked
+                                Accessible.name: "记住地图位置"
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        Text {
+                            text: "开启后启动时恢复上次的地图中心与缩放级别（操作中持续记忆，拖动/跟随/缩放都算）；关闭则每次启动回到默认视野（北京）。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    // ---- 缓存 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "瓦片缓存"; font.pixelSize: Theme.fontEmphasis; font.bold: true
+                               color: Theme.textSecondary }
+                        Text {
+                            text: "缓存目录：" + tileDownloader.cacheDirectory
+                            font.pixelSize: Theme.fontLabel; font.family: "Consolas"
+                            color: Theme.textSecondary
+                            wrapMode: Text.WrapAnywhere
+                            Layout.fillWidth: true
+                        }
+                        Text {
+                            text: "占用 " + root.cacheSizeMb + " MB（上限 "
+                                  + root.cacheLimitMb + " MB，超出后最旧瓦片自动淘汰）"
+                            font.pixelSize: Theme.fontBody; color: Theme.textPrimary
+                            Layout.fillWidth: true
+                        }
+                        // 占用条：文字之外的图形通道，容量压力一眼可辨
+                        //（≥75% 转警示色，与"最旧瓦片自动淘汰"的说明互为冗余）
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 4
+                            radius: 2
+                            color: Theme.border
+                            visible: root.cacheSizeMb > 0
+
+                            Rectangle {
+                                anchors { top: parent.top; left: parent.left; bottom: parent.bottom }
+                                radius: 2
+                                width: Math.min(parent.width,
+                                                parent.width * root.cacheSizeMb / root.cacheLimitMb)
+                                color: root.cacheSizeMb >= root.cacheLimitMb * 0.75
+                                       ? Theme.warning : Theme.accent
+                                Behavior on width {
+                                    NumberAnimation { duration: 240; easing.type: Easing.OutQuad }
+                                }
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            ActionButton {
+                                text: "清空瓦片缓存"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(120 * Theme.screenScale)
+                                enabled: !tileDownloader.downloading && root.cacheSizeMb > 0
+                                baseColor: Theme.border; pressedColor: Theme.alarmBorder
+                                onClicked: {
+                                    tileDownloader.clearTileCache()
+                                    root.refreshCacheSize()
+                                }
+                            }
+                            ActionButton {
+                                text: "离线包预下载…"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(130 * Theme.screenScale)
+                                enabled: !tileDownloader.downloading
+                                baseColor: Theme.border; pressedColor: Theme.accentBright
+                                onClicked: root.requestOfflinePack()
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        Text {
+                            text: "已浏览的瓦片自动落盘，断网后仍可浏览；离线包可把指定区域整层预下载。清空后所有区域需重新联网加载。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    Item { Layout.fillHeight: true }
+                }
+            }
+
+            // ================= 图传 =================
+            Flickable {
+                clip: true
+                contentWidth: width
+                contentHeight: videoCol.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { }
+
+                ColumnLayout {
+                    id: videoCol
+                    width: parent.width
+                    spacing: Theme.spaceLG
+
+                    Text {
+                        // 页面级说明：协议格式与预设入口（两节共用）
+                        text: "流地址支持两种协议：srt://主机:端口/路径（抗丢包，推荐无线链路）"
+                              + "或 rtsp://用户:密码@主机:端口/路径（端口缺省 554，传输模式选 tcp/udp）。"
+                              + "也可用环境变量 PLANMAP_VIDEO_URL 预配置。"
+                        font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+
+                    // ---- 视频接入（主任务：填地址 → 连接）----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "视频接入"; font.pixelSize: Theme.fontEmphasis; font.bold: true
+                               color: Theme.textSecondary }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "流地址"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            ThemeField {
+                                id: videoUrlInput
+                                Layout.fillWidth: true
+                                text: videoStream.sourceUrl !== ""
+                                      ? videoStream.sourceUrl
+                                      : (store ? store.videoLastUrl : "")
+                                placeholderText: "srt://<主机IP>:8890/stream 或 rtsp://<主机IP>:8554/stream"
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "传输模式"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            ThemeComboBox {
+                                id: videoTransportBox
+                                model: ["tcp", "udp", "srt"]
+                                Layout.preferredWidth: Math.round(110 * Theme.screenScale)
+                                // tcp 穿 NAT 稳；udp 低延迟需双向可达；srt 抗丢包
+                                // （无线链路差时选它）。srt:// 由地址前缀决定，下拉仅对 rtsp 生效
+                            }
+                            // 状态点：颜色之外的图形通道，与状态文字互为冗余
+                            Rectangle {
+                                Layout.alignment: Qt.AlignVCenter
+                                width: 6; height: 6; radius: 3
+                                color: videoStream.streaming ? Theme.success : Theme.textSecondary
+                            }
+                            Text {
+                                text: videoStream.statusText
+                                font.pixelSize: Theme.fontBody
+                                color: videoStream.streaming ? Theme.success : Theme.textSecondary
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
+                            ActionButton {
+                                text: videoStream.streaming ? "断开" : "连接"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(88 * Theme.screenScale)
+                                baseColor: videoStream.streaming ? Theme.dangerDeep : Theme.accentDeep
+                                pressedColor: videoStream.streaming
+                                              ? Theme.dangerDeepPressed : Theme.accent
+                                onClicked: {
+                                    if (videoStream.streaming) {
+                                        videoStream.stop()
+                                        return
+                                    }
+                                    const url = videoUrlInput.text.trim()
+                                    const lower = url.toLowerCase()
+                                    if (lower.indexOf("rtsp://") !== 0
+                                            && lower.indexOf("srt://") !== 0) {
+                                        videoHint.text = "地址需以 rtsp:// 或 srt:// 开头"
+                                        return
+                                    }
+                                    videoHint.text = ""
+                                    // transport 是 Q_PROPERTY(WRITE)：QML 只能赋值属性
+                                    // 传输模式下拉仅对 rtsp:// 生效——srt:// 由地址前缀决定
+                                    if (lower.indexOf("rtsp://") === 0)
+                                        videoStream.transport = videoTransportBox.currentText
+                                    // 与视频对话框共用同一组持久化键（单一真相）
+                                    store.videoLastUrl = url
+                                    store.videoLastTransport =
+                                        lower.indexOf("srt://") === 0
+                                            ? "srt" : videoTransportBox.currentText
+                                    videoStream.start(url)
+                                }
+                            }
+                        }
+                        Text {
+                            id: videoHint
+                            text: ""
+                            font.pixelSize: Theme.fontLabel; color: Theme.danger
+                            visible: text !== ""
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    // ---- 地址预设（次任务：命名保存 / 快速填充 / 删除）----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "地址预设"; font.pixelSize: Theme.fontEmphasis; font.bold: true
+                               color: Theme.textSecondary }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "快速选择"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            // 图传预设下拉：选中即填充地址（连接仍手动点）。
+                            // 数据归 main.qml，此处仅管理 UI
+                            ThemeComboBox {
+                                id: videoPresetBox
+                                model: videoPresets.map(function(p) {
+                                    return (p && p.name) ? p.name : ""
+                                })
+                                currentIndex: -1
+                                // 空态引导：空模型下显示占位文案而非空白
+                                displayText: videoPresetBox.count === 0
+                                             ? "暂无预设（在下方保存）"
+                                             : videoPresetBox.currentText
+                                Layout.preferredWidth: Math.round(150 * Theme.screenScale)
+                                onActivated: {
+                                    var p = videoPresets[index]
+                                    if (!p) return
+                                    videoUrlInput.text = p.url
+                                    // srt 地址把传输模式下拉显示切到 srt 档
+                                    //（仅显示，transport 对 srt:// 不生效）
+                                    if (p.url && p.url.toLowerCase().indexOf("srt://") === 0)
+                                        videoTransportBox.currentIndex = 2
+                                    videoHint.text = ""
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "保存预设"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            ThemeField {
+                                id: presetNameInput
+                                Layout.preferredWidth: Math.round(150 * Theme.screenScale)
+                                placeholderText: "预设名称"
+                            }
+                            ActionButton {
+                                text: "存为预设"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(88 * Theme.screenScale)
+                                baseColor: Theme.accentDeep
+                                pressedColor: Theme.accent
+                                onClicked: {
+                                    const url = videoUrlInput.text.trim()
+                                    const lower = url.toLowerCase()
+                                    if (lower.indexOf("rtsp://") !== 0
+                                            && lower.indexOf("srt://") !== 0) {
+                                        videoHint.text = "地址需以 rtsp:// 或 srt:// 开头"
+                                        return
+                                    }
+                                    const name = presetNameInput.text.trim()
+                                    if (name === "") {
+                                        videoHint.text = "请输入预设名称"
+                                        return
+                                    }
+                                    if (!saveVideoPresets) return
+                                    // 同名覆盖、异名追加（覆盖项移到末尾）
+                                    var list = []
+                                    for (var i = 0; i < videoPresets.length; ++i) {
+                                        if (videoPresets[i].name !== name)
+                                            list.push(videoPresets[i])
+                                    }
+                                    list.push({ name: name, url: url })
+                                    saveVideoPresets(list)
+                                    videoHint.text = ""
+                                    presetNameInput.text = ""
+                                    videoPresetBox.currentIndex = list.length - 1
+                                }
+                            }
+                            ActionButton {
+                                text: "删除"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(88 * Theme.screenScale)
+                                enabled: videoPresetBox.currentIndex >= 0
+                                baseColor: Theme.dangerDeep
+                                pressedColor: Theme.dangerDeepPressed
+                                onClicked: {
+                                    const idx = videoPresetBox.currentIndex
+                                    if (idx < 0 || idx >= videoPresets.length) return
+                                    if (!saveVideoPresets) return
+                                    var list = []
+                                    for (var i = 0; i < videoPresets.length; ++i) {
+                                        if (i !== idx) list.push(videoPresets[i])
+                                    }
+                                    saveVideoPresets(list)
+                                    videoPresetBox.currentIndex = -1
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        Text {
+                            text: "选中预设仅填充地址，连接仍需点击「连接」；同名保存会覆盖旧条目并移到末尾。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    Item { Layout.fillHeight: true }
+                }
+            }
+
+            // ================= 数传链路 =================
+            Flickable {
+                clip: true
+                contentWidth: width
+                contentHeight: linkCol.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { }
+
+                ColumnLayout {
+                    id: linkCol
+                    width: parent.width
+                    spacing: Theme.spaceLG
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "MAVLink UDP 链路"; font.pixelSize: Theme.fontEmphasis; font.bold: true
+                               color: Theme.textSecondary }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            // 状态点：已连接绿/丢失红/等待黄/未监听灰，
+                            // 与文字组成双通道（不只靠颜色传达）
+                            Rectangle {
+                                Layout.alignment: Qt.AlignVCenter
+                                width: 6; height: 6; radius: 3
+                                color: mavlinkLink.linkState === 2 ? Theme.success
+                                     : mavlinkLink.linkState === 3 ? Theme.danger
+                                     : mavlinkLink.linkState === 1 ? Theme.warning
+                                     : Theme.textSecondary
+                            }
+                            Text {
+                                text: "链路状态：" + root.linkStateText()
+                                      + (mavlinkLink.listenPort > 0
+                                         ? "（监听 0.0.0.0:" + mavlinkLink.listenPort + "）" : "")
+                                font.pixelSize: Theme.fontBody
+                                color: mavlinkLink.linkState === 2 ? Theme.success : Theme.textPrimary
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "监听端口"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            ThemeField {
+                                id: portInput
+                                Layout.preferredWidth: Math.round(110 * Theme.screenScale)
+                                text: mavlinkLink.listenPort > 0
+                                      ? mavlinkLink.listenPort
+                                      : (store && store.mavlinkPort > 0 ? store.mavlinkPort : 14550)
+                                validator: IntValidator { bottom: 1024; top: 65535 }
+                                font.family: "Consolas"
+                                horizontalAlignment: TextInput.AlignHCenter
+                            }
+                            ActionButton {
+                                text: "应用"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(72 * Theme.screenScale)
+                                baseColor: Theme.accentDeep; pressedColor: Theme.accent
+                                onClicked: {
+                                    const port = parseInt(portInput.text, 10)
+                                    if (!(port >= 1024 && port <= 65535)) {
+                                        portHint.text = "端口需在 1024-65535 之间"
+                                        return
+                                    }
+                                    // 原地重启：绑定失败（端口被占）时保留旧链路文案提示
+                                    if (mavlinkLink.start(port)) {
+                                        store.mavlinkPort = port
+                                        portHint.text = ""
+                                    } else {
+                                        portHint.text = "端口绑定失败（可能被其它程序占用）"
+                                    }
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        Text {
+                            id: portHint
+                            text: ""
+                            font.pixelSize: Theme.fontLabel; color: Theme.danger
+                            visible: text !== ""
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                        Text {
+                            text: "飞控/数传把心跳发往本机该 UDP 端口即可建立链路。改动立即重启监听并持久化；SITL 仿真通常使用 14550。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    Item { Layout.fillHeight: true }
+                }
+            }
+
+            // ================= 关于 =================
+            Flickable {
+                clip: true
+                contentWidth: width
+                contentHeight: aboutCol.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { }
+
+                ColumnLayout {
+                    id: aboutCol
+                    width: parent.width
+                    spacing: Theme.spaceLG
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "UAV Mission Planner"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
+                        Text {
+                            text: "无人机地面控制与任务规划站：MAVLink 遥测、瓦片地图任务规划、RTSP/SRT 图传、离线作业。"
+                            font.pixelSize: Theme.fontBody; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "数据目录"; font.pixelSize: Theme.fontEmphasis; font.bold: true
+                               color: Theme.textSecondary }
+                        Text {
+                            text: "任务存档：" + missionFile.missionsRoot()
+                            font.pixelSize: Theme.fontLabel; font.family: "Consolas"
+                            color: Theme.textSecondary
+                            wrapMode: Text.WrapAnywhere
+                            Layout.fillWidth: true
+                        }
+                        Text {
+                            text: "瓦片缓存：" + tileDownloader.cacheDirectory
+                            font.pixelSize: Theme.fontLabel; font.family: "Consolas"
+                            color: Theme.textSecondary
+                            wrapMode: Text.WrapAnywhere
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "技术栈"; font.pixelSize: Theme.fontEmphasis; font.bold: true
+                               color: Theme.textSecondary }
+                        Text {
+                            text: "Qt 5.12 (MinGW) · MAVLink v2 · FFmpeg（图传解码） · 高德 Web 瓦片"
+                            font.pixelSize: Theme.fontBody; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    Item { Layout.fillHeight: true }
+                }
+            }
+        }
+    }
+}

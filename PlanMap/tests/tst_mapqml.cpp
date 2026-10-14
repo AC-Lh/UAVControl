@@ -1,7 +1,11 @@
 #include "tst_mapqml.h"
 
 #include <QFile>
+#include <QQmlComponent>
+#include <QQmlContext>
+#include <QQmlEngine>
 #include <QtTest>
+#include <QTest>
 
 namespace {
 
@@ -176,11 +180,15 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("clip: true")));
     QVERIFY(source.contains(QStringLiteral("ScrollBar.vertical")));
 
-    // 飞控控制移入"控制"页签
-    QVERIFY(source.contains(QStringLiteral("text: \"控制\"")));
+    // 飞控控制移入"控制"页签（页签样式收敛进 DetailTabButton 后业务语义是 label）
+    QVERIFY(source.contains(QStringLiteral("label: \"控制\"")));
 
-    // 1 列回流断点（窄窗口下仪表改单列）
-    QVERIFY(source.contains(QStringLiteral("controlPanel.width < 560 ? 1 : 2")));
+    // 窄右栏回流（C1 修复后的双形态）：宽栏 3 列（仪表|仪表|遥测 2 列同行），
+    // 窄栏 2 列（仪表首行 + 遥测 span2 独占整行）—— 旧"遥测挤在仪表右侧"
+    // 在 340px 时数值区不足 20px，读数必然截断
+    QVERIFY(source.contains(QStringLiteral("columns: controlPanel.width < 560 ? 2 : 3")));
+    QVERIFY(source.contains(
+        QStringLiteral("Layout.columnSpan: controlPanel.width < 560 ? 2 : 1")));
 
     // 大屏适配：窗口上限 2200×1300 比例式（旧 1600×900 让 2K/4K 利用率仅 47%），
     // uiScale 按屏幕逻辑宽度自动分档；gaugeSize 窄右栏回退防挤压
@@ -194,8 +202,12 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
 
     // 无源视频区自动折叠：高度条件化（32px 标题条）+ 折叠态隐藏大件内容。
     // 把 1/3 栏高让给遥测/曲线 —— 最小窗口下内容区从 ~180px 回到 ~280px。
+    // O3：有流时高度改按画幅比自适应（streamAspect，上限 1/2 栏高），
+    // 无流/互换态仍回退 1/3 占位
     QVERIFY(source.contains(QStringLiteral("readonly property bool videoCollapsed:")));
-    QVERIFY(source.contains(QStringLiteral("videoCollapsed ? 32 : rightPanel.height / 3")));
+    QVERIFY(source.contains(QStringLiteral("readonly property real streamAspect:")));
+    QVERIFY(source.contains(QStringLiteral("rightPanel.height / 2")));
+    QVERIFY(source.contains(QStringLiteral("rightPanel.height / 3")));
     QVERIFY(source.contains(QStringLiteral("clip: true")));
 
     // F-2 多告警可见性：计数角标 + 点击弹出完整列表（单行 elide 会把
@@ -245,7 +257,10 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     // 抽列+重绘链必须内置在组件内（onSamplesChanged: refresh()）——
     // 若回退成实例侧 handler，QML 覆盖语义会静默吞掉组件级重绘
     QVERIFY(chart.contains(QStringLiteral("onSamplesChanged: refresh()")));
-    QVERIFY(source.contains(QStringLiteral("id: tabChart")));
+    // 页签样式已收敛进 DetailTabButton：业务语义只剩 label/count
+    // （P-distill 后 5 个：详情/曲线/航线/控制/参数）
+    QVERIFY(source.contains(QStringLiteral("label: \"曲线\"")));
+    QVERIFY(source.count(QStringLiteral("DetailTabButton {")) == 5);
     QVERIFY(source.contains(QStringLiteral("function pushChartSample()")));
     QVERIFY(source.contains(QStringLiteral("root.clearChartSamples()")));
 
@@ -370,7 +385,10 @@ void TestMapQml::visualizationMidTermContractsPresent()
 }
 
 // 可视化完善批契约：
-//   D1 看板页签（状态聚合 / 传感器健康占比 / 电池对比 / EKF / 趋势缩略 / 告警摘要）
+//   D1 看板页签已退役（P-distill）：页签 7→5；三张纯重复卡删除（飞行状态
+//      行/告警摘要/曲线下钻入口 = 详情与告警条的超集），EKF 矩阵详情状态节
+//      早有同源实现，电池对比条迁入详情动力节（≥2 电池），健康占比由详情
+//      传感器健康逐行明细作为唯一呈现
 //   D2 交互：曲线指标配置弹窗（轴三态 + 开关）+ Qt.labs.settings 记忆
 //   D3 配置保存/导入（ChartExporter profile JSON，支持分享）
 //   D4 性能：TelemetryChart min/max 降采样（极值保留，不削尖峰）
@@ -379,33 +397,30 @@ void TestMapQml::visualizationDashboardContractsPresent()
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
     QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
 
-    // ---- D1：看板页签 + 接线（数据全部来自既有真实数据源）----
-    QVERIFY(source.contains(QStringLiteral("id: tabDashboard")));
-    QVERIFY(source.contains(QStringLiteral("text: \"看板\"")));
-    QVERIFY(source.contains(QStringLiteral("DashboardPage {")));
-    QVERIFY(source.contains(QStringLiteral("vehicle: root.vehicle")));
-    QVERIFY(source.contains(QStringLiteral("online: root.activeDroneOnline")));
-    QVERIFY(source.contains(QStringLiteral("chartSamples: root.chartWindowedSamples")));
-    QVERIFY(source.contains(QStringLiteral("alarmCount: alarmModel.count")));
-    QVERIFY(source.contains(QStringLiteral("alarmHistory: alarmHistoryModel")));
-    // EKF 位定义单一真相：详情页 cells 与看板页 ekfCells 共用 root.ekfCellDefs
+    // ---- D1（退役版）：看板不再存在，页签 5 个 ----
+    QVERIFY(source.count(QStringLiteral("DetailTabButton {")) == 5);
+    QVERIFY2(!source.contains(QStringLiteral("label: \"看板\"")),
+             "dashboard tab must stay retired");
+    QVERIFY2(!source.contains(QStringLiteral("label: \"机队\"")),
+             "fleet tab must stay retired");
+    QVERIFY2(!source.contains(QStringLiteral("DashboardPage {")),
+             "DashboardPage must not be re-instantiated");
+    // 多机列表并入详情页"机队"分节（复用同一 droneModel 单一真相）
+    QVERIFY(source.contains(QStringLiteral("text: \"机队\"")));
+    QVERIFY(source.contains(QStringLiteral("model: droneModel")));
+    // 电池对比条迁入详情动力节（≥2 电池才显示，单电池无比较语义；
+    // 显示偏好 AND 门控——两条件缺一不可）
+    QVERIFY(source.contains(QStringLiteral("function batteryBars()")));
+    QVERIFY(source.contains(QStringLiteral("series: root.batteryBars()")));
+    QVERIFY(source.contains(QStringLiteral("batteries.length >= 2")));
+    // EKF 位定义单一真相：详情页状态节 HealthMatrix 消费
     QVERIFY(source.contains(QStringLiteral("property var ekfCellDefs")));
-    QVERIFY(source.contains(QStringLiteral("cells: root.ekfCellDefs")));
-    QVERIFY(source.contains(QStringLiteral("ekfCells: root.ekfCellDefs")));
-
-    const QString dash = qmlSource(
-        QStringLiteral(":/qml/components/DashboardPage.qml"));
-    QVERIFY2(!dash.isEmpty(), "DashboardPage.qml must be available to the test");
-    QVERIFY(dash.contains(QStringLiteral("PieChart {")));
-    QVERIFY(dash.contains(QStringLiteral("BarChart {")));
-    QVERIFY(dash.contains(QStringLiteral("HealthMatrix {")));
-    QVERIFY(dash.contains(QStringLiteral("_sensorSegments")));
-    QVERIFY(dash.contains(QStringLiteral("_batteryBars")));
-    // SYS_STATUS 聚合回退（BATTERY_STATUS 未上报但 batteryValid → "主电池"单条）
-    QVERIFY(dash.contains(QStringLiteral("主电池")));
-    // 诚实空态：未连接横幅 + 每卡 valid 门控
-    QVERIFY(dash.contains(QStringLiteral("未连接飞机")));
-    QVERIFY(dash.contains(QStringLiteral("valid: !!pageRoot.vehicle")));
+    QVERIFY(source.count(QStringLiteral("cells: root.ekfCellDefs")) == 1);
+    // SYS_STATUS 聚合回退语义保留在 batteryBars（主电池单条）
+    QVERIFY(source.contains(QStringLiteral("主电池")));
+    // 时间维曲线单一真相不回潮：退役标记存在（文档化删除决策，防无意识回潮）
+    QVERIFY(source.contains(QStringLiteral("---- 机队页已删")));
+    QVERIFY(source.contains(QStringLiteral("---- 看板页已删")));
 
     const QString pie = qmlSource(QStringLiteral(":/qml/components/PieChart.qml"));
     QVERIFY2(!pie.isEmpty(), "PieChart.qml must be available to the test");
@@ -446,4 +461,624 @@ void TestMapQml::visualizationDashboardContractsPresent()
     QVERIFY2(!chart.isEmpty(), "TelemetryChart.qml must be available to the test");
     QVERIFY(chart.contains(QStringLiteral("function _decimate(")));
     QVERIFY(chart.contains(QStringLiteral("root._decimate(vals")));
+}
+
+// 重复性设计 P1 整改守护：已收敛的重复禁止以字面量/本地副本形式回潮。
+// 这是"零残留"验证标准——只看行为测试抓不住样式字面量回潮，必须 grep 守护。
+void TestMapQml::duplicateDesignGuardsContract()
+{
+    // ---- R2/R3：危险红与告警色收敛到 Theme 令牌（8 种字面量零残留）----
+    const QStringList bannedColors = {
+        QStringLiteral("#5c1f1f"), QStringLiteral("#5C1F1F"),
+        QStringLiteral("#FCA5A5"), QStringLiteral("#8c3b3b"),
+        QStringLiteral("#5c2b2b"), QStringLiteral("#c94d4d"),
+        QStringLiteral("#7F1D1D"), QStringLiteral("#A1263A")
+    };
+    const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
+    QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+    for (const QString &color : bannedColors) {
+        QVERIFY2(!source.contains(color, Qt::CaseInsensitive),
+                 qPrintable(QStringLiteral("main.qml must not contain %1 — "
+                                           "use Theme.alarm*/danger* tokens").arg(color)));
+    }
+
+    // Theme 必须提供收敛目标令牌
+    const QString theme = qmlSource(QStringLiteral(":/qml/components/Theme.qml"));
+    QVERIFY2(!theme.isEmpty(), "Theme.qml must be available to the test");
+    QVERIFY(theme.contains(QStringLiteral("alarmSurface")));
+    QVERIFY(theme.contains(QStringLiteral("alarmBorder")));
+    QVERIFY(theme.contains(QStringLiteral("alarmText")));
+    QVERIFY(theme.contains(QStringLiteral("dangerDeep")));
+    QVERIFY(theme.contains(QStringLiteral("dangerDeepPressed")));
+
+    // ---- R1：fmtHms 收敛到 TimeFmt.js，本地副本零残留 ----
+    QVERIFY(source.contains(QStringLiteral("import \"components/TimeFmt.js\" as TimeFmt")));
+    QVERIFY(source.contains(QStringLiteral("return TimeFmt.hms(seconds)")));
+
+    // DashboardPage 已退役（P-distill）：TimeFmt 消费方只剩 main.qml
+    QVERIFY2(qmlSource(QStringLiteral(":/qml/components/DashboardPage.qml")).isEmpty(),
+             "DashboardPage.qml must stay retired (file removed)");
+
+    // TimeFmt.js 必须打进 qrc（qrc 内 import 依赖打包，漏登记加载即失败）
+    QVERIFY2(!qmlSource(QStringLiteral(":/qml/components/TimeFmt.js")).isEmpty(),
+             "TimeFmt.js must be packaged into qrc");
+}
+
+void TestMapQml::videoStreamContractIsPresent()
+{
+    const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
+    QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+
+    // ---- 显示绑定：frameId 递增驱动 Image 重取（image://video/）----
+    QVERIFY(source.contains(
+        QStringLiteral("? \"image://video/\" + videoStream.frameId : \"\"")));
+    QVERIFY(source.contains(QStringLiteral("videoStream.streaming")));
+
+    // ---- 状态可见性：statusText chip ----
+    QVERIFY(source.contains(QStringLiteral("text: videoStream.statusText")));
+
+    // ---- 连接/断开按钮：start/stop 必须经由 controller 收口 ----
+    QVERIFY(source.contains(QStringLiteral("videoStream.stop()")));
+    // 有保存配置一键直连（start 带保存的 URL），首次进对话框
+    QVERIFY(source.contains(QStringLiteral("videoStream.start(appSettings.videoLastUrl)")));
+    QVERIFY(source.contains(QStringLiteral("videoUrlDialog.open()")));
+
+    // ---- 对话框：地址校验 + 传输模式以属性赋值落 controller ----
+    // setTransportText 是 Q_PROPERTY 的 WRITE 函数，QML 直接调用会
+    // TypeError（曾导致"点连接没反应"）——断言它零残留防回归
+    QVERIFY2(!source.contains(QStringLiteral("videoStream.setTransportText(")),
+             "transport must be assigned as a property, not called");
+    QVERIFY(source.contains(QStringLiteral("id: videoUrlDialog")));
+    QVERIFY(source.contains(QStringLiteral("地址需以 rtsp:// 或 srt:// 开头")));
+    // 传输模式含 srt 选项（抗丢包，无线链路差时选用）
+    QVERIFY(source.contains(QStringLiteral("model: [\"tcp\", \"udp\", \"srt\"]")));
+    QVERIFY(source.contains(QStringLiteral("id: videoTransportBox")));
+    // 图传预设快速选择：选中仅填充地址，连接仍手动点
+    QVERIFY(source.contains(QStringLiteral("id: videoPresetBox")));
+    QVERIFY(source.contains(QStringLiteral("model: root.videoPresetNames()")));
+
+    // ---- 空态提示区分"可连接"与"解码库缺失" ----
+    QVERIFY(source.contains(QStringLiteral("videoStream.decoderAvailable")));
+    QVERIFY(source.contains(QStringLiteral("third_party/ffmpeg")));
+
+    // ---- 配置持久化 + 一键重连：上次地址/传输模式存 appSettings ----
+    QVERIFY(source.contains(QStringLiteral("property string videoLastUrl")));
+    QVERIFY(source.contains(
+        QStringLiteral("property string videoLastTransport")));
+    QVERIFY(source.contains(
+        QStringLiteral("videoStream.transport = appSettings.videoLastTransport")));
+    QVERIFY(source.contains(
+        QStringLiteral("videoStream.start(appSettings.videoLastUrl)")));
+    // ---- 对话框打开时预填保存值 ----
+    QVERIFY(source.contains(
+        QStringLiteral("videoUrlInput.text = appSettings.videoLastUrl")));
+}
+
+// P2 双主题：Theme 单例运行时验证。
+// 文本契约测试抓不住运行时错误——Behavior on QtObject 属性是否可挂、
+// mix() 里 Qt.color() 对十六进制字符串的解析、themeProgress 动画期间
+// 绑定重求值，这些只有真实例化才知道。用最小探针（QtObject，不依赖
+// 窗口系统，测试进程是 QCoreApplication）一次验证三件事：
+//   1. Theme 单例经 qmldir import 正确实例化；
+//   2. isDark 切换后 token 走向浅色板（mix 求值正确）；
+//   3. 切换本身不产生加载/绑定错误（Behavior/动画链路完好）。
+void TestMapQml::themeSingletonLoadsAndSwitches()
+{
+    QQmlEngine engine;
+
+    // 探针：深色板取值 → 切浅色 → 浅色板取值。
+    // bgDeep 深板 #111827 / 浅板 #F1F5F9 —— 两值必须都取到且不同。
+    const char *probe =
+        "import QtQml 2.12\n"
+        "import \"components\"\n"
+        "QtObject {\n"
+        "  property color darkBg: Theme.bgDeep\n"
+        "  property color lightBg: Theme.bgDeep\n"
+        "  property bool switched: false\n"
+        "  Component.onCompleted: {\n"
+        "    switched = Theme.isDark\n"
+        "    darkBg = Theme.bgDeep\n"
+        "    Theme.isDark = false\n"
+        "  }\n"
+        "}\n";
+
+    QQmlComponent component(&engine);
+    component.setData(QByteArray(probe), QUrl(QStringLiteral("qrc:/qml/theme-probe.qml")));
+    QVERIFY2(component.isReady(),
+             qPrintable(component.errorString()));
+
+    QStringList errors;
+    QObject::connect(&engine, &QQmlEngine::warnings,
+                     [&errors](const QList<QQmlError> &list) {
+        for (const QQmlError &e : list)
+            errors << QStringLiteral("line %1: %2").arg(e.line()).arg(e.toString());
+    });
+
+    QObject *obj = component.create();
+    QVERIFY2(obj != nullptr, qPrintable(errors.join(QStringLiteral("\n"))));
+
+    // 切换前的深色板快照（onCompleted 同步段，Behavior 尚未推进）
+    const QColor darkBg = obj->property("darkBg").value<QColor>();
+    const bool switched = obj->property("switched").toBool();
+    QVERIFY2(switched, "Theme.isDark must default to true (dark)");
+    QVERIFY2(darkBg == QColor(QStringLiteral("#111827")),
+             qPrintable(QStringLiteral("dark bgDeep expected #111827, got %1")
+                           .arg(darkBg.name())));
+
+    // 切换后 lightBg 仍绑定 Theme.bgDeep——等 Behavior 动画（240ms）走完
+    // 必须到达浅色板值（QTRY_ 内部驱动事件循环，动画得以推进）
+    QTRY_COMPARE(obj->property("lightBg").value<QColor>(),
+                 QColor(QStringLiteral("#F1F5F9")));
+    QVERIFY2(darkBg != obj->property("lightBg").value<QColor>(),
+             "theme switch must change token values");
+    QVERIFY2(errors.isEmpty(),
+             qPrintable(QStringLiteral("Theme probe must load without binding "
+                                      "warnings:\n%1").arg(errors.join(
+                                          QStringLiteral("\n")))));
+
+    delete obj;
+}
+
+// P4 系统设置页：QGC 风格设置中心接线契约。
+// 覆盖四条链路：
+//   1. 入口：右栏标题行系统组「设置」→ 全窗覆盖页；
+//   2. 信息架构：五个分类（通用/地图/图传/数传链路/关于）；
+//   3. 持久化单一真相：设置页写 appSettings（store 注入），不另起出口；
+//   4. 即时生效：主题/触摸模式/底图/端口四类设置的应用链路。
+// 同时守护两个容易回退的设计决策：
+//   - 运行态（satelliteMode）经信号由 main.qml 修改，设置页不直写；
+//   - 视野记忆有防抖 Timer（逐帧写 QSettings 会拖垮拖动帧率）。
+void TestMapQml::settingsPageContractIsPresent()
+{
+    const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
+    QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+    const QString page = qmlSource(
+        QStringLiteral(":/qml/components/SettingsPage.qml"));
+    QVERIFY2(!page.isEmpty(), "SettingsPage.qml must be available to the test");
+
+    // ---- 入口与挂载 ----
+    QVERIFY(source.contains(QStringLiteral("text: \"设置\"")));
+    QVERIFY(source.contains(QStringLiteral("onClicked: settingsPage.openPage()")));
+    QVERIFY(source.contains(QStringLiteral("SettingsPage {")));
+    QVERIFY(source.contains(QStringLiteral("store: appSettings")));
+    QVERIFY(source.contains(QStringLiteral("onBackRequested: settingsPage.visible = false")));
+
+    // ---- 持久化键（main.qml Settings 对象与设置页共用）----
+    QVERIFY(source.contains(QStringLiteral("property int touchModeOverride: -1")));
+    QVERIFY(source.contains(QStringLiteral("property bool mapSatellite: false")));
+    QVERIFY(source.contains(QStringLiteral("property bool rememberMapView: true")));
+    QVERIFY(source.contains(QStringLiteral("property int mavlinkPort: 0")));
+    QVERIFY(page.contains(QStringLiteral("store.themeMode")));
+    QVERIFY(page.contains(QStringLiteral("store.touchModeOverride")));
+    QVERIFY(page.contains(QStringLiteral("store.rememberMapView")));
+    QVERIFY(page.contains(QStringLiteral("store.mavlinkPort")));
+    // 视频设置与视频对话框共用同一组键（单一真相，不允许第二出口）
+    QVERIFY(page.contains(QStringLiteral("store.videoLastUrl")));
+    QVERIFY(page.contains(QStringLiteral("store.videoLastTransport")));
+    // 图传预设：数据/落盘归 main.qml（单一真相），设置页只做管理 UI
+    QVERIFY(source.contains(QStringLiteral("property string videoPresetsJson")));
+    QVERIFY(source.contains(QStringLiteral("videoPresetDefaults")));
+    QVERIFY(source.contains(QStringLiteral("function videoPresets()")));
+    QVERIFY(source.contains(QStringLiteral("function saveVideoPresets(list)")));
+    QVERIFY(source.contains(QStringLiteral("videoPresets: root.videoPresets()")));
+    QVERIFY(source.contains(QStringLiteral("saveVideoPresets: root.saveVideoPresets")));
+    QVERIFY(page.contains(QStringLiteral("id: videoPresetBox")));
+    QVERIFY(page.contains(QStringLiteral("property var saveVideoPresets: null")));
+
+    // ---- 即时生效链路 ----
+    // 主题：跟随系统档读 systemTheme 探测（与启动逻辑同语义）
+    QVERIFY(page.contains(QStringLiteral("function applyThemeMode(mode)")));
+    QVERIFY(page.contains(QStringLiteral("systemTheme.appUsesDarkTheme")));
+    // 触摸模式覆盖进 touchMode 判定（自动档保持原逻辑）
+    QVERIFY(source.contains(
+        QStringLiteral("appSettings.touchModeOverride === 1")));
+    // 底图：运行态经信号由 main.qml 修改（设置页不直写运行态）+
+    // onSatelliteModeChanged 落盘
+    QVERIFY(page.contains(
+        QStringLiteral("setSatelliteModeRequested(bool satellite)")));
+    QVERIFY(page.contains(
+        QStringLiteral("setSatelliteModeRequested(modelData.value)")));
+    QVERIFY(source.contains(
+        QStringLiteral("onSetSatelliteModeRequested: root.satelliteMode = satellite")));
+    QVERIFY(source.contains(
+        QStringLiteral("onSatelliteModeChanged: appSettings.mapSatellite = satelliteMode")));
+    // 数传端口：原地重启监听（Q_INVOKABLE）+ 绑定失败反馈
+    QVERIFY(page.contains(QStringLiteral("mavlinkLink.start(port)")));
+    QVERIFY(page.contains(QStringLiteral("端口绑定失败")));
+
+    // ---- 视野记忆：防抖落盘 + 启动恢复 + zoom 钳制 ----
+    QVERIFY(source.contains(QStringLiteral("id: mapViewSaveTimer")));
+    QVERIFY(source.contains(QStringLiteral("appSettings.savedMapZoom")));
+    QVERIFY(source.contains(QStringLiteral("Math.max(3, Math.min(18, appSettings.savedMapZoom))")));
+
+    // ---- 分类信息架构（QGC 惯例：按用户意图划分，无确定/应用按钮）----
+    QVERIFY(page.contains(QStringLiteral("{ key: \"general\", name: \"通用\"")));
+    QVERIFY(page.contains(QStringLiteral("{ key: \"map\",     name: \"地图\"")));
+    QVERIFY(page.contains(QStringLiteral("{ key: \"video\",   name: \"图传\"")));
+    QVERIFY(page.contains(QStringLiteral("{ key: \"link\",    name: \"数传链路\"")));
+    QVERIFY(page.contains(QStringLiteral("{ key: \"about\",   name: \"关于\"")));
+    // 缓存自愈入口复用 TileDownloader（与离线包对话框同一实例）
+    QVERIFY(page.contains(QStringLiteral("tileDownloader.clearTileCache()")));
+    QVERIFY(page.contains(QStringLiteral("cacheSizeMB()")));
+    // 离线包入口走跨文件信号（对话框本体在 main.qml）
+    QVERIFY(page.contains(QStringLiteral("signal requestOfflinePack()")));
+    QVERIFY(source.contains(QStringLiteral("onRequestOfflinePack:")));
+
+    // ---- 详情页模块显示偏好（P-distill 迁移模块的可见性开关）----
+    QVERIFY(source.contains(QStringLiteral("property bool showFleetSection: true")));
+    QVERIFY(source.contains(QStringLiteral("property bool showBatteryBars: true")));
+    QVERIFY(source.contains(QStringLiteral("property bool showEkfMatrix: true")));
+    QVERIFY(page.contains(QStringLiteral("showFleetSection")));
+    QVERIFY(page.contains(QStringLiteral("showBatteryBars")));
+    QVERIFY(page.contains(QStringLiteral("showEkfMatrix")));
+    // 偏好与既有门控 AND（不是替换）：电池条保 ≥2 电池门控、EKF 保有效门控
+    QVERIFY(source.contains(
+        QStringLiteral("visible: appSettings.showBatteryBars")));
+    QVERIFY(source.contains(
+        QStringLiteral("visible: appSettings.showEkfMatrix")));
+    QVERIFY(source.contains(
+        QStringLiteral("visible: droneModel.count > 0 && appSettings.showFleetSection")));
+}
+
+// P4 系统设置页：stub 依赖真实例化。
+// SettingsPage 依赖六个名字（appSettings/tileDownloader/videoStream/
+// mavlinkLink/missionFile/systemTheme），组件文件内的非限定名只走
+// 上下文链（看不到实例化处的 id）——所以 stub 必须注册为 context
+// property。做法：第一阶段用纯 QML QtObject 建 stub 树（形态对齐
+// main.cpp 的注册：属性 → property；Q_INVOKABLE → property var 函数；
+// Qt.labs.settings 的运行时形态就是普通动态属性 QtObject），C++ 侧
+// findChild(objectName) 逐个 setContextProperty；第二阶段加载探针，
+// 真实例化 SettingsPage。
+// 验证四条运行时链路（文本契约覆盖不了）：
+//   1. 实例化零绑定警告（所有绑定在创建期完成求值）；
+//   2. openPage() → visible=true 且 refreshCacheSize() 经 stub 拿到值；
+//   3. applyThemeMode 三档：写 store + Theme.isDark 正确联动（含跟随系统）；
+//   4. setSatelliteModeRequested 信号签名与载荷正确。
+void TestMapQml::settingsPageLoadsAndApplies()
+{
+    QQmlEngine engine;
+
+    // ---- 第一阶段：stub 树（objectName 供 C++ 侧注册 context property）----
+    // cacheSizeMB 返回哨兵值 42，验证跨对象调用链。
+    const char *stubQml =
+        "import QtQml 2.12\n"
+        "QtObject {\n"
+        "  property QtObject appSettings: QtObject {\n"
+        "    objectName: \"appSettings\"\n"
+        "    property int themeMode: -1\n"
+        "    property int touchModeOverride: -1\n"
+        "    property bool rememberMapView: true\n"
+        "    property int mavlinkPort: 0\n"
+        "    property string videoLastUrl: \"\"\n"
+        "    property string videoLastTransport: \"tcp\"\n"
+        "    property int dataTextScale: 1\n"
+        "    property bool showFleetSection: true\n"
+        "    property bool showBatteryBars: true\n"
+        "    property bool showEkfMatrix: true\n"
+        "  }\n"
+        "  property QtObject tileDownloader: QtObject {\n"
+        "    objectName: \"tileDownloader\"\n"
+        "    property bool downloading: false\n"
+        "    property string cacheDirectory: \"C:/stub/tiles\"\n"
+        "    property var cacheSizeMB: function() { return 42 }\n"
+        "    property var clearTileCache: function() { }\n"
+        "  }\n"
+        "  property QtObject videoStream: QtObject {\n"
+        "    objectName: \"videoStream\"\n"
+        "    property bool streaming: false\n"
+        "    property string sourceUrl: \"\"\n"
+        "    property string statusText: \"stub\"\n"
+        "    property string transport: \"tcp\"\n"
+        "    property var start: function(u) { }\n"
+        "    property var stop: function() { }\n"
+        "  }\n"
+        "  property QtObject mavlinkLink: QtObject {\n"
+        "    objectName: \"mavlinkLink\"\n"
+        "    property int linkState: 2\n"
+        "    property int listenPort: 14550\n"
+        "    property var start: function(p) { return true }\n"
+        "  }\n"
+        "  property QtObject missionFile: QtObject {\n"
+        "    objectName: \"missionFile\"\n"
+        "    // 真实实现是 Q_INVOKABLE 方法（main.qml 调 missionsRoot()）\n"
+        "    property var missionsRoot: function() { return \"C:/stub/missions\" }\n"
+        "  }\n"
+        "  property QtObject systemTheme: QtObject {\n"
+        "    objectName: \"systemTheme\"\n"
+        "    property bool appUsesDarkTheme: false\n"   // 跟随系统档 → 应切浅色
+        "  }\n"
+        "}\n";
+
+    QQmlComponent stubComponent(&engine);
+    stubComponent.setData(QByteArray(stubQml),
+                          QUrl(QStringLiteral("qrc:/qml/settings-stubs.qml")));
+    QVERIFY2(stubComponent.isReady(), qPrintable(stubComponent.errorString()));
+    // stubs 由本函数持有（顶层 QtObject 无父对象），children 归 QML 管
+    QObject *stubs = stubComponent.create();
+    QVERIFY2(stubs != nullptr, qPrintable(stubComponent.errorString()));
+
+    const QStringList stubNames = {
+        QStringLiteral("appSettings"),   QStringLiteral("tileDownloader"),
+        QStringLiteral("videoStream"),   QStringLiteral("mavlinkLink"),
+        QStringLiteral("missionFile"),   QStringLiteral("systemTheme")
+    };
+    for (const QString &name : stubNames) {
+        QObject *stub = stubs->findChild<QObject *>(name);
+        QVERIFY2(stub != nullptr, qPrintable(QStringLiteral("stub %1 missing")
+                                                .arg(name)));
+        engine.rootContext()->setContextProperty(name.toUtf8().constData(), stub);
+    }
+
+    // ---- 第二阶段：探针（真实例化 SettingsPage）----
+    // 根必须是 Item：SettingsPage 是 Rectangle（可视化项），
+    // QtObject 没有默认子项属性，挂不进去。
+    const char *probe =
+        "import QtQuick 2.12\n"
+        "import \"components\"\n"
+        "Item {\n"
+        "  id: probe\n"
+        "  property bool satelliteSignalArrived: false\n"
+        "  property bool satelliteSignalPayload: false\n"
+        "  property bool themeAfterFollowSystem: false\n"
+        "  property bool themeAfterDark: false\n"
+        "  property bool themeAfterLight: false\n"
+        "  property int pageCacheSizeMb: 0\n"
+        "  property bool pageOpened: false\n"
+        "  SettingsPage {\n"
+        "    id: page\n"
+        "    store: appSettings\n"
+        "    satelliteMode: false\n"
+        "    uiScaleValue: 1.0\n"
+        "    onSetSatelliteModeRequested: {\n"
+        "      probe.satelliteSignalArrived = true\n"
+        "      probe.satelliteSignalPayload = satellite\n"
+        "    }\n"
+        "  }\n"
+        "  Component.onCompleted: {\n"
+        "    page.openPage()\n"
+        "    probe.pageOpened = page.visible\n"
+        "    probe.pageCacheSizeMb = page.cacheSizeMb\n"
+        "    // 跟随系统档：stub 探测 appUsesDarkTheme=false → 应切浅色\n"
+        "    page.applyThemeMode(-1)\n"
+        "    probe.themeAfterFollowSystem =\n"
+        "        (Theme.isDark === false && appSettings.themeMode === -1)\n"
+        "    page.applyThemeMode(0)\n"
+        "    probe.themeAfterDark =\n"
+        "        (Theme.isDark === true && appSettings.themeMode === 0)\n"
+        "    page.applyThemeMode(1)\n"
+        "    probe.themeAfterLight =\n"
+        "        (Theme.isDark === false && appSettings.themeMode === 1)\n"
+        "    page.setSatelliteModeRequested(true)\n"
+        "  }\n"
+        "}\n";
+
+    QQmlComponent component(&engine);
+    component.setData(QByteArray(probe), QUrl(QStringLiteral("qrc:/qml/settings-probe.qml")));
+    QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+
+    QStringList errors;
+    QObject::connect(&engine, &QQmlEngine::warnings,
+                     [&errors](const QList<QQmlError> &list) {
+        for (const QQmlError &e : list)
+            errors << QStringLiteral("line %1: %2").arg(e.line()).arg(e.toString());
+    });
+
+    QObject *obj = component.create();
+    QVERIFY2(obj != nullptr, qPrintable(errors.join(QStringLiteral("\n"))));
+
+    // 1. 打开链路：openPage() 置 visible 并经 stub 拿到缓存占用
+    QVERIFY2(obj->property("pageOpened").toBool(),
+             "openPage() must make the settings page visible");
+    QVERIFY2(obj->property("pageCacheSizeMb").toInt() == 42,
+             "openPage must refresh cache size via injected tileDownloader");
+    // 2. 主题三档：跟随系统（stub 探测=浅色）/ 深色 / 浅色，且写回 store
+    QVERIFY2(obj->property("themeAfterFollowSystem").toBool(),
+             "applyThemeMode(-1) must follow systemTheme probe (light)");
+    QVERIFY2(obj->property("themeAfterDark").toBool(),
+             "applyThemeMode(0) must switch to dark and persist mode 0");
+    QVERIFY2(obj->property("themeAfterLight").toBool(),
+             "applyThemeMode(1) must switch to light and persist mode 1");
+    // 3. 跨文件信号：签名 + 载荷
+    QVERIFY2(obj->property("satelliteSignalArrived").toBool(),
+             "setSatelliteModeRequested must be emit-able from outside");
+    QVERIFY2(obj->property("satelliteSignalPayload").toBool(),
+             "satellite payload must be delivered");
+    // 4. 全程零 QML 警告（绑定错误/未定义引用都会在这里现形）
+    QVERIFY2(errors.isEmpty(),
+             qPrintable(QStringLiteral("SettingsPage probe must load without "
+                                      "binding warnings:\n%1").arg(errors.join(
+                                          QStringLiteral("\n")))));
+
+    delete obj;
+    delete stubs;
+}
+
+// P1 评审修复契约：安全信息呈现（评审优先级最高的一批）。
+// 三条 P1 的回归守护：
+//   1. 全屏安全条——mapFullscreen/videoFullscreen 不再丢失全部安全信息：
+//      告警状态 + 解锁状态 + 解锁/上锁按钮，复用右栏同一门禁与确认链路；
+//   2. 致命告警分级脉冲知悉——alarmModel 带 level 分级，fatal 三类
+//     （链路丢失/低电/姿态超时）未知悉时呼吸脉冲，点击/回车知悉；
+//   3. Canvas 读屏——姿态仪/罗盘/三类图表/航点标记的 Accessible 语义，
+//      invalid 遮罩态必须可被读屏感知（不伪装读数）。
+void TestMapQml::p1SafetyPresentationContractIsPresent()
+{
+    const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
+    QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+
+    // ---- P1-2：告警分级 + 脉冲知悉 ----
+    // fatal 三类（评审点名的后果最严重项）；warn 其余
+    QVERIFY(source.contains(QStringLiteral("text: \"MAVLink 链路丢失\", level: \"fatal\"")));
+    QVERIFY(source.contains(QStringLiteral("text: \"电池剩余电量低\", level: \"fatal\"")));
+    QVERIFY(source.contains(QStringLiteral("text: \"姿态数据超时\", level: \"fatal\"")));
+    QVERIFY(source.contains(QStringLiteral("level: \"warn\"")));
+    // 知悉状态机：键集合 + 脉冲判定 + 知悉动作
+    QVERIFY(source.contains(QStringLiteral("property var ackedFatalKeys: []")));
+    QVERIFY(source.contains(QStringLiteral("readonly property bool fatalAlarmPulse")));
+    QVERIFY(source.contains(QStringLiteral("function ackFatalAlarms()")));
+    QVERIFY(source.contains(QStringLiteral("root.fatalAlarmKeys = []")));
+    // 脉冲动画：350ms×2 往复、infinite、收尾不卡半透明
+    QVERIFY(source.contains(QStringLiteral("SequentialAnimation on opacity")));
+    QVERIFY(source.contains(QStringLiteral("running: root.fatalAlarmPulse")));
+    QVERIFY(source.contains(QStringLiteral("alwaysRunToEnd: true")));
+    // 呈现预算提升：条带 28px 档 + 字号走排版令牌 emphasis 档（P-typeset
+    // 后告警字号 = 13×屏幕缩放×数据字号档，大字档下自动升到 15px）
+    QVERIFY(source.contains(
+        QStringLiteral("implicitHeight: root.touchMode ? 44 : Math.round(28 * uiScale)")));
+    QVERIFY(source.contains(QStringLiteral("font.pixelSize: Theme.fontEmphasis")));
+    // 知悉入口三通道：鼠标（单条也可点）、键盘、读屏动作
+    QVERIFY(source.contains(QStringLiteral("root.ackFatalAlarms()")));
+    QVERIFY(source.contains(QStringLiteral("Accessible.onPressAction: root.ackFatalAlarms()")));
+    QVERIFY(source.count(QStringLiteral("Keys.onReturnPressed: root.ackFatalAlarms()")) == 1);
+
+    // ---- P1-1：全屏安全条 ----
+    QVERIFY(source.contains(QStringLiteral("id: fullscreenSafetyBar")));
+    QVERIFY(source.contains(QStringLiteral("visible: root.mapFullscreen || root.videoFullscreen")));
+    QVERIFY(source.contains(QStringLiteral("parent: leftPanel")));
+    // 三要素：告警计数 / 解锁状态 / 解锁按钮——且按钮复用同一门禁与确认链路
+    QVERIFY(source.contains(QStringLiteral("onClicked: root.requestControl(")));
+    QVERIFY(source.contains(QStringLiteral("root.activeDroneOnline && root.controlActionEnabled(")));
+    // 全屏时视频左上角标让位（防重叠，PRODUCT.md 无重叠约束）；
+    // 有流后"视频/图像"角标也隐藏——画面本身即身份（P-distill 减法）
+    QVERIFY(source.contains(QStringLiteral("id: videoHintBox\n"
+                                           "            visible: !root.videoFullscreen && !videoStream.streaming")));
+
+    // ---- P1-3：Canvas 读屏语义 ----
+    const QString attitude = qmlSource(
+        QStringLiteral(":/qml/components/AttitudeIndicator.qml"));
+    QVERIFY(attitude.contains(QStringLiteral("Accessible.name: valid")));
+    // invalid 遮罩态读数必须可感知（"等待姿态数据"，与绘制遮罩语义一致）
+    QVERIFY(attitude.contains(QStringLiteral(": \"姿态指示器：等待姿态数据\"")));
+    const QString compass = qmlSource(
+        QStringLiteral(":/qml/components/CompassGauge.qml"));
+    QVERIFY(compass.contains(QStringLiteral("Accessible.name: valid")));
+    QVERIFY(compass.contains(QStringLiteral(": \"航向罗盘：无航向数据\"")));
+    // 罗盘独有的判读信息（返航/航点方位）进入语义层
+    QVERIFY(compass.contains(QStringLiteral("返航方位 ")));
+    QVERIFY(compass.contains(QStringLiteral("航点方位 ")));
+
+    const QString bar = qmlSource(QStringLiteral(":/qml/components/BarChart.qml"));
+    QVERIFY(bar.contains(QStringLiteral("Accessible.role: Accessible.Graphic")));
+    QVERIFY(bar.contains(QStringLiteral("柱状图：暂无数据")));
+    const QString pie = qmlSource(QStringLiteral(":/qml/components/PieChart.qml"));
+    QVERIFY(pie.contains(QStringLiteral("占比图：暂无数据")));
+    const QString chart = qmlSource(QStringLiteral(":/qml/components/TelemetryChart.qml"));
+    QVERIFY(chart.contains(QStringLiteral("遥测曲线图")));
+    // 图例色块开关是真实点击控件：语义 + 开关态描述
+    QVERIFY(chart.contains(QStringLiteral("显示开关")));
+    QVERIFY(chart.contains(QStringLiteral("当前显示，点击隐藏")));
+}
+
+// P2 评审修复契约（第二轮评审：曲线页布局 + 确认语义色 + 置灰原因）。
+//   1. 曲线页工具行拆两行：时间窗行（高频）与低频动作行分离——原 7 按钮一行
+//      触摸档 ~620px 超右栏最小宽 340 必然截断；
+//   2. 三图纵滚：Flickable 包裹 + 每图 minimumHeight 180（均分时 ~120px
+//      绘图区难判读），高度 max(视口, 内容) 两态自然切换；
+//   3. 控制确认主按钮按动作语义取色：arm/disarm=暗红、takeoff/rtl/land=
+//      橙棕、mode=主蓝——危险确认颜色语义不再分叉；
+//   4. 解锁置灰非哑状态：HoverHandler（enabled=false 时 Button.hovered
+//      停更，独立 handler 才能感应）+ ToolTip 显示首条禁用原因。
+void TestMapQml::p2UxPolishContractIsPresent()
+{
+    const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
+    QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+
+    // ---- 曲线页工具行拆两行 ----
+    // 低频动作行的 4 个按钮全部存在；时间窗行与动作行分离由
+    // "导出 CSV"按钮不再与时间窗模型共享同一 RowLayout 佐证（结构上
+    // 两行各自声明，文本契约锚定关键宽度档位）：
+    QVERIFY(source.contains(QStringLiteral("text: \"导出 CSV\"")));
+    QVERIFY(source.count(QStringLiteral("root.touchMode ? 80 : Math.round(64 * uiScale)")) == 2);
+    QVERIFY(source.contains(QStringLiteral("text: \"配置存档\"")));
+
+    // ---- 三图纵滚 + 最小高 ----
+    QVERIFY(source.contains(QStringLiteral("id: chartFlick")));
+    QVERIFY(source.count(QStringLiteral("Layout.minimumHeight: 180")) == 3);
+    QVERIFY(source.contains(
+        QStringLiteral("height: Math.max(chartFlick.height, chartCol.implicitHeight)")));
+
+    // ---- 控制确认语义色 ----
+    QVERIFY(source.contains(QStringLiteral("readonly property color confirmActionColor")));
+    QVERIFY(source.contains(QStringLiteral("readonly property color confirmActionPressedColor")));
+    QVERIFY(source.contains(QStringLiteral("baseColor: root.confirmActionColor")));
+    // 三档语义：暗红（arm/disarm）/ 橙棕（飞行机动）/ 主蓝（mode）
+    QVERIFY(source.contains(QStringLiteral("? Theme.dangerDeep")));
+    QVERIFY(source.contains(QStringLiteral("? Theme.cautionDeep")));
+    QVERIFY(source.contains(QStringLiteral(": Theme.accentDeep")));
+
+    // ---- 解锁置灰原因提示 ----
+    QVERIFY(source.contains(QStringLiteral("id: titleArmHover")));
+    QVERIFY(source.contains(
+        QStringLiteral("ToolTip.visible: titleArmHover.hovered && !titleArmButton.enabled")));
+    QVERIFY(source.contains(QStringLiteral("root.controlActionDisabledReason(")));
+}
+
+// P-typeset 排版令牌契约：数据面板字号的单一真相。
+//   1. Theme 五档语义令牌（caption/label/body/emphasis/heading）+ 双输入
+//      缩放（screenScale 屏幕分档 × dataScale 用户档），语义命名不回退到
+//      数值命名；
+//   2. main.qml 接线：appSettings.dataTextScale 持久化 + Binding 双回写；
+//   3. 设置页数据字号三档（紧凑/标准/大字）；
+//   4. 数据面板组件消费令牌：TelemetryRow/GpsStatusBadge/BatteryBadge/
+//      HealthMatrix/DashboardPage——9px/10px 低于可读下限的历史欠账清零
+//     （caption 档 10 起步，大字档放大）。
+void TestMapQml::typesetTokenContractIsPresent()
+{
+    const QString theme = qmlSource(QStringLiteral(":/qml/components/Theme.qml"));
+    QVERIFY2(!theme.isEmpty(), "Theme.qml must be available to the test");
+
+    // ---- Theme：五档语义令牌 + 双输入 ----
+    QVERIFY(theme.contains(QStringLiteral("property real screenScale: 1.0")));
+    QVERIFY(theme.contains(QStringLiteral("property real dataScale: 1.0")));
+    QVERIFY(theme.contains(QStringLiteral("readonly property int fontCaption:")));
+    QVERIFY(theme.contains(QStringLiteral("readonly property int fontLabel:")));
+    QVERIFY(theme.contains(QStringLiteral("readonly property int fontBody:")));
+    QVERIFY(theme.contains(QStringLiteral("readonly property int fontEmphasis:")));
+    QVERIFY(theme.contains(QStringLiteral("readonly property int fontHeading:")));
+    // 双输入相乘（屏幕 × 用户档），单一真相
+    QVERIFY(theme.count(QStringLiteral("* screenScale * dataScale")) == 5);
+
+    // ---- main.qml：持久化 + 接线 ----
+    const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
+    QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+    QVERIFY(source.contains(QStringLiteral("property int dataTextScale: 1")));
+    QVERIFY(source.contains(
+        QStringLiteral("Binding { target: Theme; property: \"screenScale\"; value: root.uiScale }")));
+    QVERIFY(source.contains(QStringLiteral("property: \"dataScale\"")));
+    // 数据面板关键文字全部走令牌（告警条/关键遥测/分节标题）
+    QVERIFY(source.contains(QStringLiteral("font.pixelSize: Theme.fontEmphasis")));
+    QVERIFY(source.count(QStringLiteral("font.pixelSize: Theme.fontBody")) == 3);
+    QVERIFY(source.count(QStringLiteral("font.pixelSize: Theme.fontHeading")) == 6);
+    QVERIFY(source.count(QStringLiteral("font.pixelSize: Theme.fontCaption")) >= 2);
+
+    // ---- 设置页：数据字号三档 ----
+    const QString page = qmlSource(
+        QStringLiteral(":/qml/components/SettingsPage.qml"));
+    QVERIFY2(!page.isEmpty(), "SettingsPage.qml must be available to the test");
+    QVERIFY(page.contains(QStringLiteral("text: \"数据字号\"")));
+    QVERIFY(page.contains(QStringLiteral("{ label: \"紧凑\", value: 0 }")));
+    QVERIFY(page.contains(QStringLiteral("{ label: \"标准\", value: 1 }")));
+    QVERIFY(page.contains(QStringLiteral("{ label: \"大字\", value: 2 }")));
+    QVERIFY(page.contains(QStringLiteral("store.dataTextScale = modelData.value")));
+
+    // ---- 数据面板组件消费令牌 ----
+    const QString row = qmlSource(QStringLiteral(":/qml/components/TelemetryRow.qml"));
+    QVERIFY(row.count(QStringLiteral("Theme.fontBody")) == 2);
+    QVERIFY(row.contains(QStringLiteral("Theme.fontLabel")));
+    const QString gps = qmlSource(QStringLiteral(":/qml/components/GpsStatusBadge.qml"));
+    QVERIFY(gps.contains(QStringLiteral("Theme.fontLabel")));
+    QVERIFY(gps.contains(QStringLiteral("Theme.fontCaption")));
+    const QString batt = qmlSource(QStringLiteral(":/qml/components/BatteryBadge.qml"));
+    QVERIFY(batt.contains(QStringLiteral("Theme.fontLabel")));
+    QVERIFY(batt.contains(QStringLiteral("Theme.fontCaption")));
+    // HealthMatrix 9px 历史欠账：caption 档起步（可读性修复）
+    const QString matrix = qmlSource(QStringLiteral(":/qml/components/HealthMatrix.qml"));
+    QVERIFY(matrix.contains(QStringLiteral("Theme.fontCaption")));
+    QVERIFY2(!matrix.contains(QStringLiteral("font.pixelSize: 9")),
+             "9px must not return (below readability floor)");
+    // DashboardPage 已退役：图表组件消费方为详情页（main.qml）
+    QVERIFY2(qmlSource(QStringLiteral(":/qml/components/DashboardPage.qml")).isEmpty(),
+             "DashboardPage.qml must stay retired");
+    QVERIFY(source.contains(QStringLiteral("series: root.batteryBars()")));
+    QVERIFY(source.contains(QStringLiteral("cells: root.ekfCellDefs")));
 }

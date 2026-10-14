@@ -11,4 +11,7 @@ TelemetryRow 1.0 TelemetryRow.qml
 TelemetryChart 1.0 TelemetryChart.qml
 PieChart 1.0 PieChart.qml
 BarChart 1.0 BarChart.qml
-DashboardPage 1.0 DashboardPage.qml
+SettingsPage 1.0 SettingsPage.qml
+DetailTabButton 1.0 DetailTabButton.qml
+ThemeField 1.0 ThemeField.qml
+ThemeComboBox 1.0 ThemeComboBox.qml

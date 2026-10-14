@@ -1,6 +1,9 @@
 # PlanMap 单元测试（QtTest，控制台程序）
-QT += core network testlib
-QT -= gui
+# QT += gui：视频链路测试需要 QImage（AvDecoder/VideoController 输出）。
+# QT += qml：P2 双主题的 Theme 运行时探针用 QQmlComponent 真实例化
+# 单例（文本契约测试抓不住 Behavior/Qt.color 的运行时错误）。
+# QQuickImageProvider（需要 QtQuick 模块）不编进测试工程。
+QT += core gui network testlib qml
 CONFIG += console c++14
 CONFIG -= app_bundle
 TEMPLATE = app
@@ -12,6 +15,18 @@ INCLUDEPATH += $$PWD/../src/core
 INCLUDEPATH += $$PWD/../src/control
 INCLUDEPATH += $$PWD/../src/map
 INCLUDEPATH += $$PWD/../src/link/mavlink
+INCLUDEPATH += $$PWD/../src/video
+
+# FFmpeg —— 与 PlanMap.pro 同款探测；缺失时 AvDecoder 走桩分支，
+# 解码用例自动 QSKIP，协议栈用例照常执行。
+FFMPEG_DIR = $$PWD/../third_party/ffmpeg
+exists($$FFMPEG_DIR/include/libavcodec/avcodec.h) {
+    DEFINES     += HAVE_FFMPEG
+    INCLUDEPATH += $$FFMPEG_DIR/include
+    LIBS        += -L$$FFMPEG_DIR/lib -lavformat -lavcodec -lavutil -lswscale
+} else {
+    message("FFmpeg not found in tests -- decoder cases will skip")
+}
 
 HEADERS += \
     tst_smoke.h \
@@ -24,6 +39,13 @@ HEADERS += \
     tst_parametercontrol.h \
     tst_tiledownloader.h \
     tst_chartexporter.h \
+    tst_rtspclient.h \
+    tst_rtpsession.h \
+    tst_rtpdepacketizer.h \
+    tst_avdecoder.h \
+    tst_videocontroller.h \
+    tst_srtreceiver.h \
+    rtspservermock.h \
     ../src/link/mavlinkchannel.h \
     ../src/link/mavlinklink.h \
     ../src/core/vehiclestate.h \
@@ -32,7 +54,13 @@ HEADERS += \
     ../src/control/flightcontrol.h \
     ../src/control/missioncontrol.h \
     ../src/control/parametercontrol.h \
-    ../src/map/tiledownloader.h
+    ../src/map/tiledownloader.h \
+    ../src/video/avdecoder.h \
+    ../src/video/rtpdepacketizer.h \
+    ../src/video/rtpsession.h \
+    ../src/video/rtspclient.h \
+    ../src/video/srtreceiver.h \
+    ../src/video/videocontroller.h
 
 SOURCES += \
     main.cpp \
@@ -46,6 +74,12 @@ SOURCES += \
     tst_parametercontrol.cpp \
     tst_tiledownloader.cpp \
     tst_chartexporter.cpp \
+    tst_rtspclient.cpp \
+    tst_rtpsession.cpp \
+    tst_rtpdepacketizer.cpp \
+    tst_avdecoder.cpp \
+    tst_videocontroller.cpp \
+    tst_srtreceiver.cpp \
     ../src/link/mavlinklink.cpp \
     ../src/core/vehiclestate.cpp \
     ../src/core/vehicleregistry.cpp \
@@ -53,6 +87,12 @@ SOURCES += \
     ../src/control/flightcontrol.cpp \
     ../src/control/missioncontrol.cpp \
     ../src/control/parametercontrol.cpp \
-    ../src/map/tiledownloader.cpp
+    ../src/map/tiledownloader.cpp \
+    ../src/video/avdecoder.cpp \
+    ../src/video/rtpdepacketizer.cpp \
+    ../src/video/rtpsession.cpp \
+    ../src/video/rtspclient.cpp \
+    ../src/video/srtreceiver.cpp \
+    ../src/video/videocontroller.cpp
 
 RESOURCES += ../qml.qrc
