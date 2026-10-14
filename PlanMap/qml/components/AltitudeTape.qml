@@ -23,6 +23,12 @@ Item {
     onValidChanged: tape.requestPaint()
     onClimbRateChanged: tape.requestPaint()
     onWindowMChanged: tape.requestPaint()
+    // 主题过渡（P2 双主题）：玻璃底/刻度/指针消费 Theme token，
+    // Canvas 不追踪绑定——挂 themeProgress 每帧重绘一次（240ms 一次性成本）
+    Connections {
+        target: Theme
+        onThemeProgressChanged: tape.requestPaint()
+    }
 
     Canvas {
         id: tape

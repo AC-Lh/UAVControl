@@ -18,8 +18,21 @@ Item {
 
     property int _hoverIndex: -1
 
+    // 读屏可达（P1 评审修复）：Canvas 是哑元素。悬停读数只活在画布里，
+    // 读屏用户至少要能感知"这是一张什么图、有几项、是否有效"。
+    Accessible.role: Accessible.Graphic
+    Accessible.name: !valid
+        ? "柱状图：暂无数据"
+        : "柱状图，共 " + series.length + " 项" + (maxValue > 0 ? "，满刻度 " + maxValue : "")
+
     onSeriesChanged: canvas.requestPaint()
     onValidChanged: canvas.requestPaint()
+    // 主题过渡（P2 双主题）：网格/文字消费 Theme token，Canvas 不追踪绑定
+    //（series 色经调用方绑定自动更新，见 DashboardPage 的 segments 绑定链）
+    Connections {
+        target: Theme
+        onThemeProgressChanged: canvas.requestPaint()
+    }
     // _hoverIndex 变化的重绘由 MouseArea 手动驱动（Qt 5.12 不允许为
     // 下划线开头属性声明 on_XXXChanged 处理器——实测加载即报"无效属性名"）
     onWidthChanged: canvas.requestPaint()
@@ -38,6 +51,12 @@ Item {
             if (v > m) m = v
         }
         return m > 0 ? m * 1.2 : 1.0
+    }
+
+    // 轴刻度格式化：必须挂在 root（onPaint 以 root._fmtAxis 调用）；
+    // 曾被误嵌进 canvas 对象内部导致每帧 TypeError
+    function _fmtAxis(v) {
+        return v >= 100 ? v.toFixed(0) : v.toFixed(1)
     }
 
     Canvas {
@@ -146,9 +165,7 @@ Item {
             }
         }
 
-        function _fmtAxis(v) {
-            return v >= 100 ? v.toFixed(0) : v.toFixed(1)
-        }
+        // _fmtAxis 已上移到 root 级（见 onPaint 调用处注释）
     }
 
     MouseArea {

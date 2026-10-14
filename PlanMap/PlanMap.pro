@@ -65,11 +65,20 @@ HEADERS += \
     src/control/missioncontrol.h \
     src/control/parametercontrol.h \
     src/core/chartexporter.h \
+    src/core/framelesshelper.h \
+    src/core/systemtheme.h \
     src/core/vehiclestate.h \
     src/core/vehicleregistry.h \
     src/map/tiledownloader.h \
     src/mission/geometryfilehandler.h \
-    src/mission/missionfile.h
+    src/mission/missionfile.h \
+    src/video/avdecoder.h \
+    src/video/rtpdepacketizer.h \
+    src/video/rtpsession.h \
+    src/video/rtspclient.h \
+    src/video/srtreceiver.h \
+    src/video/videocontroller.h \
+    src/video/videoimageprovider.h
 
 SOURCES += \
     src/main.cpp \
@@ -78,13 +87,25 @@ SOURCES += \
     src/control/missioncontrol.cpp \
     src/control/parametercontrol.cpp \
     src/core/chartexporter.cpp \
+    src/core/framelesshelper.cpp \
+    src/core/systemtheme.cpp \
     src/core/vehiclestate.cpp \
     src/core/vehicleregistry.cpp \
     src/map/tiledownloader.cpp \
     src/mission/geometryfilehandler.cpp \
-    src/mission/missionfile.cpp
+    src/mission/missionfile.cpp \
+    src/video/avdecoder.cpp \
+    src/video/rtpdepacketizer.cpp \
+    src/video/rtpsession.cpp \
+    src/video/rtspclient.cpp \
+    src/video/srtreceiver.cpp \
+    src/video/videocontroller.cpp \
+    src/video/videoimageprovider.cpp
 
 RESOURCES += qml.qrc
+
+# 无边框窗口（framelesshelper）：DWM 边框色/延伸控制
+LIBS += -ldwmapi
 
 win32:RC_FILE = PlanMap.rc
 

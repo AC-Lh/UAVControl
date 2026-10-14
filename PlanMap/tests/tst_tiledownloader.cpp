@@ -6,7 +6,7 @@
 
 // 瓦片响应有效性：坏缓存防线。
 // 限流/封禁时高德可能返回 200 + HTML/JSON 错误页，QNAM 会把 200 自动写入
-// 共享缓存，而显示层 AlwaysCache 永不重下 —— 校验函数必须只放行 image/*。
+// 共享缓存，而显示层 PreferCache 命中即用、不重下 —— 校验函数必须只放行 image/*。
 void TestTileDownloader::tileContentValidationRejectsNonImages()
 {
     // 放行：合法图片类型 + 非零体积

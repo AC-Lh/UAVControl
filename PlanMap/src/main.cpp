@@ -10,24 +10,34 @@
 #include <QFont>
 #include <QTimer>
 #include <QSslSocket>
+#include <QWindow>
 
 #include "control/flightcontrol.h"
 #include "control/missioncontrol.h"
 #include "control/parametercontrol.h"
 #include "core/chartexporter.h"
+#include "core/framelesshelper.h"
+#include "core/systemtheme.h"
 #include "core/vehicleregistry.h"
 #include "core/vehiclestate.h"
 #include "link/mavlinklink.h"
 #include "map/tiledownloader.h"
 #include "mission/geometryfilehandler.h"
 #include "mission/missionfile.h"
+#include "video/videocontroller.h"
+#include "video/videoimageprovider.h"
 
 namespace {
 
-// 瓦片是"内容永不变"的资源：同一 z/x/y 永远是同一张图。AlwaysCache 的语义是
-// 「缓存有就绝不碰网络，没有才走网络」—— 于是浏览过一次的区域永久落盘，
-// 断网启动也能正常出图、规划、飞行；未缓存的瓦片显示空白（地图留白不报错）。
-// 默认的 PreferNetwork 策略做不到这一点：缓存过期后它会先问网络，断网直接报错。
+// 瓦片是"内容永不变"的资源：同一 z/x/y 永远是同一张图。PreferCache 的语义是
+// 「缓存有就直接用（无论是否过期），没有才走网络」—— 于是浏览过一次的区域永久落盘，
+// 断网启动也能正常出图、规划、飞行；未缓存的瓦片自动联网下载。
+//
+// 曾经用过 AlwaysCache：语义是「只读缓存，绝不碰网络」，缓存未命中时 Qt 5.12
+// 不会回退网络而是直接报 ContentNotFoundError —— 首次浏览（缓存必然为空）时
+// 所有瓦片全部失败，地图永久全白；且失败路径不写缓存，永远无法自愈。
+// 实测复现：最小 QNAM 程序对同一高德 URL，AlwaysCache+空缓存 = ContentNotFoundError，
+// PreferCache = HTTP 200。故改为 PreferCache。
 // 只对高德域名启用，不影响将来可能加入的其它 HTTP 调用。
 class TileCacheAccessManager : public QNetworkAccessManager
 {
@@ -42,7 +52,7 @@ protected:
                 && originalRequest.url().host().contains(QStringLiteral("autonavi.com"))) {
             QNetworkRequest req(originalRequest);
             req.setAttribute(QNetworkRequest::CacheLoadControlAttribute,
-                             QNetworkRequest::AlwaysCache);
+                             QNetworkRequest::PreferCache);
             return QNetworkAccessManager::createRequest(op, req, outgoingData);
         }
         return QNetworkAccessManager::createRequest(op, originalRequest, outgoingData);
@@ -51,7 +61,7 @@ protected:
 
 } // namespace
 
-// Qt 5.12 已知良性警告：QNetworkDiskCache + AlwaysCache 命中缓存时，
+// Qt 5.12 已知良性警告：QNetworkDiskCache + PreferCache/AlwaysCache 命中缓存时，
 // _q_startOperation 会同时走"缓存后端同步完成"与"常规启动"两条路径，
 // 于是每个缓存瓦片打一条日志。瓦片照常出图，Qt 5.12 已 EOL 不会再修。
 // 这里按完整消息文本精确过滤这一条，其余日志原样转发给默认处理器 ——
@@ -72,7 +82,14 @@ void tileCacheWarningFilter(QtMsgType type, const QMessageLogContext &context,
 //
 // 缓存是全局共享单例：QML 显示层与 TileDownloader（离线包预下载）必须
 // 读写同一个 QNetworkDiskCache 实例——多个实例指向同一目录会互相破坏
-// 缓存索引。共享后，预下载的瓦片显示层直接 AlwaysCache 命中。
+// 缓存索引。共享后，预下载的瓦片显示层直接 PreferCache 命中。
+//
+// 线程模型（实测确认）：Qt 5.12 的 QQuickPixmapReader 是独立线程，工厂
+// create() 在该线程被调用，即显示层 NAM 生命周期挂在 reader 线程；缓存
+// 对象则归 GUI 线程（parent = qApp）。实测该跨线程组合命中/未命中均正常。
+// 但有一条硬约束：所有使用该缓存的 QNetworkAccessManager 必须共存不销毁
+//（工厂 NAM 与 TileDownloader 的 m_nam 生命周期都是全程）——实测同进程内
+// "前一个 NAM 已析构、新 NAM 再挂同一缓存"的命中路径会访问冲突。
 QNetworkDiskCache *g_tileCache = nullptr;
 QNetworkDiskCache *sharedTileCache()
 {
@@ -109,6 +126,12 @@ int main(int argc, char *argv[])
     QGuiApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QGuiApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
 
+    // QSettings（Qt.labs.settings 持久化）的标识：不设这两个值，
+    // QSettings 初始化失败，全部配置保存静默失效（启动日志有
+    // "Failed to initialize QSettings" 警告）
+    QCoreApplication::setOrganizationName(QStringLiteral("PlanMap"));
+    QCoreApplication::setApplicationName(QStringLiteral("PlanMap"));
+
     // Controls 2 不需要 QtWidgets，故用 QGuiApplication（M2 步骤一已完成控件迁移）。
     QGuiApplication app(argc, argv);
     app.setFont(QFont("Microsoft YaHei"));
@@ -128,10 +151,38 @@ int main(int argc, char *argv[])
                    << "build-time version above next to the exe.";
     }
 
+    // 图传链路（M5）：RTSP → RTP → 组帧 → FFmpeg 解码。声明在 engine
+    // 之前：栈析构逆序保证 engine（及其拥有的 VideoImageProvider）先死，
+    // provider 不会摸到悬垂的 controller。
+    VideoController videoStream;
+    // 现场部署可环境变量预配置：
+    //   PLANMAP_VIDEO_URL=rtsp://[user:pass@]树莓派IP:554/stream
+    const QString envVideoUrl = qEnvironmentVariable("PLANMAP_VIDEO_URL");
+    if (!envVideoUrl.isEmpty())
+        videoStream.setSourceUrl(envVideoUrl);
+    QObject::connect(&videoStream, &VideoController::logMessage,
+                     [](const QString &line) { qInfo() << qPrintable(line); });
+
     QQmlApplicationEngine engine;
     // 必须在 engine.load() 之前安装：QML 的 Image 网络请求是在引擎初始化时
     // 取用该工厂的，装晚了就不生效。
     engine.setNetworkAccessManagerFactory(new CachingNetworkAccessManagerFactory);
+
+    // 系统深浅色探测（主题跟随系统用）：首启 QML 读 appUsesDarkTheme
+    // 决定初始主题。必须先于 load() 注册——main.qml 顶层 onCompleted 就读它。
+    SystemThemeProbe systemTheme;
+    engine.rootContext()->setContextProperty("systemTheme", &systemTheme);
+
+    // 无边框窗口（P3）：WM_NCCALCSIZE 吃掉系统标题栏，QML 顶部状态栏即
+    // 自绘标题栏。native 事件让拖动/8 向缩放/Aero Snap 保持系统级体验
+    //（Qt 5.12 无 startSystemMove，QML 手写不可行——见类注释）。
+    FramelessHelper framelessHelper;
+    app.installNativeEventFilter(&framelessHelper);
+
+    // addImageProvider 接管 provider 所有权（heap 构造，勿用栈对象）
+    engine.addImageProvider(QStringLiteral("video"),
+                            new VideoImageProvider(&videoStream));
+    engine.rootContext()->setContextProperty("videoStream", &videoStream);
 
     GeometryFileHandler fileHandler;
     engine.rootContext()->setContextProperty("geometryFileHandler", &fileHandler);
@@ -218,6 +269,23 @@ int main(int argc, char *argv[])
     if (engine.rootObjects().isEmpty()) {
         qCritical() << "Failed to load QML!";
         return -1;
+    }
+
+    // 无边框参数绑定（load 后主窗口才存在）：
+    //   标题栏 30 = 顶部状态栏高度（整条 HTCAPTION 可拖动，双击最大化、
+    //   贴边分屏、最大化后拖拽还原均为系统原生行为）；排除区 0 = 无窗口
+    //   控制按钮（用户 2026-10-11 选择移除三钮），关闭走右栏"退出"按钮
+    //   （带确认框）或 Alt+F4 / Alt+Space 系统菜单（原生保留）；左端豁免
+    //   96 逻辑像素 = 设置页"‹ 返回"按钮（12+68+边距，Theme.spaceMD 起）
+    //   ——设置页 headerBar 在窗口顶部 y<30 内，不豁免点击会被拖动区
+    //   消费（返回按钮点不动的根因）；主界面顶栏左端同区域为 logo/
+    //   标题（非交互），拖动区损失可忽略；边缘命中带 6 逻辑像素。
+    if (QWindow *mainWindow = qobject_cast<QWindow *>(engine.rootObjects().first())) {
+        framelessHelper.setWindow(mainWindow);
+        framelessHelper.setTitleBarHeight(30);
+        framelessHelper.setCaptionExcludeRight(0);
+        framelessHelper.setCaptionExcludeLeft(96);
+        framelessHelper.setResizeBorder(6);
     }
 
     return app.exec();

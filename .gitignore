@@ -26,3 +26,8 @@ Makefile.Release
 docs/superpowers/
 Thumbs.db
 desktop.ini
+
+# ---- 第三方二进制（体积大且许可独立，拉取者自行部署，见 PlanMap.pro）----
+PlanMap/third_party/ffmpeg/
+# FFmpeg 下载中间产物
+ffmpeg-*.zip

@@ -139,6 +139,77 @@ pwsh -NoProfile -File tools\deploy.ps1 -SkipLaunchCheck # 跳过启动自检
 - **防火墙**：Windows 防火墙实测无需额外放行规则（UDP 入站已验证可达）。
 - 链路诊断工具：`tools\udp_probe.py`（限时抓包 + 消息类型统计 + 退出码判定）。
 
+## 5b. 视频图传（RTSP）
+
+图传与遥测**完全独立**：MAVLink 链路（UDP 14550）是窄带控制信令，视频走
+另一条 RTSP/RTP 宽带链路，两者并行互不干扰。协议栈自研（RTSP 1.0 信令 +
+RTP/RTCP 解析 + H.264/H.265/AAC 组帧），FFmpeg 只承担解码。
+
+**使用方式**：右栏视频区右上角「连接视频」按钮（首次弹地址对话框）。
+地址格式 `rtsp://[用户:密码@]主机[:554]/路径`，端口缺省 554。
+也可环境变量预配置（现场部署免输入）：
+
+```powershell
+setx PLANMAP_VIDEO_URL "rtsp://192.168.150.101:8554/stream"
+```
+
+- **传输模式**（对话框可选，默认 tcp）：
+  - `tcp`（RTP/AVP/TCP interleaved）：RTP/RTCP 复用 RTSP 连接（554 端口），
+    穿 NAT/防火墙稳，丢包由 TCP 重传兜底；
+  - `udp`（RTP/AVP unicast）：本地开偶数端口对收流，延迟略低，
+    但要求地面站与源双向可达，且丢包率指标才有意义（TCP 无丢包概念）；
+  - `srt://` 地址前缀（SRT 模式）：由 URL 前缀决定（传输模式下拉仅对
+    rtsp:// 生效）。SRT（Secure Reliable Transport，UDP + ARQ 自动重传
+    + 可选 FEC + AES 加密）在**无线链路丢包率高**时延迟恒定不雪崩——
+    TCP 模式丢 1 包会阻塞队列致延迟激增，SRT 靠 120ms 缓冲区把重传
+    悄悄补齐。前提：树莓派 mediamtx 开启 SRT 监听（默认 udp 8890，
+    配置见下方脚本），PlanMap 地址填 `srt://192.168.1.20:8890/stream`。
+    streamid 走 mediamtx 约定：`read:<路径>` 拉流 / `publish:<路径>` 推流，
+    裸路径会被 mediamtx 当成推流请求遭拒（握手 "Peer rejected
+    connection"）——实现层自动为不含 `:` 的路径补 `read:`，显式带前缀
+    的原样尊重（可对接非 mediamtx 源）。
+    实现基于 FFmpeg avformat 内建 libsrt（QThread 拉流线程 → Annex-B
+    直喂解码器），码率统计为字节滑动窗（SRT 无 RTP 序号，丢包率显示
+    0 无意义）。
+
+- **图传预设**（连接配置档案，免重复输入协议/IP/端口）：设置页 → 图传
+  → 「快速选择」下拉 + 「保存预设」行（名称 + 当前流地址，同名覆盖、
+  异名追加，「删除」移除选中项）；主界面「连接视频」对话框顶部同款
+  「快速选择」下拉，选中仅填充地址表单（协议由 URL 前缀决定，srt 地址
+  传输模式下拉显示切 srt 档），连接仍手动点。内置默认两条（树莓派
+  SRT/RTSP，可删可改），落盘键 `videoPresetsJson`（JSON 数组
+  `[{name,url}]`，与曲线配置同惯例：`""` 用默认、`"[]"` 尊重删光、
+  解析失败回默认）。
+
+- **树莓派 SRT 开启脚本**（`~/setup-srt.sh`，需 sudo）：
+  ```bash
+  sudo bash ~/setup-srt.sh   # sed 开启 mediamtx.yml 的 srt: yes + 重启服务
+  ```
+- **自动重连**：断流后指数退避（2s→4s→…→30s 封顶）自动重连，
+  连接成功后归零；用户点「断开」不触发重连。重连进度显示在状态 chip。
+- **流质量监控**：状态区实时显示码率（1s 滑动窗）、丢包率（RTP 序号
+  gap 推算）、抖动（RFC 3550 A.1）、解码帧率。注意"端到端延迟"无
+  同步时钟不可测，界面给出的是估算口径（缓冲深度 + 抖动折算）。
+- **编码兼容**：H.264（FU-A/STAP-A）、H.265（FU/AP）、AAC（RFC 3640
+  mpeg4-generic）。SDP sprop 带外参数集自动前置；AAC 要求 SDP 带
+  config=（AudioSpecificConfig）。
+- **认证**：支持 Basic 与 Digest（RFC 2617，含 qop=auth），
+  401 质询后自动重试一次。
+- **树莓派侧推流参考**（CSI 摄像头）：
+  ```bash
+  # picamera2 自带示例（HTTP MJPEG，非 RTSP，可作为无解码依赖的过渡）
+  python3 /usr/share/doc/python3-picamera2/examples/mjpeg_server.py
+  # RTSP 标准方案：mediamtx + ffmpeg（或 libcamera/GStreamer 推流）
+  ffmpeg -f v4l2 -i /dev/video0 -c:v h264_v4l2m2m -b:v 2M \
+         -f rtsp rtsp://localhost:8554/stream
+  ```
+- **FFmpeg 解码库部署**（H.264/H.265/AAC 解码必需，缺失时协议栈与
+  监控照常工作但无画面，`decoderAvailable=false` 会在空态提示）：
+  放 MinGW 版共享库到 `PlanMap/third_party/ffmpeg/`
+  （`include/` + `lib/` + `bin/`，推荐 BtbN win64-gpl-shared 构建），
+  `.pro` 自动探测后定义 `HAVE_FFMPEG`。运行时需把 `bin/*.dll`
+  拷到 PlanMap.exe 旁（同 OpenSSL 的手动部署模式，二进制不入库）。
+
 ## 6. 测试
 
 ```powershell
@@ -153,10 +224,12 @@ pwsh -NoProfile -File tools\run-tests.ps1 -Incremental -Class TestVehicleState
   不要直接盯着控制台等输出。
 - **exit code = 失败数**，0 = 全过。
 - `build-tests\` 里是历次验收留下的测试日志证据，**不要清理**。
-- 截至 2026-10-11 全量 10 类全绿，逐类 Totals 合计 169 项（含各类自动的
-  initTestCase/cleanupTestCase 各 2 项，实际用例 149）：Smoke 4 / MavlinkLink 16 /
-  VehicleState 36 / VehicleRegistry 11 / MapQml 11 / FlightControl 24 /
-  MissionControl 30 / ParameterControl 23 / TileDownloader 6 / ChartExporter 8。
+- 截至 2026-10-11 全量 15 类全绿，逐类 Totals 合计 214 项（含各类自动的
+  initTestCase/cleanupTestCase 各 2 项，实际用例 194）：Smoke 4 / MavlinkLink 16 /
+  VehicleState 36 / VehicleRegistry 11 / MapQml 13 / FlightControl 24 /
+  MissionControl 30 / ParameterControl 23 / TileDownloader 6 / ChartExporter 8 /
+  RtspClient 9 / RtpSession 11 / RtpDepacketizer 11 / AvDecoder 6 / VideoController 6。
+  （AvDecoder 按 FFmpeg 就位口径 6 项；二进制缺失时桩口径 3 项，全量相应 -3。）
   逐类数字以 `-o` 落盘文件的 Totals 行为准（exit code = 失败数）。
 
 ## 7. 分发给不用编译的人

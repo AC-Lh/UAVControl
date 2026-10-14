@@ -1,6 +1,7 @@
 #include "tiledownloader.h"
 
 #include <QBuffer>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QNetworkReply>
 #include <QtMath>
@@ -38,9 +39,10 @@ TileDownloader::TileDownloader(QNetworkDiskCache *sharedCache, QObject *parent)
     : QObject(parent)
 {
     // 共享缓存：与 QML Image 显示层同一个 QNetworkDiskCache 实例，
-    // 下载的数据自动落盘，显示层用 AlwaysCache 就能离线命中。
+    // 下载的数据自动落盘，显示层用 PreferCache 就能离线命中。
     if (sharedCache) {
         m_nam.setCache(sharedCache);
+        m_cacheDir = sharedCache->cacheDirectory();
     }
     m_paceTimer.setSingleShot(true);
     // 120ms（≈8 请求/秒）：裸 UA 高频请求会触发高德服务端限流（403/连接重置/
@@ -48,6 +50,10 @@ TileDownloader::TileDownloader(QNetworkDiskCache *sharedCache, QObject *parent)
     // 旧值跑一次预下载就会把整个 IP 拉黑几分钟，显示层同源同伤。
     m_paceTimer.setInterval(120);
     connect(&m_paceTimer, &QTimer::timeout,
+            this, &TileDownloader::downloadNext);
+    // 失败重试的独立 500ms 延时（见 m_retryTimer 注释：不复用节流 timer）
+    m_retryTimer.setSingleShot(true);
+    connect(&m_retryTimer, &QTimer::timeout,
             this, &TileDownloader::downloadNext);
 }
 
@@ -107,6 +113,9 @@ void TileDownloader::start(double centerLat, double centerLon,
     m_queue.clear();
     m_index = 0;
     m_failed = 0;
+    // 复位重试态：cancel 时若正处重试延时中，m_retrying 会残留为 true——
+    // 下次下载的首个瓦片失败就跳过重试（每瓦片重试 1 次的语义被破坏）
+    m_retrying = false;
     zoomMin = qBound(3, zoomMin, 19);
     zoomMax = qBound(zoomMin, zoomMax, 19);
 
@@ -149,6 +158,7 @@ void TileDownloader::cancel()
     m_downloading = false;
     m_queue.clear();
     m_paceTimer.stop();
+    m_retryTimer.stop();
     emit progressChanged();
     emit finished(true);
     qInfo() << "[Tiles] offline pack cancelled at" << m_index << "/" << m_total;
@@ -172,76 +182,97 @@ void TileDownloader::clearTileCache()
     }
 }
 
+int TileDownloader::cacheSizeMB() const
+{
+    if (m_cacheDir.isEmpty())
+        return 0;
+    qint64 bytes = 0;
+    QDirIterator it(m_cacheDir, QDir::Files | QDir::NoDotAndDotDot,
+                    QDirIterator::Subdirectories);
+    // 必须先 next() 再取 fileInfo——只判 hasNext() 不推进迭代器，
+    // fileInfo() 永远返回同一条目 = 无限循环（设置页打开即冻结的根因）
+    while (it.hasNext()) {
+        it.next();
+        bytes += it.fileInfo().size();
+    }
+    return static_cast<int>(bytes / (1024 * 1024));
+}
+
 void TileDownloader::downloadNext()
 {
-    if (!m_downloading || m_index >= m_queue.size()) {
-        const bool cancelled = !m_downloading;
-        m_downloading = false;
-        emit progressChanged();
-        emit finished(cancelled);
-        qInfo() << "[Tiles] offline pack done:" << m_index << "/"
-                << m_total << "failed =" << m_failed;
+    if (!m_downloading) {
         return;
     }
 
-    const TileJob job = m_queue.at(m_index);
-    const QUrl url = tileUrl(job.z, job.x, job.y, job.satellite);
+    // 缓存命中走迭代而非递归：z12/13 层大量命中时（数千块），旧实现的
+    // 同步自调用递归深度不可控（默认 1MB 栈接近临界）。
+    while (m_index < m_queue.size()) {
+        const TileJob job = m_queue.at(m_index);
+        const QUrl url = tileUrl(job.z, job.x, job.y, job.satellite);
 
-    // 已在缓存中的瓦片直接跳过（省流量：重跑补齐场景几乎零成本）。
-    // 跳过不节流、立即处理下一个——z12/13 层大量命中时若仍走节流
-    // 定时器，数百个命中会白等数秒，观感就是"进度条卡住"。
-    if (m_nam.cache() && !m_nam.cache()->metaData(url).url().isEmpty()) {
-        ++m_index;
-        emit progressChanged();
-        downloadNext();
-        return;
-    }
-
-    QNetworkRequest request(url);
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                         QNetworkRequest::NoLessSafeRedirectPolicy);
-    QNetworkReply *reply = m_nam.get(request);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, url]() {
-        reply->deleteLater();
-        if (!m_downloading) {
-            return;   // 已取消：后续瓦片不再继续
+        // 已在缓存中的瓦片直接跳过（省流量：重跑补齐场景几乎零成本）。
+        // 跳过不节流、立即处理下一个——z12/13 层大量命中时若仍走节流
+        // 定时器，数百个命中会白等数秒，观感就是"进度条卡住"。
+        if (m_nam.cache() && !m_nam.cache()->metaData(url).url().isEmpty()) {
+            ++m_index;
+            emit progressChanged();
+            continue;
         }
 
-        // 内容校验：200 但非图片 = 服务端异常页 —— QNAM 已把它写进共享缓存，
-        // 必须立即 remove，否则显示层 AlwaysCache 永不重下，坏数据永久呈现。
-        const bool ok = reply->error() == QNetworkReply::NoError
-            && isTileContentOk(reply->header(QNetworkRequest::ContentTypeHeader)
-                                   .toString(),
-                               reply->bytesAvailable());
-        if (!ok && reply->error() == QNetworkReply::NoError
-            && m_nam.cache()) {
-            m_nam.cache()->remove(url);
-        }
+        QNetworkRequest request(url);
+        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                             QNetworkRequest::NoLessSafeRedirectPolicy);
+        QNetworkReply *reply = m_nam.get(request);
+        connect(reply, &QNetworkReply::finished, this, [this, reply, url]() {
+            reply->deleteLater();
+            if (!m_downloading) {
+                return;   // 已取消：后续瓦片不再继续
+            }
 
-        if (ok) {
+            // 内容校验：200 但非图片 = 服务端异常页 —— QNAM 已把它写进共享缓存，
+            // 必须立即 remove，否则显示层 PreferCache 命中即用、不重下，坏数据永久呈现。
+            const bool ok = reply->error() == QNetworkReply::NoError
+                && isTileContentOk(reply->header(QNetworkRequest::ContentTypeHeader)
+                                       .toString(),
+                                   reply->bytesAvailable());
+            if (!ok && reply->error() == QNetworkReply::NoError
+                && m_nam.cache()) {
+                m_nam.cache()->remove(url);
+            }
+
+            if (ok) {
+                m_retrying = false;
+                ++m_index;
+                emit progressChanged();
+                m_paceTimer.start();   // 固定 120ms 节流（interval 恒定）
+                return;
+            }
+
+            // 失败/坏内容：每瓦片重试 1 次（500ms 后，限流瞬时抖动多数能过），
+            // 重试仍失败计 failed 继续 —— 不阻塞队列。
+            if (!m_retrying) {
+                m_retrying = true;
+                m_retryTimer.start(500);   // 独立重试 timer，不污染节流间隔
+                return;   // m_index 不动：downloadNext 重发同一 job
+            }
             m_retrying = false;
+            ++m_failed;
+            qWarning("[Tiles] tile failed z=%d x=%d y=%d err=%d ct=%s",
+                     m_queue.at(m_index).z, m_queue.at(m_index).x,
+                     m_queue.at(m_index).y, static_cast<int>(reply->error()),
+                     qPrintable(reply->header(QNetworkRequest::ContentTypeHeader)
+                                    .toString()));
             ++m_index;
             emit progressChanged();
             m_paceTimer.start();
-            return;
-        }
+        });
+        return;   // 异步：等回调驱动下一块
+    }
 
-        // 失败/坏内容：每瓦片重试 1 次（500ms 后，限流瞬时抖动多数能过），
-        // 重试仍失败计 failed 继续 —— 不阻塞队列。
-        if (!m_retrying) {
-            m_retrying = true;
-            m_paceTimer.start(500);
-            return;   // m_index 不动：downloadNext 重发同一 job
-        }
-        m_retrying = false;
-        ++m_failed;
-        qWarning("[Tiles] tile failed z=%d x=%d y=%d err=%d ct=%s",
-                 m_queue.at(m_index).z, m_queue.at(m_index).x,
-                 m_queue.at(m_index).y, static_cast<int>(reply->error()),
-                 qPrintable(reply->header(QNetworkRequest::ContentTypeHeader)
-                                .toString()));
-        ++m_index;
-        emit progressChanged();
-        m_paceTimer.start();
-    });
+    const bool cancelled = !m_downloading;
+    m_downloading = false;
+    emit progressChanged();
+    emit finished(cancelled);
+    qInfo() << "[Tiles] offline pack done:" << m_index << "/"
+            << m_total << "failed =" << m_failed;
 }

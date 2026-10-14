@@ -55,7 +55,7 @@ Rectangle {
     border.width: 1
     border.color: !valid ? Theme.border
                   : fixType >= 3 ? Theme.selection
-                  : "#513036"
+                  : Theme.alarmEdge
 
     RowLayout {
         id: contentRow
@@ -97,7 +97,7 @@ Rectangle {
 
         Text {
             text: "GPS"
-            font.pixelSize: 11
+            font.pixelSize: Theme.fontLabel
             font.bold: true
             color: Theme.textSecondary
         }
@@ -116,7 +116,7 @@ Rectangle {
                 id: fixText
                 anchors.centerIn: parent
                 text: root.fixLabel
-                font.pixelSize: 10
+                font.pixelSize: Theme.fontCaption
                 font.bold: true
                 font.family: "Consolas"
                 color: root.qualityColor
@@ -126,7 +126,7 @@ Rectangle {
         Text {
             visible: root.valid
             text: root.satellites + " 星"
-            font.pixelSize: 11
+            font.pixelSize: Theme.fontLabel
             font.family: "Consolas"
             color: Theme.textPrimary
         }
@@ -134,7 +134,7 @@ Rectangle {
         Text {
             visible: root.valid && root.hdopValid
             text: "HDOP " + root.hdop.toFixed(1)
-            font.pixelSize: 10
+            font.pixelSize: Theme.fontCaption
             font.family: "Consolas"
             color: Theme.textSecondary
         }

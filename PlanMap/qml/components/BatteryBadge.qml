@@ -44,8 +44,8 @@ Rectangle {
     border.width: 1
     // 边框随状态：压降异常先兆 = 橙（比剩余色阶优先——趋势比瞬时值更早暴露问题）；
     // <20% 暗红；其余中性
-    border.color: drainAlarming ? "#8a5a1d"
-                  : remainingKnown && remaining < 20 ? "#513036" : Theme.border
+    border.color: drainAlarming ? Theme.warningDeep
+                  : remainingKnown && remaining < 20 ? Theme.alarmEdge : Theme.border
 
     RowLayout {
         id: contentRow
@@ -86,7 +86,7 @@ Rectangle {
 
         Text {
             text: "BAT"
-            font.pixelSize: 11
+            font.pixelSize: Theme.fontLabel
             font.bold: true
             color: Theme.textSecondary
         }
@@ -94,7 +94,7 @@ Rectangle {
         // 电压：未知显示 "—"，不伪装 0
         Text {
             text: root.voltageKnown ? root.voltage.toFixed(1) + " V" : "— V"
-            font.pixelSize: 11
+            font.pixelSize: Theme.fontLabel
             font.family: "Consolas"
             color: Theme.textPrimary
         }
@@ -103,7 +103,7 @@ Rectangle {
         Text {
             visible: root.remainingKnown
             text: root.remaining + " %"
-            font.pixelSize: 11
+            font.pixelSize: Theme.fontLabel
             font.family: "Consolas"
             color: root.levelColor
         }
@@ -112,7 +112,7 @@ Rectangle {
         Text {
             visible: root.drainAlarming
             text: "▼" + Math.abs(root.drainRate).toFixed(2) + "/min"
-            font.pixelSize: 10
+            font.pixelSize: Theme.fontCaption
             font.family: "Consolas"
             color: Theme.warning
         }
@@ -120,7 +120,7 @@ Rectangle {
         Text {
             visible: !root.valid
             text: "无数据"
-            font.pixelSize: 10
+            font.pixelSize: Theme.fontCaption
             color: Theme.textSecondary
         }
     }

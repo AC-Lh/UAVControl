@@ -13,7 +13,11 @@
         <file>qml/components/HealthMatrix.qml</file>
         <file>qml/components/PieChart.qml</file>
         <file>qml/components/BarChart.qml</file>
-        <file>qml/components/DashboardPage.qml</file>
+        <file>qml/components/SettingsPage.qml</file>
+        <file>qml/components/DetailTabButton.qml</file>
+        <file>qml/components/ThemeField.qml</file>
+        <file>qml/components/ThemeComboBox.qml</file>
+        <file>qml/components/TimeFmt.js</file>
         <file>qml/components/Theme.qml</file>
         <file>qml/components/qmldir</file>
     </qresource>

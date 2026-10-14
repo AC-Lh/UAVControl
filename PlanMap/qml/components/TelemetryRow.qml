@@ -17,16 +17,17 @@ RowLayout {
     //   数值 textPrimary → 13.3   标签/单位 textSecondary → 5.7
     // 原先单位用过的 #5c6b7a 只有 2.80，连大字标准的 3.0 都不到 —— 野外可读性不合格。
     // 注意在暗色底上"更暗的灰"很快就会跌破阈值，所以次要信息不能一味调暗。
+    // 字号走排版令牌（P-typeset）：大字档/4K 随 Theme 双输入缩放。
     Text {
         text: row.label
-        font.pixelSize: 12
+        font.pixelSize: Theme.fontBody
         color: Theme.textSecondary
         Layout.preferredWidth: row.labelWidth
         elide: Text.ElideRight
     }
     Text {
         text: row.value
-        font.pixelSize: 12
+        font.pixelSize: Theme.fontBody
         color: Theme.textPrimary
         font.family: "Consolas"
         Layout.fillWidth: true
@@ -34,7 +35,7 @@ RowLayout {
     }
     Text {
         text: row.unit
-        font.pixelSize: 11
+        font.pixelSize: Theme.fontLabel
         color: Theme.textSecondary
         Layout.preferredWidth: 40
     }

@@ -17,4 +17,28 @@ private slots:
     void visualizationMidTermContractsPresent();
     // 可视化完善批：看板页（占比/对比/状态聚合）+ 交互自定义 + 降采样
     void visualizationDashboardContractsPresent();
+    // 重复性设计 P1 整改守护：色值/格式化收敛后禁止回退到字面量
+    void duplicateDesignGuardsContract();
+    // M5 图传：RTSP 链路 QML 接线契约（绑定/按钮/对话框/空态提示）
+    void videoStreamContractIsPresent();
+    // P2 双主题：Theme 单例运行时验证（实例化 + 切换 + 插值）。
+    // 文本契约测试抓不住运行时错误（Behavior on QtObject、Qt.color()
+    // 解析、mix() 绑定求值），这里用最小探针真加载一次。
+    void themeSingletonLoadsAndSwitches();
+    // P4 系统设置页：QGC 风格设置中心的接线契约
+    //（入口/分类/持久化共用 store/即时生效链路/跨文件信号）。
+    void settingsPageContractIsPresent();
+    // P4 系统设置页：stub 依赖真实例化（打开/缓存读取/主题应用/信号）。
+    // 文本契约验证不了绑定求值与函数体（stub 注入、跨对象调用、
+    // Theme 联动），这里用最小探针真加载一次。
+    void settingsPageLoadsAndApplies();
+    // P1 评审修复契约：安全信息呈现。全屏安全条 / 致命告警分级脉冲知悉 /
+    // Canvas 仪表与图表读屏语义——三类 P1 的回归守护。
+    void p1SafetyPresentationContractIsPresent();
+    // P2 评审修复契约：曲线页工具行拆行 + 三图纵滚最小高 + 控制确认语义色
+    // + 解锁置灰原因提示——第二轮评审修复的回归守护。
+    void p2UxPolishContractIsPresent();
+    // P-typeset 排版令牌契约：Theme 语义字号五档 + 双输入缩放接线 +
+    // 数据字号设置档 + 数据面板组件全面消费令牌——字号体系不回退到魔数。
+    void typesetTokenContractIsPresent();
 };

@@ -9,8 +9,8 @@
 
 // 瓦片离线包预下载器。
 //
-// 背景：地图缓存是"浏览即落盘"（TileCacheAccessManager 强制 AlwaysCache），
-// 未浏览过的瓦片需要联网，断网时表现为空白块。本类把指定圆形区域 +
+// 背景：地图缓存是"浏览即落盘"（TileCacheAccessManager 强制 PreferCache），
+// 未浏览过的瓦片自动联网下载，断网时已浏览区域仍可用。本类把指定圆形区域 +
 // 缩放级别的瓦片批量下载进共享磁盘缓存（与显示层同一个 QNetworkDiskCache），
 // 完成后该区域完全离线可用。
 //
@@ -27,6 +27,9 @@ class TileDownloader : public QObject
     Q_PROPERTY(int done READ done NOTIFY progressChanged)
     Q_PROPERTY(int total READ total NOTIFY progressChanged)
     Q_PROPERTY(int failed READ failed NOTIFY progressChanged)
+    // 共享磁盘缓存目录（设置页"关于/地图"展示用）。目录在构造时确定，
+    // 运行期不变，故 CONSTANT。
+    Q_PROPERTY(QString cacheDirectory READ cacheDirectory CONSTANT)
 
 public:
     // sharedCache：与 QML 显示层共享的磁盘缓存（main.cpp 里全局唯一实例）
@@ -51,12 +54,19 @@ public:
                                   double radiusKm) const;
 
     // 清空共享瓦片缓存：坏缓存（限流期被缓存的 200+非图片响应）无法自愈
-    //（显示层 AlwaysCache 永不重下），这是唯一的自愈入口
+    //（显示层 PreferCache 命中即用、不重下），这是唯一的自愈入口
     Q_INVOKABLE void clearTileCache();
+
+    // 缓存目录（设置页展示；构造后不变）
+    QString cacheDirectory() const { return m_cacheDir; }
+
+    // 磁盘缓存占用（MB，向下取整）。设置页打开时调用一次即可——
+    // 递归遍历数万小文件在机械盘上可达百毫秒级，不要绑到高频刷新处。
+    Q_INVOKABLE int cacheSizeMB() const;
 
     // 瓦片响应有效性：Content-Type 必须是图片、字节数必须非零。
     // 高德限流/封禁时可能返回 200 + HTML/JSON 错误页 —— QNAM 会把 200
-    // 自动写入共享缓存，显示层 AlwaysCache 永不重下，坏数据就永久呈现。
+    // 自动写入共享缓存，显示层 PreferCache 命中即用、不重下，坏数据就永久呈现。
     static bool isTileContentOk(const QString &contentType, qint64 bytes);
 
     // Web Mercator 换算（与 main.qml lngToPixelX/latToPixelY 同公式）。
@@ -83,6 +93,10 @@ private:
 
     QNetworkAccessManager m_nam;
     QTimer m_paceTimer;
+    // 失败重试的独立延时器：不能用 m_paceTimer.start(500) 兼职——
+    // QTimer::start(int) 会永久改写 interval，首次重试后节流间隔就被
+    // 从 120ms 污染成 500ms（下载速度掉 4 倍）。
+    QTimer m_retryTimer;
     struct TileJob {
         int z = 0;
         int x = 0;
@@ -95,4 +109,5 @@ private:
     int m_failed = 0;
     bool m_downloading = false;
     bool m_retrying = false;   // 当前 job 已重试过一次（每瓦片最多重试 1 次）
+    QString m_cacheDir;        // 共享缓存目录（构造时从 sharedCache 记录）
 };

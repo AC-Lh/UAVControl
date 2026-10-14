@@ -1,0 +1,18 @@
+#pragma once
+
+#include <QObject>
+
+class TestVideoController : public QObject
+{
+    Q_OBJECT
+private slots:
+    // 端到端（TCP interleaved）：mock RTSP 服务器 + RTP 注入 →
+    // 握手完成、RTP 统计生效、无 FFmpeg 时状态文案正确
+    void handshakeAndMetricsOverTcp();
+    // 服务器断连 → 指数退避重连 → 第二次握手成功
+    void reconnectAfterDrop();
+    // 非 rtsp:// scheme 直接拒绝（不发起连接）
+    void nonRtspUrlRejected();
+    // stop() 之后不再自动重连
+    void stopDisablesReconnect();
+};
