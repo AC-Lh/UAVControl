@@ -62,11 +62,12 @@ Button {
     }
 
     // 选中态文字走 accentForeground（随主题深/白）；
-    // 普通态按底色亮度选白字或主题正文色。
+    // 普通态按底色亮度选白字或主题正文色（白 = 暗底固定前景，
+    // Theme token 化避免字面量散落）
     contentItem: Text {
         text: control.text
         color: control.checked ? Theme.accentForeground
-             : control._baseIsDark ? "#FFFFFF" : Theme.textPrimary
+             : control._baseIsDark ? Theme.overlayForeground : Theme.textPrimary
         font: control.font
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter

@@ -38,8 +38,9 @@ public:
                              const QVariantList &waypoints,
                              double homeLat, double homeLon, bool homeIsFallback);
 
-    // 返回 QVariantList，每项 {seq, cmd, lat, lon, alt}。
-    // 失败返回空列表，原因在 lastMessage。
+    // 返回 QVariantList，每项 {seq, cmd, lat, lon, alt}。seq 为文件原
+    // 序号（1..N；0=Home 已剥离；坏行跳过后可能有空洞——上传侧按索引
+    // 重编号，此 seq 供对账）。失败返回空列表，原因在 lastMessage。
     Q_INVOKABLE QVariantList loadWpl(const QString &droneKey, const QString &name);
 
     Q_INVOKABLE QStringList listMissions(const QString &droneKey) const;

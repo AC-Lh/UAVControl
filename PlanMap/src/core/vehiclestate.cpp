@@ -51,12 +51,24 @@ double normalizedHeading(double heading)
 VehicleState::VehicleState(QObject *parent)
     : QObject(parent)
 {
+    m_flightTicker.setInterval(1000);
+    connect(&m_flightTicker, &QTimer::timeout, this, [this]() {
+        if (m_flightTimerActive)
+            emit flightTimeChanged();
+    });
+    m_flightTicker.start();
 }
 
 VehicleState::VehicleState(quint8 sysid, QObject *parent)
     : QObject(parent)
     , m_sysid(sysid)
 {
+    m_flightTicker.setInterval(1000);
+    connect(&m_flightTicker, &QTimer::timeout, this, [this]() {
+        if (m_flightTimerActive)
+            emit flightTimeChanged();
+    });
+    m_flightTicker.start();
 }
 
 QString VehicleState::flightModeName(quint32 customMode)
@@ -461,6 +473,8 @@ void VehicleState::markAttitudeStale()
 void VehicleState::updateHomeNavigation()
 {
     const bool valid = m_homeValid && m_positionValid;
+    double distance = m_homeDistance;
+    double bearing = m_homeBearing;
     if (valid) {
         // 球面 haversine，R = 6371000 m；方位角 atan2 归一化到 [0, 360)
         constexpr double kEarthRadiusM = 6371000.0;
@@ -472,17 +486,28 @@ void VehicleState::updateHomeNavigation()
         const double sinLonHalf = std::sin(dLon / 2.0);
         const double a = sinLatHalf * sinLatHalf
             + std::cos(lat1) * std::cos(lat2) * sinLonHalf * sinLonHalf;
-        m_homeDistance = kEarthRadiusM * 2.0
+        distance = kEarthRadiusM * 2.0
             * std::atan2(std::sqrt(a), std::sqrt(1.0 - a));
         const double y = std::sin(dLon) * std::cos(lat2);
         const double x = std::cos(lat1) * std::sin(lat2)
             - std::sin(lat1) * std::cos(lat2) * std::cos(dLon);
-        m_homeBearing = normalizedHeading(
+        bearing = normalizedHeading(
             std::atan2(y, x) * 180.0 / 3.14159265358979323846);
     }
     // 缺少有效 Home 或位置时结果保持无效，distance/bearing 保留旧值由 valid 门禁
     m_homeNavigationValid = valid;
-    emit homeNavigationChanged();
+    // 变化检测：GLOBAL_POSITION_INT 典型 10Hz+，悬停时距离/方位几乎不变，
+    // 无条件 emit 会让 QML 指北针绑定每秒重算十次。valid 翻转必发；
+    // valid 期间距离 0.1m / 方位 0.5° 阈值内视为未变
+    const double dBearing = std::abs(bearing - m_homeBearing);
+    const bool changed = m_homeNavigationValid != valid
+        || (valid && (std::abs(distance - m_homeDistance) > 0.1
+                      || qMin(dBearing, 360.0 - dBearing) > 0.5));
+    if (changed) {
+        m_homeDistance = distance;
+        m_homeBearing = bearing;
+        emit homeNavigationChanged();
+    }
 }
 
 void VehicleState::clearTrail()

@@ -30,11 +30,11 @@ pkill -9 -f 'bin/arducopter'  2>/dev/null
 pkill -9 -f 'mavproxy\.py'    2>/dev/null
 pkill -9 -f 'gz sim'          2>/dev/null
 
-# 确认端口释放
+# 确认端口释放。多实例 SITL 的 TCP = 5760+10*i（最多 8 实例到 5830），全部纳入
 RC=0
 for i in $(seq 1 15); do
     BUSY=""
-    for p in 5760 5501 9002; do
+    for p in 5760 5770 5780 5790 5800 5810 5820 5830 5501 9002; do
         ss -tln 2>/dev/null | grep -q ":${p}\b" && BUSY="$BUSY tcp:$p"
         ss -uln 2>/dev/null | grep -q ":${p}\b" && BUSY="$BUSY udp:$p"
     done

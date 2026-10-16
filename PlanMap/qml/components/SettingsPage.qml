@@ -23,14 +23,32 @@ import QtQuick.Layouts 1.12
 // 排版：全部字号走 Theme.font* 令牌（P-typeset），控件定宽按
 // Theme.screenScale 缩放（4K 上与文字同步放大，与 main.qml 同惯例）。
 //
-// 布局响应：设置行 Layout.fillWidth，窄窗口自动压缩；侧栏 190px 固定
-// （含内边距仍留 >120px 给内容区，窗口下限 1024 时内容区 ≈ 800px，
-// 不会出现横滚）。
+// 布局响应（impeccable layout）：设置行 Layout.fillWidth，窄窗口自动压缩；
+// 内容列宽上限 640×screenScale（说明文字 ~50 中文字/行的阅读量测），左对齐
+// 不居中；分节间距走 Theme.spaceXL（与节内 spaceSM 成 3× 节律）；侧栏
+// 190×screenScale（含内边距仍留 >120px 给内容区，窗口下限 1024 时
+// 内容区 ≈ 800px，不会出现横滚）。
 Rectangle {
     id: root
 
     color: Theme.bgDeep
     visible: false
+
+    // ---- 入场动效（impeccable animate，product 语域）----
+    // 全窗覆盖层是应用里最大的一次视图切换：240ms 淡入 + 16px 上浮
+    // （OutCubic）传达"进入设置层"，退场保持瞬时（animate.md：退场
+    // 比入场快；且 visible=false 语义被测试契约锚定，不拦截）。
+    opacity: 0
+    transform: Translate {
+        id: pageEnterShift
+        y: Math.round(16 * root.uiScaleValue)
+    }
+    onVisibleChanged: if (visible) pageEnter.restart()
+    ParallelAnimation {
+        id: pageEnter
+        NumberAnimation { target: root; property: "opacity"; from: 0; to: 1.0; duration: 240; easing.type: Easing.OutCubic }
+        NumberAnimation { target: pageEnterShift; property: "y"; from: Math.round(16 * root.uiScaleValue); to: 0; duration: 240; easing.type: Easing.OutCubic }
+    }
 
     // ---- 注入（实例化处绑定）----
     property var store: null              // Qt.labs.settings 对象（落盘真相）
@@ -140,7 +158,9 @@ Rectangle {
     Rectangle {
         id: sidebar
         anchors { top: headerBar.bottom; left: parent.left; bottom: parent.bottom }
-        width: 190
+        // 宽度随 screenScale 缩放：4K 下内容整体放大时侧栏同比例，
+        // 否则内容/侧栏字号比例失衡（原 190 固定值）
+        width: Math.round(190 * Theme.screenScale)
         color: Theme.surface
 
         Rectangle {
@@ -214,6 +234,14 @@ Rectangle {
             anchors.margins: Theme.spaceLG
             currentIndex: categoryList.currentIndex
 
+            // 分类切换内容淡入（impeccable animate）：150ms OutCubic，
+            // 传达"内容层已就位"，瞬时换页的生硬感消除；布局属性不动
+            onCurrentIndexChanged: categoryFade.restart()
+            SequentialAnimation {
+                id: categoryFade
+                NumberAnimation { target: contentStack; property: "opacity"; from: 0; to: 1.0; duration: 150; easing.type: Easing.OutCubic }
+            }
+
             // ================= 通用 =================
             Flickable {
                 clip: true
@@ -224,16 +252,16 @@ Rectangle {
 
                 ColumnLayout {
                     id: generalCol
-                    width: parent.width
-                    spacing: Theme.spaceLG
+                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
+                    spacing: Theme.spaceXL
 
                     // ---- 外观 ----
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: Theme.spaceSM
 
-                        Text { text: "外观"; font.pixelSize: Theme.fontEmphasis; font.bold: true
-                               color: Theme.textSecondary }
+                        Text { text: "外观"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSM
@@ -276,8 +304,8 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.spaceSM
 
-                        Text { text: "显示"; font.pixelSize: Theme.fontEmphasis; font.bold: true
-                               color: Theme.textSecondary }
+                        Text { text: "显示"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSM
@@ -366,22 +394,30 @@ Rectangle {
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 6
-                                Repeater {
-                                    model: [
-                                        { label: "机队列表", key: "showFleetSection" },
-                                        { label: "电池对比条", key: "showBatteryBars" },
-                                        { label: "EKF 矩阵", key: "showEkfMatrix" }
-                                    ]
-                                    delegate: ActionButton {
-                                        text: modelData.label
-                                        checkable: true
-                                        implicitHeight: Math.round(28 * Theme.screenScale)
-                                        font.pixelSize: Theme.fontBody
-                                        Layout.preferredWidth: Math.round(96 * Theme.screenScale)
-                                        checked: store ? store[modelData.key] : true
-                                        baseColor: Theme.border; pressedColor: Theme.surfacePressed
-                                        checkedColor: Theme.accentDeep
-                                        onClicked: store[modelData.key] = checked
+                                // 三个开关药丸单行排布（impeccable layout）：同类
+                                // 选项一行扫视，窄窗口 Flow 自动折行；原竖排三行
+                                // 无对齐关系、徒耗纵向空间
+                                Flow {
+                                    spacing: 6
+                                    Repeater {
+                                        model: [
+                                            { label: "机队列表", key: "showFleetSection" },
+                                            { label: "电池对比条", key: "showBatteryBars" },
+                                            { label: "EKF 矩阵", key: "showEkfMatrix" }
+                                        ]
+                                        delegate: ActionButton {
+                                            text: modelData.label
+                                            checkable: true
+                                            implicitHeight: Math.round(28 * Theme.screenScale)
+                                            font.pixelSize: Theme.fontBody
+                                            // Flow 非 Layout：Layout.* 附加属性无效，
+                                            // 定宽用显式 width（三颗药丸等宽对齐）
+                                            width: Math.round(96 * Theme.screenScale)
+                                            checked: store ? store[modelData.key] : true
+                                            baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                                            checkedColor: Theme.accentDeep
+                                            onClicked: store[modelData.key] = checked
+                                        }
                                     }
                                 }
                                 Text {
@@ -409,16 +445,16 @@ Rectangle {
 
                 ColumnLayout {
                     id: mapCol
-                    width: parent.width
-                    spacing: Theme.spaceLG
+                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
+                    spacing: Theme.spaceXL
 
                     // ---- 底图 ----
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: Theme.spaceSM
 
-                        Text { text: "底图"; font.pixelSize: Theme.fontEmphasis; font.bold: true
-                               color: Theme.textSecondary }
+                        Text { text: "底图"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSM
@@ -459,8 +495,8 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.spaceSM
 
-                        Text { text: "视野记忆"; font.pixelSize: Theme.fontEmphasis; font.bold: true
-                               color: Theme.textSecondary }
+                        Text { text: "视野记忆"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSM
@@ -498,8 +534,8 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.spaceSM
 
-                        Text { text: "瓦片缓存"; font.pixelSize: Theme.fontEmphasis; font.bold: true
-                               color: Theme.textSecondary }
+                        Text { text: "瓦片缓存"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
                         Text {
                             text: "缓存目录：" + tileDownloader.cacheDirectory
                             font.pixelSize: Theme.fontLabel; font.family: "Consolas"
@@ -582,8 +618,8 @@ Rectangle {
 
                 ColumnLayout {
                     id: videoCol
-                    width: parent.width
-                    spacing: Theme.spaceLG
+                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
+                    spacing: Theme.spaceXL
 
                     Text {
                         // 页面级说明：协议格式与预设入口（两节共用）
@@ -600,8 +636,8 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.spaceSM
 
-                        Text { text: "视频接入"; font.pixelSize: Theme.fontEmphasis; font.bold: true
-                               color: Theme.textSecondary }
+                        Text { text: "视频接入"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSM
@@ -692,8 +728,8 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.spaceSM
 
-                        Text { text: "地址预设"; font.pixelSize: Theme.fontEmphasis; font.bold: true
-                               color: Theme.textSecondary }
+                        Text { text: "地址预设"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSM
@@ -815,15 +851,15 @@ Rectangle {
 
                 ColumnLayout {
                     id: linkCol
-                    width: parent.width
-                    spacing: Theme.spaceLG
+                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
+                    spacing: Theme.spaceXL
 
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: Theme.spaceSM
 
-                        Text { text: "MAVLink UDP 链路"; font.pixelSize: Theme.fontEmphasis; font.bold: true
-                               color: Theme.textSecondary }
+                        Text { text: "MAVLink UDP 链路"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSM
@@ -916,8 +952,8 @@ Rectangle {
 
                 ColumnLayout {
                     id: aboutCol
-                    width: parent.width
-                    spacing: Theme.spaceLG
+                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
+                    spacing: Theme.spaceXL
 
                     ColumnLayout {
                         Layout.fillWidth: true
@@ -926,7 +962,7 @@ Rectangle {
                         Text { text: "UAV Mission Planner"; font.pixelSize: Theme.fontHeading; font.bold: true
                                color: Theme.textPrimary }
                         Text {
-                            text: "无人机地面控制与任务规划站：MAVLink 遥测、瓦片地图任务规划、RTSP/SRT 图传、离线作业。"
+                            text: "飞机地面控制与任务规划站：MAVLink 遥测、瓦片地图任务规划、RTSP/SRT 图传、离线作业。"
                             font.pixelSize: Theme.fontBody; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -937,8 +973,8 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.spaceSM
 
-                        Text { text: "数据目录"; font.pixelSize: Theme.fontEmphasis; font.bold: true
-                               color: Theme.textSecondary }
+                        Text { text: "数据目录"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
                         Text {
                             text: "任务存档：" + missionFile.missionsRoot()
                             font.pixelSize: Theme.fontLabel; font.family: "Consolas"
@@ -959,8 +995,8 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.spaceSM
 
-                        Text { text: "技术栈"; font.pixelSize: Theme.fontEmphasis; font.bold: true
-                               color: Theme.textSecondary }
+                        Text { text: "技术栈"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
                         Text {
                             text: "Qt 5.12 (MinGW) · MAVLink v2 · FFmpeg（图传解码） · 高德 Web 瓦片"
                             font.pixelSize: Theme.fontBody; color: Theme.textSecondary

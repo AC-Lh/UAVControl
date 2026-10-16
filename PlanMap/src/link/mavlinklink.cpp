@@ -46,8 +46,10 @@ bool MavlinkLink::start(quint16 port)
     }
 
     applyConfiguredPeer();
-    setLinkState(Bound);
+    // 先赋端口再发状态信号：listenPort 的 NOTIFY 挂在 linkStateChanged 上，
+    // QML 在信号里立即重读 listenPort——先通知后赋值会让绑定窗口期读到 0
     m_listenPort = m_socket->localPort();
+    setLinkState(Bound);
     m_heartbeatTimer->start();
     m_stateTimer->start();
     qInfo() << "[MAVLink] listening on udp:0.0.0.0:" << m_socket->localPort();

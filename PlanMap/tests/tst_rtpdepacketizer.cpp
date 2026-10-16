@@ -95,10 +95,11 @@ void TestRtpDepacketizer::h265FuReassembly()
     // PayloadHdr(type49): ((49<<1)&0x7E)=0x62, layerId/TID 字节 0x01
     const char hdr0 = char(0x62);
     const char hdr1 = char(0x01);
+    // FU header（RFC 7798 §4.4.2）= S(1)|E(1)|FuType(6)
     const QByteArray frag1 = QByteArray(1, hdr0) + QByteArray(1, hdr1)
-        + QByteArray(1, char(0x80 | (19 << 1))) + body.mid(0, 60);
+        + QByteArray(1, char(0x80 | 19)) + body.mid(0, 60);
     const QByteArray frag2 = QByteArray(1, hdr0) + QByteArray(1, hdr1)
-        + QByteArray(1, char(0x40 | (19 << 1))) + body.mid(60);
+        + QByteArray(1, char(0x40 | 19)) + body.mid(60);
 
     d.feed(frag1, false, 300);
     QCOMPARE(spy.count(), 0);
@@ -229,4 +230,36 @@ void TestRtpDepacketizer::orphanFragmentRecovered()
     QCOMPARE(spy.count(), 1);
     QCOMPARE(spy.first().at(0).toByteArray(),
              kStart + naluH264(5, QByteArray(50, '\x99')));
+}
+
+void TestRtpDepacketizer::fragmentOverflowGuarded()
+{
+    RtpDepacketizer d;
+    d.setCodec(RtpDepacketizer::H264);
+    QSignalSpy spy(&d, &RtpDepacketizer::frameReady);
+    QSignalSpy badSpy(&d, &RtpDepacketizer::malformed);
+
+    // FU-A 起始分片后狂喂续片、永不到 end 位 → 缓冲超限报 malformed 并复位
+    const char indicator = char(0x7C);
+    const QByteArray chunk(1200, '\x55');
+    d.feed(QByteArray(1, indicator) + QByteArray(1, char(0x80 | 5)) + chunk,
+           false, 100);
+    bool sawMalformed = false;
+    for (int i = 0; i < 3000 && !sawMalformed; ++i) {
+        const int before = badSpy.count();
+        d.feed(QByteArray(1, indicator) + QByteArray(1, char(5)) + chunk,
+               false, 100);
+        sawMalformed = badSpy.count() > before;
+    }
+    QVERIFY(sawMalformed);
+
+    // 复位后新流正常重组，不携带旧缓冲残留
+    const QByteArray body(40, '\x88');
+    d.feed(QByteArray(1, indicator) + QByteArray(1, char(0x80 | 5))
+               + body.mid(0, 20), false, 200);
+    d.feed(QByteArray(1, indicator) + QByteArray(1, char(0x40 | 5))
+               + body.mid(20), true, 200);
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(spy.first().at(0).toByteArray(),
+             kStart + naluH264(5, QByteArray(40, '\x88')));
 }

@@ -63,7 +63,7 @@ void TestTileDownloader::rangeClampsToWorldBounds()
 // 多层级估算 = 各层之和（与 UI 预估文本的一致性基础）
 void TestTileDownloader::estimateSumsAcrossZooms()
 {
-    TileDownloader downloader(nullptr);
+    TileDownloader downloader(nullptr, QString());
     const int zMin = 14, zMax = 16;
     int manual = 0;
     for (int z = zMin; z <= zMax; ++z) {

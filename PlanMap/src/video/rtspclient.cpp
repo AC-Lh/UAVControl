@@ -56,6 +56,7 @@ class RtspClient::UdpPorts
 public:
     QUdpSocket rtp;
     QUdpSocket rtcp;
+    bool hooked = false; // readyRead 连接只挂一次（多 track SETUP / 401 重试复用）
 };
 
 QString RtspMediaTrack::absoluteControl(const QString &baseUrl) const
@@ -173,8 +174,12 @@ void RtspClient::abortConnection()
     if (m_socket->state() != QAbstractSocket::UnconnectedState)
         m_socket->abort();
     if (m_udp) {
-        delete m_udp;
+        UdpPorts *stale = m_udp;
         m_udp = nullptr;
+        // 本函数可能正处于 rtcp readyRead 发射栈内被调（RTCP BYE →
+        // finishFailure → abortConnection）：立即 delete 会让控制权返回
+        // QSocketNotifier 时踩到已析构的 socket。销毁延迟到事件循环顶层。
+        QTimer::singleShot(0, [stale]() { delete stale; });
     }
     m_rxBuffer.clear();
     m_session.clear();
@@ -197,10 +202,8 @@ void RtspClient::advanceTo(State next)
 
 void RtspClient::finishFailure(const QString &message)
 {
-    const bool wasPlaying = m_state == Playing;
     emit logMessage(QStringLiteral("[RTSP] FAILED: %1").arg(message));
     abortConnection();
-    Q_UNUSED(wasPlaying)
     emit failed(message);
 }
 
@@ -362,24 +365,58 @@ quint16 RtspClient::bindUdpPorts()
 {
     if (!m_udp)
         m_udp = new UdpPorts;
+    // 多 track SETUP / 401 重试会再次进入：端口对已按通告值绑定时直接
+    // 复用——重绑会让 track0 已通告的 client_port 失效
+    if (m_udp->rtp.state() == QAbstractSocket::BoundState
+            && m_udp->rtcp.state() == QAbstractSocket::BoundState
+            && m_rtpLocalPort > 0
+            && m_udp->rtp.localPort() == quint16(m_rtpLocalPort)
+            && m_udp->rtcp.localPort() == quint16(m_rtpLocalPort + 1)) {
+        return static_cast<quint16>(m_rtpLocalPort);
+    }
+    quint16 base = 0;
     // 客户端 RTP 端口必须偶数（RTCP = RTP+1，RFC 3551）
     if (m_rtpLocalPort > 0 && m_rtpLocalPort % 2 == 0) {
-        const quint16 base = static_cast<quint16>(m_rtpLocalPort);
-        if (m_udp->rtp.bind(QHostAddress::AnyIPv4, base)
-                && m_udp->rtcp.bind(QHostAddress::AnyIPv4, base + 1))
-            return base;
-        emit logMessage(QStringLiteral("[RTSP] 指定端口 %1 绑定失败，改用系统分配")
-                            .arg(base));
-        delete m_udp;
-        m_udp = new UdpPorts;
+        base = static_cast<quint16>(m_rtpLocalPort);
+        if (!(m_udp->rtp.bind(QHostAddress::AnyIPv4, base)
+                && m_udp->rtcp.bind(QHostAddress::AnyIPv4, base + 1))) {
+            emit logMessage(QStringLiteral("[RTSP] 指定端口 %1 绑定失败，改用系统分配")
+                                .arg(base));
+            delete m_udp;
+            m_udp = new UdpPorts;
+            base = 0;
+        }
     }
-    for (int attempt = 0; attempt < 32; ++attempt) {
-        const quint16 base = static_cast<quint16>(50000 + attempt * 2);
-        if (m_udp->rtp.bind(QHostAddress::AnyIPv4, base)
-                && m_udp->rtcp.bind(QHostAddress::AnyIPv4, base + 1))
-            return base;
+    if (base == 0) {
+        for (int attempt = 0; attempt < 32; ++attempt) {
+            const quint16 cand = static_cast<quint16>(50000 + attempt * 2);
+            if (m_udp->rtp.bind(QHostAddress::AnyIPv4, cand)
+                    && m_udp->rtcp.bind(QHostAddress::AnyIPv4, cand + 1)) {
+                base = cand;
+                break;
+            }
+        }
     }
-    return 0; // 全部失败由 SETUP 错误路径收口
+    if (base == 0)
+        return 0; // 全部失败由 SETUP 错误路径收口
+    // readyRead 只挂一次：Qt::UniqueConnection 对 functor 无效，多 track
+    // SETUP / 401 重试反复进入时靠 hooked 标志去重
+    if (!m_udp->hooked) {
+        m_udp->hooked = true;
+        connect(&m_udp->rtp, &QUdpSocket::readyRead, this, [this]() {
+            while (m_udp && m_udp->rtp.hasPendingDatagrams()) {
+                const QNetworkDatagram d = m_udp->rtp.receiveDatagram(65536);
+                emit udpPayload(0, d.data());
+            }
+        });
+        connect(&m_udp->rtcp, &QUdpSocket::readyRead, this, [this]() {
+            while (m_udp && m_udp->rtcp.hasPendingDatagrams()) {
+                const QNetworkDatagram d = m_udp->rtcp.receiveDatagram(65536);
+                emit udpPayload(1, d.data());
+            }
+        });
+    }
+    return base;
 }
 
 void RtspClient::sendSetup()
@@ -400,18 +437,6 @@ void RtspClient::sendSetup()
             return;
         }
         m_rtpLocalPort = base;
-        connect(&m_udp->rtp, &QUdpSocket::readyRead, this, [this]() {
-            while (m_udp && m_udp->rtp.hasPendingDatagrams()) {
-                const QNetworkDatagram d = m_udp->rtp.receiveDatagram(65536);
-                emit udpPayload(0, d.data());
-            }
-        });
-        connect(&m_udp->rtcp, &QUdpSocket::readyRead, this, [this]() {
-            while (m_udp && m_udp->rtcp.hasPendingDatagrams()) {
-                const QNetworkDatagram d = m_udp->rtcp.receiveDatagram(65536);
-                emit udpPayload(1, d.data());
-            }
-        });
         transport = "Transport: RTP/AVP;unicast;client_port="
             + QByteArray::number(base) + '-'
             + QByteArray::number(base + 1) + kCrlf;
@@ -506,6 +531,12 @@ bool RtspClient::parseOneResponse()
             wwwAuth = lines.at(i).mid(17).trimmed();
         else if (upper.startsWith("SESSION:"))
             sessionField = lines.at(i).mid(8).trimmed();
+    }
+    if (contentLength < 0) {
+        // 恶意/畸形响应：负 Content-Length 会让 totalLen 回绕、缓冲原样
+        // 保留，1xx 临时响应分支下就是解析死循环。防御性断开
+        finishFailure(QStringLiteral("RTSP 响应 Content-Length 非法，服务器协议异常"));
+        return false;
     }
     const int totalLen = headerEnd + 4 + contentLength;
     if (m_rxBuffer.size() < totalLen)
@@ -609,7 +640,7 @@ bool RtspClient::parseOneResponse()
     case Playing: {
         m_stepTimer->stop();
         m_keepaliveTimer->start(
-            std::max(10, m_sessionTimeoutSec / 2) * 1000);
+            (std::max)(10, m_sessionTimeoutSec / 2) * 1000);
         emit playOk();
         break;
     }

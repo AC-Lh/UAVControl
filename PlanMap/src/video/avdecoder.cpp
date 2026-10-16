@@ -65,13 +65,15 @@ bool AvDecoder::open(Codec codec, const QByteArray &extradata, QString *error)
         return false;
     };
 #ifdef HAVE_FFMPEG
-    AVCodecID id;
+    AVCodecID id = AV_CODEC_ID_NONE;
+    // 不写 default：新增 Codec 枚举值时靠 -Wswitch 编译告警兜住
     switch (codec) {
     case H264: id = AV_CODEC_ID_H264; break;
     case H265: id = AV_CODEC_ID_HEVC; break;
     case AAC:  id = AV_CODEC_ID_AAC;  break;
-    default:   return fail(QStringLiteral("未知编码类型"));
     }
+    if (id == AV_CODEC_ID_NONE)
+        return fail(QStringLiteral("未知编码类型"));
     const AVCodec *decoder = avcodec_find_decoder(id);
     if (!decoder)
         return fail(QStringLiteral("FFmpeg 未内置 %1 解码器").arg(int(id)));
@@ -148,71 +150,93 @@ void AvDecoder::feed(const QByteArray &frame, quint32 rtpTimestamp)
     memcpy(impl.packet->data, frame.constData(), frame.size());
     impl.packet->pts = rtpTimestamp;
 
-    const int sendRet = avcodec_send_packet(impl.ctx, impl.packet);
+    // 排空解码器输出；receive 出错时已计数并上报
+    auto drainFrames = [&]() {
+        for (;;) {
+            const int recvRet = avcodec_receive_frame(impl.ctx, impl.frame);
+            if (recvRet == AVERROR(EAGAIN) || recvRet == AVERROR_EOF)
+                return;
+            if (recvRet < 0) {
+                ++m_failedFrames;
+                emit decodeError(QStringLiteral("receive_frame: %1").arg(avErr(recvRet)));
+                return;
+            }
+            ++m_decodedFrames;
+            if (m_codec == AAC) {
+                // FLTP 平面 float → 16bit 交错小端
+                const int channels = impl.frame->ch_layout.nb_channels;
+                const int samples = impl.frame->nb_samples;
+                // 图传链路只消费单声道/立体声：多声道流钳制输出到 2 声道，
+                // 避免交错缓冲第 3 起声道携带未初始化内存
+                const int outChannels = qBound(1, channels, 2);
+                QByteArray pcm;
+                pcm.resize(samples * outChannels * 2);
+                auto *out = reinterpret_cast<int16_t *>(pcm.data());
+                const float *left = reinterpret_cast<const float *>(impl.frame->data[0]);
+                const float *right = outChannels > 1
+                    ? reinterpret_cast<const float *>(impl.frame->data[1]) : nullptr;
+                for (int i = 0; i < samples; ++i) {
+                    out[i * outChannels] = int16_t(qBound(-32768.0f,
+                        left[i] * 32767.0f, 32767.0f));
+                    if (right)
+                        out[i * outChannels + 1] = int16_t(qBound(-32768.0f,
+                            right[i] * 32767.0f, 32767.0f));
+                }
+                emit audioPcm(pcm, impl.frame->sample_rate, outChannels);
+            } else {
+                // YUV → RGB888：QImage stride 直接作 sws 目标步长，零二次拷贝
+                const int srcW = impl.frame->width;
+                const int srcH = impl.frame->height;
+                const int srcFmt = impl.frame->format;
+                if (!impl.sws || impl.swsSrcW != srcW || impl.swsSrcH != srcH
+                        || impl.swsSrcFmt != srcFmt) {
+                    if (impl.sws)
+                        sws_freeContext(impl.sws);
+                    impl.sws = sws_getContext(srcW, srcH, AVPixelFormat(srcFmt),
+                                              srcW, srcH, AV_PIX_FMT_RGB24,
+                                              SWS_BILINEAR, nullptr, nullptr, nullptr);
+                    impl.swsSrcW = srcW;
+                    impl.swsSrcH = srcH;
+                    impl.swsSrcFmt = srcFmt;
+                    if (!impl.sws) {
+                        emit decodeError(QStringLiteral("sws_getContext 失败"));
+                        av_frame_unref(impl.frame);
+                        return;
+                    }
+                }
+                QImage image(srcW, srcH, QImage::Format_RGB888);
+                uint8_t *dstData[1] = { image.bits() };
+                const int dstStride[1] = { image.bytesPerLine() };
+                // 转换失败时 image 像素是未初始化堆内存，绝不能上屏
+                if (sws_scale(impl.sws, impl.frame->data, impl.frame->linesize,
+                              0, srcH, dstData, dstStride) < 0) {
+                    ++m_failedFrames;
+                    emit decodeError(QStringLiteral("sws_scale 失败"));
+                    av_frame_unref(impl.frame);
+                    return;
+                }
+                emit videoFrame(image, rtpTimestamp);
+            }
+            av_frame_unref(impl.frame);
+        }
+    };
+
+    int sendRet = avcodec_send_packet(impl.ctx, impl.packet);
+    if (sendRet == AVERROR(EAGAIN)) {
+        // FFmpeg 契约：EAGAIN = 输出缓冲满，须先排空 receive_frame，再重发
+        // 同一个包。包数据此刻尚未 unref，重发是安全的——否则该包会被
+        // 静默丢弃，解码器积压时表现为周期性丢帧
+        drainFrames();
+        sendRet = avcodec_send_packet(impl.ctx, impl.packet);
+    }
     av_packet_unref(impl.packet);
-    if (sendRet < 0 && sendRet != AVERROR(EAGAIN)) {
+    if (sendRet < 0) {
         ++m_failedFrames;
         // 坏帧不断流（RTP 丢包导致的引用错乱很常见），计数继续
         emit decodeError(QStringLiteral("send_packet: %1").arg(avErr(sendRet)));
         return;
     }
-    for (;;) {
-        const int recvRet = avcodec_receive_frame(impl.ctx, impl.frame);
-        if (recvRet == AVERROR(EAGAIN) || recvRet == AVERROR_EOF)
-            break;
-        if (recvRet < 0) {
-            ++m_failedFrames;
-            emit decodeError(QStringLiteral("receive_frame: %1").arg(avErr(recvRet)));
-            break;
-        }
-        ++m_decodedFrames;
-        if (m_codec == AAC) {
-            // FLTP 平面 float → 16bit 交错小端
-            const int channels = impl.frame->ch_layout.nb_channels;
-            const int samples = impl.frame->nb_samples;
-            QByteArray pcm;
-            pcm.resize(samples * channels * 2);
-            auto *out = reinterpret_cast<int16_t *>(pcm.data());
-            const float *left = reinterpret_cast<const float *>(impl.frame->data[0]);
-            const float *right = channels > 1
-                ? reinterpret_cast<const float *>(impl.frame->data[1]) : nullptr;
-            for (int i = 0; i < samples; ++i) {
-                out[i * channels] = int16_t(qBound(-32768.0f,
-                    left[i] * 32767.0f, 32767.0f));
-                if (right)
-                    out[i * channels + 1] = int16_t(qBound(-32768.0f,
-                        right[i] * 32767.0f, 32767.0f));
-            }
-            emit audioPcm(pcm, impl.frame->sample_rate, channels);
-        } else {
-            // YUV → RGB888：QImage stride 直接作 sws 目标步长，零二次拷贝
-            const int srcW = impl.frame->width;
-            const int srcH = impl.frame->height;
-            const int srcFmt = impl.frame->format;
-            if (!impl.sws || impl.swsSrcW != srcW || impl.swsSrcH != srcH
-                    || impl.swsSrcFmt != srcFmt) {
-                if (impl.sws)
-                    sws_freeContext(impl.sws);
-                impl.sws = sws_getContext(srcW, srcH, AVPixelFormat(srcFmt),
-                                          srcW, srcH, AV_PIX_FMT_RGB24,
-                                          SWS_BILINEAR, nullptr, nullptr, nullptr);
-                impl.swsSrcW = srcW;
-                impl.swsSrcH = srcH;
-                impl.swsSrcFmt = srcFmt;
-                if (!impl.sws) {
-                    emit decodeError(QStringLiteral("sws_getContext 失败"));
-                    break;
-                }
-            }
-            QImage image(srcW, srcH, QImage::Format_RGB888);
-            uint8_t *dstData[1] = { image.bits() };
-            const int dstStride[1] = { image.bytesPerLine() };
-            sws_scale(impl.sws, impl.frame->data, impl.frame->linesize, 0, srcH,
-                      dstData, dstStride);
-            emit videoFrame(image, rtpTimestamp);
-        }
-        av_frame_unref(impl.frame);
-    }
+    drainFrames();
 #else
     Q_UNUSED(frame)
     Q_UNUSED(rtpTimestamp)

@@ -93,6 +93,7 @@ private:
     quint8 m_targetComponent = 1;
     uint16_t m_pendingCommand = 0;
     quint32 m_pendingMode = 0;
+    QString m_pendingModeName;   // 待确认模式名（超时消息用，不从 label 反解）
     int m_ackTimeoutMs = 3000;
     int m_modeTimeoutMs = 5000;
     // IN_PROGRESS 之后飞控在"执行"（arm/takeoff 的前摇可达数秒），

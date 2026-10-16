@@ -44,9 +44,11 @@ echo "############################################################"
 
 section "1. 进程"
 if running 'sim_vehicle\.py'; then yes_ "sim_vehicle.py 在跑"; else no_ "sim_vehicle.py 不在"; fi
-# arducopter 用 -x 精确匹配进程名，彻底避免命令行子串误报
-if pgrep -x arducopter >/dev/null 2>&1; then yes_ "arducopter 在跑"; else no_ "arducopter 不在"; fi
-if running 'mavproxy\.py'; then yes_ "mavproxy.py 在跑"; else no_ "mavproxy.py 不在"; fi
+# arducopter 用 -x 精确匹配进程名，彻底避免命令行子串误报；多实例时数量应等于实例数
+NACCAR="$(pgrep -xc arducopter 2>/dev/null || true)"
+if [ -n "$NACCAR" ] && [ "$NACCAR" -ge 1 ]; then yes_ "arducopter 在跑 × $NACCAR"; else no_ "arducopter 不在"; fi
+NMPROXY="$(pids_external 'mavproxy\.py' | wc -l)"
+if [ "$NMPROXY" -ge 1 ]; then yes_ "mavproxy.py 在跑 × $NMPROXY"; else no_ "mavproxy.py 不在"; fi
 if command -v gz >/dev/null 2>&1; then
     if running 'gz sim'; then yes_ "gz sim 在跑"; else info_ "gz sim 未运行（已安装 Gazebo）"; fi
 else
@@ -100,6 +102,23 @@ fi
 # 5501 不是监听端口：它是 mavproxy --sitl 的目标地址（把仿真状态发给 SITL）
 info_ "tcp:5501 不参与检查：它是 mavproxy --sitl 的目标地址，正常不 LISTEN"
 
+# 多实例（start_multi_sim.sh）：实例 i 的 SITL TCP = 5760+10*i，遥测 UDP = 14550+i
+MULTI_LISTEN=""
+MULTI_ESTAB=""
+for p in 5760 5770 5780 5790 5800 5810 5820 5830; do
+    ss -tln 2>/dev/null | grep -q ":${p}\b" && MULTI_LISTEN="$MULTI_LISTEN $p"
+    ss -tn  2>/dev/null | grep ":${p}\b" | grep -q ESTAB && MULTI_ESTAB="$MULTI_ESTAB $p"
+done
+if [ -n "$MULTI_LISTEN" ]; then
+    N_INST=$(( $(echo "$MULTI_LISTEN" | wc -w) ))
+    yes_ "多实例 SITL × $N_INST 在监听:${MULTI_LISTEN}（tcp = 5760+10*i）"
+    if [ "$(echo "$MULTI_ESTAB" | wc -w)" -eq "$N_INST" ]; then
+        yes_ "全部实例 mavproxy 已接入:${MULTI_ESTAB}"
+    else
+        no_ "有实例未接入（LISTEN:${MULTI_LISTEN} vs ESTAB:${MULTI_ESTAB:-无}）"
+    fi
+fi
+
 section "4. 环境（坑 3 / 坑 4）"
 echo "  DISPLAY = [${DISPLAY:-}]   （非交互式 SSH 为空是正常的）"
 
@@ -137,11 +156,13 @@ else
 fi
 LATEST="$(ls -1dt "$HOME"/logs/*/ 2>/dev/null | head -1 || true)"
 if [ -n "$LATEST" ]; then
-    for f in "$LATEST/console.log" "$LATEST"/tmp/*.log "$LATEST/gz-sim.log"; do
+    # 单实例布局：console.log + tmp/*.log；多实例布局：inst*/ 下各有一套
+    for f in "$LATEST/console.log" "$LATEST"/tmp/*.log \
+             "$LATEST"/inst*/console.log "$LATEST"/inst*/tmp/*.log "$LATEST/gz-sim.log"; do
         [ -s "$f" ] || continue
         echo
-        echo "  --- $f （末 12 行）"
-        tail -n 12 "$f" | sed 's/^/    /'
+        echo "  --- $f （末 8 行）"
+        tail -n 8 "$f" | sed 's/^/    /'
     done
 fi
 

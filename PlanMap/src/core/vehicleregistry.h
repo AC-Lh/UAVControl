@@ -33,6 +33,17 @@ public:
     VehicleState *vehicle(quint8 sysid) const;
     VehicleState *vehicleForSysid(quint8 sysid) const { return vehicle(sysid); }
 
+    // ---- 机群面板（QML FleetDrawer）----
+    // 手动切换"当前飞机"：机群面板点行即切监控对象。未知 sysid 返回 false
+    // 不动 current；切换成功发 currentChanged（下游 root.vehicle/控制类
+    // 全链路随动，与首心跳自动选定同一通知路径）。
+    Q_INVOKABLE bool setCurrentSysid(int sysid);
+    // 机队快照：按 sysid 升序输出全部在册车辆 [{sysid, flightMode, armed,
+    // heartbeatValid}, ...]。QML 侧 get(i) 不建立绑定依赖（ListMode 同款
+    // 教训），快照 + 显式刷新（vehiclesChanged / 抽屉打开 / 1Hz 心跳档）
+    // 是同一套"单一事实 + 手动刷新"惯例。
+    Q_INVOKABLE QVariantList fleetSnapshot() const;
+
 signals:
     void vehicleAdded(VehicleState *vehicle);
     void vehicleRemoved(quint8 sysid);

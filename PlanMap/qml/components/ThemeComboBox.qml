@@ -50,6 +50,15 @@ ComboBox {
 
     delegate: ItemDelegate {
         id: comboItem
+        // Qt 5.12 的 ItemDelegate 没有 model→text 自动同步（5.15 才加入该
+        // 特性，实证见 2026-10-16 排查：comboItem.text 恒为空 → 下拉选项
+        // 全空白但闭合态显示正常）。必须显式绑定：无 textRole 用 modelData
+        //（QStringList / JS 数组），有 textRole 取 model[role]
+        text: control.textRole
+              ? (Array.isArray(control.model)
+                     ? modelData[control.textRole]
+                     : model[control.textRole])
+              : modelData
         width: ListView.view ? ListView.view.width : control.width
         height: Math.round(30 * Theme.screenScale)
         hoverEnabled: true

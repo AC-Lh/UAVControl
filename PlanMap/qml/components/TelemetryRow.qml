@@ -1,4 +1,5 @@
 import QtQuick 2.12
+import QtQuick.Controls 2.12
 import QtQuick.Layouts 1.12
 
 // 一行遥测读数：标签 / 数值 / 单位。
@@ -10,6 +11,9 @@ RowLayout {
     property string value: "—"
     property string unit: ""
     property int labelWidth: 88
+    // 悬停解释（impeccable critique 帮助项）：HDOP/EKF 等黑话缩写的
+    // 内联教学，默认空 = 不显示，对既有 20+ 行消费零侵入
+    property string hint: ""
 
     spacing: 6
 
@@ -24,6 +28,11 @@ RowLayout {
         color: Theme.textSecondary
         Layout.preferredWidth: row.labelWidth
         elide: Text.ElideRight
+
+        HoverHandler { id: labelHover }
+        ToolTip.visible: row.hint !== "" && labelHover.hovered
+        ToolTip.delay: 400
+        ToolTip.text: row.hint
     }
     Text {
         text: row.value

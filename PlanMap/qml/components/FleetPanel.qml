@@ -1,0 +1,268 @@
+import QtQuick 2.12
+import QtQuick.Controls 2.12
+import QtQuick.Layouts 1.12
+
+// 机群侧栏（布局第三列：[地图 | 视频+控制 | 机群]）。
+//
+// 2026-10-15 按用户方案重做（浮层抽屉否决——展开遮按钮、收纳残条叠内容）：
+// 本列参与 RowLayout 布局，任何状态都不叠在按钮上。
+//   · 展开 = 列宽 280，右列让出宽度（rightPanel preferred 同步减去本列宽，
+//     地图恒占界面 1/2 不变）；
+//   · 收纳 = 列宽收到 26px 竖条，面板内容随列缘右移滑出容器被裁剪
+//     （"向右隐藏"），释放的宽度由右列即时回填（RowLayout 逐帧回流，
+//     240ms OutCubic 与主题/抽屉动画同档）；
+//   · 全屏态（地图/视频全屏）整列隐藏，布局忽略不可见项，空间全额让出。
+//
+// 数据契约（与 main.qml 接线、tst_mapqml 锚定一致）：
+//   model = droneModel（sysid/callsign/armed/online 四角色，机队单一事实）
+//   currentSysid = root.activeDroneSysid（0 = 未连接，无行高亮）
+//   videoUrlFor(sysid) = 每机记忆的视频地址（"" = 无记忆）→ 行内 ▣ 标记
+//   点行 → switchRequested(sysid)（main 切 current + 按需重连视频）
+//   空态必须引导接入（"无飞机在线"），不留白板。
+Rectangle {
+    id: root
+
+    signal switchRequested(int sysid)
+
+    property bool open: false
+    property var model: null
+    property int currentSysid: 0
+    // 每机视频地址查询（main.qml 注入 fleetVideoUrl，避免组件直读设置库）
+    property var videoUrlFor: function(sysid) { return "" }
+    property bool touchMode: false
+
+    readonly property int railW: 26
+    readonly property int expandedW: 280
+
+    // 列宽动画（Behavior 不能挂 readonly——既有教训）。RowLayout 取
+    // implicitWidth 为首选宽，逐帧回流即可让右列让位/回填，无跳变。
+    property int shownW: open ? expandedW : railW
+    Behavior on shownW { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+    implicitWidth: shownW
+
+    clip: true
+    color: Theme.surface
+
+    // 左缘分隔线（列界）
+    Rectangle {
+        anchors { top: parent.top; bottom: parent.bottom; left: parent.left }
+        width: 1
+        color: Theme.border
+    }
+
+    // ---- 面板内容（展开态；收纳时随列缘右移滑出被裁剪）----
+    ColumnLayout {
+        id: panelCol
+        x: 0
+        width: expandedW
+        anchors { top: parent.top; bottom: parent.bottom }
+        spacing: Theme.spaceSM
+
+        // 标题行：机群 N + 收起
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.margins: Theme.spaceSM
+            spacing: 6
+
+            Text {
+                text: "机群 " + (root.model ? root.model.count : 0)
+                font.pixelSize: Theme.fontHeading
+                font.bold: true
+                color: Theme.textPrimary
+                Layout.fillWidth: true
+            }
+            ActionButton {
+                text: "收起 ›"
+                implicitHeight: root.touchMode ? 44 : 24
+                font.pixelSize: Theme.fontLabel
+                Layout.preferredWidth: root.touchMode ? 72 : 56
+                baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                onClicked: root.open = false
+            }
+        }
+
+        // 机群列表：内容超出列高时列表内滚动（行多不挤标题/说明）
+        Flickable {
+            id: listFlick
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            implicitHeight: fleetList.implicitHeight
+            contentWidth: width
+            contentHeight: fleetList.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+            ScrollBar.vertical: ScrollBar { }
+
+            ColumnLayout {
+                id: fleetList
+                width: listFlick.width
+                spacing: 4
+
+                // 空态：引导接入，不留白板
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: !root.model || root.model.count === 0
+                    spacing: 6
+
+                    Text {
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.topMargin: Theme.spaceLG
+                        text: "无飞机在线"
+                        font.pixelSize: Theme.fontEmphasis
+                        font.bold: true
+                        color: Theme.textSecondary
+                    }
+                    Text {
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.bottomMargin: Theme.spaceLG
+                        text: "建立 MAVLink 链路后\n机群在此列出，点行切换监控"
+                        horizontalAlignment: Text.AlignHCenter
+                        font.pixelSize: Theme.fontBody
+                        color: Theme.textSecondary
+                    }
+                }
+
+                Repeater {
+                    model: root.model
+
+                    delegate: Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: root.touchMode ? 44 : 42
+                        radius: 8
+                        // 选中/悬停底色过渡 90ms（与 ActionButton/DetailTabButton
+                        // 同一惯例——状态切换不闪烁）
+                        Behavior on color { ColorAnimation { duration: 90 } }
+                        color: model.online && model.sysid === root.currentSysid
+                               ? Theme.selection
+                               : rowHover.hovered ? Theme.surfaceRaised
+                               : "transparent"
+                        border.width: model.online && model.sysid === root.currentSysid ? 1 : 0
+                        border.color: Theme.accent
+
+                        activeFocusOnTab: true
+                        Keys.onReturnPressed: root.switchRequested(model.sysid)
+                        Keys.onEnterPressed: root.switchRequested(model.sysid)
+                        Accessible.role: Accessible.ListItem
+                        Accessible.name: "飞机 " + model.sysid + "，"
+                            + (model.online ? (model.armed ? "已解锁" : "已上锁")
+                                            : "无数据")
+                            + (model.sysid === root.currentSysid
+                               ? "，当前监控" : "，点击切换监控")
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 8
+                            spacing: 6
+
+                            // 识别色块：与顶栏/地图机标同色源（三处一致承诺）
+                            Rectangle {
+                                width: 10; height: 10; radius: 2
+                                color: model.online ? Theme.accent : Theme.borderStrong
+                            }
+                            ColumnLayout {
+                                spacing: 0
+                                Layout.fillWidth: true
+                                Text {
+                                    text: "飞机 " + model.sysid
+                                          + (model.sysid === root.currentSysid ? "  ·  当前" : "")
+                                    font.pixelSize: Theme.fontBody
+                                    font.bold: model.sysid === root.currentSysid
+                                    color: model.online ? Theme.textPrimary : Theme.textSecondary
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    text: model.online
+                                          ? (model.armed ? "已解锁 · " : "已上锁 · ") + model.callsign
+                                          : "无数据"
+                                    font.pixelSize: Theme.fontCaption
+                                    color: model.armed && model.online ? Theme.danger : Theme.textSecondary
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                            }
+                            // 每机视频记忆标记：有记忆地址才显示（无数据不伪装）
+                            Text {
+                                visible: root.videoUrlFor(model.sysid) !== ""
+                                text: "▣"
+                                font.pixelSize: 13
+                                color: Theme.info
+                            }
+                        }
+                        HoverHandler { id: rowHover }
+                        TapHandler {
+                            onTapped: {
+                                if (model.sysid !== root.currentSysid) {
+                                    root.switchRequested(model.sysid)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 底部说明：视频标记语义（一行，克制）
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceSM
+            Layout.rightMargin: Theme.spaceSM
+            Layout.bottomMargin: Theme.spaceSM
+            visible: root.model && root.model.count > 0
+            text: "▣ = 该机有记忆的视频地址，切换时自动接入"
+            font.pixelSize: Theme.fontCaption
+            color: Theme.textSecondary
+            wrapMode: Text.Wrap
+        }
+    }
+
+    // ---- 收纳竖条（26px，覆盖面板残缘；展开态淡出让位）----
+    Rectangle {
+        id: rail
+        anchors { top: parent.top; bottom: parent.bottom; left: parent.left }
+        width: root.railW
+        color: root.color
+        opacity: root.open ? 0 : 1
+        visible: opacity > 0.01
+        Behavior on opacity { NumberAnimation { duration: 150 } }
+
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top; anchors.topMargin: Theme.spaceMD
+            text: "‹"
+            font.pixelSize: 13; font.bold: true
+            color: Theme.textPrimary
+        }
+        // 竖排"机群"标签（旋转 90° 顺时针，自上而下阅读）
+        Text {
+            anchors.centerIn: parent
+            rotation: 90
+            text: "机群"
+            font.pixelSize: 12; font.bold: true
+            color: Theme.textSecondary
+        }
+        // 在线数角标
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.spaceMD
+            width: 18; height: 18; radius: 9
+            visible: root.model && root.model.count > 0
+            color: Theme.accentDeep
+            Text {
+                anchors.centerIn: parent
+                text: root.model ? root.model.count : 0
+                font.pixelSize: 10; font.bold: true
+                color: Theme.accentForeground
+            }
+        }
+        MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.open = true
+        }
+        Accessible.role: Accessible.Button
+        Accessible.name: "展开机群面板，" + (root.model ? root.model.count : 0) + " 架在线"
+        Accessible.onPressAction: root.open = true
+    }
+}

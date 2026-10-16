@@ -103,6 +103,10 @@ public:
     Q_INVOKABLE bool downloadMission();
     Q_INVOKABLE bool clearMission();
     Q_INVOKABLE bool setCurrentItem(int seq);
+    // 操作员主动取消在途传输（上传/下载/清除/命令方向均可）：
+    // 走 finishFailure 既有收口（busy=false、定时器停、状态文案），
+    // 语义区别仅在状态文本明示"已取消"而非超时/失败
+    Q_INVOKABLE void cancelTransfer();
 
 signals:
     void stateChanged();
@@ -140,7 +144,9 @@ private:
         float z = 0.0f;
     };
 
-    void buildItems(const QVariantList &waypoints);
+    // 组装上传项（seq0 home + 航点）。坐标做 finite 与 ±90/±180 域校验
+    //（发往飞控执行的数据是最高价值校验点），非法时返回 false 并填 error
+    bool buildItems(const QVariantList &waypoints, QString *error = nullptr);
     void sendMissionCount();
     void sendItem(uint16_t seq);
     void sendRequestList();

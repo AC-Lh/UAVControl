@@ -56,8 +56,10 @@ cd D:\UAVControl\tools\sim
 
 ```bash
 ~/start_sim.sh                          # 纯 SITL，北京 39.9042,116.4074,50,0
+~/start_multi_sim.sh                    # 多实例：默认 3 架（多机编队仿真）
+N=5 ~/start_multi_sim.sh                # 多实例：5 架（1..8）
 ~/check_sim.sh                          # 链路一键诊断
-~/stop_sim.sh                           # 干净停止并确认端口释放
+~/stop_sim.sh                           # 干净停止并确认端口释放（含多实例端口）
 
 ~/start_sim.sh gazebo                   # Gazebo 模式：已彻底移除，以退出码 3 明确报错
 ~/cleanup-artifacts.sh                  # 预览可清理的运行残留（默认 dry-run）
@@ -90,6 +92,49 @@ python tools\udp_probe.py --seconds 20 --log tools\sim\logs\verify.log
 ```
 
 `--seconds` 到点自动结束并按收包数量给出退出码（`0` = 收到 MAVLink）。
+
+### 多实例（多机编队仿真，2026-10-16 新增）
+
+`~/start_multi_sim.sh` 在同一台 VM 上并行跑 N 架**完全独立**的 SITL。每架机隔离
+SYSID、端口、进程、工作目录与日志，互不干扰：
+
+| 实例 | SYSID | SITL TCP | 遥测 UDP（→ 192.168.150.1） | 起始位置 |
+|---|---|---|---|---|
+| 0 | 1 | 5760 | 14550 | 基准点（SITL_LOC，实例 0 在原点） |
+| 1 | 2 | 5770 | 14551 | 基准点沿方位角偏移 SPACING 米 |
+| 2 | 3 | 5780 | 14552 | 基准点沿方位角偏移 2·SPACING 米 |
+
+```
+[VM 192.168.150.101]                                [Windows 192.168.150.1]
+  arducopter -I0 SYSID=1 ─ tcp:5760 ─┐
+  arducopter -I1 SYSID=2 ─ tcp:5770 ─┼─ 各自 mavproxy --daemon
+  arducopter -I2 SYSID=3 ─ tcp:5780 ─┘      ├─ udp:14550 → PlanMap/QGC（实例 0）
+                                            ├─ udp:14551 → （实例 1）
+                                            └─ udp:14552 → （实例 2）
+```
+
+要点：
+
+- **规则**：`SITL TCP = 5760 + 10*i`（`sim_vehicle.py -I i` 的固定规则）；
+  `遥测 UDP = 14550 + i`；`MAV_SYSID = i + 1`（实例 0 仍是 1，与单机链路兼容）。
+- **起始位置**：实例 0 用 `SITL_LOC`，其余沿 `BEARING`（默认正北）每 `SPACING`
+  （默认 50 m）一架，脚本内按经纬度换算，避免多机叠在同一个 HOME 上。
+- **每实例独立 cwd**（`~/logs/<ts>/inst<i>/`）：SITL 把 `eeprom.bin` 等运行时文件
+  写在启动目录，共用会互相覆盖；`TMPDIR` 也按实例隔离，否则 N 个 arducopter
+  争写同一个 `ArduCopter.log`（坑 4 的多实例版）。
+- **绝不并发构建**：`REBUILD=1` 时脚本先串行执行一次 `waf copter` 再启动（坑 6）；
+  默认 `--no-rebuild` 秒级启动。
+- **验证**（Windows，D:\UAVControl 下）：
+
+  ```powershell
+  python tools\udp_probe.py --seconds 15 --port 14550   # 实例 0，sysid 应为 1
+  python tools\udp_probe.py --seconds 15 --port 14551   # 实例 1，sysid 应为 2
+  ```
+
+- **日志**：`Z:\<时间戳>\inst<i>\console.log`（sim_vehicle+mavproxy）、
+  `Z:\<时间戳>\inst<i>\tmp\ArduCopter.log`（车辆控制台）。
+- `stop_sim.sh` 的 pkill 按模式全杀，多实例一次停干净；端口释放检查已覆盖
+  5760..5830（8 实例）。`check_sim.sh` 第 1/3 节会显示实例数与各实例接入状态。
 
 ---
 
@@ -215,6 +260,7 @@ VM 猜。`start_sim.sh` 把 `TMPDIR` 指到 `~/logs/<时间戳>/tmp/` 后，车�
 | 2026-09-30 | `deploy-to-vm.ps1` 修正 | 旧脚本备份改为**默认跳过**（`-BackupLegacy` 才执行），修掉"清理掉 `.bak-*` 后下次部署又重建、等于撤销清理"的循环。 |
 | 2026-09-30 | `check_sim.sh` 修正 | 进程检测改为"排除本诊断自身及父进程链"+ 对 arducopter 用 `pgrep -x` 精确匹配，修掉 **`pgrep -f` 命令行子串假阳性**（实测：外层命令含 `arducopter`/`gz sim` 字样时曾误报"在跑"）；Gazebo 已卸载后不再对 9002 报红。已用对抗性命令复测。 |
 | 2026-09-30 | `sitl` 卸载后复测 | **通过**。15 秒收到 409 个 MAVLink v2 包，`HEARTBEAT`/`ATTITUDE`/`GLOBAL_POSITION_INT`/`VFR_HUD` 齐全 → 卸载未影响遥测链路。`gazebo` 模式以退出码 3 明确报错。 |
+| 2026-10-16 | **多实例 `start_multi_sim.sh`（N=3）** | **通过**。3 架并行：tcp 5760/5770/5780 全部 LISTEN + ESTABLISHED；Windows 探针 14550/14551/14552 各收 1638~2184 包（约 108 pkt/s），**sysid 分别为 1/2/3**、源端口相互独立；HOME 沿正北每 50 m 一架（39.9042 / 39.90465 / 39.90510）；每实例独立 cwd 与 TMPDIR；`stop_sim.sh` 一次全停、5760..5830 端口全部释放。 |
 
 ---
 

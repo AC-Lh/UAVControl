@@ -1,9 +1,12 @@
 #include <QGuiApplication>
+#include <QAbstractNetworkCache>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlNetworkAccessManagerFactory>
+#include <QMutex>
 #include <QNetworkAccessManager>
 #include <QNetworkDiskCache>
+#include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QStandardPaths>
 #include <QDebug>
@@ -49,7 +52,7 @@ protected:
                                  QIODevice *outgoingData) override
     {
         if (op == GetOperation
-                && originalRequest.url().host().contains(QStringLiteral("autonavi.com"))) {
+            && originalRequest.url().host().contains(QStringLiteral("autonavi.com"))) {
             QNetworkRequest req(originalRequest);
             req.setAttribute(QNetworkRequest::CacheLoadControlAttribute,
                              QNetworkRequest::PreferCache);
@@ -57,6 +60,68 @@ protected:
         }
         return QNetworkAccessManager::createRequest(op, originalRequest, outgoingData);
     }
+};
+
+// QNetworkDiskCache 的互斥包装：全部缓存表操作（prepare/data/insert/
+// remove/metaData/clear）跨 GUI 线程与 QQuickPixmapReader 线程共享单实例，
+// 无锁并发是结构性数据竞争（见 sharedTileCache 注释）。
+// backend 的内部过期 timer 不经此锁，剩余窗口极小且 Qt 5.12 无从根治。
+// 注：Qt 5.12 的 prepare() 返回 QIODevice*，其后续写入发生在调用方线程
+// 锁外——锁保护的是缓存表结构操作本身。
+class LockedDiskCache : public QAbstractNetworkCache
+{
+public:
+    LockedDiskCache(QNetworkDiskCache *backend, QObject *parent)
+        : QAbstractNetworkCache(parent)
+        , m_backend(backend)
+    {
+    }
+    ~LockedDiskCache() override { delete m_backend; }
+
+    QNetworkCacheMetaData metaData(const QUrl &url) override
+    {
+        QMutexLocker locker(&m_mutex);
+        return m_backend->metaData(url);
+    }
+    void updateMetaData(const QNetworkCacheMetaData &metaData) override
+    {
+        QMutexLocker locker(&m_mutex);
+        m_backend->updateMetaData(metaData);
+    }
+    QIODevice *data(const QUrl &url) override
+    {
+        QMutexLocker locker(&m_mutex);
+        return m_backend->data(url);
+    }
+    bool remove(const QUrl &url) override
+    {
+        QMutexLocker locker(&m_mutex);
+        return m_backend->remove(url);
+    }
+    qint64 cacheSize() const override
+    {
+        QMutexLocker locker(&m_mutex);
+        return m_backend->cacheSize();
+    }
+    void clear() override
+    {
+        QMutexLocker locker(&m_mutex);
+        m_backend->clear();
+    }
+    void insert(QIODevice *device) override
+    {
+        QMutexLocker locker(&m_mutex);
+        m_backend->insert(device);
+    }
+    QIODevice *prepare(const QNetworkCacheMetaData &metaData) override
+    {
+        QMutexLocker locker(&m_mutex);
+        return m_backend->prepare(metaData);
+    }
+
+private:
+    mutable QMutex m_mutex;
+    QNetworkDiskCache *m_backend;
 };
 
 } // namespace
@@ -81,28 +146,30 @@ void tileCacheWarningFilter(QtMsgType type, const QMessageLogContext &context,
 // 而一个 1600×900 窗口需要约 28 张 —— 平移时瓦片会被反复重新下载。
 //
 // 缓存是全局共享单例：QML 显示层与 TileDownloader（离线包预下载）必须
-// 读写同一个 QNetworkDiskCache 实例——多个实例指向同一目录会互相破坏
-// 缓存索引。共享后，预下载的瓦片显示层直接 PreferCache 命中。
+// 读写同一个缓存实例——多个实例指向同一目录会互相破坏缓存索引。共享后，
+// 预下载的瓦片显示层直接 PreferCache 命中。
 //
-// 线程模型（实测确认）：Qt 5.12 的 QQuickPixmapReader 是独立线程，工厂
-// create() 在该线程被调用，即显示层 NAM 生命周期挂在 reader 线程；缓存
-// 对象则归 GUI 线程（parent = qApp）。实测该跨线程组合命中/未命中均正常。
-// 但有一条硬约束：所有使用该缓存的 QNetworkAccessManager 必须共存不销毁
-//（工厂 NAM 与 TileDownloader 的 m_nam 生命周期都是全程）——实测同进程内
-// "前一个 NAM 已析构、新 NAM 再挂同一缓存"的命中路径会访问冲突。
-QNetworkDiskCache *g_tileCache = nullptr;
-QNetworkDiskCache *sharedTileCache()
+// 线程模型：Qt 5.12 的 QQuickPixmapReader 是独立线程，工厂 create() 在该
+// 线程被调用，显示层 NAM 的缓存命中/写入跑在 reader 线程；TileDownloader
+// 的 metaData/remove/clear/下载写入跑在 GUI 线程。QNetworkDiskCache 无内部
+// 锁，两线程并发访问同一实例是数据竞争（QCache 结构性破坏，症状即下文
+// 记录的"命中路径访问冲突"）。LockedDiskCache 用互斥量把全部缓存表操作
+// 串行化——backend 内部的容量过期 timer 仍有极小窗口（Qt 5.12 无从根治），
+// 但高频 per-tile 路径的竞争面已消除。
+QAbstractNetworkCache *g_tileCache = nullptr;
+QAbstractNetworkCache *sharedTileCache()
 {
     if (!g_tileCache) {
-        g_tileCache = new QNetworkDiskCache(qApp);
-        g_tileCache->setCacheDirectory(QStandardPaths::writableLocation(
-                                           QStandardPaths::CacheLocation)
-                                       + QStringLiteral("/tiles"));
+        auto *disk = new QNetworkDiskCache(qApp);
+        disk->setCacheDirectory(QStandardPaths::writableLocation(
+                                    QStandardPaths::CacheLocation)
+                                + QStringLiteral("/tiles"));
         // QNetworkDiskCache 默认只有 50 MB，对瓦片地图远远不够。
         // 一张瓦片约 30-80 KB，2 GB 可存数万张，足以覆盖常用作业区域。
-        g_tileCache->setMaximumCacheSize(2LL * 1024 * 1024 * 1024);
-        qInfo() << "[Tiles] disk cache at" << g_tileCache->cacheDirectory()
-                << "max" << (g_tileCache->maximumCacheSize() / (1024 * 1024)) << "MB"
+        disk->setMaximumCacheSize(2LL * 1024 * 1024 * 1024);
+        g_tileCache = new LockedDiskCache(disk, qApp);
+        qInfo() << "[Tiles] disk cache at" << disk->cacheDirectory()
+                << "max" << (disk->maximumCacheSize() / (1024 * 1024)) << "MB"
                 << "(cache-first: browsed tiles work offline)";
     }
     return g_tileCache;
@@ -115,6 +182,15 @@ public:
     {
         auto *nam = new TileCacheAccessManager(parent);
         nam->setCache(sharedTileCache());
+        // sslErrors 显式处理：Qt 默认（信号无人接）整个请求静默失败。
+        // 瓦片源是公开 CDN，证书异常多因现场系统时间漂移/节点轮换，
+        // 地图可用性优先——显式忽略并留日志
+        QObject::connect(nam, &QNetworkAccessManager::sslErrors, nam,
+                         [](QNetworkReply *reply, const QList<QSslError> &errors) {
+            qWarning() << "[SSL] tile request cert issue ignored, errors ="
+                       << errors.count();
+            reply->ignoreSslErrors();
+        });
         return nam;
     }
 };
@@ -163,10 +239,13 @@ int main(int argc, char *argv[])
     QObject::connect(&videoStream, &VideoController::logMessage,
                      [](const QString &line) { qInfo() << qPrintable(line); });
 
-    QQmlApplicationEngine engine;
+    // NAM 工厂：声明在 engine 之前（栈析构逆序 → factory 比 engine 后死）。
     // 必须在 engine.load() 之前安装：QML 的 Image 网络请求是在引擎初始化时
-    // 取用该工厂的，装晚了就不生效。
-    engine.setNetworkAccessManagerFactory(new CachingNetworkAccessManagerFactory);
+    // 取用该工厂的，装晚了就不生效。栈对象——引擎文档明确不接管工厂所有权，
+    // 裸 new 是进程级泄漏
+    CachingNetworkAccessManagerFactory namFactory;
+    QQmlApplicationEngine engine;
+    engine.setNetworkAccessManagerFactory(&namFactory);
 
     // 系统深浅色探测（主题跟随系统用）：首启 QML 读 appUsesDarkTheme
     // 决定初始主题。必须先于 load() 注册——main.qml 顶层 onCompleted 就读它。
@@ -194,7 +273,10 @@ int main(int argc, char *argv[])
     ChartExporter chartExporter;
     engine.rootContext()->setContextProperty("chartExporter", &chartExporter);
 
-    TileDownloader tileDownloader(sharedTileCache(), &app);
+    TileDownloader tileDownloader(sharedTileCache(),
+                                  QStandardPaths::writableLocation(
+                                      QStandardPaths::CacheLocation)
+                                      + QStringLiteral("/tiles"), &app);
     engine.rootContext()->setContextProperty("tileDownloader", &tileDownloader);
 
     MavlinkLink mavlinkLink(&app);
