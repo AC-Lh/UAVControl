@@ -64,6 +64,7 @@ HEADERS += \
     src/control/flightcontrol.h \
     src/control/missioncontrol.h \
     src/control/parametercontrol.h \
+    src/control/compasscalibration.h \
     src/core/chartexporter.h \
     src/core/framelesshelper.h \
     src/core/systemtheme.h \
@@ -86,6 +87,7 @@ SOURCES += \
     src/control/flightcontrol.cpp \
     src/control/missioncontrol.cpp \
     src/control/parametercontrol.cpp \
+    src/control/compasscalibration.cpp \
     src/core/chartexporter.cpp \
     src/core/framelesshelper.cpp \
     src/core/systemtheme.cpp \

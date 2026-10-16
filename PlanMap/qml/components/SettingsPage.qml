@@ -52,6 +52,7 @@ Rectangle {
 
     // ---- 注入（实例化处绑定）----
     property var store: null              // Qt.labs.settings 对象（落盘真相）
+    property var currentVehicle: null     // 当前在控飞机（main.qml 注入，传感器兼容面板只读）
     property bool satelliteMode: false    // 运行态回显（main.qml 绑定）
     property real uiScaleValue: 1.0       // 界面缩放展示（main.qml 绑定 uiScale）
     // 图传预设：数据与落盘函数归 main.qml（单一真相），本页只做管理 UI。
@@ -108,6 +109,7 @@ Rectangle {
         { key: "map",     name: "地图",   desc: "底图与缓存" },
         { key: "video",   name: "图传",   desc: "RTSP/SRT 视频接入" },
         { key: "link",    name: "数传链路", desc: "MAVLink UDP" },
+        { key: "sensor",  name: "传感器", desc: "罗盘与校准" },
         { key: "about",   name: "关于",   desc: "版本与部署信息" }
     ]
 
@@ -415,7 +417,7 @@ Rectangle {
                             Item { Layout.fillWidth: true }
                         }
                         Text {
-                            text: "选择后窗口大小立即改变并记住（重启保持）。「铺满」最大化窗口；屏幕小于所选分辨率时自动收缩，不会超出桌面。手动拖拽窗口边缘调整大小不改变此设置。"
+                            text: "选择后窗口大小立即改变并记住（重启保持）。固定分辨率档会同时下调界面缩放避免组件溢出；「自适应/铺满」按屏幕分辨率自动缩放。屏幕小于所选分辨率时自动收缩，不会超出桌面。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -972,6 +974,186 @@ Rectangle {
                         }
                         Text {
                             text: "飞控/数传把心跳发往本机该 UDP 端口即可建立链路。改动立即重启监听并持久化；SITL 仿真通常使用 14550。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    Item { Layout.fillHeight: true }
+                }
+            }
+
+            // ================= 传感器 =================
+            Flickable {
+                clip: true
+                contentWidth: width
+                contentHeight: sensorCol.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { }
+
+                ColumnLayout {
+                    id: sensorCol
+                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
+                    spacing: Theme.spaceXL
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "罗盘校准"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
+
+                        // ---- 状态与进度 ----
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Rectangle {
+                                Layout.alignment: Qt.AlignVCenter
+                                width: 6; height: 6; radius: 3
+                                color: compassCal.calibrating ? Theme.warning
+                                     : compassCal.calStatus === 4 ? Theme.success
+                                     : compassCal.calStatus >= 5 ? Theme.danger
+                                     : Theme.textSecondary
+                            }
+                            Text {
+                                text: "状态：" + compassCal.statusText
+                                font.pixelSize: Theme.fontBody
+                                color: Theme.textPrimary
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        // 进度条（校准中显示）
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 6
+                            radius: 3
+                            color: Theme.border
+                            visible: compassCal.calibrating
+                            Rectangle {
+                                width: parent.width * (compassCal.progressPct / 100.0)
+                                height: parent.height
+                                radius: 3
+                                color: Theme.accentDeep
+                            }
+                        }
+
+                        // 质量系数与上一次报告
+                        Text {
+                            text: "质量系数：" + (compassCal.fitness > 0 ? compassCal.fitness.toFixed(2) : "—")
+                            font.pixelSize: Theme.fontBody
+                            color: Theme.textSecondary
+                            visible: compassCal.fitness > 0
+                        }
+                        Text {
+                            text: compassCal.lastReportText
+                            font.pixelSize: Theme.fontLabel
+                            color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                            visible: compassCal.lastReportText !== ""
+                        }
+
+                        // ---- 操作按钮 ----
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+
+                            ActionButton {
+                                text: compassCal.calibrating ? "校准中…" : "开始校准"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(96 * Theme.screenScale)
+                                baseColor: Theme.accentDeep; pressedColor: Theme.accent
+                                enabled: compassCal.canControl && !compassCal.busy && !compassCal.calibrating
+                                onClicked: compassCal.startCalibration()
+                            }
+                            ActionButton {
+                                text: "接受结果"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(96 * Theme.screenScale)
+                                baseColor: Theme.success; pressedColor: Theme.success
+                                enabled: compassCal.canControl && !compassCal.busy && compassCal.calStatus === 4
+                                onClicked: compassCal.acceptCalibration()
+                            }
+                            ActionButton {
+                                text: "取消校准"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(96 * Theme.screenScale)
+                                baseColor: Theme.dangerDeep; pressedColor: Theme.danger
+                                enabled: compassCal.canControl && !compassCal.busy && compassCal.calibrating
+                                onClicked: compassCal.cancelCalibration()
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+
+                        Text {
+                            text: "校准期间请按提示旋转飞机各轴；校准成功后会显示质量系数（越小越好，通常 < 0.5）。校准结果需点击「接受结果」写入飞控，否则重启后丢失。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    // ---- 传感器兼容（飞控上报的传感器安装/启用/健康一览）----
+                    // 数据源是 VehicleState.sensorHealth（SYS_STATUS 三张位图解释，
+                    // 与详情页"上报状态"明细同源）——设置页只做只读呈现，
+                    // 不做第二份解析。数据缺失/未上报时明确显示，不伪装读数。
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "传感器兼容"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
+
+                        Text {
+                            text: !root.currentVehicle ? "未连接飞机"
+                                : !root.currentVehicle.sysStatusValid
+                                  ? "已连接，等待飞控上报传感器状态（SYS_STATUS）"
+                                : ""
+                            font.pixelSize: Theme.fontBody
+                            color: Theme.textSecondary
+                            visible: text !== ""
+                        }
+
+                        Repeater {
+                            model: root.currentVehicle && root.currentVehicle.sysStatusValid
+                                   ? root.currentVehicle.sensorHealth : []
+                            delegate: RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+                                Text {
+                                    text: modelData.name
+                                    font.pixelSize: Theme.fontBody
+                                    color: Theme.textPrimary
+                                    Layout.preferredWidth: Math.round(110 * Theme.screenScale)
+                                }
+                                Rectangle {
+                                    Layout.alignment: Qt.AlignVCenter
+                                    width: 6; height: 6; radius: 3
+                                    color: modelData.status === "正常" ? Theme.success
+                                         : modelData.status === "故障" ? Theme.danger
+                                         : modelData.status === "未知" ? Theme.warning
+                                         : Theme.textSecondary
+                                }
+                                Text {
+                                    text: modelData.status
+                                    font.pixelSize: Theme.fontBody
+                                    color: modelData.status === "正常" ? Theme.success
+                                         : modelData.status === "故障" ? Theme.danger
+                                         : modelData.status === "未知" ? Theme.warning
+                                         : Theme.textSecondary
+                                    Layout.fillWidth: true
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "显示飞控通过 MAVLink SYS_STATUS 上报的传感器安装/启用/健康状态：「故障」表示飞控自检未通过，「未安装」表示飞控未配置该传感器，「未启用」表示已安装但被当前固件配置停用。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true

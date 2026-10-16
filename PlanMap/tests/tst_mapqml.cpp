@@ -823,8 +823,8 @@ void TestMapQml::settingsPageContractIsPresent()
 }
 
 // P4 系统设置页：stub 依赖真实例化。
-// SettingsPage 依赖六个名字（appSettings/tileDownloader/videoStream/
-// mavlinkLink/missionFile/systemTheme），组件文件内的非限定名只走
+// SettingsPage 依赖七个名字（appSettings/tileDownloader/videoStream/
+// mavlinkLink/compassCal/missionFile/systemTheme），组件文件内的非限定名只走
 // 上下文链（看不到实例化处的 id）——所以 stub 必须注册为 context
 // property。做法：第一阶段用纯 QML QtObject 建 stub 树（形态对齐
 // main.cpp 的注册：属性 → property；Q_INVOKABLE → property var 函数；
@@ -881,6 +881,22 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "    property int listenPort: 14550\n"
         "    property var start: function(p) { return true }\n"
         "  }\n"
+        "  property QtObject compassCal: QtObject {\n"
+        "    objectName: \"compassCal\"\n"
+        "    // 字段集与 SettingsPage 罗盘校准面板的绑定一一对应：\n"
+        "    // 探针只验证加载零警告，值取各分支的静默侧\n"
+        "    property bool calibrating: false\n"
+        "    property int calStatus: 0\n"
+        "    property int progressPct: 0\n"
+        "    property double fitness: 0\n"
+        "    property string statusText: \"stub\"\n"
+        "    property string lastReportText: \"\"\n"
+        "    property bool canControl: false\n"
+        "    property bool busy: false\n"
+        "    property var startCalibration: function() { }\n"
+        "    property var acceptCalibration: function() { }\n"
+        "    property var cancelCalibration: function() { }\n"
+        "  }\n"
         "  property QtObject missionFile: QtObject {\n"
         "    objectName: \"missionFile\"\n"
         "    // 真实实现是 Q_INVOKABLE 方法（main.qml 调 missionsRoot()）\n"
@@ -903,7 +919,8 @@ void TestMapQml::settingsPageLoadsAndApplies()
     const QStringList stubNames = {
         QStringLiteral("appSettings"),   QStringLiteral("tileDownloader"),
         QStringLiteral("videoStream"),   QStringLiteral("mavlinkLink"),
-        QStringLiteral("missionFile"),   QStringLiteral("systemTheme")
+        QStringLiteral("compassCal"),    QStringLiteral("missionFile"),
+        QStringLiteral("systemTheme")
     };
     for (const QString &name : stubNames) {
         QObject *stub = stubs->findChild<QObject *>(name);
