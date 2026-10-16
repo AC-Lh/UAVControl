@@ -30,6 +30,9 @@ constexpr int kFrameRelativeAlt = 3;
 // MAV_CMD_NAV_WAYPOINT。第 0 行（Home）按惯例也填这个命令。
 constexpr int kCmdNavWaypoint = 16;
 
+// 空格分隔 WPL 兼容行的分列正则（文件级缓存，避免逐行重编译）
+const QRegularExpression kWsSplit(QStringLiteral("\\s+"));
+
 QString num(double v, int decimals)
 {
     return QString::number(v, 'f', decimals);
@@ -174,6 +177,13 @@ QVariantList MissionFile::loadWpl(const QString &droneKey, const QString &name)
                               .arg(QFileInfo(path).fileName(), file.errorString()));
         return {};
     }
+    // 输入体积上限（与 geometryfilehandler/chartexporter 同族防线）：
+    // 用户可手工放入任意大的文件，readAll 无上限会 OOM/长冻结
+    if (file.size() > 16 * 1024 * 1024) {
+        setMessage(false, QStringLiteral("%1 超过 16MB 体积上限，疑似损坏的航线文件")
+                              .arg(QFileInfo(path).fileName()));
+        return {};
+    }
 
     const QString all = QString::fromUtf8(file.readAll());
     file.close();
@@ -196,9 +206,11 @@ QVariantList MissionFile::loadWpl(const QString &droneKey, const QString &name)
             continue;
 
         QStringList f = line.split(QLatin1Char('\t'));
-        // 兼容用空格分隔的文件（手改过或别的工具导出）
+        // 兼容用空格分隔的文件（手改过或别的工具导出）。
+        // 正则提为文件级 static const：整份空格分隔文件逐行 split 时
+        // 避免 O(n) 次 PCRE 编译（QRegularExpression 构造成本高）
         if (f.size() < kWplColumns)
-            f = line.split(QRegularExpression(QStringLiteral("\\s+")), kSkipEmptyParts);
+            f = line.split(kWsSplit, kSkipEmptyParts);
         if (f.size() < kWplColumns) {
             ++badLines;
             continue;
@@ -228,6 +240,10 @@ QVariantList MissionFile::loadWpl(const QString &droneKey, const QString &name)
             ++badLines;
             continue;
         }
+        // 契约（missionfile.h）承诺返回 seq 字段：写入文件原序号。
+        // 坏行跳过后可能有空洞；上传侧 buildItems 按索引重建并重编号，
+        // 此 seq 供按契约消费的调用方对账
+        w[QStringLiteral("seq")] = seq;
         w[QStringLiteral("cmd")] = cmd;
         w[QStringLiteral("lat")] = lat;
         w[QStringLiteral("lon")] = lon;

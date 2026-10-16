@@ -7,6 +7,11 @@ namespace {
 // 截断（strlen=0），必须显式长度构造（本项目第二次踩 \x00 字面量坑）
 const QByteArray kStartCode(QByteArray::fromRawData("\x00\x00\x00\x01", 4));
 
+// 重组缓冲上限（对照 rtspclient 对 m_rxBuffer 的 4MB 上限）：FU 分片收不到
+// 结束位 / 帧聚合收不到 marker 时若不封顶，损坏或恶意流可致内存无限增长
+const int kMaxFragBytes = 2 * 1024 * 1024;   // 单 NALU 重组上限
+const int kMaxAccumBytes = 4 * 1024 * 1024;  // 单帧聚合上限
+
 QByteArray fromBase64Trimmed(const QString &b64)
 {
     return QByteArray::fromBase64(b64.trimmed().toLatin1());
@@ -128,11 +133,17 @@ void RtpDepacketizer::feedH264(const QByteArray &p, bool marker, quint32 ts)
             // 重拼 NAL 头：原 indicator 的 NRI/F 位 + FU type
             const quint8 naluHdr = static_cast<quint8>(p.at(0))
                 & static_cast<quint8>(0xE0);
-            m_frag = QByteArray(1, static_cast<char>(naluHdr | fuType))
-                + p.mid(2);
+            m_frag.clear();
+            m_frag.append(static_cast<char>(naluHdr | fuType));
+            m_frag.append(p.constData() + 2, p.size() - 2);
             m_fragActive = true;
         } else if (m_fragActive) {
-            m_frag += p.mid(2);
+            if (m_frag.size() + p.size() - 2 > kMaxFragBytes) {
+                emit malformed(QStringLiteral("FU-A 重组缓冲超限"));
+                reset();
+                return;
+            }
+            m_frag.append(p.constData() + 2, p.size() - 2);
         } else {
             emit malformed(QStringLiteral("FU-A 无起始分片，丢弃续片"));
             return;
@@ -190,17 +201,25 @@ void RtpDepacketizer::feedH265(const QByteArray &p, bool marker, quint32 ts)
         const quint8 fuHeader = static_cast<quint8>(p.at(2));
         const bool start = (fuHeader >> 7) & 0x1;
         const bool end = (fuHeader >> 6) & 0x1;
-        const int fuType = (fuHeader >> 1) & 0x3F;
+        // RFC 7798 §4.4.2：FU header = S(1) | E(1) | FuType(6)
+        const int fuType = fuHeader & 0x3F;
         if (start) {
             // 重拼 2 字节 NAL 头：F 位 + 原 Type 换成 FU 类型 + LayerId/TID 原样
             const quint8 hdr0 = static_cast<quint8>((static_cast<quint8>(p.at(0)) & 0x81)
                 | (fuType << 1));
             const quint8 hdr1 = static_cast<quint8>(p.at(1));
-            m_frag = QByteArray(1, static_cast<char>(hdr0))
-                + QByteArray(1, static_cast<char>(hdr1)) + p.mid(3);
+            m_frag.clear();
+            m_frag.append(static_cast<char>(hdr0));
+            m_frag.append(static_cast<char>(hdr1));
+            m_frag.append(p.constData() + 3, p.size() - 3);
             m_fragActive = true;
         } else if (m_fragActive) {
-            m_frag += p.mid(3);
+            if (m_frag.size() + p.size() - 3 > kMaxFragBytes) {
+                emit malformed(QStringLiteral("H265 FU 重组缓冲超限"));
+                reset();
+                return;
+            }
+            m_frag.append(p.constData() + 3, p.size() - 3);
         } else {
             emit malformed(QStringLiteral("H265 FU 无起始分片"));
             return;
@@ -263,7 +282,13 @@ void RtpDepacketizer::accumulateNalu(const QByteArray &nalu, quint32 ts,
         m_accumTs = ts;
         m_accumHasTs = true;
     }
-    m_accum += kStartCode + nalu;
+    if (m_accum.size() + kStartCode.size() + nalu.size() > kMaxAccumBytes) {
+        emit malformed(QStringLiteral("帧聚合缓冲超限"));
+        reset();
+        return;
+    }
+    m_accum.append(kStartCode);
+    m_accum.append(nalu);
     if (flushAfter)
         flushAccum();
 }

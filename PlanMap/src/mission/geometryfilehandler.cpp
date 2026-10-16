@@ -9,22 +9,37 @@ namespace {
 
 // 条目关键字段校验（排查轮 C4）：缺字段/值非法的条目跳过计数，
 // 不再静默填默认值——"半径 0 的圆""无坐标的点"画到地图上是假图形。
+// 经纬度做 ±90/±180 域校验（与 missionfile loadWpl 同标准）：导入的
+// 文件来自任意用户，越界坐标会把标注画到地球另一侧。
 bool itemFieldsValid(const QJsonObject &obj, const QString &type)
 {
+    const auto coordOk = [](double lat, double lon) {
+        return qIsFinite(lat) && qIsFinite(lon)
+            && lat >= -90.0 && lat <= 90.0
+            && lon >= -180.0 && lon <= 180.0;
+    };
     if (type == QStringLiteral("point"))
         return obj.contains(QStringLiteral("lat"))
-            && obj.contains(QStringLiteral("lon"));
+            && obj.contains(QStringLiteral("lon"))
+            && coordOk(obj[QStringLiteral("lat")].toDouble(),
+                       obj[QStringLiteral("lon")].toDouble());
     if (type == QStringLiteral("line"))
         return obj[QStringLiteral("linePath")].toArray().size() >= 2;
     if (type == QStringLiteral("circle"))
         return obj[QStringLiteral("radius")].toDouble() > 0
             && obj.contains(QStringLiteral("centerLat"))
-            && obj.contains(QStringLiteral("centerLon"));
+            && obj.contains(QStringLiteral("centerLon"))
+            && coordOk(obj[QStringLiteral("centerLat")].toDouble(),
+                       obj[QStringLiteral("centerLon")].toDouble());
     if (type == QStringLiteral("rectangle"))
         return obj.contains(QStringLiteral("topLeftLat"))
             && obj.contains(QStringLiteral("topLeftLon"))
             && obj.contains(QStringLiteral("bottomRightLat"))
-            && obj.contains(QStringLiteral("bottomRightLon"));
+            && obj.contains(QStringLiteral("bottomRightLon"))
+            && coordOk(obj[QStringLiteral("topLeftLat")].toDouble(),
+                       obj[QStringLiteral("topLeftLon")].toDouble())
+            && coordOk(obj[QStringLiteral("bottomRightLat")].toDouble(),
+                       obj[QStringLiteral("bottomRightLon")].toDouble());
     return false;
 }
 
@@ -62,8 +77,11 @@ bool GeometryFileHandler::saveToFile(const QString &filePath,
             obj["lon"] = m["lon"].toDouble();
         } else if (type == "line") {
             // linePath is stored as a JSON string in the model
-            QJsonDocument lpDoc = QJsonDocument::fromJson(m["linePath"].toString().toUtf8());
-            obj["linePath"] = lpDoc.array();
+            const QJsonDocument lpDoc = QJsonDocument::fromJson(
+                m["linePath"].toString().toUtf8());
+            // 模型内字符串损坏时 fromJson 返回 null 文档：显式写空数组，
+            // 不让坏数据静默落盘成未定义内容
+            obj["linePath"] = lpDoc.isNull() ? QJsonArray() : lpDoc.array();
             obj["lineDistance"] = m["lineDistance"].toDouble();
         } else if (type == "circle") {
             obj["centerLat"] = m["centerLat"].toDouble();
@@ -80,7 +98,8 @@ bool GeometryFileHandler::saveToFile(const QString &filePath,
 
     QJsonObject root;
     root["version"] = 1;
-    root["savedAt"] = QDateTime::currentDateTime().toString(Qt::ISODate);
+    // UTC 时间戳：任务文件可能跨时区/跨设备交换，本地时区带 DST 歧义
+    root["savedAt"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
     root["count"] = items.size();
     root["geometries"] = items;
 
@@ -110,6 +129,13 @@ QVariant GeometryFileHandler::loadFromFile(const QString &filePath)
     if (!file.open(QIODevice::ReadOnly)) {
         setMessage(false, QStringLiteral("无法读取 %1：%2")
                               .arg(filePath, file.errorString()));
+        return QVariantList();
+    }
+    // 输入体积上限（与 chartexporter 同族防线）：几何文件来自任意用户，
+    // 数 GB 的垃圾文件 readAll 会 OOM/长冻结。正常几何远小于 16MB
+    if (file.size() > 16 * 1024 * 1024) {
+        setMessage(false, QStringLiteral("%1 超过 16MB 体积上限，疑似非几何文件")
+                              .arg(filePath));
         return QVariantList();
     }
 

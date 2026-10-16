@@ -173,6 +173,9 @@ QtObject {
     readonly property color overlayText: "#E8F5E9"    // 视频/地图角标浅绿文字（HUD 惯例）
     readonly property color overlayBorder: "#475569"  // 地图工具按钮描边（压影像固定）
     readonly property color overlayForeground: "#F1F5F9" // 地图工具按钮字形（压影像固定）
+    // 识别色块描边：顶栏当前飞机色块与航线文件对话框共用（压在任意
+    // 主题底色上的深描边，让操作员识别色块边界清晰——固定不随主题）
+    readonly property color markerEdge: "#101010"
 
     // ---- 仪表 ----
     // 仪表外圈：深色与 bgDeep/surface 对比约 5.7；浅色对 bgDeep 约 4.0（≥3 图形标准）。
@@ -213,6 +216,7 @@ QtObject {
     readonly property int spaceSM: 8
     readonly property int spaceMD: 12
     readonly property int spaceLG: 16
+    readonly property int spaceXL: 24                  // 分节间距（页内节律的"疏"档）
 
     // ---- 排版阶梯（P-typeset：语义命名，非数值命名）----
     // 数据面板五档，紧凑比率 ~1.1（product register 建议 1.125-1.2）：
@@ -231,4 +235,9 @@ QtObject {
     readonly property int fontBody:     Math.round(12 * screenScale * dataScale)
     readonly property int fontEmphasis: Math.round(13 * screenScale * dataScale)
     readonly property int fontHeading:  Math.round(14 * screenScale * dataScale)
+    // 特殊载体字号（不进五档正文体系，但同样随屏幕缩放）：
+    //   fontMapPin —— 地图航点序号 / Home 标记内的单字符
+    //   fontIcon   —— 视频全屏切换等单字形图标按钮
+    readonly property int fontMapPin: Math.round(9 * screenScale)
+    readonly property int fontIcon:   Math.round(18 * screenScale)
 }

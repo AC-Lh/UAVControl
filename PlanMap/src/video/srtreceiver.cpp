@@ -36,9 +36,18 @@ SrtReceiver::~SrtReceiver()
 
 void SrtReceiver::start(const QUrl &url)
 {
-    if (isRunning()) {
+    // join 判据必须用 QThread 自身运行态：m_running 在 run() 内部才置位，
+    // QThread::start() 之后、run() 执行前的窗口内它还是 false——快速重连
+    // 会跳过 join，与旧线程并发写 m_url（数据竞争）
+    if (QThread::isRunning()) {
         stop();
-        wait(kStopWaitMs);
+        if (!wait(kStopWaitMs)) {
+            // wait 超时后旧 run() 仍持有 m_url 读取路径，此刻覆写是竞争；
+            // 拒绝本次启动并交由上层重连逻辑重试
+            qWarning() << "[SRT] 旧拉流线程未在" << kStopWaitMs
+                       << "ms 内退出，拒绝本次 start";
+            return;
+        }
     }
     m_url = url;
     m_stop = false;
@@ -57,6 +66,8 @@ void SrtReceiver::run()
     // 以 DLL/网络初始化错误崩溃——AvDecoder 不用网络所以此前没调
     avformat_network_init();
     m_running = true;
+    // 线程内自持 URL 副本：此后主线程对 m_url 的任何写入都不再影响本循环
+    const QUrl url = m_url;
 
     // srt://host:port?streamid=<id>&mode=caller&timeout=3000000
     // streamid 走 mediamtx 约定：`read:<path>` 拉流 / `publish:<path>` 推流，
@@ -64,17 +75,22 @@ void SrtReceiver::run()
     // 握手被拒（实测 "Peer rejected connection"）。QML 传
     // srt://host:port/stream 时自动补 read:；显式带 : 的（read:x /
     // publish:x）原样尊重，便于对接非 mediamtx 源
-    const QString path = m_url.path().startsWith(QLatin1Char('/'))
-                             ? m_url.path().mid(1)
-                             : m_url.path();
+    const QString path = url.path().startsWith(QLatin1Char('/'))
+                             ? url.path().mid(1)
+                             : url.path();
     const QString raw = path.isEmpty() ? QStringLiteral("stream") : path;
     const QString streamId = raw.contains(QLatin1Char(':'))
                                  ? raw
                                  : QStringLiteral("read:") + raw;
+    // streamid 是 query 参数值：& % # 等字符会破坏参数串，百分号编码；
+    //  ":" 保留（mediamtx 期望 read:path 原样可见）
+    const QByteArray streamIdParam = streamId.toUtf8()
+        .toPercentEncoding(QByteArrayLiteral(":"),
+                           QByteArrayLiteral("=&%#"));
     QString ffUrl = QStringLiteral("srt://%1:%2?streamid=%3&mode=caller&timeout=3000000")
-                        .arg(m_url.host())
-                        .arg(m_url.port(8890))
-                        .arg(streamId);
+                        .arg(url.host())
+                        .arg(url.port(8890))
+                        .arg(QString::fromLatin1(streamIdParam));
 
     AVFormatContext *ctx = nullptr;
     AVDictionary *opts = nullptr;
@@ -87,13 +103,15 @@ void SrtReceiver::run()
     av_dict_free(&opts);
     if (ret < 0) {
         m_running = false;
-        emit failed(QStringLiteral("SRT 连接失败：%1").arg(srtAvErr(ret)));
+        if (!m_stop) // 用户已 stop：迟到的失败信号不再打扰状态显示
+            emit failed(QStringLiteral("SRT 连接失败：%1").arg(srtAvErr(ret)));
         return;
     }
     if (avformat_find_stream_info(ctx, nullptr) < 0) {
         avformat_close_input(&ctx);
         m_running = false;
-        emit failed(QStringLiteral("SRT 流信息探测失败"));
+        if (!m_stop)
+            emit failed(QStringLiteral("SRT 流信息探测失败"));
         return;
     }
     const int vidx = av_find_best_stream(ctx, AVMEDIA_TYPE_VIDEO, -1, -1,
@@ -101,7 +119,8 @@ void SrtReceiver::run()
     if (vidx < 0) {
         avformat_close_input(&ctx);
         m_running = false;
-        emit failed(QStringLiteral("SRT 流中无视频轨"));
+        if (!m_stop)
+            emit failed(QStringLiteral("SRT 流中无视频轨"));
         return;
     }
 
@@ -117,11 +136,14 @@ void SrtReceiver::run()
             break; // 断流/超时 → 收口走重连
         }
         if (pkt->stream_index == vidx && pkt->size > 0) {
-            emit frameReady(
-                QByteArray(reinterpret_cast<const char *>(pkt->data),
-                           pkt->size),
-                pkt->pts);
-            emit bytesReceived(pkt->size);
+            // emit 前复查停止标志：stop() 后不再向已收口的管线投递
+            if (!m_stop) {
+                emit frameReady(
+                    QByteArray(reinterpret_cast<const char *>(pkt->data),
+                               pkt->size),
+                    pkt->pts);
+                emit bytesReceived(pkt->size);
+            }
         }
         av_packet_unref(pkt);
     }

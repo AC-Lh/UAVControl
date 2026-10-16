@@ -178,11 +178,16 @@ bool FlightControl::takeoff(double altitudeMeters)
         return false;
     }
     VehicleState *vehicle = m_registry->current();
-    if (altitudeMeters < 1.0 || altitudeMeters > 100.0) {
+    // NaN 对 < > 比较恒为 false，会绕过范围检查直达飞控（QML parseFloat
+    // 对非法输入返回 NaN 是常见链路），必须先做有限性拒绝
+    if (!qIsFinite(altitudeMeters)
+            || altitudeMeters < 1.0 || altitudeMeters > 100.0) {
         finishFailure(QStringLiteral("起飞高度必须在 1 到 100 米之间"));
         return false;
     }
-    if (vehicle->flightMode() != QStringLiteral("GUIDED")) {
+    // 按数值 custom_mode 判定而非 UI 展示串：flightMode() 由 flightModeName()
+    // 派生（含 "MODE %1" 兜底分支），展示词一改这里就静默失效
+    if (vehicle->customMode() != modeTable().value(QStringLiteral("GUIDED"))) {
         finishFailure(QStringLiteral("起飞前必须切换到 GUIDED 模式"));
         return false;
     }
@@ -208,6 +213,7 @@ bool FlightControl::setMode(const QString &mode)
         return false;
     }
     m_pendingMode = customMode;
+    m_pendingModeName = normalized;
     m_waitingForMode = false;
     return sendCommandLong(QStringLiteral("切换到 %1").arg(normalized),
                            MAV_CMD_DO_SET_MODE,
@@ -440,8 +446,10 @@ void FlightControl::onTimeout()
         return;
     }
     if (m_waitingForMode) {
+        // 用 setMode 时保存的待确认模式名：从 label 反解会与文案格式耦合，
+        // 文案一改就悄悄输出错误的超时消息
         finishFailure(QStringLiteral("模式 %1 未在 %2 秒内生效")
-                      .arg(m_lastCommand.mid(QStringLiteral("切换到 ").size()))
+                      .arg(m_pendingModeName)
                       .arg(m_modeTimeoutMs / 1000.0, 0, 'f', 1));
     } else {
         finishFailure(QStringLiteral("%1：等待飞控确认超时").arg(m_lastCommand));

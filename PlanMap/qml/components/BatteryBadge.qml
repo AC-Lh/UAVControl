@@ -43,7 +43,9 @@ Rectangle {
     color: Theme.bgDeep
     border.width: 1
     // 边框随状态：压降异常先兆 = 橙（比剩余色阶优先——趋势比瞬时值更早暴露问题）；
-    // <20% 暗红；其余中性
+    // <20% 暗红；其余中性。状态切换 150ms 过渡：平滑传达"进入告警态"，
+    // 色变本身的注意力引导保留（不是装饰）
+    Behavior on border.color { ColorAnimation { duration: 150 } }
     border.color: drainAlarming ? Theme.warningDeep
                   : remainingKnown && remaining < 20 ? Theme.alarmEdge : Theme.border
 

@@ -24,6 +24,10 @@ qint64 nowUs()
 {
     return QDateTime::currentMSecsSinceEpoch() * 1000;
 }
+
+// SSRC 统计条目上限：SSRC 完全由线上包声明且 RTP 端口无源过滤，
+// 封顶防止故障/恶意源每包换 SSRC 撑爆哈希（合法图传 1-2 路足够）
+const int kMaxStreams = 8;
 } // namespace
 
 RtpSession::RtpSession(QObject *parent)
@@ -103,6 +107,7 @@ bool RtpSession::parseRtp(const QByteArray &packet)
     m_rateTotalBytes += packet.size();
     m_rateTimesUs.append(nowUs());
     m_rateBytes.append(packet.size());
+    trimRateWindow(); // 喂包路径修剪 1s 码率窗：getter 无人调用也不会无界增长
 
     emit payloadReceived(payloadType, ssrc, seq, timestamp, marker, payload);
     return true;
@@ -128,6 +133,18 @@ void RtpSession::parseRtcp(const QByteArray &packet)
 
 RtpSession::StreamStats &RtpSession::statsFor(quint32 ssrc)
 {
+    auto it = m_streams.find(ssrc);
+    if (it != m_streams.end())
+        return it.value();
+    if (m_streams.size() >= kMaxStreams) {
+        // 驱逐最久未活跃的条目（主源持续活跃不会被驱逐）
+        auto oldest = m_streams.begin();
+        for (auto s = m_streams.begin(); s != m_streams.end(); ++s) {
+            if (s.value().lastArrivalUs < oldest.value().lastArrivalUs)
+                oldest = s;
+        }
+        m_streams.erase(oldest);
+    }
     return m_streams[ssrc];
 }
 
@@ -204,7 +221,7 @@ double RtpSession::packetLossPercent() const
     return static_cast<double>(lost) * 100.0 / static_cast<double>(expected);
 }
 
-int RtpSession::bitrateKbps()
+void RtpSession::trimRateWindow()
 {
     const qint64 cutoff = nowUs() - 1000000LL;
     while (!m_rateTimesUs.isEmpty() && m_rateTimesUs.first() < cutoff) {
@@ -212,6 +229,11 @@ int RtpSession::bitrateKbps()
         m_rateTimesUs.removeFirst();
         m_rateBytes.removeFirst();
     }
+}
+
+int RtpSession::bitrateKbps()
+{
+    trimRateWindow();
     return static_cast<int>(m_rateTotalBytes * 8 / 1000);
 }
 

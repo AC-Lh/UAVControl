@@ -35,15 +35,24 @@ qreal latToPx(double lat, int zoom)
 
 } // namespace
 
-TileDownloader::TileDownloader(QNetworkDiskCache *sharedCache, QObject *parent)
+TileDownloader::TileDownloader(QAbstractNetworkCache *sharedCache,
+                               const QString &cacheDir, QObject *parent)
     : QObject(parent)
+    , m_cacheDir(cacheDir)
 {
-    // 共享缓存：与 QML Image 显示层同一个 QNetworkDiskCache 实例，
+    // 共享缓存：与 QML Image 显示层同一个缓存实例（main.cpp 的互斥包装），
     // 下载的数据自动落盘，显示层用 PreferCache 就能离线命中。
     if (sharedCache) {
         m_nam.setCache(sharedCache);
-        m_cacheDir = sharedCache->cacheDirectory();
     }
+    // sslErrors 显式处理：Qt 默认（信号无人接）整个请求静默失败。瓦片源是
+    // 公开 CDN，证书异常时以可用性优先，显式忽略并留日志
+    connect(&m_nam, &QNetworkAccessManager::sslErrors, this,
+            [](QNetworkReply *reply, const QList<QSslError> &errors) {
+        qWarning() << "[SSL] tile download cert issue ignored, errors ="
+                   << errors.count();
+        reply->ignoreSslErrors();
+    });
     m_paceTimer.setSingleShot(true);
     // 120ms（≈8 请求/秒）：裸 UA 高频请求会触发高德服务端限流（403/连接重置/
     // 200+错误页），限流是"部分区域加载失败"的主要根因 —— 15ms（66/s）的
@@ -62,6 +71,10 @@ TileDownloader::TileRange TileDownloader::rangeForRadius(double lat, double lon,
                                                          double radiusKm)
 {
     TileRange range;
+    // 只防 UB：1 << 负数未定义（estimateCount/QML 入参无守卫）。
+    // zoom 0-2 是合法几何（全球/大洲级），不能钳掉——单测直接用 zoom 0；
+    // 业务域 3..19 由 start()/estimateCount 各自钳位
+    zoom = qBound(0, zoom, 22);
     const int maxN = 1 << zoom;
 
     // 半径换算成该缩放级别下的像素跨度：
@@ -95,6 +108,10 @@ int TileDownloader::estimateCount(double centerLat, double centerLon,
                                   int zoomMin, int zoomMax,
                                   double radiusKm) const
 {
+    // 与 start() 同款钳位：QML 直传的 zoom 无守卫，rangeForRadius 内部
+    // 也钳了（1 << 负数是 UB），这里钳外层保证循环域一致
+    zoomMin = qBound(3, zoomMin, 19);
+    zoomMax = qBound(zoomMin, zoomMax, 19);
     int count = 0;
     for (int z = zoomMin; z <= zoomMax; ++z) {
         count += rangeForRadius(centerLat, centerLon, z, radiusKm).count();
@@ -223,6 +240,13 @@ void TileDownloader::downloadNext()
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                              QNetworkRequest::NoLessSafeRedirectPolicy);
         QNetworkReply *reply = m_nam.get(request);
+        // Qt 5.12 无 QNetworkRequest::setTransferTimeout（5.15 才引入）：
+        // 自挂单发 QTimer 兜底，慢节点/半开连接 15s 后中止，走既有失败
+        // 重试路径。timer 挂 reply 上，reply 析构时一并销毁
+        QTimer *timeout = new QTimer(reply);
+        timeout->setSingleShot(true);
+        connect(timeout, &QTimer::timeout, reply, &QNetworkReply::abort);
+        timeout->start(15000);
         connect(reply, &QNetworkReply::finished, this, [this, reply, url]() {
             reply->deleteLater();
             if (!m_downloading) {

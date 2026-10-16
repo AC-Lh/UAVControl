@@ -1,7 +1,7 @@
 #pragma once
 
+#include <QAbstractNetworkCache>
 #include <QNetworkAccessManager>
-#include <QNetworkDiskCache>
 #include <QObject>
 #include <QTimer>
 #include <QUrl>
@@ -32,8 +32,12 @@ class TileDownloader : public QObject
     Q_PROPERTY(QString cacheDirectory READ cacheDirectory CONSTANT)
 
 public:
-    // sharedCache：与 QML 显示层共享的磁盘缓存（main.cpp 里全局唯一实例）
-    explicit TileDownloader(QNetworkDiskCache *sharedCache, QObject *parent = nullptr);
+    // sharedCache：与 QML 显示层共享的缓存（main.cpp 里全局唯一互斥包装实例，
+    // 类型是 QAbstractNetworkCache——QNetworkDiskCache 经 LockedDiskCache 包装）。
+    // cacheDir：缓存目录（设置页展示用；包装类不透出 cacheDirectory）
+    explicit TileDownloader(QAbstractNetworkCache *sharedCache,
+                            const QString &cacheDir,
+                            QObject *parent = nullptr);
 
     bool downloading() const { return m_downloading; }
     // 进度 = 已处理数（含缓存命中与失败）。统一由 m_index 驱动——

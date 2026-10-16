@@ -4,6 +4,7 @@
 #include "../core/vehicleregistry.h"
 
 #include <QHash>
+#include <cstring>
 
 namespace {
 
@@ -24,6 +25,17 @@ QByteArray paramIdBytes(const QString &name)
         id.truncate(kMaxParamNameLength);
     }
     return id;
+}
+
+// 生成代码内固定执行 mav_array_memcpy(packet.param_id, id, 16)：
+// 直接传临时 QByteArray::constData() 时短名（如 "AHRS"，4 字节）会从
+// 堆块多读最多 12 字节——堆越界读（ASan 必报）。用零初始化定长数组承载
+void fillParamId(const QString &name, char (&out)[16])
+{
+    const QByteArray id = name.toLatin1();
+    memset(out, 0, sizeof(out));
+    const int n = qMin<int>(id.size(), kMaxParamNameLength);
+    memcpy(out, id.constData(), static_cast<size_t>(n));
 }
 
 QString paramIdFromWire(const char *id)
@@ -242,7 +254,7 @@ bool ParameterControl::setParam(const QString &name, double value)
 
 QVariantList ParameterControl::paramList(const QString &filter) const
 {
-    QList<QString> names = m_params.keys();
+    QStringList names = m_params.keys();
     std::sort(names.begin(), names.end());
     QVariantList result;
     for (const QString &name : names) {
@@ -278,11 +290,12 @@ void ParameterControl::storeParam(const QString &name, double value,
 
 void ParameterControl::sendRequestRead(const QString &name)
 {
+    char paramId[16];
+    fillParamId(name, paramId);
     mavlink_message_t message{};
     mavlink_msg_param_request_read_pack(
         255, 190, &message,
-        m_targetSysid, m_targetComponent,
-        paramIdBytes(name).constData(), -1);
+        m_targetSysid, m_targetComponent, paramId, -1);
     if (!m_link->sendMessage(message)) {
         finishSingleFailure(QStringLiteral("参数读取：MAVLink 报文发送失败"));
         return;
@@ -293,11 +306,12 @@ void ParameterControl::sendRequestRead(const QString &name)
 void ParameterControl::sendParamSet(const QString &name, double value,
                                     uint8_t type)
 {
+    char paramId[16];
+    fillParamId(name, paramId);
     mavlink_message_t message{};
     mavlink_msg_param_set_pack(
         255, 190, &message,
-        m_targetSysid, m_targetComponent,
-        paramIdBytes(name).constData(),
+        m_targetSysid, m_targetComponent, paramId,
         static_cast<float>(value), type);
     if (!m_link->sendMessage(message)) {
         finishSingleFailure(QStringLiteral("参数写入：MAVLink 报文发送失败"));

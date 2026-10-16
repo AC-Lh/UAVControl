@@ -2,6 +2,7 @@ singleton Theme 1.0 Theme.qml
 ActionButton 1.0 ActionButton.qml
 AltitudeTape 1.0 AltitudeTape.qml
 AttitudeIndicator 1.0 AttitudeIndicator.qml
+VerticalBarGauge 1.0 VerticalBarGauge.qml
 CompassGauge 1.0 CompassGauge.qml
 GpsStatusBadge 1.0 GpsStatusBadge.qml
 BatteryBadge 1.0 BatteryBadge.qml
@@ -15,3 +16,6 @@ SettingsPage 1.0 SettingsPage.qml
 DetailTabButton 1.0 DetailTabButton.qml
 ThemeField 1.0 ThemeField.qml
 ThemeComboBox 1.0 ThemeComboBox.qml
+FleetPanel 1.0 FleetPanel.qml
+PopupEnterTransition 1.0 PopupEnterTransition.qml
+PopupExitTransition 1.0 PopupExitTransition.qml

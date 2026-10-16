@@ -3,6 +3,7 @@
 #include "vehiclestate.h"
 
 #include <QDebug>
+#include <QMap>
 
 VehicleRegistry::VehicleRegistry(QObject *parent)
     : QObject(parent)
@@ -24,6 +25,41 @@ void VehicleRegistry::setRemovalTimeoutMs(int timeoutMs)
 QObject *VehicleRegistry::currentObject() const
 {
     return m_current;
+}
+
+bool VehicleRegistry::setCurrentSysid(int sysid)
+{
+    if (sysid < 0 || sysid > 255) {
+        return false;
+    }
+    VehicleState *state = vehicle(static_cast<quint8>(sysid));
+    if (!state || state == m_current) {
+        return state != nullptr;
+    }
+    m_current = state;
+    qInfo() << "[Registry] current vehicle -> sysid" << state->sysid() << "(fleet panel)";
+    emit currentChanged();
+    return true;
+}
+
+QVariantList VehicleRegistry::fleetSnapshot() const
+{
+    // QMap 手动重建（Qt 5.12 无 QHash 构造器）：按 key 升序遍历，
+    // 面板行序稳定（sysid 从小到大），不受 QHash 迭代序扰动
+    QMap<quint8, VehicleState *> ordered;
+    for (auto it = m_vehicles.constBegin(); it != m_vehicles.constEnd(); ++it)
+        ordered.insert(it.key(), it.value());
+    QVariantList list;
+    for (auto it = ordered.constBegin(); it != ordered.constEnd(); ++it) {
+        VehicleState *state = it.value();
+        list.append(QVariantMap{
+            { "sysid", state->sysid() },
+            { "flightMode", state->flightMode() },
+            { "armed", state->armed() },
+            { "heartbeatValid", state->heartbeatValid() }
+        });
+    }
+    return list;
 }
 
 VehicleState *VehicleRegistry::vehicle(quint8 sysid) const

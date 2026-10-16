@@ -5,6 +5,7 @@
 #include <QElapsedTimer>
 #include <QObject>
 #include <QString>
+#include <QTimer>
 #include <QVariant>
 #include <QVector>
 
@@ -337,6 +338,9 @@ private:
     QElapsedTimer m_flightTimer;
     bool m_flightTimerActive = false;
     bool m_hasTakeoffReference = false;
+    // 计时激活期间每秒补发 flightTimeChanged：该值每秒都在变，而解锁沿/
+    // 上锁沿之外无人发通知，QML 普通绑定会整个飞行过程冻结
+    QTimer m_flightTicker;
 
     double m_homeLat = 0.0;
     double m_homeLon = 0.0;

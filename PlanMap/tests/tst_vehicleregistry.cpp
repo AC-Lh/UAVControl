@@ -166,3 +166,51 @@ void TestVehicleRegistry::vehicleRemovedSignalFiresBeforeDeletion()
     QCOMPARE(seenSysid, quint8(1));
     QVERIFY(stillListedAtSignalTime);
 }
+
+void TestVehicleRegistry::setCurrentSysidSwitchesCurrent()
+{
+    // 机群面板切换契约：setCurrentSysid 是 QML 侧唯一的手动切换入口。
+    // 已知 sysid → current 切换 + currentChanged 发出；未知 sysid →
+    // 返回 false 且 current/currentChanged 均不动（误触不抖动全链路）。
+    VehicleRegistry registry;
+    registry.handleMessage(heartbeat(1));
+    registry.handleMessage(heartbeat(2));
+    QCOMPARE(registry.current(), registry.vehicle(1));   // 首心跳自动选定
+
+    QSignalSpy spy(&registry, &VehicleRegistry::currentChanged);
+    QVERIFY(registry.setCurrentSysid(2));
+    QCOMPARE(registry.current(), registry.vehicle(2));
+    QCOMPARE(spy.count(), 1);
+
+    // 已是 current：幂等，不发信号（面板重复点同一行不触发全链路刷新）
+    QVERIFY(registry.setCurrentSysid(2));
+    QCOMPARE(spy.count(), 1);
+
+    // 未知 sysid：拒绝且不动 current
+    QVERIFY(!registry.setCurrentSysid(9));
+    QCOMPARE(registry.current(), registry.vehicle(2));
+    QCOMPARE(spy.count(), 1);
+}
+
+void TestVehicleRegistry::fleetSnapshotListsAllVehiclesSorted()
+{
+    // 机群快照契约：全部在册车辆、按 sysid 升序（面板行序稳定），
+    // 每项携带 sysid/flightMode/armed/heartbeatValid 四字段。
+    VehicleRegistry registry;
+    registry.handleMessage(heartbeat(3));
+    registry.handleMessage(heartbeat(1));
+    registry.handleMessage(heartbeat(2));
+
+    const QVariantList snap = registry.fleetSnapshot();
+    QCOMPARE(snap.size(), 3);
+    QCOMPARE(snap[0].toMap().value("sysid").toInt(), 1);
+    QCOMPARE(snap[1].toMap().value("sysid").toInt(), 2);
+    QCOMPARE(snap[2].toMap().value("sysid").toInt(), 3);
+    for (const QVariant &entry : snap) {
+        const QVariantMap row = entry.toMap();
+        QVERIFY(row.contains("flightMode"));
+        QVERIFY(row.contains("armed"));
+        QVERIFY(row.contains("heartbeatValid"));
+        QVERIFY(row.value("heartbeatValid").toBool());
+    }
+}

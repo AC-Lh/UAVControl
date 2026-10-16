@@ -38,14 +38,25 @@ VideoController::VideoController(QObject *parent)
     });
     connect(m_srt, &SrtReceiver::failed, this,
             [this](const QString &message) {
+        if (m_userStopped)
+            return; // 用户已主动停止：忽略 SRT 线程收口时迟到的失败信号
         finishFailure(message);
     });
     connect(m_srt, &SrtReceiver::bytesReceived, this,
             [this](qint64 bytes) {
+        if (m_userStopped || !m_srtMode)
+            return; // stop/失败收口后的迟到信号：不污染新会话的码率窗
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         m_srtRateTotal += bytes;
         m_srtRateTimesMs.append(now);
         m_srtRateBytes.append(int(bytes));
+        // 喂包路径顺手修剪 1s 窗：bitrateKbps 无人调用也不会无界增长
+        const qint64 cutoff = now - 1000;
+        while (!m_srtRateTimesMs.isEmpty() && m_srtRateTimesMs.first() < cutoff) {
+            m_srtRateTotal -= m_srtRateBytes.first();
+            m_srtRateTimesMs.removeFirst();
+            m_srtRateBytes.removeFirst();
+        }
     });
 
     m_statsTimer.setInterval(1000);
@@ -358,7 +369,7 @@ void VideoController::stop()
     m_reconnectTimer.stop();
     resetPipeline();
     m_rtsp->abortConnection();
-    m_srt->stop(); // SRT 通道同步收口（幂等，非 SRT 模式无害）
+    m_srt->stop(); // SRT 置停止标志（迟到信号由 bytesReceived 守卫过滤）
     if (m_streaming || m_statusText != QStringLiteral("未连接")) {
         m_statusText = QStringLiteral("未连接");
         setStreaming(false);
@@ -370,8 +381,11 @@ void VideoController::clearFrame()
 {
     m_frame = QImage();
     m_frameCount = 0;
-    m_frameId = 0;
     m_frameTimesMs.clear();
+    // frameId 是 QML 的 cache-buster（"image://video/<id>"）：复位为 0 可能
+    // 命中 QQuickPixmapCache 里的陈旧 URL 而不触发重取，清屏落空。
+    // 推进到新 id 保证清屏画面真实刷新
+    ++m_frameId;
     emit frameIdChanged();
 }
 

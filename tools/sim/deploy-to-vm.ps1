@@ -27,7 +27,7 @@ $ErrorActionPreference = 'Stop'
 $src = $PSScriptRoot
 $stamp = Get-Date -Format 'yyyyMMdd'
 
-$scripts = @('start_sim.sh', 'stop_sim.sh', 'check_sim.sh', 'uninstall-gazebo.sh', 'cleanup-artifacts.sh')
+$scripts = @('start_sim.sh', 'start_multi_sim.sh', 'stop_sim.sh', 'check_sim.sh', 'uninstall-gazebo.sh', 'cleanup-artifacts.sh')
 $extras  = @{ 'README.md' = 'sim-README.md' }
 
 Write-Host "部署源 : $src"
@@ -82,14 +82,15 @@ Write-Host ""
 Write-Host "chmod +x 并建立兼容软链："
 $finishCmd = "chmod +x $RemoteDir/*.sh; " +
              "ln -sfn $RemoteDir/start_sim.sh $RemoteDir/start_sitl.sh; " +
-             "ls -l $RemoteDir/start_sim.sh $RemoteDir/stop_sim.sh $RemoteDir/check_sim.sh $RemoteDir/uninstall-gazebo.sh $RemoteDir/cleanup-artifacts.sh $RemoteDir/start_sitl.sh; " +
-             "for s in start_sim.sh stop_sim.sh check_sim.sh uninstall-gazebo.sh cleanup-artifacts.sh; do bash -n $RemoteDir/`$s || exit 1; done && echo 'syntax check: OK'"
+             "ls -l $RemoteDir/start_sim.sh $RemoteDir/start_multi_sim.sh $RemoteDir/stop_sim.sh $RemoteDir/check_sim.sh $RemoteDir/uninstall-gazebo.sh $RemoteDir/cleanup-artifacts.sh $RemoteDir/start_sitl.sh; " +
+             "for s in start_sim.sh start_multi_sim.sh stop_sim.sh check_sim.sh uninstall-gazebo.sh cleanup-artifacts.sh; do bash -n $RemoteDir/`$s || exit 1; done && echo 'syntax check: OK'"
 & ssh $Vm $finishCmd
 if ($LASTEXITCODE -ne 0) { throw "最终步骤失败（退出码 $LASTEXITCODE）" }
 
 Write-Host ""
 Write-Host "部署完成。"
-Write-Host "  ssh $Vm '~/start_sim.sh'                   # 启动纯 SITL"
+Write-Host "  ssh $Vm '~/start_sim.sh'                   # 启动纯 SITL（单机）"
+Write-Host "  ssh $Vm 'N=3 ~/start_multi_sim.sh'         # 启动 3 架多实例 SITL"
 Write-Host "  ssh $Vm '~/check_sim.sh'                   # 链路诊断"
 Write-Host "  ssh $Vm '~/stop_sim.sh'                    # 停止"
 Write-Host "  ssh $Vm '~/cleanup-artifacts.sh'           # 预览可清理的运行残留"

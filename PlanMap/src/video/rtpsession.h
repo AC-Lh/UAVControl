@@ -70,6 +70,8 @@ private:
     bool parseRtp(const QByteArray &packet);
     void parseRtcp(const QByteArray &packet);
     StreamStats &statsFor(quint32 ssrc);
+    // 丢弃 1s 码率窗外样本（喂包路径调用，防滑动窗无界增长）
+    void trimRateWindow();
     void updateSeq(StreamStats &s, quint16 seq);
     void updateJitter(StreamStats &s, quint32 timestamp, qint64 arrivalUs);
 

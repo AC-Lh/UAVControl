@@ -107,7 +107,23 @@ bool MissionControl::uploadMission(const QVariantList &waypoints)
     m_targetComponent = static_cast<quint8>(
         vehicle->componentId() > 0 ? vehicle->componentId() : 1);
 
-    buildItems(waypoints);
+    // MISSION_COUNT 的 count 是 uint16，超出协议上限会在协议层错乱，
+    // 入口直接拒绝（home 占 1 项）
+    if (waypoints.size() > 65534) {
+        m_timeoutTimer.stop();
+        m_uploadState = Failed;
+        m_statusText = QStringLiteral("航点数量超出协议上限（65534）");
+        emit stateChanged();
+        return false;
+    }
+    QString buildError;
+    if (!buildItems(waypoints, &buildError)) {
+        m_timeoutTimer.stop();
+        m_uploadState = Failed;
+        m_statusText = buildError;
+        emit stateChanged();
+        return false;
+    }
     m_progressTotal = m_items.size();
     m_progressSent = 0;
     m_currentSeq = 0;
@@ -264,7 +280,7 @@ bool MissionControl::setCurrentItem(int seq)
     return true;
 }
 
-void MissionControl::buildItems(const QVariantList &waypoints)
+bool MissionControl::buildItems(const QVariantList &waypoints, QString *error)
 {
     m_items.clear();
 
@@ -274,15 +290,29 @@ void MissionControl::buildItems(const QVariantList &waypoints)
 
     for (const QVariant &entry : waypoints) {
         const QVariantMap wp = entry.toMap();
+        const double lat = wp.value(QStringLiteral("lat")).toDouble();
+        const double lon = wp.value(QStringLiteral("lon")).toDouble();
+        const double alt = wp.value(QStringLiteral("alt")).toDouble();
+        // NaN 经 qRound64 是未定义转换，越界 lat/lon 产生越界定点值——
+        // 这些垃圾会直接打包发给飞控执行，必须在此拒绝
+        if (!qIsFinite(lat) || !qIsFinite(lon) || !qIsFinite(alt)
+                || lat < -90.0 || lat > 90.0
+                || lon < -180.0 || lon > 180.0) {
+            if (error) {
+                *error = QStringLiteral("航点坐标无效（lat=%1, lon=%2, alt=%3）")
+                             .arg(lat).arg(lon).arg(alt);
+            }
+            m_items.clear();
+            return false;
+        }
         MissionItemRecord item{};
         item.command = static_cast<uint16_t>(wp.value(QStringLiteral("cmd")).toUInt());
-        item.x = static_cast<int32_t>(
-            qRound64(wp.value(QStringLiteral("lat")).toDouble() * 1e7));
-        item.y = static_cast<int32_t>(
-            qRound64(wp.value(QStringLiteral("lon")).toDouble() * 1e7));
-        item.z = static_cast<float>(wp.value(QStringLiteral("alt")).toDouble());
+        item.x = static_cast<int32_t>(qRound64(lat * 1e7));
+        item.y = static_cast<int32_t>(qRound64(lon * 1e7));
+        item.z = static_cast<float>(alt);
         m_items.append(item);
     }
+    return true;
 }
 
 void MissionControl::sendMissionCount()
@@ -370,11 +400,15 @@ void MissionControl::handleMessage(const mavlink_message_t &message)
             }
         }
     } else if (m_direction == Direction::Command) {
-        // busy 互斥 + !m_busy 入口过滤保证任一时刻至多一条命令在途，
-        // COMMAND_ACK 无需再按命令 id 过滤迟到包。
         if (message.msgid == MAVLINK_MSG_ID_COMMAND_ACK) {
             mavlink_command_ack_t ack{};
             mavlink_msg_command_ack_decode(&message, &ack);
+            // 迟到 ACK 防线：上一条命令超时收口后紧接新命令时，旧命令的
+            // ACK 会被误当新命令成功（同仓 FlightControl 做了同款过滤）
+            if (ack.command != m_pendingAckCommand) {
+                qInfo() << "[Mission] 忽略无关命令 ACK: command =" << ack.command;
+                return;
+            }
             qInfo() << "[Mission] command ACK: command =" << ack.command
                     << "result =" << ack.result << "(0 = ACCEPTED)";
             if (ack.result == MAV_RESULT_ACCEPTED) {
@@ -493,6 +527,10 @@ void MissionControl::handleDownloadMessage(const mavlink_message_t &message)
         mavlink_mission_ack_t ack{};
         mavlink_msg_mission_ack_decode(&message, &ack);
         if (ack.type == MAV_MISSION_ACCEPTED) {
+            // ACK 是飞控对任务传输的权威结束信号：可能早于 COUNT 声明的
+            // 数量（飞控虚报任务长度、或飞控侧截断）。以实际收到的为准
+            // 组装载荷，数量不符时在状态文本明示差异——不静默冒充完整，
+            // 也不武断判失败（飞控有权决定任务到此为止）
             QVariantList waypoints;
             for (int i = 1; i < m_downloaded.size(); ++i) {
                 const MissionItemRecord &item = m_downloaded.at(i);
@@ -503,14 +541,44 @@ void MissionControl::handleDownloadMessage(const mavlink_message_t &message)
                 wp.insert(QStringLiteral("alt"), static_cast<double>(item.z));
                 waypoints.append(wp);
             }
-            finishDownloadSuccess(
-                QStringLiteral("任务已下载 %1 个航点").arg(waypoints.size()),
-                waypoints);
+            QString message = QStringLiteral("任务已下载 %1 个航点")
+                                  .arg(waypoints.size());
+            if (m_downloadSeq < m_downloadTotal) {
+                message += QStringLiteral(
+                    "（飞控报告 %1 项，实际接收 %2 项，数据可能不完整）")
+                    .arg(m_downloadTotal).arg(m_downloadSeq);
+            }
+            finishDownloadSuccess(message, waypoints);
         } else {
             finishFailure(QStringLiteral("任务下载被飞控拒绝：%1")
                               .arg(missionAckText(ack.type)));
         }
     }
+}
+
+void MissionControl::cancelTransfer()
+{
+    if (!m_busy) {
+        return;
+    }
+    QString text;
+    switch (m_direction) {
+    case Direction::Download:
+        text = QStringLiteral("任务下载已取消（已收 %1/%2 项）")
+                   .arg(m_downloadSeq).arg(m_downloadTotal);
+        break;
+    case Direction::Clear:
+        text = QStringLiteral("任务清除已取消");
+        break;
+    case Direction::Command:
+        text = QStringLiteral("任务命令已取消");
+        break;
+    default:
+        text = QStringLiteral("任务上传已取消（已发送 %1/%2 项）")
+                   .arg(m_progressSent).arg(m_progressTotal);
+        break;
+    }
+    finishFailure(text);
 }
 
 void MissionControl::onLinkStateChanged(MavlinkLink::LinkState state)

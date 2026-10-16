@@ -24,4 +24,6 @@ private slots:
     void spropPreludePrepended();
     // 跨包续片在无起始分片时丢弃并恢复
     void orphanFragmentRecovered();
+    // FU 重组无结束位时缓冲封顶、报畸形并复位
+    void fragmentOverflowGuarded();
 };

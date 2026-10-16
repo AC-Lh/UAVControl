@@ -15,4 +15,6 @@ private slots:
     void activeVehicleIsNeverRemoved();
     void currentIsClearedWhenCurrentVehicleRemoved();
     void vehicleRemovedSignalFiresBeforeDeletion();
+    void setCurrentSysidSwitchesCurrent();
+    void fleetSnapshotListsAllVehiclesSorted();
 };

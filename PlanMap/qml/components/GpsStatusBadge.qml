@@ -53,6 +53,9 @@ Rectangle {
     // 边框颜色跟随定位质量：可飞=中性蓝灰、不可飞=暗红 —— 与告警语义一致，
     // 但只有 1px 细线，不与真正的告警条抢注意力；文字/颜色本身已承载信息。
     border.width: 1
+    // 状态切换 150ms 过渡（与 BatteryBadge 同惯例）：定位质量降级/恢复
+    // 的色变平滑传达，不延迟感知
+    Behavior on border.color { ColorAnimation { duration: 150 } }
     border.color: !valid ? Theme.border
                   : fixType >= 3 ? Theme.selection
                   : Theme.alarmEdge
