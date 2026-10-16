@@ -7,17 +7,22 @@
 #   同一台 VM 上并行跑 N 架独立的 SITL。每架机有独立的：
 #     - SYSID          MAV_SYSID = i+1（实例 0 仍是 1，与单机链路兼容）
 #     - TCP 端口       5760 + 10*i（sim_vehicle.py -I i 自动偏移）
-#     - 遥测 UDP       14550 + i，转发到 Windows 的 HOST_IP
+#     - 遥测 UDP       TOPO=split（默认）：14550+i，每架独立端口；
+#                      TOPO=shared：全部发 14550 混流，按 SYSID 区分。
+#                      PlanMap 机群面板按 sysid 建档（VehicleRegistry），
+#                      shared 模式一个端口即可显示全部飞机。
 #     - mavproxy       独立进程（各自转发，互不影响）
 #     - 工作目录       ~/logs/<时间戳>/inst<i>/（eeprom.bin、mav.tlog 隔离）
 #     - TMPDIR         inst<i>/tmp/（车辆控制台 ArduCopter.log 不互相覆盖）
 #
 # 用法：
-#   ~/start_multi_sim.sh               # 默认 3 架
-#   N=5 ~/start_multi_sim.sh           # 5 架（上限 8，受 BASE_TCP+10*7=5830 约束可放宽）
+#   ~/start_multi_sim.sh               # 默认 3 架，split 拓扑
+#   N=5 ~/start_multi_sim.sh           # 5 架（上限 8）
+#   TOPO=shared ~/start_multi_sim.sh   # 三架混流到 14550（PlanMap 多机显示）
 #
 # 环境变量：
 #   N          实例数（默认 3）
+#   TOPO       链路拓扑：split=每架独立遥测端口（默认）| shared=全部混流到 14550
 #   HOST_IP    遥测转发目标（默认 192.168.150.1 = Windows 的 VMware VMnet8 地址）
 #   VEHICLE    机型（默认 ArduCopter；只编译了 arducopter，换机型需先编译）
 #   SITL_LOC   实例 0 的位置（默认 39.9042,116.4074,50,0，与 PlanMap 默认地图中心一致）
@@ -58,7 +63,8 @@ BEARING="${BEARING:-0}"
 REBUILD="${REBUILD:-0}"
 
 BASE_TCP=5760          # 实例 i 的 SITL TCP = BASE_TCP + 10*i（sim_vehicle.py 的固定规则）
-BASE_UDP=14550         # 实例 i 的遥测 UDP = BASE_UDP + i（发给 Windows）
+BASE_UDP=14550         # 实例 i 的遥测 UDP（split 拓扑 = BASE_UDP + i，发给 Windows）
+TOPO="${TOPO:-split}"  # split=每架独立端口（14550+i）| shared=全部混流到 14550
 MAX_N=8
 
 APDIR="$HOME/ardupilot"
@@ -119,7 +125,11 @@ echo " 实例数   : $N（SYSID 1..$N）"
 echo " 机型     : $VEHICLE"
 echo " 基准位置 : $SITL_LOC（实例 0）"
 echo " 排列     : 方位角 ${BEARING}°，间距 ${SPACING}m"
-echo " 遥测转发 : udp:${HOST_IP}:$((BASE_UDP))..$((BASE_UDP + N - 1))"
+if [ "$TOPO" = "shared" ]; then
+    echo " 遥测转发 : udp:${HOST_IP}:${BASE_UDP}（shared：全部混流，按 SYSID 区分）"
+else
+    echo " 遥测转发 : udp:${HOST_IP}:${BASE_UDP}..$((BASE_UDP + N - 1))（split：每架独立端口）"
+fi
 echo " 日志目录 : $RUN_DIR"
 echo " 共享路径 : Z:\\${RUN_TS}\\  （Windows 侧）"
 echo "=============================================================="
@@ -129,6 +139,11 @@ if ! [ "$N" -ge 1 ] 2>/dev/null || [ "$N" -gt "$MAX_N" ]; then
     echo "${RED}✗ 实例数 N=$N 不合法（1..${MAX_N}）${RST}" >&2
     exit 2
 fi
+
+case "$TOPO" in
+    split|shared) ;;
+    *) echo "${RED}✗ 未知拓扑 TOPO=$TOPO（可选 split | shared）${RST}" >&2; exit 2 ;;
+esac
 
 if [ ! -d "$APDIR" ]; then fail "找不到 $APDIR"; fi
 if [ ! -x "$APDIR/build/sitl/bin/arducopter" ]; then
@@ -182,7 +197,7 @@ for i in $(seq 0 $((N - 1))); do
     TMP_DIR="$INST_DIR/tmp"
     mkdir -p "$TMP_DIR"
     export TMPDIR="$TMP_DIR"          # ---- 坑 4（每实例独立），车辆控制台落共享内
-    udp=$((BASE_UDP + i))
+    if [ "$TOPO" = "shared" ]; then udp="$BASE_UDP"; else udp=$((BASE_UDP + i)); fi
     tcp=$((BASE_TCP + 10 * i))
     # ---- 坑 2：nohup + 重定向 + < /dev/null；坑 5：cd 到实例独立 cwd
     ( cd "$INST_DIR" && nohup python3 "$APDIR/Tools/autotest/sim_vehicle.py" \
@@ -244,7 +259,7 @@ fi
     echo "run_dir    = $RUN_DIR"
     for i in $(seq 0 $((N - 1))); do
         eval "loc=\$LOC_$i"
-        udp=$((BASE_UDP + i))
+        if [ "$TOPO" = "shared" ]; then udp="$BASE_UDP"; else udp=$((BASE_UDP + i)); fi
         tcp=$((BASE_TCP + 10 * i))
         echo "inst$i      = SYSID=$((i+1)) tcp:${tcp} -> udp:${HOST_IP}:${udp} HOME=$loc dir=$RUN_DIR/inst$i"
     done
@@ -259,13 +274,19 @@ echo " 多实例仿真已就绪（$N 架）"
 echo
 echo " 实例  SYSID  SITL-TCP  遥测UDP(→${HOST_IP})"
 for i in $(seq 0 $((N - 1))); do
-    printf " %-5s %-5s %-9s %s\n" "$i" "$((i+1))" "$((BASE_TCP + 10*i))" "$((BASE_UDP + i))"
+    if [ "$TOPO" = "shared" ]; then udp="$BASE_UDP"; else udp=$((BASE_UDP + i)); fi
+    printf " %-5s %-5s %-9s %s\n" "$i" "$((i+1))" "$((BASE_TCP + 10*i))" "$udp"
 done
 echo
 echo " Windows 侧验证收包（在 D:\\UAVControl 下执行）："
-echo "   python tools\\udp_probe.py --seconds 15 --port 14550   # 实例 0"
-echo "   python tools\\udp_probe.py --seconds 15 --port 14551   # 实例 1"
-echo "   （探针输出里的 sysid 应分别为 1 / 2 / ...）"
+if [ "$TOPO" = "shared" ]; then
+    echo "   python tools\\udp_probe.py --seconds 15 --port 14550"
+    echo "   （探针输出 sysids 应为 1,2,3 —— 三架混流在同一端口）"
+else
+    echo "   python tools\\udp_probe.py --seconds 15 --port 14550   # 实例 0"
+    echo "   python tools\\udp_probe.py --seconds 15 --port 14551   # 实例 1"
+    echo "   （探针输出里的 sysid 应分别为 1 / 2 / ...）"
+fi
 echo
 echo " 日志（Z: 盘可直接打开）：Z:\\${RUN_TS}\\inst<i>\\{console.log,tmp\\${VEHICLE}.log}"
 echo " 停止： ~/stop_sim.sh"

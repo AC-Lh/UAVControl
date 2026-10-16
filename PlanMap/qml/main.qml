@@ -78,6 +78,23 @@ ApplicationWindow {
     property bool videoFullscreen: false
     property bool contentSwapped: false
 
+    // ---- 视频悬浮（2026-10-16 用户需求）----
+    // 视频既可停靠右栏（videoHost），也可按住拖到地图上方悬浮，再拖回右栏
+    // 投放区停靠。悬浮 = videoContainer 换父到 root.contentItem（z 序：地图
+    // 之上、对话框/设置页之下——contentItem 声明顺序天然保证，见
+    // videoContainer 注释），停靠 = 回 videoHost。单实例换父，解码帧照常渲染。
+    // videoDocking：回停靠动画进行中（期间仍挂 contentItem，动画结束后才
+    // 换父归位——动画写 x/y 与 floatW/H，换父后几何由布局绑定接管）。
+    // videoDragOverDock：悬浮拖拽中画面中心悬在右栏投放区，高亮提示可回停靠。
+    // 与互换态（contentSwapped）互斥：悬浮中点互换先瞬时归位再互换
+    // （同一事件内同步完成，无中间帧，见地图工具列互换按钮）。
+    property bool videoFloating: false
+    property bool videoDocking: false
+    property bool videoDragOverDock: false
+    // 窗口缩放时悬浮面板跟随钳位，避免缩窗后面板留在可视范围外
+    onWidthChanged: if (videoFloating) videoContainer.clampFloatPos()
+    onHeightChanged: if (videoFloating) videoContainer.clampFloatPos()
+
     // ---- 离线包（瓦片预下载）----
     property int  offlinePackRadiusKm: 5
     property int  offlinePackZoomMax: 17
@@ -776,8 +793,9 @@ ApplicationWindow {
         // 连接图传时记到"当时的当前飞机"名下，机群面板切机时按它自动
         // 重连该机的流。"" = 无记忆（{}）；损坏 JSON 回空（不卡启动）
         property string fleetVideoJson: ""
-        // 主题偏好持久化（P2 双主题）：-1 从未手动选过（跟随系统）/
-        // 0 深色 / 1 浅色。读写走显式赋值（与 chartWindowSec 同一套惯例）
+        // 主题偏好持久化（P2 双主题 + 柔雾第三主题）：-1 从未手动选过
+        //（跟随系统）/ 0 深色 / 1 浅色 / 2 柔雾（Catppuccin Frappé）。
+        // 读写走显式赋值（与 chartWindowSec 同一套惯例）
         property int themeMode: -1
         // ---- 系统设置页新增（P4）：与 SettingsPage.qml 共用本对象 ----
         // 触摸模式覆盖：-1 自动 / 1 强制开 / 0 强制关（见 touchMode 注释）
@@ -803,6 +821,11 @@ ApplicationWindow {
         property bool showFleetSection: true
         property bool showBatteryBars: true
         property bool showEkfMatrix: true
+        // 窗口分辨率档（2026-10-16 设置页）：0 自适应（默认 1920×1080，
+        // 小屏收缩）/ 1 1280×720 / 2 1600×900 / 3 1920×1080 / 4 铺满（最大化）。
+        // 设置页选择后经 onWindowResolutionChanged 立即应用到窗口并落盘。
+        property int windowResolution: 0
+        onWindowResolutionChanged: root.applyWindowResolution()
     }
 
     // 序列化前剥离运行时字段：TelemetryChart.refresh() 会往 fields 元素
@@ -1147,14 +1170,50 @@ ApplicationWindow {
     }
     onMissionRevisionChanged: draftTimer.restart()
 
+    // ---- 窗口分辨率档（2026-10-16 设置页"显示"节）----
+    // 把 appSettings.windowResolution 应用到本窗口。命令式赋值会取代
+    // width/height 顶部的声明式绑定（QML 语义：赋值断开绑定），所以
+    // 默认"自适应"档也统一走这里，不依赖绑定。固定档在小于所选分辨率
+    // 的屏幕上按可用桌面收缩——无边框窗口超屏的后果是右下按钮不可达。
+    // "铺满"= 系统级最大化（拖动/贴边仍是原生行为）；从铺满切回固定档
+    // 先还原 Windowed 再赋尺寸，覆盖最大化还原的旧几何。
+    function applyWindowResolution() {
+        switch (appSettings.windowResolution) {
+        case 1:
+            root.visibility = Window.Windowed
+            root.width  = Math.min(1280, availW)
+            root.height = Math.min(720,  availH)
+            break
+        case 2:
+            root.visibility = Window.Windowed
+            root.width  = Math.min(1600, availW)
+            root.height = Math.min(900,  availH)
+            break
+        case 3:
+            root.visibility = Window.Windowed
+            root.width  = Math.min(1920, availW)
+            root.height = Math.min(1080, availH)
+            break
+        case 4:
+            root.visibility = Window.Maximized
+            break
+        default:
+            root.visibility = Window.Windowed
+            root.width  = Math.min(1920, availW)
+            root.height = Math.min(1080, availH)
+        }
+    }
+
     // 根级唯一 Component.onCompleted（同一对象重复声明会致命，合并入口）
     Component.onCompleted: {
-        // 主题初始化：手动选过 → 用偏好；否则跟随系统深浅色
-        //（systemTheme 探测注册表，探测失败回退深色——本应用既有默认）。
-        Theme.isDark = appSettings.themeMode >= 0
-                        ? appSettings.themeMode === 0
-                        : (typeof systemTheme !== "undefined"
-                           ? systemTheme.appUsesDarkTheme : true)
+        // 主题初始化（P2 双主题 + 柔雾第三主题）：手动选过 → 用偏好
+        //（0 深色 / 1 浅色 / 2 柔雾，>=0 分支天然覆盖持久化恢复柔雾）；
+        // 否则跟随系统深浅色（systemTheme 探测注册表，探测失败回退
+        // 深色——本应用既有默认；系统档只映射深/浅，柔雾仅手动选）。
+        Theme.setPalette(appSettings.themeMode >= 0
+                         ? appSettings.themeMode
+                         : (typeof systemTheme !== "undefined"
+                            && systemTheme.appUsesDarkTheme ? 0 : 1))
         // 底图偏好（P4 设置页）：启动恢复上次使用的图源
         satelliteMode = appSettings.mapSatellite
         // 地图视野恢复（P4 设置页）：用户关闭"记住位置"时回默认视野。
@@ -1173,6 +1232,8 @@ ApplicationWindow {
         }
         root.restoreDraft()
         applySavedChartConfig()
+        // 窗口分辨率档（P4 设置页）：启动恢复上次的窗口尺寸/最大化态
+        root.applyWindowResolution()
     }
 
     // ---- 地图视野记忆（P4 设置页）----
@@ -1311,7 +1372,33 @@ ApplicationWindow {
                 // D5（2026-10-11）：原"机队在线 N"文字已删——与页签"机队 N"
                 // 计数同屏重复（同源 droneModel.count）。保留页签计数（导航
                 // 上下文），顶部状态栏以 GPS/电池徽章收尾。
+
                 Item { Layout.fillWidth: true }
+
+                // ---- 系统按钮组（QGC 风格，2026-10-16）----
+                // 设置/退出从右栏标题行迁到顶栏右端：QGC 把系统级入口放在
+                // 全局工具栏（图标按钮），业务分区只留业务控件。右栏标题行
+                // （遥测标题 + 解锁 + 设置/退出）随之解散——解锁入口仍保留
+                // 在右栏操作按钮区与全屏叠层（同一 requestControl 门禁）。
+                // 退出保留确认框（exitConfirmDialog）不直退。
+                //
+                // 顶栏 0..30px 是 HTCAPTION 拖动区，本组按钮可点击的前提是
+                // main.cpp 的 setCaptionExcludeRight 把右端豁免到本组之外
+                //（豁免宽度 = 12 边距 + 28 + 4 + 28 = 72 → 76 留缓冲）。
+                RowLayout {
+                    spacing: 4
+
+                    TopBarIconButton {
+                        iconType: "gear"
+                        toolTip: "设置"
+                        onClicked: settingsPage.openPage()
+                    }
+                    TopBarIconButton {
+                        iconType: "power"
+                        toolTip: "退出"
+                        onClicked: exitConfirmDialog.open()
+                    }
+                }
             }
         }
 
@@ -1374,17 +1461,85 @@ ApplicationWindow {
                 //（上限 1/2 栏高、下限 160px），无流/互换态保持 1/3 占位。
                 // 互换态守卫：videoContainer 已挂去左栏，右栏此处是纯占位，
                 // 不跟随流比例（避免左栏大画面 + 右栏同步变化的联动跳变）。
+                // 2026-10-16 两列改造：视频不再横向占满——左侧 videoHost
+                // 承载视频容器，右侧预留竖列（用户要求留空待用）。高度
+                // 公式改按 videoHost 宽算：视频列变窄后画面仍贴合，不因
+                // 整行宽度产生上下黑边。videoHost 宽依赖本区宽度、高度
+                // 依赖 videoHost 宽——宽度由布局横向决定，无绑定环。
                 Layout.preferredHeight: rightPanel.videoCollapsed ? 32
                     : (!contentSwapped && root.streamAspect > 0
                        ? Math.min(rightPanel.height / 2,
-                                  Math.max(160, rightPanel.width / root.streamAspect))
+                                  Math.max(160, videoHost.width / root.streamAspect))
                        : rightPanel.height / 3)
                 Layout.maximumHeight: rightPanel.videoCollapsed ? 32
                     : (!contentSwapped && root.streamAspect > 0
                        ? Math.min(rightPanel.height / 2,
-                                  Math.max(160, rightPanel.width / root.streamAspect))
+                                  Math.max(160, videoHost.width / root.streamAspect))
                        : rightPanel.height / 3)
                 Layout.minimumHeight: rightPanel.videoCollapsed ? 32 : 160
+
+                // 左：视频宿主（videoContainer 动态挂这里，见其 parent 绑定）
+                Item {
+                    id: videoHost
+                    anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+                    width: parent.width - videoSideColumn.width - Theme.spaceSM
+
+                    // 投放区高亮（2026-10-16 视频悬浮）：悬浮拖拽中画面中心
+                    // 悬进右栏即点亮，提示"松手回停靠"；平时被停靠的
+                    // videoContainer 整个盖住，不构成额外视觉。
+                    Rectangle {
+                        anchors.fill: parent
+                        visible: root.videoDragOverDock
+                        radius: 4
+                        color: "transparent"
+                        border.width: 2
+                        border.color: Theme.accent
+                        Text {
+                            anchors.centerIn: parent
+                            text: "松手回停靠"
+                            font.pixelSize: Theme.fontEmphasis
+                            color: Theme.accent
+                        }
+                    }
+                }
+
+                // 右：航向罗盘 + 预留空间（2026-10-16）：罗盘从仪表簇迁入，
+                // "盯画面时余光看航向"；绑定与仪表簇同源（单一真相，无双显），
+                // 返航/航点方位标记随行。互换态/全屏态罗盘继续显示——数据
+                // 来自遥测不依赖视频。剩余空间留空待用（上限 1/3 栏宽，
+                // 防止窄栏时视频被挤到不可读）。
+                Rectangle {
+                    id: videoSideColumn
+                    anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
+                    width: Math.min(Math.round(120 * uiScale), parent.width / 3)
+                    radius: 6
+                    color: "transparent"
+                    border.width: 1
+                    border.color: Theme.border
+
+                    CompassGauge {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: parent.top
+                        anchors.topMargin: Theme.spaceSM
+                        width: Math.min(parent.width - 12, parent.height - 12)
+                        height: width
+                        valid: root.vehicle ? root.vehicle.navigationValid : false
+                        heading: root.vehicle && root.vehicle.navigationValid ? root.vehicle.heading : 0
+                        homeBearing: root.vehicle && root.vehicle.homeNavigationValid
+                                     ? root.vehicle.homeBearing : -1
+                        waypointBearing: root.vehicle && root.vehicle.navigationTargetValid
+                                         ? root.vehicle.targetBearing : -1
+                    }
+
+                    Text {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: Theme.spaceXS
+                        text: "预留"
+                        font.pixelSize: Theme.fontCaption
+                        color: Theme.textSoft
+                    }
+                }
             }
 
             // 右下：遥测 / 数据面板 / 操作按钮 —— 占右侧栏的 2/3
@@ -1440,7 +1595,7 @@ ApplicationWindow {
                         Accessible.name: {
                             if (alarmModel.count === 0) return "系统正常，无告警"
                             return root.fatalAlarmPulse
-                                ? "致命告警 " + alarmModel.count + " 条，点击或回车知悉脉冲"
+                                ? "致命告警 " + alarmModel.count + " 条，点击或按回车键确认知悉"
                                 : "告警 " + alarmModel.count + " 条，回车查看列表"
                         }
                         Accessible.onPressAction: root.ackFatalAlarms()
@@ -1611,89 +1766,15 @@ ApplicationWindow {
                     // 这 6 项是"飞的时候必须盯着的"，不吃滚动、永远可见。
                     // GPS 已移到顶部状态栏徽章；详情项放下面的标签页里，
                     // 平铺一定放不下。
-                    RowLayout {
-                        Layout.fillWidth: true
-                        // W1：标题不再 fillWidth——弹性宽度让给解锁后的分隔项，
-                        // 否则解锁会被推到行尾与系统按钮贴在一起。
-                        // O1：标题 14px——与正文 12px 拉开 2px + bold，扫视时有可感知锚点
-                        //（旧 13px 与正文仅差 1px，层级形同虚设）。
-                        Text { text: "遥测"; font.pixelSize: Theme.fontHeading; font.bold: true; color: Theme.textSecondary }
-
-                        // 解锁/上锁常驻按钮（B-1）：最高频安全操作原先藏在第 5 个
-                        // 页签里，飞行中执行需"切页→勾选→点击"三步。提到标题行后
-                        // 一次点击直达，确认弹窗与 SITL 门禁流程完全复用
-                        //（requestControl → controlConfirmDialog，逻辑零改动）。
-                        // enabled 沿用 controlActionEnabled 门禁 —— 未勾选 SITL
-                        // 确认时置灰，原因在控制页"操作受限"汇总里。
-                        // W2（2026-10-11）：非触摸档热区 24→28px —— 作为全栏唯一
-                        // 常驻安全操作，24px 低于桌面 44px 推荐的下限折衷；触摸档
-                        // 维持 44px 标准。
-                        // P2 评审修复：置灰不再是哑状态——悬停显示首条禁用原因
-                        //（controlActionDisabledReason 现成文案）。用 HoverHandler
-                        // 而非 Button.hovered：后者在 enabled=false 时停更，
-                        // HoverHandler 独立于控件可用性，置灰时仍能感应悬停。
-                        ActionButton {
-                            id: titleArmButton
-                            text: root.vehicle && root.vehicle.armed ? "上锁" : "解锁"
-                            implicitHeight: root.touchMode ? 44 : Math.round(28 * uiScale)
-                            font.pixelSize: Math.round(11 * uiScale)
-                            Layout.preferredWidth: root.touchMode ? 76 : Math.round(56 * uiScale)
-                            enabled: root.controlActionEnabled(
-                                         root.vehicle && root.vehicle.armed
-                                         ? "disarm" : "arm")
-                            baseColor: root.controlActionButtonColor(
-                                           root.vehicle && root.vehicle.armed ? "disarm" : "arm")
-                            pressedColor: root.controlActionButtonPressedColor(
-                                              root.vehicle && root.vehicle.armed ? "disarm" : "arm")
-                            onClicked: root.requestControl(
-                                           root.vehicle && root.vehicle.armed
-                                           ? "disarm" : "arm")
-
-                            HoverHandler { id: titleArmHover }
-                            ToolTip.visible: titleArmHover.hovered && !titleArmButton.enabled
-                            ToolTip.delay: 500
-                            ToolTip.text: root.activeDroneOnline
-                                ? root.controlActionDisabledReason(
-                                      root.vehicle && root.vehicle.armed ? "disarm" : "arm")
-                                : "未连接飞机——建立 MAVLink 链路后可用"
-                        }
-
-                        // W1（2026-10-11）：弹性分隔把标题行分成两个视觉组 ——
-                        // 左组 = 业务（遥测 + 解锁），右组 = 系统偏好（设置/主题/退出）。
-                        // 旧实现三个按钮等距并排（间距仅 10px），安全操作与误触
-                        // 代价高的"退出"紧贴，违反 Proximity 分组原则。
-                        Item { Layout.fillWidth: true }
-
-                        // 系统设置入口（P4）：QGC 把设置放全局工具栏而非业务
-                        // 分区；本应用顶栏是 HTCAPTION 拖动区（按钮收不到点击），
-                        // 等价位置就是右栏标题行的系统组。打开全窗设置页。
-                        ActionButton {
-                            text: "设置"
-                            implicitHeight: root.szSmall
-                            font.pixelSize: Math.round(11 * uiScale)
-                            Layout.preferredWidth: root.touchMode ? 72 : Math.round(48 * uiScale)
-                            baseColor: Theme.border; pressedColor: Theme.surfacePressed
-                            onClicked: settingsPage.openPage()
-                        }
-
-                        // 「退出程序」从操作按钮区移到这里。规范点名的 GCS 常见人因缺陷之一
-                        // 就是「关键控件紧邻非关键控件」—— 原来它紧挨着高频的「放置航点」，
-                        // 是个实打实的误触风险（一旦误触会弹确认框，打断操作）。
-                        // 移到标题行右侧 + 缩小 + 换成次要配色，进一步降低误触概率。
-                        ActionButton {
-                            text: "退出"
-                            implicitHeight: root.szSmall
-                            font.pixelSize: Math.round(11 * uiScale)
-                            Layout.preferredWidth: root.touchMode ? 72 : Math.round(48 * uiScale)
-                            baseColor: Theme.border; pressedColor: Theme.alarmBorder
-                            onClicked: exitConfirmDialog.open()
-                        }
-                    }
+                    // 2026-10-16：原标题行（"遥测"标题 + 解锁按钮 + 弹性分隔
+                    // + 设置/退出）已解散——设置/退出迁顶栏右端（QGC 风格
+                    // 图标按钮），解锁入口保留在下方操作按钮区与全屏叠层。
+                    // 标题行删除后仪表簇直接顶到告警条下方，右栏省出一行。
 
                     // 仪表簇 + 关键遥测（2026-10-15 改版：仪表放大 1/2 +
                     // 三支竖条仪表加入，原 C1/W3 双形态随之升级）。
-                    //   宽栏（≥600）5 列：[姿态][罗盘][油门][升降][信号]
-                    //                     一行仪表簇，关键遥测 span5 下一行 3 列；
+                    //   宽栏（≥600）4 列：[姿态][油门][升降][信号]
+                    //                     一行仪表簇，关键遥测 span4 下一行 3 列；
                     //   窄栏（<600）2 列：圆形仪表首行（竖条隐藏——油门/升降/
                     //                     信号在详情页有文字行、曲线页有趋势兜底），
                     //                     遥测 span2 独占整行。
@@ -1703,7 +1784,9 @@ ApplicationWindow {
                     // W3：关键遥测独占整行后不再有"钉在仪表顶部"的对齐问题。
                     GridLayout {
                         Layout.fillWidth: true
-                        columns: controlPanel.width < 600 ? 2 : 5
+                        // 罗盘 2026-10-16 迁视频侧列（盯画面时余光看航向），
+                        // 仪表簇收敛为姿态仪 + 三支竖条。同源信息不双显。
+                        columns: controlPanel.width < 600 ? 2 : 4
                         columnSpacing: Theme.spaceMD
                         rowSpacing: Theme.spaceSM
 
@@ -1715,20 +1798,6 @@ ApplicationWindow {
                             valid: root.vehicle ? root.vehicle.attitudeValid : false
                             pitch: root.vehicle && root.vehicle.attitudeValid ? root.vehicle.pitch : 0
                             roll: root.vehicle && root.vehicle.attitudeValid ? root.vehicle.roll : 0
-                        }
-
-                        // 航向罗盘：额外承载"返航方位"和"下一航点方位"两个标记 ——
-                        // 这两个"该往哪转"的信息纯数字面板给不了，而操作上最有用。
-                        // homeBearing / waypointBearing 用绝对方位角，-1 = 无数据。
-                        CompassGauge {
-                            Layout.preferredWidth: root.gaugeSize
-                            Layout.preferredHeight: root.gaugeSize
-                            valid: root.vehicle ? root.vehicle.navigationValid : false
-                            heading: root.vehicle && root.vehicle.navigationValid ? root.vehicle.heading : 0
-                            homeBearing: root.vehicle && root.vehicle.homeNavigationValid
-                                         ? root.vehicle.homeBearing : -1
-                            waypointBearing: root.vehicle && root.vehicle.navigationTargetValid
-                                             ? root.vehicle.targetBearing : -1
                         }
 
                         // ---- 竖条仪表（PFD 仪表簇扩充，数据全部来自既有
@@ -1801,7 +1870,7 @@ ApplicationWindow {
                         // 宽栏 3 列独占一行；窄栏 2 列独占整行（C1 判读宽度保留）。
                         GridLayout {
                             Layout.fillWidth: true
-                            Layout.columnSpan: controlPanel.width < 600 ? 2 : 5
+                            Layout.columnSpan: controlPanel.width < 600 ? 2 : 4
                             columns: controlPanel.width < 600 ? 2 : 3
                             columnSpacing: 12
                             rowSpacing: 6
@@ -1923,55 +1992,18 @@ ApplicationWindow {
                                     columnSpacing: Theme.spaceLG
                                     rowSpacing: Theme.spaceLG
 
-                                    // ---------- 机队（页签收缩 P-distill：原机队页并入）----------
-                                    // 原机队页单机 SITL 场景恒空（只有一行 "#1 GUIDED"），
-                                    // 且当前机信息顶栏/详情页都有。收缩为详情页顶部分节：
-                                    // 有机在线时列出（多机可辨、单机一行成本极低），未连接
-                                    // 时整节隐藏——空态引导由顶栏"未连接"承担。
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        Layout.alignment: Qt.AlignTop
-                                        spacing: 3
-                                        visible: droneModel.count > 0 && appSettings.showFleetSection
-                                    Text { text: "机队"; font.pixelSize: Theme.fontHeading; font.bold: true; color: Theme.textSecondary
-                                           Layout.fillWidth: true
-                                           visible: droneModel.count > 0 && appSettings.showFleetSection }
-                                    Repeater {
-                                        model: droneModel
-                                        delegate: RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 6
-                                            visible: droneModel.count > 0 && appSettings.showFleetSection
-                                            // 识别色块与顶栏/地图机标同源（三处一致的承诺）
-                                            Rectangle {
-                                                width: 10; height: 10; radius: 2
-                                                color: root.activeDroneOnline ? Theme.accent : Theme.borderStrong
-                                            }
-                                            Text {
-                                                text: "#" + model.sysid + "   " + model.callsign
-                                                      + (root.activeDroneOnline && root.vehicle
-                                                         && root.vehicle.sysid === model.sysid ? "   ·   当前" : "")
-                                                font.pixelSize: Theme.fontBody
-                                                font.family: "Consolas"
-                                                color: Theme.textSoft
-                                                elide: Text.ElideRight
-                                                Layout.fillWidth: true
-                                            }
-                                        }
-                                    }
-                                    }
-
                                     // ---------- 导航 ----------
+                                    // 分节框化（2026-10-16 用户要求方框区分增加对比度）：
+                                    // 六节统一收编 DetailSection 边框卡，节序重排为
+                                    // 高节组（导航/动力/状态）一行 + 矮节组（机队/传感器/
+                                    // 链路）一行，消除原机队节与高节同行留下的大段空白，
+                                    // 多数窗口一屏看全，滚动退化为兜底。
                                     // 前四行随位置/导航消息高频刷新（走模型）；
                                     // 任务与 Home 行是 Phase 1 新增的独立有效性标记，
                                     // 直接绑定 VehicleState —— 值与有效性同源，不会出现
                                     // "数值刷新了、有效性忘更新"的两处状态漂移。
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        Layout.alignment: Qt.AlignTop
-                                        spacing: 3
-                                    Text { text: "导航"; font.pixelSize: Theme.fontHeading; font.bold: true; color: Theme.textSecondary
-                                           Layout.fillWidth: true }
+                                    DetailSection {
+                                        title: "导航"
                                     Repeater {
                                         model: navTelemetryModel
                                         delegate: TelemetryRow {
@@ -2016,12 +2048,8 @@ ApplicationWindow {
                                     // 每块电池一组，直接吃 VehicleState.batteries（按 id 升序，
                                     // stale 项已由 C++ 剔除）。多电池 = 多条 BATTERY_STATUS 流，
                                     // 加电池不需要改 UI。
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        Layout.alignment: Qt.AlignTop
-                                        spacing: 3
-                                    Text { text: "动力"; font.pixelSize: Theme.fontHeading; font.bold: true; color: Theme.textSecondary
-                                           Layout.fillWidth: true }
+                                    DetailSection {
+                                        title: "动力"
                                     Repeater {
                                         model: root.vehicle ? root.vehicle.batteries : []
                                         delegate: ColumnLayout {
@@ -2076,12 +2104,8 @@ ApplicationWindow {
                                     // ---------- 状态 ----------
                                     // HDOP 是"能不能飞"的判据之一：eph 哨兵（无估计值）必须
                                     // 显示 "—" 而不是 0。飞行时间/传感器/EKF/链路同段直绑。
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        Layout.alignment: Qt.AlignTop
-                                        spacing: 3
-                                    Text { text: "状态"; font.pixelSize: Theme.fontHeading; font.bold: true; color: Theme.textSecondary
-                                           Layout.fillWidth: true }
+                                    DetailSection {
+                                        title: "状态"
                                     Repeater {
                                         model: statusTelemetryModel
                                         delegate: TelemetryRow {
@@ -2141,15 +2165,44 @@ ApplicationWindow {
                                     }
                                     }
 
+                                    // ---------- 机队（页签收缩 P-distill：原机队页并入）----------
+                                    // 原机队页单机 SITL 场景恒空（只有一行 "#1 GUIDED"），
+                                    // 且当前机信息顶栏/详情页都有。收缩为详情页矮节组：
+                                    // 有机在线时列出（多机可辨、单机一行成本极低），未连接
+                                    // 时整节隐藏（GridLayout 自动补位）——空态引导由顶栏
+                                    // "未连接"承担。与传感器/链路同行避免与高节同行留白。
+                                    DetailSection {
+                                        title: "机队"
+                                        visible: droneModel.count > 0 && appSettings.showFleetSection
+                                    Repeater {
+                                        model: droneModel
+                                        delegate: RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+                                            // 识别色块与顶栏/地图机标同源（三处一致的承诺）
+                                            Rectangle {
+                                                width: 10; height: 10; radius: 2
+                                                color: root.activeDroneOnline ? Theme.accent : Theme.borderStrong
+                                            }
+                                            Text {
+                                                text: "#" + model.sysid + "   " + model.callsign
+                                                      + (root.activeDroneOnline && root.vehicle
+                                                         && root.vehicle.sysid === model.sysid ? "   ·   当前" : "")
+                                                font.pixelSize: Theme.fontBody
+                                                font.family: "Consolas"
+                                                color: Theme.textSoft
+                                                elide: Text.ElideRight
+                                                Layout.fillWidth: true
+                                            }
+                                        }
+                                    }
+                                    }
+
                                     // ---------- 传感器健康 ----------
                                     // 六项固定顺序由 C++ 提供（陀螺仪/加速度计/罗盘/气压计/GPS/RC接收机），
                                     // SYS_STATUS 超时后 C++ 会把全部项置为"未知"。
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        Layout.alignment: Qt.AlignTop
-                                        spacing: 3
-                                    Text { text: "传感器健康"; font.pixelSize: Theme.fontHeading; font.bold: true; color: Theme.textSecondary
-                                           Layout.fillWidth: true }
+                                    DetailSection {
+                                        title: "传感器健康"
                                     TelemetryRow {
                                         Layout.fillWidth: true
                                         label: "上报状态"
@@ -2175,12 +2228,8 @@ ApplicationWindow {
                                     // ---------- 链路详情 ----------
                                     // RSSI 等来自 RADIO_STATUS。数传未上报（很多链路不发这条消息）
                                     // 时明确说"无无线电数据"，不能拿 0% 冒充读数。
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        Layout.alignment: Qt.AlignTop
-                                        spacing: 3
-                                    Text { text: "链路详情"; font.pixelSize: Theme.fontHeading; font.bold: true; color: Theme.textSecondary
-                                           Layout.fillWidth: true }
+                                    DetailSection {
+                                        title: "链路详情"
                                     Text {
                                         visible: !(root.vehicle && root.vehicle.radioStatusValid)
                                         text: "无无线电数据"
@@ -2282,9 +2331,9 @@ ApplicationWindow {
                                         baseColor: Theme.border; pressedColor: Theme.accentBright
                                         onClicked: root.exportChartCsv()
                                     }
-                                    // D2 指标配置：每序列 左轴/右轴/关闭 三态
+                                    // D2 序列配置：每序列 左轴/右轴/关闭 三态
                                     ActionButton {
-                                        text: "指标配置"
+                                        text: "序列配置"
                                         implicitHeight: root.szSmall
                                         font.pixelSize: Math.round(11 * uiScale)
                                         Layout.preferredWidth: root.touchMode ? 80 : Math.round(64 * uiScale)
@@ -2294,9 +2343,9 @@ ApplicationWindow {
                                             chartFieldConfigPopup.open()
                                         }
                                     }
-                                    // D3 配置存档：保存/导入（分享 = 发 json 文件）
+                                    // D3 方案存档：保存/导入（分享 = 发 json 文件）
                                     ActionButton {
-                                        text: "配置存档"
+                                        text: "方案存档"
                                         implicitHeight: root.szSmall
                                         font.pixelSize: Math.round(11 * uiScale)
                                         Layout.preferredWidth: root.touchMode ? 80 : Math.round(64 * uiScale)
@@ -3039,7 +3088,7 @@ exit: PopupExitTransition { }
                                                     text: "−"
                                                     implicitHeight: root.touchMode ? 44 : 28
                                                     font.pixelSize: Math.round(14 * uiScale)
-                                                    Layout.preferredWidth: 32
+                                                    Layout.preferredWidth: Math.round(32 * uiScale)
                                                     baseColor: Theme.border
                                                     pressedColor: Theme.accentBright
                                                     onClicked: root.controlTakeoffAltitude =
@@ -3057,7 +3106,7 @@ exit: PopupExitTransition { }
                                                     text: "+"
                                                     implicitHeight: root.touchMode ? 44 : 28
                                                     font.pixelSize: Math.round(14 * uiScale)
-                                                    Layout.preferredWidth: 32
+                                                    Layout.preferredWidth: Math.round(32 * uiScale)
                                                     baseColor: Theme.border
                                                     pressedColor: Theme.accentBright
                                                     onClicked: root.controlTakeoffAltitude =
@@ -3080,7 +3129,7 @@ exit: PopupExitTransition { }
                                                 spacing: 6
                                                 ActionButton {
                                                     text: root.vehicle && root.vehicle.armed ? "上锁" : "解锁"
-                                                    implicitHeight: 32
+                                                    implicitHeight: root.touchMode ? 44 : 32
                                                     font.pixelSize: Theme.fontLabel
                                                     Layout.fillWidth: true
                                                     enabled: root.controlActionEnabled(
@@ -3095,10 +3144,23 @@ exit: PopupExitTransition { }
                                                     onClicked: root.requestControl(
                                                                    root.vehicle && root.vehicle.armed
                                                                    ? "disarm" : "arm")
+
+                                                    // 置灰非哑状态（P2 成果，原在已解散的标题行，
+                                                    // 2026-10-16 迁到本按钮）：悬停显示首条禁用
+                                                    // 原因。HoverHandler 独立于 enabled，置灰时
+                                                    // 仍能感应悬停（Button.hovered 停更）。
+                                                    HoverHandler { id: controlArmHover }
+                                                    ToolTip.visible: controlArmHover.hovered && !enabled
+                                                    ToolTip.delay: 500
+                                                    ToolTip.text: root.activeDroneOnline
+                                                        ? root.controlActionDisabledReason(
+                                                              root.vehicle && root.vehicle.armed
+                                                              ? "disarm" : "arm")
+                                                        : "未连接飞机——建立 MAVLink 链路后可用"
                                                 }
                                                 ActionButton {
                                                     text: "起飞"
-                                                    implicitHeight: 32
+                                                    implicitHeight: root.touchMode ? 44 : 32
                                                     font.pixelSize: Theme.fontLabel
                                                     Layout.fillWidth: true
                                                     enabled: root.controlActionEnabled("takeoff")
@@ -3108,7 +3170,7 @@ exit: PopupExitTransition { }
                                                 }
                                                 ActionButton {
                                                     text: "返航"
-                                                    implicitHeight: 32
+                                                    implicitHeight: root.touchMode ? 44 : 32
                                                     font.pixelSize: Theme.fontLabel
                                                     Layout.fillWidth: true
                                                     enabled: root.controlActionEnabled("rtl")
@@ -3118,7 +3180,7 @@ exit: PopupExitTransition { }
                                                 }
                                                 ActionButton {
                                                     text: "降落"
-                                                    implicitHeight: 32
+                                                    implicitHeight: root.touchMode ? 44 : 32
                                                     font.pixelSize: Theme.fontLabel
                                                     Layout.fillWidth: true
                                                     enabled: root.controlActionEnabled("land")
@@ -3151,7 +3213,7 @@ exit: PopupExitTransition { }
                                                              && root.lastFlightCommand !== null
                                                     text: "重试 " + (root.lastFlightCommand
                                                                         ? root.lastFlightCommand.label : "")
-                                                    implicitHeight: 24
+                                                    implicitHeight: root.touchMode ? 44 : 24
                                                     Layout.alignment: Qt.AlignVCenter
                                                     enabled: root.controlActionEnabled(
                                                                  root.lastFlightCommand
@@ -3940,20 +4002,30 @@ exit: PopupExitTransition { }
         Rectangle {
             id: mapInfoBadge
             anchors.left: parent.left; anchors.top: parent.top; anchors.margins: Theme.spaceSM
-            width: mapInfoText.width + 16; height: mapInfoText.height + 6
+            width: mapInfoRow.width + 16; height: mapInfoRow.height + 6
             color: Theme.overlay; radius: 8
             border.width: 1; border.color: Theme.border
-            Text {
-                id: mapInfoText
+            // 编辑模式必须持续可见 —— 规范要求"持续指示运行模式"。
+            // 模式是持续性状态，不能只在按下按钮的一瞬间反馈。
+            // "● 编辑中"是独立元素而非拼接空格：颜色已单独走 warning，
+            // 读屏时也是独立节点（拼接串会让读屏用户听到无语义的空格）。
+            Row {
+                id: mapInfoRow
                 anchors.centerIn: parent
-                // 编辑模式必须持续可见 —— 规范要求"持续指示运行模式"。
-                // 模式是持续性状态，不能只在按下按钮的一瞬间反馈。
-                text: "航点 " + missionModel.count
-                      + (missionModel.count > 1 ? " · " + root.fmtDistance(root.missionDistanceM) : "")
-                      + " · " + (satelliteMode ? "卫星" : "普通")
-                      + (root.waypointEditMode ? "   ● 编辑中" : "")
-                font.pixelSize: Theme.fontBody
-                color: root.waypointEditMode ? Theme.warning : Theme.textPrimary
+                spacing: 8
+                Text {
+                    text: "航点 " + missionModel.count
+                          + (missionModel.count > 1 ? " · " + root.fmtDistance(root.missionDistanceM) : "")
+                          + " · " + (satelliteMode ? "卫星" : "普通")
+                    font.pixelSize: Theme.fontBody
+                    color: Theme.textPrimary
+                }
+                Text {
+                    visible: root.waypointEditMode
+                    text: "● 编辑中"
+                    font.pixelSize: Theme.fontBody
+                    color: Theme.warning
+                }
             }
         }
 
@@ -4038,7 +4110,14 @@ exit: PopupExitTransition { }
                 toolScale: root.touchMode ? Math.max(1.375, root.uiScale) : root.uiScale
                 glyph: "⇄"
                 toolTip: contentSwapped ? "恢复默认布局（地图在左）" : "互换内容（视频在左）"
-                onClicked: contentSwapped = !contentSwapped
+                onClicked: {
+                    // 悬浮守卫（2026-10-16 视频悬浮）：悬浮/归位中先瞬时归位
+                    // 右栏槽位再互换——两个换父系统串行执行，同一事件内同步
+                    // 完成（无中间帧），避免悬浮面板叠在互换后的地图上。
+                    if (root.videoFloating || root.videoDocking)
+                        videoContainer.dockNow()
+                    contentSwapped = !contentSwapped
+                }
             }
             MapToolButton {
                 // 全屏只在"地图位于左栏"时出现：内容互换后地图在右上角，
@@ -4047,7 +4126,14 @@ exit: PopupExitTransition { }
                 visible: !contentSwapped
                 glyph: mapFullscreen ? "⊟" : "⊞"
                 toolTip: mapFullscreen ? "退出地图全屏" : "地图全屏"
-                onClicked: mapFullscreen = !mapFullscreen
+                onClicked: {
+                    // 悬浮守卫：全屏安全条（解锁按钮所在）挂在 leftPanel 左上角，
+                    // z 序在悬浮视频之下——带着悬浮面板进全屏可能盖住解锁按钮，
+                    // 先瞬时归位再切换（同 dockNow 惯例，同步无中间帧）。
+                    if (root.videoFloating || root.videoDocking)
+                        videoContainer.dockNow()
+                    mapFullscreen = !mapFullscreen
+                }
             }
             // 离线包预下载入口收敛到设置页「地图」（P-distill：低频准备
             // 操作，设置页有完整说明与同款对话框入口），工具列只留高频
@@ -4058,12 +4144,153 @@ exit: PopupExitTransition { }
     // ============ 图片/视频占位（动态切换父容器） ============
     // 无源折叠态（videoCollapsed，见 rightTopArea）高度仅 32px：
     // clip 防止空占位文字/HUD 溢出到地图与控制面板上，大件内容同步隐藏。
+    //
+    // 三个挂载点（2026-10-16 悬浮扩展）：
+    //   停靠右栏 videoHost（默认） / 互换态 leftPanel / 悬浮 root.contentItem。
+    // 悬浮的 z 序由 contentItem 子项声明顺序保证：本项声明在 mapContainer
+    // 之后（画在地图上方）、fullscreenSafetyBar(z=30)/SettingsPage(z=60)/
+    // 各 Dialog 之前（被其覆盖）——无需显式 z。悬浮态用自由 x/y + floatW/H
+    // （x/y 全程命令式管理，不设绑定——拖拽与归位动画都直接写值，避免
+    // 绑定被命令式写破坏）；停靠态宽高绑定 parent 尺寸随布局伸缩。
+    // 悬浮态加 1px 描边 + 圆角作浮层提示（压在地图影像上需要边界，
+    // 与地图工具按钮 overlay 组同一克制档，无发光无阴影）。
     Rectangle {
         id: videoContainer
-        parent: contentSwapped ? leftPanel : rightTopArea
-        anchors.fill: parent
+        parent: (videoFloating || videoDocking) ? root.contentItem
+              : contentSwapped ? leftPanel : videoHost
+        width: (videoFloating || videoDocking) ? floatW : parent.width
+        height: (videoFloating || videoDocking) ? floatH : parent.height
+        // 停靠态恒 x=y=0（换父归位时命令式清零，见 dockNow/归位 ScriptAction）
         color: Theme.bgDeep
         clip: true
+        radius: (videoFloating || videoDocking) ? 6 : 0
+        border.width: (videoFloating || videoDocking) ? 1 : 0
+        border.color: Theme.borderStrong
+
+        // 悬浮几何（仅悬浮/归位动画期消费）。起拖时由 undockVideo() 按地图区
+        // 比例给初值——停靠槽位只有 ~200px 高，拖出去那么小没有观察价值。
+        property real floatW: 480
+        property real floatH: 270
+
+        // 拖出右栏：按画幅比给悬浮尺寸（无流回退 16:9），中心对准原停靠位。
+        // 注意先读停靠几何再置 videoFloating（换父后 parent.width 语义已变）。
+        function undockVideo() {
+            if (videoDocking) return
+            var g = mapToItem(root.contentItem, 0, 0)
+            var cx = g.x + width / 2, cy = g.y + height / 2
+            var w = Math.max(320, Math.min(root.width * 0.4, 640))
+            var h = root.streamAspect > 0 ? w / root.streamAspect
+                                          : Math.round(w * 9 / 16)
+            h = Math.min(h, root.height * 0.5)
+            root.videoFloating = true
+            floatW = Math.round(w); floatH = Math.round(h)
+            x = Math.round(cx - w / 2); y = Math.round(cy - h / 2)
+            clampFloatPos()
+        }
+        // 钳制在窗口范围内（悬浮态 parent 是 contentItem，坐标即窗口内容区）
+        function clampFloatPos() {
+            x = Math.max(0, Math.min(x, root.width - width))
+            y = Math.max(0, Math.min(y, root.height - height))
+        }
+        // 画面中心是否落在 item 边界内（松手判定/投放高亮共用）
+        function centerInRect(item) {
+            var c = mapToItem(root.contentItem, width / 2, height / 2)
+            var r = item.mapToItem(root.contentItem, 0, 0)
+            return c.x >= r.x && c.x <= r.x + item.width
+                && c.y >= r.y && c.y <= r.y + item.height
+        }
+        // 松手判定：中心在右栏 → 回停靠动画；否则钳位保持悬浮
+        function finishDrop() {
+            if (centerInRect(rightPanel)) { dockBack(); return }
+            clampFloatPos()
+        }
+        // 回停靠：240ms OutCubic（项目动效档）把 x/y/floatW/floatH 归位到
+        // videoHost 几何（宽高经 floatW/H 绑定驱动，不命令式写 width/height，
+        // 保住停靠态的布局绑定）。动画结束才换父清零。
+        function dockBack() {
+            if (videoDocking) return
+            root.videoDocking = true
+            root.videoDragOverDock = false
+            var r = videoHost.mapToItem(root.contentItem, 0, 0)
+            dockAnimX.to = r.x;              dockAnimY.to = r.y
+            dockAnimW.to = videoHost.width;  dockAnimH.to = videoHost.height
+            dockBackAnim.start()
+        }
+        // 瞬时归位（互换按钮守卫用）：悬浮/归位中先无条件回右栏槽位再互换，
+        // 两个换父系统不能叠加——互换态的视频槽在左栏，悬浮面板盖在互换后
+        // 的地图上没有意义。命令式清零与换父同一事件同步完成，无中间帧。
+        function dockNow() {
+            dockBackAnim.stop()
+            root.videoDocking = false
+            x = 0; y = 0
+            root.videoFloating = false
+        }
+
+        SequentialAnimation {
+            id: dockBackAnim
+            ParallelAnimation {
+                NumberAnimation { id: dockAnimX; target: videoContainer; property: "x"
+                                  duration: 240; easing.type: Easing.OutCubic }
+                NumberAnimation { id: dockAnimY; target: videoContainer; property: "y"
+                                  duration: 240; easing.type: Easing.OutCubic }
+                NumberAnimation { id: dockAnimW; target: videoContainer; property: "floatW"
+                                  duration: 240; easing.type: Easing.OutCubic }
+                NumberAnimation { id: dockAnimH; target: videoContainer; property: "floatH"
+                                  duration: 240; easing.type: Easing.OutCubic }
+            }
+            ScriptAction {
+                script: {
+                    videoContainer.x = 0
+                    videoContainer.y = 0
+                    root.videoFloating = false
+                    root.videoDocking = false
+                }
+            }
+        }
+
+        // ============ 悬浮拖拽 MouseArea ============
+        // 垫在画面上、所有角标按钮之下（声明顺序在状态 chip/连接按钮/HUD
+        // 之前）——chip 与按钮的点击不受影响，画面空白处即可起拖。
+        // Qt 5.12 信号处理无参数注入，用隐式 mouse 对象。
+        // 跟随用绝对定位：每帧把鼠标映射到 contentItem 坐标，减去抓取偏移
+        // 直接给 x/y——增量式跟随（x += Δ）在钳位边界会累积漂移，绝对式不会。
+        // 阈值起拖：按下位移超阈值才换父（鼠标 8px / 触摸 16px），区分"拖动"
+        // 与"误碰"；undockVideo 保持左上角锚定，抓取偏移在换父前后连续。
+        MouseArea {
+            id: videoDragArea
+            anchors.fill: parent
+            enabled: !contentSwapped && !root.videoDocking
+            cursorShape: dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+            property point grabOffset
+            property bool dragging: false
+            onPressed: { grabOffset = Qt.point(mouse.x, mouse.y) }
+            onPositionChanged: {
+                if (!root.videoFloating) {
+                    var d = Math.abs(mouse.x - grabOffset.x)
+                          + Math.abs(mouse.y - grabOffset.y)
+                    if (d > (root.touchMode ? 16 : 8)) videoContainer.undockVideo()
+                    return
+                }
+                dragging = true
+                var gm = mapToItem(root.contentItem, mouse.x, mouse.y)
+                videoContainer.x = Math.round(gm.x - grabOffset.x)
+                videoContainer.y = Math.round(gm.y - grabOffset.y)
+                videoContainer.clampFloatPos()
+                root.videoDragOverDock =
+                    videoContainer.centerInRect(rightPanel)
+            }
+            onReleased: {
+                var wasDragging = dragging
+                dragging = false
+                root.videoDragOverDock = false
+                if (root.videoFloating && wasDragging) videoContainer.finishDrop()
+            }
+            onCanceled: {
+                dragging = false
+                root.videoDragOverDock = false
+                if (root.videoFloating) videoContainer.clampFloatPos()
+            }
+        }
 
         // M5 图传显示：RTSP→RTP→FFmpeg 解码链（videoStream context property）。
         // 每解出一帧 frameId 递增，source 尾部随之变化触发 Image 重新请求
@@ -4389,7 +4616,7 @@ exit: PopupExitTransition { }
             // 语义色走 controlActionButtonColor 单一真相
             ActionButton {
                 text: root.vehicle && root.vehicle.armed ? "上锁" : "解锁"
-                implicitHeight: 28
+                implicitHeight: root.touchMode ? 44 : 28
                 font.pixelSize: Theme.fontLabel
                 Layout.preferredWidth: root.touchMode ? 76 : 56
                 enabled: root.activeDroneOnline && root.controlActionEnabled(
@@ -5351,7 +5578,7 @@ exit: PopupExitTransition { }
         onOpened: exitCancelButton.forceActiveFocus()
     }
 
-    // ============ 曲线指标配置弹窗（D2 交互自定义）============
+    // ============ 曲线序列配置弹窗（D2 交互自定义）============
     // 每条序列三态：左轴 / 右轴 / 关闭。读写目标 = root 级 chartXxxFields
     //（单一真相），改动即持久化（Qt.labs.settings）并经 fields 引用变化
     // 触发组件内重绘。
@@ -5404,7 +5631,7 @@ exit: PopupExitTransition { }
             implicitWidth: 400
             spacing: 10
 
-            Text { text: "曲线指标配置"
+            Text { text: "曲线序列配置"
                    font.pixelSize: Theme.fontHeading; font.bold: true; color: Theme.textPrimary
                    Layout.fillWidth: true }
             Text {
@@ -5526,11 +5753,11 @@ exit: PopupExitTransition { }
             implicitWidth: 420
             spacing: 10
 
-            Text { text: "曲线配置存档"
+            Text { text: "曲线方案存档"
                    font.pixelSize: Theme.fontHeading; font.bold: true; color: Theme.textPrimary
                    Layout.fillWidth: true }
             Text {
-                text: "保存当前时间窗与指标配置为命名存档；分享时把"
+                text: "保存当前时间窗与序列配置为命名方案；分享时把"
                       + " 文档/PlanMap 下的对应 .json 文件发给对方即可。"
                 font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                 wrapMode: Text.WordWrap; Layout.fillWidth: true

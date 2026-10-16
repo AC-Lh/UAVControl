@@ -21,6 +21,10 @@ private slots:
     void duplicateDesignGuardsContract();
     // M5 图传：RTSP 链路 QML 接线契约（绑定/按钮/对话框/空态提示）
     void videoStreamContractIsPresent();
+    // 视频悬浮契约（2026-10-16）：右栏停靠 ⇄ 地图悬浮 ⇄ 拖回停靠——
+    // 单实例换父（videoHost/leftPanel/contentItem 三挂载点）、阈值起拖、
+    // 松手命中判定、回停靠动画、互换/全屏归位守卫、投放区高亮。
+    void videoFloatContractIsPresent();
     // P2 双主题：Theme 单例运行时验证（实例化 + 切换 + 插值）。
     // 文本契约测试抓不住运行时错误（Behavior on QtObject、Qt.color()
     // 解析、mix() 绑定求值），这里用最小探针真加载一次。

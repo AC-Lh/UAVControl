@@ -20,10 +20,13 @@ TabButton {
 
     text: count >= 0 ? label + " " + count : label
     horizontalPadding: compact ? 6 : 12
+    // 键盘可达（critique 小问题）：页签是详情区的第一级导航，Tab 必须
+    // 能进入；焦点环与 ActionButton 同款 accent。
+    activeFocusOnTab: true
 
     contentItem: Text {
         text: control.text
-        font.pixelSize: 13
+        font.pixelSize: Theme.fontLabel
         color: control.checked ? Theme.textPrimary : Theme.textSecondary
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
@@ -31,6 +34,8 @@ TabButton {
     background: Rectangle {
         radius: 7
         color: control.checked ? Theme.surfaceRaised : "transparent"
+        border.width: control.visualFocus ? 2 : 0
+        border.color: Theme.accent
         Behavior on color { ColorAnimation { duration: 90 } }
     }
 

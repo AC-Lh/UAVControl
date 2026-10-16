@@ -203,13 +203,13 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     // 飞控控制移入"控制"页签（页签样式收敛进 DetailTabButton 后业务语义是 label）
     QVERIFY(source.contains(QStringLiteral("label: \"控制\"")));
 
-    // 窄右栏回流（2026-10-15 五联仪表行改版后的双形态）：宽栏 5 列
-    // （姿态|罗盘|油门|升降|信号 一行仪表簇 + 遥测 span5 下一行 3 列），
+    // 窄右栏回流（2026-10-16 罗盘迁视频侧列后的四联仪表行）：宽栏 4 列
+    // （姿态|油门|升降|信号 一行仪表簇 + 遥测 span4 下一行 3 列），
     // 窄栏 2 列（圆形仪表首行、竖条隐藏 + 遥测 span2 独占整行）——
     // 仪表放大 1/2 后 3 列同行放不下遥测，改仪表簇独占一行
-    QVERIFY(source.contains(QStringLiteral("columns: controlPanel.width < 600 ? 2 : 5")));
+    QVERIFY(source.contains(QStringLiteral("columns: controlPanel.width < 600 ? 2 : 4")));
     QVERIFY(source.contains(
-        QStringLiteral("Layout.columnSpan: controlPanel.width < 600 ? 2 : 5")));
+        QStringLiteral("Layout.columnSpan: controlPanel.width < 600 ? 2 : 4")));
 
     // 窗口目标 1920×1080（2026-10-15 用户指定），小屏按可用桌面收缩不超屏；
     // uiScale 按屏幕逻辑宽度自动分档；gaugeSize 放大 1/2（132→198，
@@ -428,8 +428,9 @@ void TestMapQml::visualizationDashboardContractsPresent()
              "fleet tab must stay retired");
     QVERIFY2(!source.contains(QStringLiteral("DashboardPage {")),
              "DashboardPage must not be re-instantiated");
-    // 多机列表并入详情页"机队"分节（复用同一 droneModel 单一真相）
-    QVERIFY(source.contains(QStringLiteral("text: \"机队\"")));
+    // 多机列表并入详情页"机队"分节（复用同一 droneModel 单一真相）；
+    // 分节标题走 DetailSection.title（2026-10-16 分节框化，六节收编）
+    QVERIFY(source.contains(QStringLiteral("title: \"机队\"")));
     QVERIFY(source.contains(QStringLiteral("model: droneModel")));
     // 电池对比条迁入详情动力节（≥2 电池才显示，单电池无比较语义；
     // 显示偏好 AND 门控——两条件缺一不可）
@@ -577,31 +578,99 @@ void TestMapQml::videoStreamContractIsPresent()
         QStringLiteral("videoUrlInput.text = appSettings.videoLastUrl")));
 }
 
-// P2 双主题：Theme 单例运行时验证。
+// 视频悬浮契约（2026-10-16 用户需求）：视频既停靠右栏、又可拖到地图上方
+// 悬浮、还能拖回右栏。实现是单实例换父——悬浮态 parent 切 root.contentItem
+// （z 序靠 contentItem 声明顺序：地图之上、安全条/设置页/对话框之下），
+// x/y 命令式管理（拖拽/归位动画直接写值，不与绑定打架），停靠态宽高绑定
+// parent 尺寸。本契约锚定状态机骨架与安全守卫，防重构时静默丢失。
+void TestMapQml::videoFloatContractIsPresent()
+{
+    const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
+    QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+
+    // ---- 三态属性：悬浮 / 归位动画中 / 投放区高亮 ----
+    QVERIFY(source.contains(QStringLiteral("property bool videoFloating: false")));
+    QVERIFY(source.contains(QStringLiteral("property bool videoDocking: false")));
+    QVERIFY(source.contains(QStringLiteral("property bool videoDragOverDock: false")));
+
+    // ---- 三个挂载点：悬浮 root.contentItem / 互换 leftPanel / 停靠 videoHost ----
+    QVERIFY(source.contains(
+        QStringLiteral("parent: (videoFloating || videoDocking) ? root.contentItem")));
+    QVERIFY(source.contains(
+        QStringLiteral(": contentSwapped ? leftPanel : videoHost")));
+    // 悬浮态自由几何（floatW/H），停靠态宽高绑定 parent 随布局伸缩
+    QVERIFY(source.contains(
+        QStringLiteral("width: (videoFloating || videoDocking) ? floatW : parent.width")));
+    QVERIFY(source.contains(QStringLiteral("property real floatW: 480")));
+
+    // ---- 拖拽链路：阈值起拖（触摸 16 / 鼠标 8）→ 悬浮跟随 → 松手判定 ----
+    QVERIFY(source.contains(QStringLiteral("id: videoDragArea")));
+    // 互换态拖拽关闭 + 归位动画期不可再抓取
+    QVERIFY(source.contains(
+        QStringLiteral("enabled: !contentSwapped && !root.videoDocking")));
+    QVERIFY(source.contains(
+        QStringLiteral("if (d > (root.touchMode ? 16 : 8)) videoContainer.undockVideo()")));
+    QVERIFY(source.contains(QStringLiteral("function undockVideo()")));
+    QVERIFY(source.contains(QStringLiteral("function clampFloatPos()")));
+    QVERIFY(source.contains(QStringLiteral("function centerInRect(item)")));
+    QVERIFY(source.contains(QStringLiteral("function finishDrop()")));
+    // 松手判定目标：画面中心落进右栏 → 回停靠
+    QVERIFY(source.contains(
+        QStringLiteral("if (centerInRect(rightPanel)) { dockBack(); return }")));
+
+    // ---- 回停靠动画：240ms OutCubic（项目动效档），动画结束才换父归位 ----
+    QVERIFY(source.contains(QStringLiteral("id: dockBackAnim")));
+    QVERIFY(source.contains(QStringLiteral("duration: 240; easing.type: Easing.OutCubic")));
+
+    // ---- 安全守卫：互换/地图全屏前先瞬时归位（悬浮面板不得盖住左上角
+    // 全屏安全条的解锁按钮），两处守卫（互换 + 全屏）缺一不可 ----
+    QVERIFY(source.count(QStringLiteral("videoContainer.dockNow()")) == 2);
+    QVERIFY(source.contains(QStringLiteral("function dockNow()")));
+
+    // ---- 投放区高亮：拖拽悬停右栏点亮，提示"松手回停靠" ----
+    QVERIFY(source.contains(QStringLiteral("visible: root.videoDragOverDock")));
+    QVERIFY(source.contains(QStringLiteral("松手回停靠")));
+
+    // ---- 窗口缩放跟随钳位：悬浮面板不留在可视范围外 ----
+    QVERIFY(source.contains(
+        QStringLiteral("onWidthChanged: if (videoFloating) videoContainer.clampFloatPos()")));
+    QVERIFY(source.contains(
+        QStringLiteral("onHeightChanged: if (videoFloating) videoContainer.clampFloatPos()")));
+}
+
+// P2 双主题 + 柔雾第三主题：Theme 单例运行时验证。
 // 文本契约测试抓不住运行时错误——Behavior on QtObject 属性是否可挂、
-// mix() 里 Qt.color() 对十六进制字符串的解析、themeProgress 动画期间
+// _tok() 里 Qt.color() 对十六进制字符串的解析、themeProgress 动画期间
 // 绑定重求值，这些只有真实例化才知道。用最小探针（QtObject，不依赖
-// 窗口系统，测试进程是 QCoreApplication）一次验证三件事：
+// 窗口系统，测试进程是 QCoreApplication）一次验证四件事：
 //   1. Theme 单例经 qmldir import 正确实例化；
-//   2. isDark 切换后 token 走向浅色板（mix 求值正确）；
-//   3. 切换本身不产生加载/绑定错误（Behavior/动画链路完好）。
+//   2. setPalette(1) 切浅色后 token 走向浅色板（_tok 求值正确）；
+//   3. setPalette(2) 切柔雾后归深色类（isDark 立即翻转）且 token 到柔雾板；
+//   4. 切换本身不产生加载/绑定错误（Behavior/动画链路完好）。
 void TestMapQml::themeSingletonLoadsAndSwitches()
 {
     QQmlEngine engine;
 
-    // 探针：深色板取值 → 切浅色 → 浅色板取值。
-    // bgDeep 深板 #111827 / 浅板 #F1F5F9 —— 两值必须都取到且不同。
+    // 探针：深色板取值 → 切浅色 → 等动画到浅色板 → 切柔雾 → 柔雾板取值。
+    // bgDeep 深板 #111827 / 浅板 #F1F5F9 / 柔雾板 #292C3C——三值必须都
+    // 取到且互不相同。
     const char *probe =
         "import QtQml 2.12\n"
         "import \"components\"\n"
         "QtObject {\n"
         "  property color darkBg: Theme.bgDeep\n"
         "  property color lightBg: Theme.bgDeep\n"
+        "  property color frappeBg: Theme.bgDeep\n"
         "  property bool switched: false\n"
+        "  property bool frappeIsDark: false\n"
+        "  function goFrappe() {\n"
+        "    Theme.setPalette(2)\n"
+        "    frappeIsDark = Theme.isDark\n"
+        "  }\n"
         "  Component.onCompleted: {\n"
         "    switched = Theme.isDark\n"
         "    darkBg = Theme.bgDeep\n"
-        "    Theme.isDark = false\n"
+        "    Theme.setPalette(1)\n"
         "  }\n"
         "}\n";
 
@@ -620,7 +689,7 @@ void TestMapQml::themeSingletonLoadsAndSwitches()
     QObject *obj = component.create();
     QVERIFY2(obj != nullptr, qPrintable(errors.join(QStringLiteral("\n"))));
 
-    // 切换前的深色板快照（onCompleted 同步段，Behavior 尚未推进）
+    // 切换前的深色板快照（onCompleted 同步段，首启短路直接落值）
     const QColor darkBg = obj->property("darkBg").value<QColor>();
     const bool switched = obj->property("switched").toBool();
     QVERIFY2(switched, "Theme.isDark must default to true (dark)");
@@ -634,6 +703,15 @@ void TestMapQml::themeSingletonLoadsAndSwitches()
                  QColor(QStringLiteral("#F1F5F9")));
     QVERIFY2(darkBg != obj->property("lightBg").value<QColor>(),
              "theme switch must change token values");
+
+    // 柔雾第三主题：动画结束后再切（时序确定），isDark 立即归深色类，
+    // token 经 240ms 过渡到柔雾板值
+    QMetaObject::invokeMethod(obj, "goFrappe");
+    QVERIFY2(obj->property("frappeIsDark").toBool(),
+             "frappe palette must classify as dark (isDark true)");
+    QTRY_COMPARE(obj->property("frappeBg").value<QColor>(),
+                 QColor(QStringLiteral("#292C3C")));
+
     QVERIFY2(errors.isEmpty(),
              qPrintable(QStringLiteral("Theme probe must load without binding "
                                       "warnings:\n%1").arg(errors.join(
@@ -660,7 +738,8 @@ void TestMapQml::settingsPageContractIsPresent()
     QVERIFY2(!page.isEmpty(), "SettingsPage.qml must be available to the test");
 
     // ---- 入口与挂载 ----
-    QVERIFY(source.contains(QStringLiteral("text: \"设置\"")));
+    // 设置入口（2026-10-16 迁顶栏 QGC 风格图标按钮）：tooltip 承载名称
+    QVERIFY(source.contains(QStringLiteral("toolTip: \"设置\"")));
     QVERIFY(source.contains(QStringLiteral("onClicked: settingsPage.openPage()")));
     QVERIFY(source.contains(QStringLiteral("SettingsPage {")));
     QVERIFY(source.contains(QStringLiteral("store: appSettings")));
@@ -755,7 +834,8 @@ void TestMapQml::settingsPageContractIsPresent()
 // 验证四条运行时链路（文本契约覆盖不了）：
 //   1. 实例化零绑定警告（所有绑定在创建期完成求值）；
 //   2. openPage() → visible=true 且 refreshCacheSize() 经 stub 拿到值；
-//   3. applyThemeMode 三档：写 store + Theme.isDark 正确联动（含跟随系统）；
+//   3. applyThemeMode 四档：写 store + Theme.setPalette 正确联动
+//      （含跟随系统与柔雾归深色类）；
 //   4. setSatelliteModeRequested 信号签名与载荷正确。
 void TestMapQml::settingsPageLoadsAndApplies()
 {
@@ -845,6 +925,7 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "  property bool themeAfterFollowSystem: false\n"
         "  property bool themeAfterDark: false\n"
         "  property bool themeAfterLight: false\n"
+        "  property bool themeAfterFrappe: false\n"
         "  property int pageCacheSizeMb: 0\n"
         "  property bool pageOpened: false\n"
         "  SettingsPage {\n"
@@ -871,6 +952,10 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "    page.applyThemeMode(1)\n"
         "    probe.themeAfterLight =\n"
         "        (Theme.isDark === false && appSettings.themeMode === 1)\n"
+        "    page.applyThemeMode(2)\n"
+        "    probe.themeAfterFrappe =\n"
+        "        (Theme.paletteIndex === 2 && Theme.isDark === true\n"
+        "         && appSettings.themeMode === 2)\n"
         "    page.setSatelliteModeRequested(true)\n"
         "  }\n"
         "}\n";
@@ -894,13 +979,15 @@ void TestMapQml::settingsPageLoadsAndApplies()
              "openPage() must make the settings page visible");
     QVERIFY2(obj->property("pageCacheSizeMb").toInt() == 42,
              "openPage must refresh cache size via injected tileDownloader");
-    // 2. 主题三档：跟随系统（stub 探测=浅色）/ 深色 / 浅色，且写回 store
+    // 2. 主题四档：跟随系统（stub 探测=浅色）/ 深色 / 浅色 / 柔雾（归深色类），且写回 store
     QVERIFY2(obj->property("themeAfterFollowSystem").toBool(),
              "applyThemeMode(-1) must follow systemTheme probe (light)");
     QVERIFY2(obj->property("themeAfterDark").toBool(),
              "applyThemeMode(0) must switch to dark and persist mode 0");
     QVERIFY2(obj->property("themeAfterLight").toBool(),
              "applyThemeMode(1) must switch to light and persist mode 1");
+    QVERIFY2(obj->property("themeAfterFrappe").toBool(),
+             "applyThemeMode(2) must switch to frappe (dark-class) and persist mode 2");
     // 3. 跨文件信号：签名 + 载荷
     QVERIFY2(obj->property("satelliteSignalArrived").toBool(),
              "setSatelliteModeRequested must be emit-able from outside");
@@ -1013,7 +1100,7 @@ void TestMapQml::p2UxPolishContractIsPresent()
     // 两行各自声明，文本契约锚定关键宽度档位）：
     QVERIFY(source.contains(QStringLiteral("text: \"导出 CSV\"")));
     QVERIFY(source.count(QStringLiteral("root.touchMode ? 80 : Math.round(64 * uiScale)")) == 2);
-    QVERIFY(source.contains(QStringLiteral("text: \"配置存档\"")));
+    QVERIFY(source.contains(QStringLiteral("text: \"方案存档\"")));
 
     // ---- 三图纵滚 + 最小高 ----
     QVERIFY(source.contains(QStringLiteral("id: chartFlick")));
@@ -1031,9 +1118,9 @@ void TestMapQml::p2UxPolishContractIsPresent()
     QVERIFY(source.contains(QStringLiteral(": Theme.accentDeep")));
 
     // ---- 解锁置灰原因提示 ----
-    QVERIFY(source.contains(QStringLiteral("id: titleArmHover")));
+    QVERIFY(source.contains(QStringLiteral("id: controlArmHover")));
     QVERIFY(source.contains(
-        QStringLiteral("ToolTip.visible: titleArmHover.hovered && !titleArmButton.enabled")));
+        QStringLiteral("ToolTip.visible: controlArmHover.hovered")));
     QVERIFY(source.contains(QStringLiteral("root.controlActionDisabledReason(")));
 }
 
@@ -1075,7 +1162,9 @@ void TestMapQml::typesetTokenContractIsPresent()
     // 令牌 + 特殊载体（fontMapPin/fontIcon）全面覆盖，此前 107 处裸字号
     // 是三套字号系统并存的根源
     QVERIFY(source.count(QStringLiteral("font.pixelSize: Theme.fontBody")) >= 40);
-    QVERIFY(source.count(QStringLiteral("font.pixelSize: Theme.fontHeading")) >= 15);
+    // fontHeading 阈值：详情页六分节标题迁入 DetailSection 组件（框化收编），
+    // main.qml 从 16 处降到 10 处，组件内另有 1 处
+    QVERIFY(source.count(QStringLiteral("font.pixelSize: Theme.fontHeading")) >= 10);
     QVERIFY(source.count(QStringLiteral("font.pixelSize: Theme.fontCaption")) >= 10);
     QVERIFY2(!mainBareFontRx.match(source).hasMatch(),
              "main.qml font sizes must go through Theme tokens (no bare px)");

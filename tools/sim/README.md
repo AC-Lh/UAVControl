@@ -117,6 +117,15 @@ SYSID、端口、进程、工作目录与日志，互不干扰：
 
 - **规则**：`SITL TCP = 5760 + 10*i`（`sim_vehicle.py -I i` 的固定规则）；
   `遥测 UDP = 14550 + i`；`MAV_SYSID = i + 1`（实例 0 仍是 1，与单机链路兼容）。
+- **两种拓扑（`TOPO` 环境变量）**：
+  - `split`（默认）：实例 i 的遥测发 `14550+i`，每架一条独立链路，适合单机窗口
+    分别监控、`udp_probe` 逐架验证；
+  - `shared`：三架 mavproxy 都发 `14550` 混流。MAVLink 按帧解析、按 SYSID 区分，
+    **PlanMap 的机群模型（VehicleRegistry 按 sysid 建档）一个端口即可显示全部
+    飞机**——机群只显示一架时用它。
+    ⚠ shared 模式下 PlanMap 的指令回传目标仍是"最后学习到的对端"
+    （MavlinkLink 单 peer），切换选中机后发指令不一定到达那一架——需要按
+    sysid 路由指令时得改 PlanMap 的发送路径。
 - **起始位置**：实例 0 用 `SITL_LOC`，其余沿 `BEARING`（默认正北）每 `SPACING`
   （默认 50 m）一架，脚本内按经纬度换算，避免多机叠在同一个 HOME 上。
 - **每实例独立 cwd**（`~/logs/<ts>/inst<i>/`）：SITL 把 `eeprom.bin` 等运行时文件
