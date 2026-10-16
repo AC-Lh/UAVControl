@@ -48,6 +48,12 @@ Button {
 
     background: Rectangle {
         radius: Theme.radiusControl
+        // 禁用态整体降透明（critique P1）：QQC2 自定义 background 后没有
+        // 自动降级——未连接/门禁未勾选时"解锁/起飞/返航"原来仍满饱和，
+        // 操作员点按无响应却看不出"本来就不可按"。0.4 保底可辨但明显
+        // 退出可交互状态；文字再叠加 textSecondary 双重降级。
+        opacity: control.enabled ? 1 : 0.4
+        Behavior on opacity { NumberAnimation { duration: 90 } }
         color: control.checked ? control.checkedColor
              : control.pressed ? control.pressedColor
              : control.hovered ? control._hoverColor
@@ -62,11 +68,13 @@ Button {
     }
 
     // 选中态文字走 accentForeground（随主题深/白）；
-    // 普通态按底色亮度选白字或主题正文色（白 = 暗底固定前景，
-    // Theme token 化避免字面量散落）
+    // 禁用态强制 textSecondary（饱和底降透明后深色主题下白字仍偏亮，
+    // 二次降级保证"不可用"读得出来）；普通态按底色亮度选白字或主题
+    // 正文色（白 = 暗底固定前景，Theme token 化避免字面量散落）
     contentItem: Text {
         text: control.text
-        color: control.checked ? Theme.accentForeground
+        color: !control.enabled ? Theme.textSecondary
+             : control.checked ? Theme.accentForeground
              : control._baseIsDark ? Theme.overlayForeground : Theme.textPrimary
         font: control.font
         horizontalAlignment: Text.AlignHCenter

@@ -80,15 +80,14 @@ Rectangle {
         cacheSizeMb = tileDownloader.cacheSizeMB()
     }
 
-    // 主题应用：与 main.qml 启动逻辑同一套语义（手动档直用，跟随系统档
-    // 读注册表探测）。放本页一份薄实现而非回调注入：三行逻辑不值得
-    // 为 DRY 引入双向依赖。
+    // 主题应用：与 main.qml 启动逻辑同一套语义（手动档直用含柔雾，
+    // 跟随系统档读注册表探测、只映射深/浅）。放本页一份薄实现而非
+    // 回调注入：几行逻辑不值得为 DRY 引入双向依赖。
     function applyThemeMode(mode) {
         store.themeMode = mode
-        Theme.isDark = mode === 0 ? true
-                     : mode === 1 ? false
+        Theme.setPalette(mode >= 0 ? mode
                      : (typeof systemTheme !== "undefined"
-                        ? systemTheme.appUsesDarkTheme : true)
+                        && systemTheme.appUsesDarkTheme ? 0 : 1))
     }
 
     // 链路状态文案（与 main.qml activeDroneLink 同语义；独立实现是因为
@@ -274,7 +273,8 @@ Rectangle {
                                     model: [
                                         { label: "跟随系统", value: -1 },
                                         { label: "深色", value: 0 },
-                                        { label: "浅色", value: 1 }
+                                        { label: "浅色", value: 1 },
+                                        { label: "柔雾", value: 2 }
                                     ]
                                     delegate: ActionButton {
                                         text: modelData.label
@@ -292,7 +292,7 @@ Rectangle {
                             Item { Layout.fillWidth: true }
                         }
                         Text {
-                            text: "「跟随系统」随 Windows 深浅色设置自动切换；三档改动立即生效并持久化，下次启动恢复所选档。"
+                            text: "「跟随系统」随 Windows 深浅色设置自动切换；「柔雾」为低对比暗色板（Catppuccin Frappé）。四档改动立即生效并持久化，下次启动恢复所选档。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -376,6 +376,46 @@ Rectangle {
                         }
                         Text {
                             text: "紧凑档省出约 10% 空间；大字档面向强光/低视力场景，关键遥测与告警 12px→14px，随屏幕缩放叠加。改动立即生效并持久化。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                        // 窗口分辨率档（2026-10-16）：写入 store.windowResolution
+                        // 即落盘；main.qml 的 onWindowResolutionChanged 立即把
+                        // 尺寸应用到窗口——与触摸模式/字号档同一条
+                        // "改动即时生效 + 即时持久化"惯例（本页头注释第 3 条）。
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "窗口分辨率"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            RowLayout {
+                                spacing: 6
+                                Repeater {
+                                    model: [
+                                        { label: "自适应", value: 0 },
+                                        { label: "1280×720", value: 1 },
+                                        { label: "1600×900", value: 2 },
+                                        { label: "1920×1080", value: 3 },
+                                        { label: "铺满", value: 4 }
+                                    ]
+                                    delegate: ActionButton {
+                                        text: modelData.label
+                                        implicitHeight: Math.round(28 * Theme.screenScale)
+                                        font.pixelSize: Theme.fontBody
+                                        Layout.preferredWidth: Math.round(88 * Theme.screenScale)
+                                        checked: store ? store.windowResolution === modelData.value : false
+                                        baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                                        checkedColor: Theme.accentDeep
+                                        onClicked: store.windowResolution = modelData.value
+                                    }
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        Text {
+                            text: "选择后窗口大小立即改变并记住（重启保持）。「铺满」最大化窗口；屏幕小于所选分辨率时自动收缩，不会超出桌面。手动拖拽窗口边缘调整大小不改变此设置。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true

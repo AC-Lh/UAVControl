@@ -9,6 +9,7 @@
         <file>qml/components/TelemetryChart.qml</file>
         <file>qml/components/CompassGauge.qml</file>
         <file>qml/components/MapToolButton.qml</file>
+        <file>qml/components/TopBarIconButton.qml</file>
         <file>qml/components/GpsStatusBadge.qml</file>
         <file>qml/components/BatteryBadge.qml</file>
         <file>qml/components/HealthMatrix.qml</file>
@@ -16,6 +17,7 @@
         <file>qml/components/BarChart.qml</file>
         <file>qml/components/SettingsPage.qml</file>
         <file>qml/components/DetailTabButton.qml</file>
+        <file>qml/components/DetailSection.qml</file>
         <file>qml/components/ThemeField.qml</file>
         <file>qml/components/ThemeComboBox.qml</file>
         <file>qml/components/FleetPanel.qml</file>

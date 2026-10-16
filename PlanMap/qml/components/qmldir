@@ -8,12 +8,14 @@ GpsStatusBadge 1.0 GpsStatusBadge.qml
 BatteryBadge 1.0 BatteryBadge.qml
 HealthMatrix 1.0 HealthMatrix.qml
 MapToolButton 1.0 MapToolButton.qml
+TopBarIconButton 1.0 TopBarIconButton.qml
 TelemetryRow 1.0 TelemetryRow.qml
 TelemetryChart 1.0 TelemetryChart.qml
 PieChart 1.0 PieChart.qml
 BarChart 1.0 BarChart.qml
 SettingsPage 1.0 SettingsPage.qml
 DetailTabButton 1.0 DetailTabButton.qml
+DetailSection 1.0 DetailSection.qml
 ThemeField 1.0 ThemeField.qml
 ThemeComboBox 1.0 ThemeComboBox.qml
 FleetPanel 1.0 FleetPanel.qml
