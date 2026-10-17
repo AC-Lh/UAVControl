@@ -2,6 +2,7 @@ singleton Theme 1.0 Theme.qml
 ActionButton 1.0 ActionButton.qml
 AltitudeTape 1.0 AltitudeTape.qml
 AttitudeIndicator 1.0 AttitudeIndicator.qml
+HeadingTape 1.0 HeadingTape.qml
 VerticalBarGauge 1.0 VerticalBarGauge.qml
 CompassGauge 1.0 CompassGauge.qml
 GpsStatusBadge 1.0 GpsStatusBadge.qml

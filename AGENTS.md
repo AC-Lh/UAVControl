@@ -73,6 +73,8 @@ docs\            设计规格与可视化指南
 - 数据模型：ListModel 遍历 get(i) 不建立绑定依赖——"同数异文"刷新靠显式维护的键集合/计数器（参考 fatalAlarmKeys、missionRevision 模式）。
 - 高频刷新列表用**指纹 diff 守卫**（_lastFleetKey 模式）防止 model 重置重建 delegate。
 - 表单控件一律用 ThemeField / ThemeComboBox（全库裸 TextField/ComboBox 已清零）；checkable 状态开关用只读 checked 绑定 + onToggled 写 store（BND-2 坑，见下）。
+- 中性底（`baseColor: Theme.border`）按钮的按压色一律走 ActionButton 默认 `surfacePressed`（蓝灰，G-color 2026-10-17），禁止显式传 `accentBright`——灰底突跳高饱和蓝是"亮蓝闪跳"；选中态（accent 底）按压才用 accentBright，主操作/危险按钮各用 accent、dangerDeepPressed 语义对。
+- 字体家族同样收敛 Theme 单一真相（G-typeset，2026-10-16）：界面 sans 用 `Theme.fontFamilyUi`，遥测数值/时间戳/航点表等数据载体一律 `Theme.fontFamilyMono`（等宽，平台感知）——禁止再写 `"Consolas"` / `"Segoe UI"` 字面量（含仪表 Canvas 的 `ctx.font` 拼串与组件本地平台分支副本）。顶栏/设置页头部属 chrome 层：`bgDeep` + `borderStrong` 分隔线，与工作区 `surface` 分层；顶栏高度改 32 须与 main.cpp `setTitleBarHeight(32)` 同步。
 - 控制类（FlightControl/MissionControl）同构：SITL 门禁 → 255-190 发送 → 2 秒×3 超时重发；新增控制类沿用同一结构。
 
 ## 6. Qt 5.12 / QML 高频坑（README 未覆盖的语言级）
@@ -87,6 +89,7 @@ docs\            设计规格与可视化指南
 - **QDirIterator 循环先 next() 再取 fileInfo()**，只判 hasNext() 会无限循环卡死主线程；耗时同步 IO 不能绑属性，只能动作后手动刷新。
 - **测试进程必须 QGuiApplication**（默认 offscreen）：QML 探针实例化 QQuickControl 读 QStyleHints，QCoreApplication 下 0xC0000005；QML stub 必须用 setContextProperty 注册（组件内非限定名只走上下文链），stub 的 Q_INVOKABLE 用 property var 函数模拟。
 - **同步读动画中间值会拿到过渡态颜色**，断言前等动画完成。
+- **Positioner（Column/Row）的 implicitWidth 按子项当前 width 计算**——子项 width 绑父 implicitWidth 是真绑定环，实测布局随机错乱（标签与值挤同行，qmllint 查不出）。子项块内右/中对齐用"父级显式固定宽 + 子项 width: parent.width + horizontalAlignment"，不绑 implicitWidth（视频右数据列即此写法）。
 
 ## 7. 环境与进程坑（Windows）
 

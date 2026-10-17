@@ -16,7 +16,7 @@ class QWindow;
 //      最大化动画/Alt+Space 菜单全部原生可用）；
 //   2. WM_NCCALCSIZE 返回 0 —— 非客户区被吃掉，客户区占满整个窗口，
 //      系统标题栏视觉消失，由 QML 顶部状态栏充当自绘标题栏；
-//   3. WM_NCHITTEST 自定义命中：窗口边缘 8 向缩放、顶部 30 逻辑像素内
+//   3. WM_NCHITTEST 自定义命中：窗口边缘 8 向缩放、顶部 32 逻辑像素内
 //      HTCAPTION（系统级拖动，双击最大化/拖拽还原免费获得）、右端窗口
 //      控制按钮区除外（否则按钮收不到鼠标——HTCAPTION 的点击由系统消费）。
 //
@@ -46,7 +46,7 @@ public:
 
 private:
     QPointer<QWindow> m_window;
-    int m_titleBarHeight = 30;
+    int m_titleBarHeight = 32;
     int m_excludeRight = 144;
     int m_excludeLeft = 0;
     int m_resizeBorder = 6;

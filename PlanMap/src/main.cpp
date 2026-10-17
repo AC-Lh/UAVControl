@@ -354,18 +354,20 @@ int main(int argc, char *argv[])
     }
 
     // 无边框参数绑定（load 后主窗口才存在）：
-    //   标题栏 30 = 顶部状态栏高度（整条 HTCAPTION 可拖动，双击最大化、
+    //   标题栏 32 = 顶部状态栏高度（与 main.qml 顶栏 implicitHeight 同步，
+    //   2026-10-16 G-chrome 优化 30→32，对齐市面 GCS 顶栏下限；整条
+    //   HTCAPTION 可拖动，双击最大化、
     //   贴边分屏、最大化后拖拽还原均为系统原生行为）；窗口三钮已于
     //   2026-10-11 移除，退出走顶栏"退出"图标按钮（带确认框，2026-10-16
     //   从右栏标题行迁入顶栏右端）或 Alt+F4 / Alt+Space 系统菜单（原生
     //   保留）；左端豁免
     //   96 逻辑像素 = 设置页"‹ 返回"按钮（12+68+边距，Theme.spaceMD 起）
-    //   ——设置页 headerBar 在窗口顶部 y<30 内，不豁免点击会被拖动区
+    //   ——设置页 headerBar 在窗口顶部 y<32 内，不豁免点击会被拖动区
     //   消费（返回按钮点不动的根因）；主界面顶栏左端同区域为 logo/
     //   标题（非交互），拖动区损失可忽略；边缘命中带 6 逻辑像素。
     if (QWindow *mainWindow = qobject_cast<QWindow *>(engine.rootObjects().first())) {
         framelessHelper.setWindow(mainWindow);
-        framelessHelper.setTitleBarHeight(30);
+        framelessHelper.setTitleBarHeight(32);
         // 顶栏右端豁免 76 逻辑像素 = 顶栏系统按钮组（设置/退出图标按钮，
         // 2026-10-16 从右栏标题行迁入：右边距 12 + 28 + 4 + 28 留 4 缓冲）。
         // 豁免区内不返回 HTCAPTION，QML 按钮才能收到点击；其余顶栏仍整条可拖动。

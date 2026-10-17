@@ -4,6 +4,7 @@
         <file>qml/components/ActionButton.qml</file>
         <file>qml/components/AltitudeTape.qml</file>
         <file>qml/components/AttitudeIndicator.qml</file>
+        <file>qml/components/HeadingTape.qml</file>
         <file>qml/components/VerticalBarGauge.qml</file>
         <file>qml/components/TelemetryRow.qml</file>
         <file>qml/components/TelemetryChart.qml</file>

@@ -22,20 +22,19 @@ import QtQuick 2.12
 //     悬停提亮 / 亮底深字等深色类分支逻辑自动复用。
 //
 // 色板参考（同族或兼容基调，避免混搭感）：
-//   深色 · Tailwind slate 灰阶 + Material Design 3 dark 语义色
-//        + QGC / Auterion Mission Control 暗色 GCS 惯例；
-//   浅色 · 同族 slate 浅灰阶 + M3 light 语义色（语义色降到 600/700 档，
-//        保证对白底 ≥4.5:1 的文字对比，原 300/400 档高饱和亮色只够图形用）；
+//   深色 · 近中性微冷工程灰底（2026-10-17 G-color 换版：弃 slate 蓝灰与
+//        M3 dark 400 档"糖果语义色"，对齐 Auterion Mission Control 的
+//        中性深灰 + 降饱和工程语义观感，语义色参照 Auterion/Radix 档位）；
+//   浅色 · 中性浅灰阶 + 与深色板同族的降饱和语义（深浅两板同一组语义色
+//        各取深浅一档，切换不再断族；全部对白底 ≥4.5:1）；
 //   柔雾 · Catppuccin Frappé（catppuccin.com/palette）：蓝紫灰基调低对比
-//        暗色板（文字对 surface ~6:1，全案最低），主色柔雾蓝与深色板
-//        sky 蓝同族。个别档位在 Frappé 原值上微调以满足 WCAG AA
-//        （textSecondary 提亮至 4.5、danger 提亮至 4.8——原值 3.6 不达
-//        小字标准），注释逐项标明。
+//        暗色板（文字对 surface ~6:1，全案最低），本次保持不动——低刺激
+//        方向是刻意选择，与工程感目标是两个方向。
 //
-// 色彩体系规范（P3 收敛：企业级工具类应用的专业调性）：
-//   · 主色系 1 种 —— 蓝（sky/Catppuccin blue 族）：accent/selection/
-//     accentDeep/surfacePressed/markerBlue/mapRoute/info 全部同族，
-//     禁再引入第二种主色；
+// 色彩体系规范（P3 收敛 + G-color 沿用：企业级工具类应用的专业调性）：
+//   · 主色系 1 种 —— 蓝（中蓝族）：accent 深板 #2A8FC9 / 浅板 #0C6699，
+//     与柔雾 blue 同为蓝族；accent/selection/accentDeep/surfacePressed/
+//     markerBlue/mapRoute/info 全部同族，禁再引入第二种主色；
 //   · 辅助色系 ≤3 种 —— 绿（success 族）/ 琥珀暖警示族（warning、
 //     trackOrange、hudGold、hudWarning、cautionDeep 同族）/ 红（danger、
 //     alarm 族）；
@@ -44,12 +43,13 @@ import QtQuick 2.12
 //     属信息编码而非装饰；
 //   · 禁止新增游离色（青/紫/品红等与上述色系无关的颜色一律不收）。
 //
-// 对比度备忘（WCAG，深色对 surface #1F2937 / 浅色对 surface #FFFFFF /
-// 柔雾对 surface #303446）：
-//   textPrimary 13.3 / 15.7 / 6.1    textSecondary 5.7 / 7.0 / 4.5
-//   success 7.6 / 4.5 / 5.4          danger 5.3 / 4.5 / 4.8
-//   accent 6.9 / 4.5 / 4.1（图形档）  info 6.5 / 6.0 / 5.7
-//   alarmText（对各自 alarmSurface）4.5 / 5.5 / 6.3
+// 对比度备忘（WCAG，深色对 surface #1C1F22 / 浅色对 surface #FFFFFF /
+// 柔雾对 surface #303446；G-color 换版后全案重算，同日微调复算
+// accent/danger/alarmText/info 行）：
+//   textPrimary 15.0 / 17.8 / 6.1    textSecondary 5.4 / 6.8 / 4.5
+//   success 5.6 / 5.4 / 5.4          danger 5.2 / 4.8 / 4.8
+//   accent 4.6 / 6.2 / 4.1(图形档)   info 4.7 / 6.2 / 5.7
+//   alarmText（对各自 alarmSurface）6.2 / 5.2 / 6.3
 // 注意：textSecondary 是次要文字的下限，不要再引入更暗/更浅的灰做正文/读数。
 QtObject {
     // ---- 主题状态与过渡 ----
@@ -138,43 +138,45 @@ QtObject {
     // 注意必须用 property var：Qt 5.12 文档级不允许裸 var 语句
     //（"JavaScript declaration outside Script element"，运行时实测）。
     readonly property var _palettes: [
-        // 0 深色（slate + M3 dark）
+        // 0 深色(中性工程灰底 + Auterion 系降饱和语义,2026-10-17 G-color;
+        //    同日微调:accent 降半档更稳、danger 族整体加暖偏橙红)
         {
-            bgDeep: "#111827", surface: "#1F2937", surfaceRaised: "#2B3A52",
-            selection: "#1E3A5F", overlay: "#CC111827",
-            border: "#374151", borderStrong: "#475569",
-            textPrimary: "#F1F5F9", textSoft: "#CBD5E1", textSecondary: "#94A3B8",
-            accent: "#38BDF8", accentBright: "#7DD3FC", accentDeep: "#0369A1",
-            accentForeground: "#0B1220",
-            success: "#34D399", warning: "#FBBF24", danger: "#F87171", info: "#0EA5E9",
-            alarmSurface: "#5C1F1F", alarmBorder: "#8C3B3B", alarmText: "#FCA5A5",
-            dangerDeep: "#5C2B2B", dangerDeepPressed: "#C94D4D",
-            successSurface: "#1F2B22", alarmEdge: "#513036",
-            fieldBg: "#1F2433", surfacePressed: "#3E5C7E",
-            successDeep: "#2E7D32", successDeepPressed: "#66BB6A",
-            warningDeep: "#8A6D1D", warningDeepPressed: "#C5A43A",
-            cautionDeep: "#7A4A1D", cautionDeepPressed: "#C47F3A",
-            chartBg: "#D9111827", chartGrid: "#2994A3B8", chartGuide: "#8C94A3B8",
-            chartSecondary: "#94A3B8", gaugeRing: "#94A3B8"
+            bgDeep: "#131518", surface: "#1C1F22", surfaceRaised: "#313840",
+            selection: "#1E3140", overlay: "#CC131518",
+            border: "#34393F", borderStrong: "#495057",
+            textPrimary: "#F2F4F5", textSoft: "#C8CCCF", textSecondary: "#8D949B",
+            accent: "#2A8FC9", accentBright: "#4FA9D8", accentDeep: "#0F6FA3",
+            accentForeground: "#0D1114",
+            success: "#2DAB62", warning: "#E0A800", danger: "#E86A4A", info: "#3590CC",
+            alarmSurface: "#3A2620", alarmBorder: "#7C4436", alarmText: "#E89878",
+            dangerDeep: "#482C24", dangerDeepPressed: "#C4523C",
+            successSurface: "#1E2A21", alarmEdge: "#553A2E",
+            fieldBg: "#22262A", surfacePressed: "#365271",
+            successDeep: "#2D7D4A", successDeepPressed: "#57A66E",
+            warningDeep: "#8F6D0A", warningDeepPressed: "#C29B2A",
+            cautionDeep: "#7E4A16", cautionDeepPressed: "#C27C30",
+            chartBg: "#D91C1F22", chartGrid: "#298D949B", chartGuide: "#8C8D949B",
+            chartSecondary: "#8D949B", gaugeRing: "#8D949B"
         },
-        // 1 浅色（同族 slate + M3 light）
+        // 1 浅色(中性浅灰底 + 与深色板同族的降饱和语义,2026-10-17 G-color;
+        //    同日微调与深色板同向:accent 降半档、danger 族加暖)
         {
-            bgDeep: "#F1F5F9", surface: "#FFFFFF", surfaceRaised: "#E2E8F0",
-            selection: "#DBEAFE", overlay: "#B3FFFFFF",
-            border: "#CBD5E1", borderStrong: "#94A3B8",
-            textPrimary: "#0F172A", textSoft: "#334155", textSecondary: "#475569",
-            accent: "#0284C7", accentBright: "#075985", accentDeep: "#0369A1",
+            bgDeep: "#F2F3F4", surface: "#FFFFFF", surfaceRaised: "#E9EBEC",
+            selection: "#DDE9F2", overlay: "#B3FFFFFF",
+            border: "#D3D7DA", borderStrong: "#9BA3A9",
+            textPrimary: "#16181A", textSoft: "#3C4247", textSecondary: "#555C62",
+            accent: "#0C6699", accentBright: "#0A4E74", accentDeep: "#0F6FA3",
             accentForeground: "#FFFFFF",
-            success: "#059669", warning: "#B45309", danger: "#DC2626", info: "#0369A1",
-            alarmSurface: "#FEE2E2", alarmBorder: "#FCA5A5", alarmText: "#B91C1C",
-            dangerDeep: "#DC2626", dangerDeepPressed: "#B91C1C",
-            successSurface: "#DCFCE7", alarmEdge: "#B91C1C",
-            fieldBg: "#F8FAFC", surfacePressed: "#93C5FD",
-            successDeep: "#16A34A", successDeepPressed: "#15803D",
-            warningDeep: "#B45309", warningDeepPressed: "#92400E",
-            cautionDeep: "#C2410C", cautionDeepPressed: "#9A3412",
-            chartBg: "#F2FFFFFF", chartGrid: "#2E475569", chartGuide: "#8C475569",
-            chartSecondary: "#64748B", gaugeRing: "#64748B"
+            success: "#1F7A43", warning: "#9A6B00", danger: "#C24E2E", info: "#0C6699",
+            alarmSurface: "#F8E8DD", alarmBorder: "#E0B29C", alarmText: "#A83E22",
+            dangerDeep: "#C24E2E", dangerDeepPressed: "#A03E20",
+            successSurface: "#E2F2E6", alarmEdge: "#A03E20",
+            fieldBg: "#F6F7F8", surfacePressed: "#A9CCE4",
+            successDeep: "#1F7A43", successDeepPressed: "#175F34",
+            warningDeep: "#9A6B00", warningDeepPressed: "#7C5600",
+            cautionDeep: "#B05A17", cautionDeepPressed: "#8F4812",
+            chartBg: "#F2FFFFFF", chartGrid: "#2E555C62", chartGuide: "#8C555C62",
+            chartSecondary: "#555C62", gaugeRing: "#555C62"
         },
         // 2 柔雾（Catppuccin Frappé：mantle/base/surface0 三层底 + blue 主色）
         {
@@ -215,7 +217,7 @@ QtObject {
     // ---- 背景层级（由深到浅）----
     readonly property color bgDeep: _tok("bgDeep")        // 窗口/最深底
     readonly property color surface: _tok("surface")       // 卡片/面板
-    readonly property color surfaceRaised: _tok("surfaceRaised") // 悬浮块/选中药丸/嵌套卡
+    readonly property color surfaceRaised: _tok("surfaceRaised") // 悬浮块/选中药丸/嵌套卡（G-color 微调：#282D33→#313840 提回一档，选中药丸/ComboBox 悬停对 surface 1.19→1.40，立体感与旧板持平）
     readonly property color selection: _tok("selection")   // 列表选中行/可飞行边框
     readonly property color overlay: _tok("overlay")       // 玻璃角标底（随主题的叠层用）
 
@@ -232,8 +234,8 @@ QtObject {
     readonly property color accent: _tok("accent")             // 选中态/交互强调
     readonly property color accentBright: _tok("accentBright") // 按压反馈（浅色按压变深）
     readonly property color accentDeep: _tok("accentDeep")     // 主操作按钮底（配白字）
-    // accent 底上的前景：深色/柔雾主题 accent 是亮蓝须配深字（对比 9.1/6.0），
-    // 浅色主题 accent 是中蓝配白字（4.5）。QML 属性名不能以 on 开头
+    // accent 底上的前景：深色/柔雾主题 accent 是亮蓝须配深字（对比 5.3/6.0），
+    // 浅色主题 accent 是中蓝配白字（6.2）。QML 属性名不能以 on 开头
     //（与信号处理器语法冲突），故叫 accentForeground。
     readonly property color accentForeground: _tok("accentForeground")
     readonly property color success: _tok("success")
@@ -291,12 +293,12 @@ QtObject {
     // 在所有 UI 主题下行为一致。P3 色系收敛：markerBlue/mapRoute 从
     // Material 蓝/亮青归入主蓝族，trackOrange 从 #FF9800 降饱和归入
     // 琥珀暖警示族——地图叠层与 UI 共用同一套色系，不再各自为政。
-    readonly property color markerBlue: "#0369A1"     // 地图航点标记底（2px 白环 + 白字保辨识；= accentDeep）
+    readonly property color markerBlue: "#0369A1"     // 地图航点标记底（2px 白环 + 白字保辨识；G-color 后与 accentDeep #0F6FA3 同档近值）
     readonly property color trackOrange: "#F59E0B"    // 已飞轨迹（琥珀警示族；与蓝色规划航线区分）
     // 图表辅助序列（远端 RSSI 等第二序列）：中性灰蓝，与主蓝序列靠图例
     // 文字与悬停浮签区分——此前是紫色，属游离色系（P3 移除）。
     readonly property color chartSecondary: _tok("chartSecondary")
-    readonly property color mapRoute: "#38BDF8"       // 地图航线/罗盘航点标记（= accent 主蓝；QGC 航线惯例）
+    readonly property color mapRoute: "#38BDF8"       // 地图航线/罗盘航点标记（主蓝族亮档；G-color 后 accent 降档不再同值，压影像保可读；QGC 航线惯例）
     readonly property color overlayDark: "#66000000"  // 视频/地图角标黑玻璃底（航空 HUD 惯例）
     readonly property color overlayText: "#E8F5E9"    // 视频/地图角标浅绿文字（HUD 惯例）
     readonly property color overlayBorder: "#475569"  // 地图工具按钮描边（压影像固定）
@@ -320,17 +322,21 @@ QtObject {
     // hudMinor 中灰：次级刻度（辅助图形，对暗盘 ~4.6:1）；
     // hudGold 琥珀黄：机身参考符号（军标惯例色，固定中心最不能丢的元素）；
     // hudWarning 橙：±30° 俯仰限位、横滚 >60° 超限告警（与项目黄/红语义区分）；
-    // hudSky/hudGround：姿态球天地（波音/空客 PFD 蓝棕惯例，信息色非装饰）；
-    // hudPanel 盘面近黑（替代此前的径向渐变"玻璃底盘"）；
-    // hudBezel 外壳描边（中性深灰，替代青色玻璃描边）。
+    // hudSky/hudGround：姿态球天地（PFD 惯例信息色，高饱和青蓝/金黄——
+    // 现代 EFIS 方形姿态仪配色，2026-10-16 用户参考图取样）；
+    // hudPanel 深蓝灰盘（2026-10-16 配色优化：近黑盘贴近黑右栏背景糊成
+    // 一团，提亮并偏向青蓝——与天空色同族、与背景拉开层次）；
+    // hudBezel 外壳描边（同步提亮一档，保证盘面与背景的边界可读）；
+    // hudMinor 次级刻度（同步提亮，暗盘上 ≥3:1）。
     readonly property color hudPrimary: "#E8EDF2"
     readonly property color hudGold:    "#FFC53D"
     readonly property color hudWarning: "#FFA24D"
-    readonly property color hudMinor:   "#7C8794"
-    readonly property color hudSky:     "#22689F"
-    readonly property color hudGround:  "#402415"
-    readonly property color hudPanel:   "#0B0F14"
-    readonly property color hudBezel:   "#4A5568"
+    readonly property color hudMinor:   "#8C97A6"
+    readonly property color hudSky:     "#1F7C9E"
+    readonly property color hudGround:  "#8A7812"
+    readonly property color hudPanel:   "#141E28"
+    readonly property color hudBezel:   "#5A6B80"
+    readonly property color hudSymbol:  "#101418"
 
     // ---- 圆角 ----
     readonly property int radiusCard: 10              // 面板/卡片/对话框
@@ -345,6 +351,27 @@ QtObject {
     readonly property int spaceMD: 12
     readonly property int spaceLG: 16
     readonly property int spaceXL: 24                  // 分节间距（页内节律的"疏"档）
+
+    // ---- 字体家族令牌（G-typeset：市面 GCS 惯例 = 界面 sans + 遥测等宽）----
+    // QGC / Auterion Mission Control / DJI Pilot 2 的遥测读数一律等宽或
+    // tabular 数字——飞行数据逐帧刷新，比例数字会引起读数横向抖动、
+    // 小数点错位难以扫读。两个家族此前散落 30+ 处字面量（"Consolas" 直写
+    // 22 处 + 仪表组件各持一份平台分支副本 5 份），收敛到单一真相：
+    //   fontFamilyMono —— 遥测数值/航点表/时间戳等一切数据载体；
+    //                      平台感知分支与原仪表组件副本一致
+    //                      （Windows Consolas / macOS Menlo / 其他
+    //                      DejaVu Sans Mono，均为系统内置，零分发负担）；
+    //   fontFamilyUi   —— 界面正文/标签/按钮（Controls 2 子控件经
+    //                      ApplicationWindow.font 继承，中文按字形回退
+    //                      到微软雅黑）。本应用仅部署 Windows，固定
+    //                      "Segoe UI"。
+    // Canvas 消费注意：ctx.font = "10px " + Theme.fontFamilyMono 依然成立
+    //（字符串拼接不受令牌化影响）。
+    readonly property string fontFamilyMono:
+        Qt.platform.os === "windows" ? "Consolas"
+      : Qt.platform.os === "osx"    ? "Menlo"
+      : "DejaVu Sans Mono"
+    readonly property string fontFamilyUi: "Segoe UI"
 
     // ---- 排版阶梯（P-typeset：语义命名，非数值命名）----
     // 数据面板五档，紧凑比率 ~1.1（product register 建议 1.125-1.2）：

@@ -221,7 +221,7 @@ Item {
                 ctx.moveTo(hx, plotT); ctx.lineTo(hx, plotB); ctx.stroke()
 
                 var tipY = plotT + 4
-                ctx.font = axisText + "px " + (Qt.platform.os === "windows" ? "Consolas" : "monospace")
+                ctx.font = axisText + "px " + Theme.fontFamilyMono
                 ctx.textBaseline = "middle"
                 ctx.textAlign = "left"
                 for (var t = 0; t < root.fields.length; ++t) {

@@ -53,7 +53,10 @@ void TestMapQml::flightControlUiContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("root.requestControl(\"takeoff\")")));
     QVERIFY(source.contains(QStringLiteral("root.requestControl(\"rtl\")")));
     QVERIFY(source.contains(QStringLiteral("root.requestControl(\"land\")")));
-    QVERIFY(source.contains(QStringLiteral("root.requestControl(\"mode\", currentText)")));
+    // 模式下拉显示中文（modeCn），下发经 index 反查 availableModes 英文原值
+    // （协议语义与显示层解耦——currentText 已是中文，不能直接下发）
+    QVERIFY(source.contains(
+        QStringLiteral("flightControl.availableModes[currentIndex])")));
     // 确认弹窗改为自绘按钮后，契约只要求确认动作必须经过
     // executeConfirmedControl() 收口（按钮 onClicked 内调用）
     QVERIFY(source.contains(QStringLiteral("root.executeConfirmedControl()")));
@@ -97,7 +100,9 @@ void TestMapQml::confirmedModeIsDistinctFromRequestedMode()
 
     const QString source = QString::fromUtf8(qml.readAll());
     QVERIFY(source.contains(QStringLiteral("当前模式：")));
-    QVERIFY(source.contains(QStringLiteral("root.vehicle.flightMode : \"—\"")));
+    // 模式显示中文化（2026-10-16）：显示层经 modeCn 映射，下发/门控仍用英文标识
+    QVERIFY(source.contains(QStringLiteral("root.modeCn(root.vehicle.flightMode) : \"—\"")));
+    QVERIFY(source.contains(QStringLiteral("function modeCn(mode)")));
     QVERIFY(source.contains(QStringLiteral("text: \"目标模式\"")));
 }
 
@@ -167,6 +172,14 @@ void TestMapQml::instrumentValidityContractIsPresent()
     QVERIFY(compass.contains(QStringLiteral("property bool valid")));
     QVERIFY(compass.contains(QStringLiteral("无航向数据")));
 
+    // 横向航向带（2026-10-16 罗盘退役后的航向读数）：同一 valid 契约，
+    // 无效显示 "HDG --" 不拿 0° 伪装正北（与姿态仪/罗盘遮罩语义一致）
+    const QString hdgTape = qmlSource(QStringLiteral(":/qml/components/HeadingTape.qml"));
+    QVERIFY2(!hdgTape.isEmpty(), "HeadingTape.qml must be available to the test");
+    QVERIFY(hdgTape.contains(QStringLiteral("property bool valid")));
+    QVERIFY(hdgTape.contains(QStringLiteral("等待航向数据")));
+    QVERIFY(hdgTape.contains(QStringLiteral("Accessible.name: valid")));
+
     // main.qml 把 VehicleState 的有效性接进仪表（vehicle 为 null 时必须为 false，
     // 不能把 null 短路值赋给 bool 属性）
     QVERIFY(source.contains(QStringLiteral("valid: root.vehicle ? root.vehicle.attitudeValid : false")));
@@ -203,13 +216,16 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     // 飞控控制移入"控制"页签（页签样式收敛进 DetailTabButton 后业务语义是 label）
     QVERIFY(source.contains(QStringLiteral("label: \"控制\"")));
 
-    // 窄右栏回流（2026-10-16 罗盘迁视频侧列后的四联仪表行）：宽栏 4 列
-    // （姿态|油门|升降|信号 一行仪表簇 + 遥测 span4 下一行 3 列），
-    // 窄栏 2 列（圆形仪表首行、竖条隐藏 + 遥测 span2 独占整行）——
-    // 仪表放大 1/2 后 3 列同行放不下遥测，改仪表簇独占一行
-    QVERIFY(source.contains(QStringLiteral("columns: controlPanel.width < 600 ? 2 : 4")));
-    QVERIFY(source.contains(
-        QStringLiteral("Layout.columnSpan: controlPanel.width < 600 ? 2 : 4")));
+    // PFD 对称重排（2026-10-16 用户方案定稿）：宽栏（≥600）五格一行
+    // [THR][RSSI] (方形姿态+HeadingTape航向带) [VS][ALT带] —— 中轴在姿态仪，
+    // 左右镜像；罗盘圆盘退役（方位空间表达由地图 Home H + 机标朝向箭头
+    // 承载），关键遥测行退役，速览数据上移视频两侧数据列（直接属性绑定）。
+    // 窄栏（<600）竖条/高度带隐藏，中轴（姿态+航向带）保留——航向带是
+    // 窄栏下唯一常驻航向读数
+    QVERIFY(source.contains(QStringLiteral("columns: controlPanel.width < 600 ? 2 : 5")));
+    QVERIFY(source.contains(QStringLiteral("visible: controlPanel.width >= 600")));
+    QVERIFY(source.contains(QStringLiteral("Layout.alignment: Qt.AlignHCenter")));
+    QVERIFY(source.contains(QStringLiteral("HeadingTape {")));
 
     // 窗口目标 1920×1080（2026-10-15 用户指定），小屏按可用桌面收缩不超屏；
     // uiScale 按屏幕逻辑宽度自动分档；gaugeSize 放大 1/2（132→198，
@@ -652,8 +668,8 @@ void TestMapQml::themeSingletonLoadsAndSwitches()
     QQmlEngine engine;
 
     // 探针：深色板取值 → 切浅色 → 等动画到浅色板 → 切柔雾 → 柔雾板取值。
-    // bgDeep 深板 #111827 / 浅板 #F1F5F9 / 柔雾板 #292C3C——三值必须都
-    // 取到且互不相同。
+    // bgDeep 深板 #131518 / 浅板 #F2F3F4 / 柔雾板 #292C3C——三值必须都
+    // 取到且互不相同（G-color 2026-10-17：深浅板中性化换值，柔雾不动）。
     const char *probe =
         "import QtQml 2.12\n"
         "import \"components\"\n"
@@ -693,14 +709,14 @@ void TestMapQml::themeSingletonLoadsAndSwitches()
     const QColor darkBg = obj->property("darkBg").value<QColor>();
     const bool switched = obj->property("switched").toBool();
     QVERIFY2(switched, "Theme.isDark must default to true (dark)");
-    QVERIFY2(darkBg == QColor(QStringLiteral("#111827")),
-             qPrintable(QStringLiteral("dark bgDeep expected #111827, got %1")
+    QVERIFY2(darkBg == QColor(QStringLiteral("#131518")),
+             qPrintable(QStringLiteral("dark bgDeep expected #131518, got %1")
                            .arg(darkBg.name())));
 
     // 切换后 lightBg 仍绑定 Theme.bgDeep——等 Behavior 动画（240ms）走完
     // 必须到达浅色板值（QTRY_ 内部驱动事件循环，动画得以推进）
     QTRY_COMPARE(obj->property("lightBg").value<QColor>(),
-                 QColor(QStringLiteral("#F1F5F9")));
+                 QColor(QStringLiteral("#F2F3F4")));
     QVERIFY2(darkBg != obj->property("lightBg").value<QColor>(),
              "theme switch must change token values");
 

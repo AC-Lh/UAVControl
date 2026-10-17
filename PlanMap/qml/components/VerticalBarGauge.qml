@@ -35,10 +35,6 @@ Item {
     readonly property color cPrimary:   Theme.hudPrimary
     readonly property color cWarning:   Theme.hudWarning
     readonly property color cMinorTick: Theme.hudMinor
-    readonly property string monoFamily:
-        Qt.platform.os === "windows" ? "Consolas"
-      : Qt.platform.os === "osx"    ? "Menlo"
-      : "DejaVu Sans Mono"
 
     // 显示值平滑（与姿态仪同一 120ms InOutQuad + 33ms 合并重绘；
     // 遥测 100+ 包/秒，直绘会抖）。
@@ -143,7 +139,7 @@ Item {
 
             // ---- 顶部标签（盘面短标，宽度自适应防溢出）----
             ctx.fillStyle = dim
-            ctx.font = "bold " + Math.max(9, Math.min(11, Math.round(w * 0.22))) + "px " + monoFamily
+            ctx.font = "bold " + Math.max(9, Math.min(11, Math.round(w * 0.22))) + "px " + Theme.fontFamilyMono
             ctx.textAlign = "center"; ctx.textBaseline = "middle"
             ctx.fillText(root.label, w / 2, labelH / 2 + 2)
 
@@ -153,7 +149,7 @@ Item {
             ctx.lineWidth = 1
             ctx.strokeRect(barX + 0.5, ry + 0.5, barW - 1, readoutH - 1)
             ctx.fillStyle = warning ? cWarning.toString() : ink
-            ctx.font = "bold " + Math.max(10, Math.min(13, Math.round(w * 0.26))) + "px " + monoFamily
+            ctx.font = "bold " + Math.max(10, Math.min(13, Math.round(w * 0.26))) + "px " + Theme.fontFamilyMono
             ctx.fillText(root.readout, w / 2, ry + readoutH / 2)
         }
     }

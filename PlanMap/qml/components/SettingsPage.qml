@@ -112,16 +112,19 @@ Rectangle {
     ]
 
     // ============ 头部：返回 + 标题 ============
+    // G-chrome 分层：设置页是全屏覆盖层，headerBar 与主界面顶栏同属
+    // "chrome 层"（全局导航），统一 bgDeep + borderStrong 分隔线，
+    // 与工作区（surface）一眼分层。
     Rectangle {
         id: headerBar
         anchors { top: parent.top; left: parent.left; right: parent.right }
         height: Math.round(44 * Theme.screenScale)
-        color: Theme.surface
+        color: Theme.bgDeep
 
         Rectangle {
             anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
             height: 1
-            color: Theme.border
+            color: Theme.borderStrong
         }
 
         RowLayout {
@@ -578,7 +581,7 @@ Rectangle {
                                color: Theme.textPrimary }
                         Text {
                             text: "缓存目录：" + tileDownloader.cacheDirectory
-                            font.pixelSize: Theme.fontLabel; font.family: "Consolas"
+                            font.pixelSize: Theme.fontLabel; font.family: Theme.fontFamilyMono
                             color: Theme.textSecondary
                             wrapMode: Text.WrapAnywhere
                             Layout.fillWidth: true
@@ -631,7 +634,7 @@ Rectangle {
                                 font.pixelSize: Theme.fontBody
                                 Layout.preferredWidth: Math.round(130 * Theme.screenScale)
                                 enabled: !tileDownloader.downloading
-                                baseColor: Theme.border; pressedColor: Theme.accentBright
+                                baseColor: Theme.border
                                 onClicked: root.requestOfflinePack()
                             }
                             Item { Layout.fillWidth: true }
@@ -936,7 +939,7 @@ Rectangle {
                                       ? mavlinkLink.listenPort
                                       : (store && store.mavlinkPort > 0 ? store.mavlinkPort : 14550)
                                 validator: IntValidator { bottom: 1024; top: 65535 }
-                                font.family: "Consolas"
+                                font.family: Theme.fontFamilyMono
                                 horizontalAlignment: TextInput.AlignHCenter
                             }
                             ActionButton {
@@ -1017,14 +1020,14 @@ Rectangle {
                                color: Theme.textPrimary }
                         Text {
                             text: "任务存档：" + missionFile.missionsRoot()
-                            font.pixelSize: Theme.fontLabel; font.family: "Consolas"
+                            font.pixelSize: Theme.fontLabel; font.family: Theme.fontFamilyMono
                             color: Theme.textSecondary
                             wrapMode: Text.WrapAnywhere
                             Layout.fillWidth: true
                         }
                         Text {
                             text: "瓦片缓存：" + tileDownloader.cacheDirectory
-                            font.pixelSize: Theme.fontLabel; font.family: "Consolas"
+                            font.pixelSize: Theme.fontLabel; font.family: Theme.fontFamilyMono
                             color: Theme.textSecondary
                             wrapMode: Text.WrapAnywhere
                             Layout.fillWidth: true

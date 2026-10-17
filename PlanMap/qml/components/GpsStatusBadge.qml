@@ -121,7 +121,7 @@ Rectangle {
                 text: root.fixLabel
                 font.pixelSize: Theme.fontCaption
                 font.bold: true
-                font.family: "Consolas"
+                font.family: Theme.fontFamilyMono
                 color: root.qualityColor
             }
         }
@@ -130,7 +130,7 @@ Rectangle {
             visible: root.valid
             text: root.satellites + " 星"
             font.pixelSize: Theme.fontLabel
-            font.family: "Consolas"
+            font.family: Theme.fontFamilyMono
             color: Theme.textPrimary
         }
 
@@ -138,7 +138,7 @@ Rectangle {
             visible: root.valid && root.hdopValid
             text: "HDOP " + root.hdop.toFixed(1)
             font.pixelSize: Theme.fontCaption
-            font.family: "Consolas"
+            font.family: Theme.fontFamilyMono
             color: Theme.textSecondary
         }
     }

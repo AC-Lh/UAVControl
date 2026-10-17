@@ -31,10 +31,6 @@ Item {
     readonly property color cPrimary:   Theme.hudPrimary
     readonly property color cGold:      Theme.hudGold
     readonly property color cMinorTick: Theme.hudMinor
-    readonly property string monoFamily:
-        Qt.platform.os === "windows" ? "Consolas"
-      : Qt.platform.os === "osx"    ? "Menlo"
-      : "DejaVu Sans Mono"
 
     // 解缠显示值：359°↔0° 交界取最短角差，指针不反向扫大半圈；
     // 300ms OutCubic（规范 300~500ms，起步即满速、低滞后）。
@@ -161,7 +157,7 @@ Item {
                 if (m.major) {
                     var isCardinal = m.label.length === 1 && isNaN(m.label)
                     ctx.fillStyle = isCardinal ? cPrimary.toString() : cMinorTick.toString()
-                    ctx.font = (isCardinal ? "bold " : "") + (isCardinal ? root.geo.cardinalFont : root.geo.tickFont) + "px " + monoFamily
+                    ctx.font = (isCardinal ? "bold " : "") + (isCardinal ? root.geo.cardinalFont : root.geo.tickFont) + "px " + Theme.fontFamilyMono
                     ctx.fillText(m.label, cx + cosr * R * 0.72, cy + sinr * R * 0.72)
                 }
             }
@@ -261,11 +257,11 @@ Item {
             ctx.strokeRect(cx - bw / 2, cy - bh / 2, bw, bh)
             var hdg = Math.round(((_dispHeading % 360) + 360) % 360)
             ctx.fillStyle = cPrimary.toString()
-            ctx.font = "bold " + root.geo.readoutFont + "px " + monoFamily
+            ctx.font = "bold " + root.geo.readoutFont + "px " + Theme.fontFamilyMono
             ctx.textAlign = "center"; ctx.textBaseline = "middle"
             ctx.fillText(hdg.toString().padStart(3, "0") + "\u00B0", cx, cy)
             // "HDG" 小标签（读数窗上方）
-            ctx.font = root.geo.hdgTagFont + "px " + monoFamily
+            ctx.font = root.geo.hdgTagFont + "px " + Theme.fontFamilyMono
             ctx.fillText("HDG", cx, cy - bh / 2 - root.geo.hdgTagFont * 0.8)
 
             ctx.restore()   // 视口裁剪结束

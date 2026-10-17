@@ -97,7 +97,7 @@ Rectangle {
         Text {
             text: root.voltageKnown ? root.voltage.toFixed(1) + " V" : "— V"
             font.pixelSize: Theme.fontLabel
-            font.family: "Consolas"
+            font.family: Theme.fontFamilyMono
             color: Theme.textPrimary
         }
 
@@ -106,7 +106,7 @@ Rectangle {
             visible: root.remainingKnown
             text: root.remaining + " %"
             font.pixelSize: Theme.fontLabel
-            font.family: "Consolas"
+            font.family: Theme.fontFamilyMono
             color: root.levelColor
         }
 
@@ -115,7 +115,7 @@ Rectangle {
             visible: root.drainAlarming
             text: "▼" + Math.abs(root.drainRate).toFixed(2) + "/min"
             font.pixelSize: Theme.fontCaption
-            font.family: "Consolas"
+            font.family: Theme.fontFamilyMono
             color: Theme.warning
         }
 
