@@ -22,17 +22,21 @@ class QWindow;
 //
 // 仅支持单主窗口（本应用无第二个无边框需求）。仅 Windows 有效，其他
 // 平台 nativeEventFilter 不被触发，setWindow 后等于无操作。
-class FramelessHelper : public QAbstractNativeEventFilter
+// QObject 多继承（2026-10-20）：告警条迁入顶栏后，其可点击区需要随告警
+// 状态动态扩豁免带（HTCAPTION 纯几何判定，QML 侧按条宽实时调
+// setCaptionExcludeRight），故经 setContextProperty 暴露给 QML。
+class FramelessHelper : public QObject, public QAbstractNativeEventFilter
 {
+    Q_OBJECT
 public:
-    FramelessHelper() = default;
+    explicit FramelessHelper(QObject *parent = nullptr) : QObject(parent) {}
 
     void setWindow(QWindow *window);
     // 标题栏拖动区高度（逻辑像素），须与 QML 顶部状态栏高度一致
     void setTitleBarHeight(int logicalPx) { m_titleBarHeight = logicalPx; }
     // 标题栏右端排除区宽度（逻辑像素）：窗口控制按钮组 + 右边距，
     // 该区域内不返回 HTCAPTION，让 QML 按钮收到点击
-    void setCaptionExcludeRight(int logicalPx) { m_excludeRight = logicalPx; }
+    Q_INVOKABLE void setCaptionExcludeRight(int logicalPx) { m_excludeRight = logicalPx; }
     // 标题栏左端排除区宽度（逻辑像素）：设置页等全窗覆盖层若把可交互
     // 按钮放在窗口左上角（如设置页"‹ 返回"），落在拖动区内的点击会被
     // 系统消费，必须豁免。主界面顶栏左端对应区域为 logo/标题（非交互），

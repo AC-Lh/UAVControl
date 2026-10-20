@@ -7,6 +7,7 @@
         <file>qml/components/HeadingTape.qml</file>
         <file>qml/components/VerticalBarGauge.qml</file>
         <file>qml/components/TelemetryRow.qml</file>
+        <file>qml/components/TelemetryCard.qml</file>
         <file>qml/components/TelemetryChart.qml</file>
         <file>qml/components/CompassGauge.qml</file>
         <file>qml/components/MapToolButton.qml</file>
@@ -21,6 +22,7 @@
         <file>qml/components/DetailSection.qml</file>
         <file>qml/components/ThemeField.qml</file>
         <file>qml/components/ThemeComboBox.qml</file>
+        <file>qml/components/ThemeCheckBox.qml</file>
         <file>qml/components/FleetPanel.qml</file>
         <file>qml/components/PopupEnterTransition.qml</file>
         <file>qml/components/PopupExitTransition.qml</file>

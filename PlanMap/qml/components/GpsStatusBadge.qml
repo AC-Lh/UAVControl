@@ -63,8 +63,8 @@ Rectangle {
     RowLayout {
         id: contentRow
         anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
-        anchors.leftMargin: 8; anchors.rightMargin: 8
-        spacing: 6
+        anchors.leftMargin: Theme.spaceSM; anchors.rightMargin: Theme.spaceSM
+        spacing: Theme.spacePill
 
         // 信号弧图标：卫星点 + 三道弧，颜色随定位质量变化。
         // 14px 里画不出可辨识的卫星本体，信号弧是同尺寸下可读性最好的隐喻。

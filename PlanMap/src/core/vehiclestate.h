@@ -25,11 +25,21 @@ class VehicleState : public QObject
     Q_PROPERTY(double roll READ roll NOTIFY attitudeChanged)
     Q_PROPERTY(double pitch READ pitch NOTIFY attitudeChanged)
     Q_PROPERTY(double yaw READ yaw NOTIFY attitudeChanged)
+    // 偏航角速度（ATTITUDE.yawspeed，rad/s → 度/秒）：设计稿 ATT 卡"偏航速率"行
+    Q_PROPERTY(double yawSpeed READ yawSpeed NOTIFY attitudeChanged)
     Q_PROPERTY(bool attitudeReceived READ attitudeReceived NOTIFY attitudeChanged)
     Q_PROPERTY(bool attitudeValid READ attitudeValid NOTIFY attitudeValidChanged)
 
     Q_PROPERTY(double heading READ heading NOTIFY navigationChanged)
     Q_PROPERTY(double groundSpeed READ groundSpeed NOTIFY navigationChanged)
+    // 空速（VFR_HUD.airspeed，m/s）：设计稿 ASPD 卡/竖条消费；未上报时由
+    // navigationValid 门控显示无效态，不伪装 0
+    Q_PROPERTY(double airspeed READ airspeed NOTIFY navigationChanged)
+    // 空速数据有效性（impeccable critique 2026-10-20）：SYS_STATUS 传感器位图
+    // 差压位 present+enabled+health 三有才算数。ArduPilot 未装空速传感器时
+    // VFR_HUD.airspeed 恒报 0，navigationValid 区分不了"无传感器"与"读数 0"——
+    // 空速卡按本位门控显示 "—"，不把无数据伪装成 0 m/s（真实状态优先）。
+    Q_PROPERTY(bool airspeedValid READ airspeedValid NOTIFY sysStatusChanged)
     Q_PROPERTY(double throttle READ throttle NOTIFY navigationChanged)
     Q_PROPERTY(double climbRate READ climbRate NOTIFY navigationChanged)
     Q_PROPERTY(double altitude READ altitude NOTIFY navigationChanged)
@@ -124,11 +134,14 @@ public:
     double roll() const { return m_roll; }
     double pitch() const { return m_pitch; }
     double yaw() const { return m_yaw; }
+    double yawSpeed() const { return m_yawSpeed; }
     bool attitudeReceived() const { return m_attitudeReceived; }
     bool attitudeValid() const { return m_attitudeValid; }
 
     double heading() const { return m_heading; }
     double groundSpeed() const { return m_groundSpeed; }
+    double airspeed() const { return m_airspeed; }
+    bool airspeedValid() const { return m_airspeedValid; }
     double throttle() const { return m_throttle; }
     double climbRate() const { return m_climbRate; }
     double altitude() const { return m_altitude; }
@@ -260,12 +273,15 @@ private:
     double m_roll = 0.0;
     double m_pitch = 0.0;
     double m_yaw = 0.0;
+    double m_yawSpeed = 0.0;
     bool m_attitudeReceived = false;
     bool m_attitudeValid = false;
     QElapsedTimer m_attitudeAge;
 
     double m_heading = 0.0;
     double m_groundSpeed = 0.0;
+    double m_airspeed = 0.0;
+    bool m_airspeedValid = false;
     double m_throttle = 0.0;
     double m_climbRate = 0.0;
     double m_altitude = 0.0;

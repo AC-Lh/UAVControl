@@ -177,7 +177,7 @@ Rectangle {
             anchors.margins: Theme.spaceSM
             model: root.categories
             currentIndex: 0
-            spacing: 2
+            spacing: Theme.spaceTight
             clip: true
             // 键盘上下键切换分类（QGC 设置中心同款键盘路径）
             keyNavigationEnabled: true
@@ -201,7 +201,7 @@ Rectangle {
                 }
 
                 contentItem: ColumnLayout {
-                    spacing: 1
+                    spacing: Theme.spaceTight
                     Text {
                         text: modelData.name
                         font.pixelSize: Theme.fontEmphasis
@@ -271,7 +271,7 @@ Rectangle {
                                    color: Theme.textPrimary
                                    Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
                             RowLayout {
-                                spacing: 6
+                                spacing: Theme.spacePill
                                 Repeater {
                                     model: [
                                         { label: "跟随系统", value: -1 },
@@ -316,7 +316,7 @@ Rectangle {
                                    color: Theme.textPrimary
                                    Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
                             RowLayout {
-                                spacing: 6
+                                spacing: Theme.spacePill
                                 Repeater {
                                     model: [
                                         { label: "自动", value: -1 },
@@ -356,7 +356,7 @@ Rectangle {
                                    color: Theme.textPrimary
                                    Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
                             RowLayout {
-                                spacing: 6
+                                spacing: Theme.spacePill
                                 Repeater {
                                     model: [
                                         { label: "紧凑", value: 0 },
@@ -378,7 +378,7 @@ Rectangle {
                             Item { Layout.fillWidth: true }
                         }
                         Text {
-                            text: "紧凑档省出约 10% 空间；大字档面向强光/低视力场景，关键遥测与告警 12px→14px，随屏幕缩放叠加。改动立即生效并持久化。"
+                            text: "紧凑档省出约 10% 空间；大字档面向强光/低视力场景，关键遥测与告警 13px→15px，随屏幕缩放叠加。改动立即生效并持久化。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -394,7 +394,7 @@ Rectangle {
                                    color: Theme.textPrimary
                                    Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
                             RowLayout {
-                                spacing: 6
+                                spacing: Theme.spacePill
                                 Repeater {
                                     model: [
                                         { label: "自适应", value: 0 },
@@ -436,15 +436,14 @@ Rectangle {
                                    Layout.alignment: Qt.AlignTop }
                             ColumnLayout {
                                 Layout.fillWidth: true
-                                spacing: 6
-                                // 三个开关药丸单行排布（impeccable layout）：同类
-                                // 选项一行扫视，窄窗口 Flow 自动折行；原竖排三行
-                                // 无对齐关系、徒耗纵向空间
+                                spacing: Theme.spacePill
+                                // 两个开关药丸单行排布（impeccable layout）：同类
+                                // 选项一行扫视，窄窗口 Flow 自动折行；机队列表开关
+                                // 已退役（2026-10-20 设计图定稿：详情仅五卡）
                                 Flow {
-                                    spacing: 6
+                                    spacing: Theme.spacePill
                                     Repeater {
                                         model: [
-                                            { label: "机队列表", key: "showFleetSection" },
                                             { label: "电池对比条", key: "showBatteryBars" },
                                             { label: "EKF 矩阵", key: "showEkfMatrix" }
                                         ]
@@ -505,7 +504,7 @@ Rectangle {
                                    color: Theme.textPrimary
                                    Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
                             RowLayout {
-                                spacing: 6
+                                spacing: Theme.spacePill
                                 Repeater {
                                     model: [
                                         { label: "街道", value: false },
@@ -599,7 +598,11 @@ Rectangle {
                             Layout.preferredHeight: 4
                             radius: 2
                             color: Theme.border
-                            visible: root.cacheSizeMb > 0
+                            // 占用条"出现/消失"本身传达状态变化：150ms 渐显渐隐
+                            //（visible 跟随 opacity>0，淡完才折叠空间）
+                            opacity: root.cacheSizeMb > 0 ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
 
                             Rectangle {
                                 anchors { top: parent.top; left: parent.left; bottom: parent.bottom }
@@ -609,7 +612,7 @@ Rectangle {
                                 color: root.cacheSizeMb >= root.cacheLimitMb * 0.75
                                        ? Theme.warning : Theme.accent
                                 Behavior on width {
-                                    NumberAnimation { duration: 240; easing.type: Easing.OutQuad }
+                                    NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
                                 }
                             }
                         }
@@ -714,6 +717,9 @@ Rectangle {
                                 Layout.alignment: Qt.AlignVCenter
                                 width: 6; height: 6; radius: 3
                                 color: videoStream.streaming ? Theme.success : Theme.textSecondary
+                                // 状态点色变 150ms（与告警徽章同档）：连接
+                                // 状态切换是本页最实质的状态变化
+                                Behavior on color { ColorAnimation { duration: 150 } }
                             }
                             Text {
                                 text: videoStream.statusText
@@ -760,7 +766,12 @@ Rectangle {
                             id: videoHint
                             text: ""
                             font.pixelSize: Theme.fontLabel; color: Theme.danger
-                            visible: text !== ""
+                            // 错误提示淡入（impeccable animate 反馈层）：120ms
+                            // 传达"新反馈出现"，避免生硬弹出；visible 跟随
+                            // opacity>0，淡出走完才折叠空间。
+                            opacity: text !== "" ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
@@ -915,6 +926,8 @@ Rectangle {
                                      : mavlinkLink.linkState === 3 ? Theme.danger
                                      : mavlinkLink.linkState === 1 ? Theme.warning
                                      : Theme.textSecondary
+                                // 同图传状态点：150ms 色变传达链路状态迁移
+                                Behavior on color { ColorAnimation { duration: 150 } }
                             }
                             Text {
                                 text: "链路状态：" + root.linkStateText()
@@ -969,7 +982,10 @@ Rectangle {
                             id: portHint
                             text: ""
                             font.pixelSize: Theme.fontLabel; color: Theme.danger
-                            visible: text !== ""
+                            // 与 videoHint 同一反馈层惯例：120ms 淡入淡出
+                            opacity: text !== "" ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }

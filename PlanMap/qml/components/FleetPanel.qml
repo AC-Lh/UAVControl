@@ -62,7 +62,7 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             Layout.margins: Theme.spaceSM
-            spacing: 6
+            spacing: Theme.spacePill
 
             Text {
                 text: "机群 " + (root.model ? root.model.count : 0)
@@ -96,13 +96,13 @@ Rectangle {
             ColumnLayout {
                 id: fleetList
                 width: listFlick.width
-                spacing: 4
+                spacing: Theme.spaceXS
 
                 // 空态：引导接入，不留白板
                 ColumnLayout {
                     Layout.fillWidth: true
                     visible: !root.model || root.model.count === 0
-                    spacing: 6
+                    spacing: Theme.spacePill
 
                     Text {
                         Layout.alignment: Qt.AlignHCenter
@@ -151,9 +151,9 @@ Rectangle {
 
                         RowLayout {
                             anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 8
-                            spacing: 6
+                            anchors.leftMargin: Theme.spaceSM
+                            anchors.rightMargin: Theme.spaceSM
+                            spacing: Theme.spacePill
 
                             // 识别色块：与顶栏/地图机标同色源（三处一致承诺）
                             Rectangle {
@@ -186,7 +186,7 @@ Rectangle {
                             Text {
                                 visible: root.videoUrlFor(model.sysid) !== ""
                                 text: "▣"
-                                font.pixelSize: 13
+                                font.pixelSize: Theme.fontEmphasis
                                 color: Theme.info
                             }
                         }
@@ -231,7 +231,7 @@ Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.top; anchors.topMargin: Theme.spaceMD
             text: "‹"
-            font.pixelSize: 13; font.bold: true
+            font.pixelSize: Theme.fontEmphasis; font.bold: true
             color: Theme.textPrimary
         }
         // 竖排"机群"标签（旋转 90° 顺时针，自上而下阅读）
@@ -239,7 +239,7 @@ Rectangle {
             anchors.centerIn: parent
             rotation: 90
             text: "机群"
-            font.pixelSize: 12; font.bold: true
+            font.pixelSize: Theme.fontBody; font.bold: true
             color: Theme.textSecondary
         }
         // 在线数角标
@@ -252,7 +252,7 @@ Rectangle {
             Text {
                 anchors.centerIn: parent
                 text: root.model ? root.model.count : 0
-                font.pixelSize: 10; font.bold: true
+                font.pixelSize: Theme.fontCaption; font.bold: true
                 color: Theme.accentForeground
             }
         }

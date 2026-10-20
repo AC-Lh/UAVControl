@@ -13,11 +13,58 @@ Rectangle {
     id: section
 
     property string title: ""
+    // 标题旁英文缩写（2026-10-19 设计图对齐：仪表簇文本卡与详情分节
+    // 标题统一"中文 + EN"双语文案，如"导航 NAV"）。空 = 不显示。
+    property string subtitle: ""
+    // 标题行右端身份状态点（2026-10-20 设计图：详情五卡/仪表文本卡标题
+    // 带彩色圆点做分节身份）。空 = 不显示；颜色一律由消费方传 Theme 令牌。
+    property string dotColor: ""
+    // 行紧凑模式转发（2026-10-20 详情 5 列）：true 时遍历把 bodyCol 内
+    // 所有 TelemetryRow.compact 置 true（caption 字号 + 窄列）。集中转发
+    // 而非行内绑定宽度——Layout 层级里读布局输出必触发绑定环（实测）。
+    // Repeater 动态创建的行经 onChildrenChanged 补挂。
+    property bool compactRows: false
+    // 行间分隔细线（2026-10-20 设计图"该框的就要框"）：true 时所有行
+    // 底画 hairline，首行除外（线只出现在"行与行之间"）。同一转发机制。
+    property bool dividers: false
+    // 行均布撑高（设计稿详情高卡：行高随卡高均匀分布，分隔线等距）：
+    // true 时给每行 Layout.fillHeight，bodyCol 撑满卡高。仪表行文本卡
+    // 固定高不撑（保持 false）。
+    property bool stretchRows: false
+    onCompactRowsChanged: _applyRowStyles()
+    onDividersChanged: _applyRowStyles()
+    onStretchRowsChanged: _applyRowStyles()
+    onChildrenChanged: _applyRowStyles()
+    Component.onCompleted: _applyRowStyles()
+    function _applyRowStyles() {
+        // 深度优先按声明序找到"首行"——首行不画线，其余行画线
+        var state = { first: true }
+        _setRowStyles(bodyCol.children, state)
+    }
+    // 递归下钻：TelemetryRow 可能嵌在 delegate 容器（ColumnLayout）里
+    // 一层，直接 children 遍历够不到
+    function _setRowStyles(kids, state) {
+        for (var i = 0; i < kids.length; ++i) {
+            var item = kids[i]
+            if (item.hasOwnProperty("compact")) {
+                item.compact = section.compactRows
+                item.divider = section.dividers && !state.first
+                state.first = false
+                item.Layout.fillHeight = section.stretchRows
+                continue
+            }
+            var sub = item.children
+            if (sub && sub.length > 0)
+                _setRowStyles(sub, state)
+        }
+    }
     // 内容承载列：实例子项（含 Repeater 等非可视对象）全部进这里
     default property alias content: bodyCol.data
 
     Layout.fillWidth: true
-    Layout.alignment: Qt.AlignTop
+    // 非撑高模式贴顶（仪表行文本卡固定高）；stretchRows（详情高卡）交给
+    // Layout.fillHeight 消费方决定实际高
+    Layout.alignment: stretchRows ? 0 : Qt.AlignTop
     color: "transparent"
     border.color: Theme.border
     border.width: 1
@@ -25,25 +72,50 @@ Rectangle {
     implicitWidth: 200
     // 高度 = 内容列首选高 + 上下内边距（frame.implicitHeight 不含锚定 margins）
     implicitHeight: frame.implicitHeight + Theme.spaceMD * 2
+    // 大字档 + 大屏档下文本行放大，仪表簇消费方用显式 preferredHeight 钳制
+    // 卡高（恒 = gaugeSize），内容超出卡框时裁底——不裁会把溢出文字画到
+    // 卡外盖住相邻仪表（行序按重要性排布，完整数据详情页兜底）
+    clip: true
 
     ColumnLayout {
         id: frame
-        x: Theme.spaceMD
-        y: Theme.spaceMD
-        width: parent.width - Theme.spaceMD * 2
+        anchors.fill: parent
+        anchors.margins: Theme.spaceMD
         spacing: Theme.spaceSM
 
-        Text {
-            text: section.title
-            font.pixelSize: Theme.fontHeading
-            font.bold: true
-            color: Theme.textSecondary
+        // 标题行：中文名 + 英文缩写（同排 RowLayout，不可见项自动跳位；
+        // 禁止条件 margin/互相锚定）。缩写走 caption 档次亮色弱化层级。
+        RowLayout {
             Layout.fillWidth: true
+            spacing: Theme.spaceSM
+
+            Text {
+                text: section.title
+                font.pixelSize: Theme.fontHeading
+                font.bold: true
+                color: Theme.textSecondary
+                Layout.fillWidth: true
+            }
+            Text {
+                visible: section.subtitle !== ""
+                text: section.subtitle
+                font.pixelSize: Theme.fontCaption
+                font.family: Theme.fontFamilyMono
+                color: Theme.textSoft
+            }
+            // 身份状态点（同锚点多元素收进 RowLayout，不可见自动跳位）
+            Rectangle {
+                visible: section.dotColor !== ""
+                Layout.alignment: Qt.AlignVCenter
+                width: 7; height: 7; radius: 3.5
+                color: section.dotColor
+            }
         }
         ColumnLayout {
             id: bodyCol
             Layout.fillWidth: true
-            spacing: 3
+            Layout.fillHeight: section.stretchRows
+            spacing: Theme.spaceXS
         }
     }
 }

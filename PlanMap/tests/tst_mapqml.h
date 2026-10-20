@@ -53,4 +53,9 @@ private slots:
     // （层切换淡入 / 模态开合 / 选中反馈 / 告警色变），全部 ≤240ms
     // OutCubic，无装饰动画（PRODUCT.md 反参照）。
     void motionContractIsPresent();
+    // 令牌漂移契约（impeccable polish 2026-10-20）：色值/间距/字号字面量
+    // 与裸表单控件清零回归守护——机标白环、执行航点底、地图按钮暗玻璃、
+    // 健康矩阵三档底全部走 Theme 令牌；spacing:6 惯例收进 spacePill；
+    // 表单词汇 ThemeField/ThemeComboBox/ThemeCheckBox 三员齐备，UI 空态占位统一 "—"。
+    void tokenDriftContractIsPresent();
 };

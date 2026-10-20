@@ -257,6 +257,9 @@ int main(int argc, char *argv[])
     //（Qt 5.12 无 startSystemMove，QML 手写不可行——见类注释）。
     FramelessHelper framelessHelper;
     app.installNativeEventFilter(&framelessHelper);
+    // 暴露给 QML：告警条迁入顶栏后按告警状态动态调右端豁免带
+    //（setCaptionExcludeRight，见 framelesshelper.h 注释）
+    engine.rootContext()->setContextProperty("framelessHelper", &framelessHelper);
 
     // addImageProvider 接管 provider 所有权（heap 构造，勿用栈对象）
     engine.addImageProvider(QStringLiteral("video"),

@@ -45,6 +45,17 @@ Item {
             ctx.lineWidth = 1
             ctx.stroke()
 
+            // 顶部标签（2026-10-20 设计图 "ALT(MSL)"）：盘面色盖住顶端
+            // 流入的刻度，标签恒可辨（与竖条仪表顶部标签区同语言）
+            ctx.fillStyle = Theme.hudPanel
+            ctx.fillRect(1, 1, width - 2, 13)
+            ctx.fillStyle = Theme.hudMinor
+            ctx.font = "bold 9px " + Theme.fontFamilyMono
+            ctx.textAlign = "center"
+            ctx.textBaseline = "middle"
+            ctx.fillText("ALT(MSL)", width / 2, 8)
+            ctx.textBaseline = "alphabetic"
+
             if (!root.valid) {
                 ctx.fillStyle = Theme.hudMinor
                 ctx.font = "10px " + Theme.fontFamilyMono
@@ -104,7 +115,7 @@ Item {
 
         Row {
             anchors.centerIn: parent
-            spacing: 2
+            spacing: Theme.spaceTight
             Text {
                 text: root.valid ? root.altitude.toFixed(1) : "--"
                 font.pixelSize: 12; font.bold: true; font.family: Theme.fontFamilyMono

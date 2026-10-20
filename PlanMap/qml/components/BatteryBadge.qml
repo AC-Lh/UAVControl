@@ -52,8 +52,8 @@ Rectangle {
     RowLayout {
         id: contentRow
         anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
-        anchors.leftMargin: 8; anchors.rightMargin: 8
-        spacing: 6
+        anchors.leftMargin: Theme.spaceSM; anchors.rightMargin: Theme.spaceSM
+        spacing: Theme.spacePill
 
         // 电池图标：外壳 + 电量格，格数按剩余 25% 一格；无剩余读数只画外壳
         Canvas {

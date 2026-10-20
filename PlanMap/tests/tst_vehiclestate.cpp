@@ -694,6 +694,27 @@ void TestVehicleState::radioStatusBecomesStale()
     QVERIFY(!state.property("radioStatusValid").toBool());
 }
 
+// 空速有效性（impeccable critique 2026-10-20）：未装空速传感器时
+// VFR_HUD.airspeed 恒报 0、navigationValid 区分不了——airspeedValid
+// 必须由 SYS_STATUS 差压位（present+enabled+health 三有）门控。
+void TestVehicleState::airspeedValidFollowsDifferentialPressureBits()
+{
+    VehicleState state;
+    state.handleMessage(heartbeatMessage());
+    state.handleMessage(navigationMessage());   // airspeed = 0.0f
+    QVERIFY(!state.airspeedValid());            // SYS_STATUS 未收 → 未知
+
+    const quint32 dp = MAV_SYS_STATUS_SENSOR_DIFFERENTIAL_PRESSURE;
+    state.handleMessage(sysStatusMessage(dp, dp, dp));
+    QVERIFY(state.airspeedValid());             // 三有 → 有效
+
+    state.handleMessage(sysStatusMessage(dp, dp, 0));
+    QVERIFY(!state.airspeedValid());            // 健康位缺 → 故障即无效
+
+    state.handleMessage(sysStatusMessage(0, 0, 0));
+    QVERIFY(!state.airspeedValid());            // 未安装 → 无效
+}
+
 void TestVehicleState::systemSensorsDistinguishHealthStates()
 {
     const quint32 gyro = MAV_SYS_STATUS_SENSOR_3D_GYRO;
@@ -710,7 +731,7 @@ void TestVehicleState::systemSensorsDistinguishHealthStates()
     QVERIFY(state.property("sysStatusValid").toBool());
     const QVariantList sensors = state.property("sensorHealth").toList();
     QCOMPARE(sensors.size(), 6);
-    QCOMPARE(sensors.at(0).toMap().value("name").toString(), QStringLiteral("陀螺仪"));
+    QCOMPARE(sensors.at(0).toMap().value("name").toString(), QStringLiteral("主陀螺仪"));
     QCOMPARE(sensors.at(0).toMap().value("status").toString(), QStringLiteral("正常"));
     QCOMPARE(sensors.at(1).toMap().value("status").toString(), QStringLiteral("正常"));
     QCOMPARE(sensors.at(2).toMap().value("status").toString(), QStringLiteral("故障"));

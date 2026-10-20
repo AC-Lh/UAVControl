@@ -42,7 +42,7 @@ Item {
         id: cellGrid
         visible: root.valid
         columns: root.columns
-        spacing: 6
+        spacing: Theme.spacePill
 
         Repeater {
             model: root.cells
@@ -61,11 +61,12 @@ Item {
                     id: block
                     width: root.cellW; height: root.cellH
                     radius: 4
-                    // 半透明底用 #AARRGGBB——QML color 不支持 rgba() 函数语法，
-                    // 写 rgba() 运行时静默转换失败，色块直接画不出来
-                    color: state === 0 ? "#2934D399"      // success 低透明底
-                         : state === 1 ? "#33F87171"      // danger 低透明底
-                         : "#2494A3B8"                    // 未知灰低透明底
+                    // 三档低透明底令牌化（impeccable polish）：原为 Tailwind
+                    // 游离色（#34D399/#F87171/#94A3B8），与项目语义色不同族；
+                    // 现收进 Theme 三板 healthOk/healthBad/healthUnknown，随主题过渡
+                    color: state === 0 ? Theme.healthOk
+                         : state === 1 ? Theme.healthBad
+                         : Theme.healthUnknown
                     border.width: 1
                     border.color: state === 0 ? Theme.success
                                 : state === 1 ? Theme.danger

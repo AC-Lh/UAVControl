@@ -17,7 +17,7 @@ struct SensorHealthBit {
 };
 
 const SensorHealthBit kSensorHealthBits[] = {
-    {MAV_SYS_STATUS_SENSOR_3D_GYRO, "陀螺仪"},
+    {MAV_SYS_STATUS_SENSOR_3D_GYRO, "主陀螺仪"},
     {MAV_SYS_STATUS_SENSOR_3D_ACCEL, "加速度计"},
     {MAV_SYS_STATUS_SENSOR_3D_MAG, "罗盘"},
     {MAV_SYS_STATUS_SENSOR_ABSOLUTE_PRESSURE, "气压计"},
@@ -170,6 +170,8 @@ void VehicleState::handleMessage(const mavlink_message_t &msg)
         m_roll = radiansToDegrees(attitude.roll);
         m_pitch = radiansToDegrees(attitude.pitch);
         m_yaw = normalizedHeading(radiansToDegrees(attitude.yaw));
+        // 偏航角速度同包直取（rad/s → 度/秒），设计稿 ATT 卡"偏航速率"消费
+        m_yawSpeed = radiansToDegrees(attitude.yawspeed);
         m_attitudeReceived = true;
         m_attitudeAge.start();
         if (!m_attitudeValid) {
@@ -192,6 +194,9 @@ void VehicleState::handleMessage(const mavlink_message_t &msg)
         }
         m_heading = normalizedHeading(hud.heading);
         m_groundSpeed = hud.groundspeed;
+        // 空速：固定翼/带空速计的机型上报，多旋翼常为 0——如实透传，
+        // 有效性由 navigationValid 统一门控（设计稿 ASPD 卡/竖条消费）
+        m_airspeed = hud.airspeed;
         m_throttle = hud.throttle;
         m_altitude = hud.alt;
         m_climbRate = hud.climb;
@@ -600,10 +605,16 @@ void VehicleState::updateSensorHealth(quint32 present, quint32 enabled, quint32 
         entry.insert(QStringLiteral("status"), status);
         m_sensorHealth.append(entry);
     }
+    // 空速有效性 = 差压传感器安装+启用+健康。位不进 kSensorHealthBits
+    //（不参与健康矩阵渲染），只贡献布尔门控值。
+    const quint32 dp = MAV_SYS_STATUS_SENSOR_DIFFERENTIAL_PRESSURE;
+    m_airspeedValid = (present & dp) && (enabled & dp) && (health & dp);
 }
 
 void VehicleState::markSensorsUnknown()
 {
+    // SYS_STATUS 过期：传感器位不可信，空速有效性一并落回"未知"
+    m_airspeedValid = false;
     for (int i = 0; i < m_sensorHealth.size(); ++i) {
         QVariantMap entry = m_sensorHealth.at(i).toMap();
         entry.insert(QStringLiteral("status"), QStringLiteral("未知"));

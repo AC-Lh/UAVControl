@@ -11,6 +11,7 @@ HealthMatrix 1.0 HealthMatrix.qml
 MapToolButton 1.0 MapToolButton.qml
 TopBarIconButton 1.0 TopBarIconButton.qml
 TelemetryRow 1.0 TelemetryRow.qml
+TelemetryCard 1.0 TelemetryCard.qml
 TelemetryChart 1.0 TelemetryChart.qml
 PieChart 1.0 PieChart.qml
 BarChart 1.0 BarChart.qml
@@ -19,6 +20,7 @@ DetailTabButton 1.0 DetailTabButton.qml
 DetailSection 1.0 DetailSection.qml
 ThemeField 1.0 ThemeField.qml
 ThemeComboBox 1.0 ThemeComboBox.qml
+ThemeCheckBox 1.0 ThemeCheckBox.qml
 FleetPanel 1.0 FleetPanel.qml
 PopupEnterTransition 1.0 PopupEnterTransition.qml
 PopupExitTransition 1.0 PopupExitTransition.qml

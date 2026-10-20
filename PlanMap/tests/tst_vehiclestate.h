@@ -35,6 +35,8 @@ private slots:
     void radioStatusExposesReportedMetrics();
     void radioStatusBecomesStale();
     void systemSensorsDistinguishHealthStates();
+    // 空速有效性 = SYS_STATUS 差压位三有（无传感器时 VFR_HUD 恒报 0 不可信）
+    void airspeedValidFollowsDifferentialPressureBits();
     void sysStatusBecomesStaleMarksSensorsUnknown();
     void ekfFlagsBecomeStale();
     void flightInformationUsesTakeoffTime();

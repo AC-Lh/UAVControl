@@ -39,8 +39,9 @@ import QtQuick 2.12
 //     trackOrange、hudGold、hudWarning、cautionDeep 同族）/ 红（danger、
 //     alarm 族）；
 //   · 中性灰阶承担一切背景/文字/边框，不计入色系；
-//   · 行业编码例外 —— 姿态球天地蓝棕（hudSky/hudGround）是 PFD 惯例配色，
-//     属信息编码而非装饰；
+//   · 行业编码例外 —— 姿态仪天地渐变（hudSkyTop/Bottom、hudGroundTop/
+//     Bottom）与青色锚点 hudCyan 是 PFD 信息编码配色而非装饰，
+//     固定不随主题；
 //   · 禁止新增游离色（青/紫/品红等与上述色系无关的颜色一律不收）。
 //
 // 对比度备忘（WCAG，深色对 surface #1C1F22 / 浅色对 surface #FFFFFF /
@@ -132,7 +133,7 @@ QtObject {
     }
 
     // ---- 三色板常量表 ----
-    // 38 个随主题 token 键三板逐键一致（缺键 = undefined 赋 color =
+    // 42 个随主题 token 键三板逐键一致（缺键 = undefined 赋 color =
     // 绑定警告，Component.onCompleted 自检兜底）。柔雾板个别档位是
     // Frappé 原值的 WCAG 校验修正，见头注释对比度备忘。
     // 注意必须用 property var：Qt 5.12 文档级不允许裸 var 语句
@@ -148,6 +149,7 @@ QtObject {
             accent: "#2A8FC9", accentBright: "#4FA9D8", accentDeep: "#0F6FA3",
             accentForeground: "#0D1114",
             success: "#2DAB62", warning: "#E0A800", danger: "#E86A4A", info: "#3590CC",
+            violet: "#A78BFA",
             alarmSurface: "#3A2620", alarmBorder: "#7C4436", alarmText: "#E89878",
             dangerDeep: "#482C24", dangerDeepPressed: "#C4523C",
             successSurface: "#1E2A21", alarmEdge: "#553A2E",
@@ -156,7 +158,8 @@ QtObject {
             warningDeep: "#8F6D0A", warningDeepPressed: "#C29B2A",
             cautionDeep: "#7E4A16", cautionDeepPressed: "#C27C30",
             chartBg: "#D91C1F22", chartGrid: "#298D949B", chartGuide: "#8C8D949B",
-            chartSecondary: "#8D949B", gaugeRing: "#8D949B"
+            chartSecondary: "#8D949B", gaugeRing: "#8D949B",
+            healthOk: "#292DAB62", healthBad: "#33E86A4A", healthUnknown: "#248D949B"
         },
         // 1 浅色(中性浅灰底 + 与深色板同族的降饱和语义,2026-10-17 G-color;
         //    同日微调与深色板同向:accent 降半档、danger 族加暖)
@@ -168,6 +171,7 @@ QtObject {
             accent: "#0C6699", accentBright: "#0A4E74", accentDeep: "#0F6FA3",
             accentForeground: "#FFFFFF",
             success: "#1F7A43", warning: "#9A6B00", danger: "#C24E2E", info: "#0C6699",
+            violet: "#7C3AED",
             alarmSurface: "#F8E8DD", alarmBorder: "#E0B29C", alarmText: "#A83E22",
             dangerDeep: "#C24E2E", dangerDeepPressed: "#A03E20",
             successSurface: "#E2F2E6", alarmEdge: "#A03E20",
@@ -176,7 +180,8 @@ QtObject {
             warningDeep: "#9A6B00", warningDeepPressed: "#7C5600",
             cautionDeep: "#B05A17", cautionDeepPressed: "#8F4812",
             chartBg: "#F2FFFFFF", chartGrid: "#2E555C62", chartGuide: "#8C555C62",
-            chartSecondary: "#555C62", gaugeRing: "#555C62"
+            chartSecondary: "#555C62", gaugeRing: "#555C62",
+            healthOk: "#291F7A43", healthBad: "#33C24E2E", healthUnknown: "#24555C62"
         },
         // 2 柔雾（Catppuccin Frappé：mantle/base/surface0 三层底 + blue 主色）
         {
@@ -187,6 +192,7 @@ QtObject {
             accent: "#8CAAEE", accentBright: "#99D1DB", accentDeep: "#4C6EBF",
             accentForeground: "#292C3C",
             success: "#A6D189", warning: "#E5C890", danger: "#F2A5AB", info: "#85C1DC",
+            violet: "#CA9EE6",
             alarmSurface: "#4E2A34", alarmBorder: "#8F4A52", alarmText: "#F2A5AB",
             dangerDeep: "#A64350", dangerDeepPressed: "#C25A67",
             successSurface: "#2A3630", alarmEdge: "#5A3038",
@@ -195,7 +201,8 @@ QtObject {
             warningDeep: "#8A6225", warningDeepPressed: "#A57834",
             cautionDeep: "#96591F", cautionDeepPressed: "#B06E2C",
             chartBg: "#D9292C3C", chartGrid: "#29A5ADCB", chartGuide: "#8CA5ADCB",
-            chartSecondary: "#9FA6C4", gaugeRing: "#A5ADCB"
+            chartSecondary: "#9FA6C4", gaugeRing: "#A5ADCB",
+            healthOk: "#29A6D189", healthBad: "#33F2A5AB", healthUnknown: "#24ABB2D1"
         }
     ]
     // 三板键集合一致性自检：缺键会在运行时以 undefined 进 _parseHex
@@ -246,6 +253,17 @@ QtObject {
     //（sky-500/-700/柔雾 sapphire），与 3D 定位绿、2D 黄的徽章编码仍可区分
     //（GpsStatusBadge 的 fixLabel 文字是主编码，颜色只是辅助）。
     readonly property color info: _tok("info")
+    // 分节身份色（2026-10-20 设计图：详情链路卡状态点用紫，与
+    // accent/success/warning/info 同档降饱和，三主题下小色点可辨）
+    readonly property color violet: _tok("violet")
+
+    // ---- 健康矩阵低透明底（impeccable polish 2026-10-20 令牌化）----
+    // HealthMatrix 原三档底是 Tailwind 游离色（#34D399/#F87171/#94A3B8），
+    // 与项目 success/danger/textSecondary 不同族——收敛为各板语义色的
+    // 低透明档（alpha 沿用原 0x29/0x33/0x24，色相回归本板）。
+    readonly property color healthOk: _tok("healthOk")
+    readonly property color healthBad: _tok("healthBad")
+    readonly property color healthUnknown: _tok("healthUnknown")
 
     // ---- 告警/危险扩展（P1 去重复：原散落 15 处字面量收敛）----
     // alarmSurface/alarmText：告警条与门禁警示条的暗红底/浅红字；
@@ -299,13 +317,24 @@ QtObject {
     // 文字与悬停浮签区分——此前是紫色，属游离色系（P3 移除）。
     readonly property color chartSecondary: _tok("chartSecondary")
     readonly property color mapRoute: "#38BDF8"       // 地图航线/罗盘航点标记（主蓝族亮档；G-color 后 accent 降档不再同值，压影像保可读；QGC 航线惯例）
+    // 执行中航点行底色（航点列表 UI 用）：mapRoute 的 0x1F 低透明档——
+    // 与地图"当前执行段"同色族，列表与地图一眼对应（impeccable polish 令牌化）
+    readonly property color waypointExecTint: "#1F38BDF8"
     readonly property color overlayDark: "#66000000"  // 视频/地图角标黑玻璃底（航空 HUD 惯例）
     readonly property color overlayText: "#E8F5E9"    // 视频/地图角标浅绿文字（HUD 惯例）
     readonly property color overlayBorder: "#475569"  // 地图工具按钮描边（压影像固定）
     readonly property color overlayForeground: "#F1F5F9" // 地图工具按钮字形（压影像固定）
+    // 地图工具按钮暗玻璃三态中的按下/悬停底（impeccable polish 令牌化：
+    // 原 MapToolButton 内联两枚字面量；与 overlayBorder 同属压影像固定组）
+    readonly property color overlayBtnPressed: "#E60B1220"
+    readonly property color overlayBtnHover: "#E62B3A52"
     // 识别色块描边：顶栏当前飞机色块与航线文件对话框共用（压在任意
     // 主题底色上的深描边，让操作员识别色块边界清晰——固定不随主题）
     readonly property color markerEdge: "#101010"
+    // 地图机标白环/白描边/标签白字（impeccable polish 令牌化：原 main.qml
+    // 散落 4 处 "#FFFFFFFF"；航空惯例——识别色压在任意影像上靠白环立边界，
+    // 固定不随主题）
+    readonly property color markerWhite: "#FFFFFF"
 
     // ---- 仪表 ----
     // 仪表外圈：深色与 bgDeep/surface 对比约 5.7；浅色对 bgDeep 约 4.0（≥3 图形标准）。
@@ -322,8 +351,11 @@ QtObject {
     // hudMinor 中灰：次级刻度（辅助图形，对暗盘 ~4.6:1）；
     // hudGold 琥珀黄：机身参考符号（军标惯例色，固定中心最不能丢的元素）；
     // hudWarning 橙：±30° 俯仰限位、横滚 >60° 超限告警（与项目黄/红语义区分）；
-    // hudSky/hudGround：姿态球天地（PFD 惯例信息色，高饱和青蓝/金黄——
-    // 现代 EFIS 方形姿态仪配色，2026-10-16 用户参考图取样）；
+    // hudSkyTop/hudSkyBottom/hudGroundTop/hudGroundBottom：姿态仪天地渐变
+    // 四档（2026-10-20 ADI 按用户参考代码重写：深蓝天空/深绿地面低饱和
+    // 渐变——行业编码例外，天地色是信息编码非装饰，固定不随 UI 主题）；
+    // hudCyan 青：ADI 中央滚转指针与 PITCH 读数框描边（蓝族亮档，
+    // "当前值在此"的视线锚点，同样固定）；
     // hudPanel 深蓝灰盘（2026-10-16 配色优化：近黑盘贴近黑右栏背景糊成
     // 一团，提亮并偏向青蓝——与天空色同族、与背景拉开层次）；
     // hudBezel 外壳描边（同步提亮一档，保证盘面与背景的边界可读）；
@@ -332,11 +364,13 @@ QtObject {
     readonly property color hudGold:    "#FFC53D"
     readonly property color hudWarning: "#FFA24D"
     readonly property color hudMinor:   "#8C97A6"
-    readonly property color hudSky:     "#1F7C9E"
-    readonly property color hudGround:  "#8A7812"
+    readonly property color hudSkyTop:      "#0F2847"
+    readonly property color hudSkyBottom:   "#1D5584"
+    readonly property color hudGroundTop:   "#1C4D36"
+    readonly property color hudGroundBottom:"#0D291C"
+    readonly property color hudCyan:        "#38BDF8"
     readonly property color hudPanel:   "#141E28"
     readonly property color hudBezel:   "#5A6B80"
-    readonly property color hudSymbol:  "#101418"
 
     // ---- 圆角 ----
     readonly property int radiusCard: 10              // 面板/卡片/对话框
@@ -346,11 +380,17 @@ QtObject {
     // ---- 间距体系（4pt 网格；布局优化的单一真相，禁止散落字面量）----
     // XS=微调（图标与文字间）/ SM=角标与紧凑行 / MD=模块内行距与标准边距
     // LG=区块间与对话框内边距
+    // 卡内文字行距/列表行缝的紧凑档（impeccable layout 2026-10-20：
+    // 全库 8 处 "spacing: 2/1" 收编；与 spacePill 同为 4pt 网格的命名例外）
+    readonly property int spaceTight: 2
     readonly property int spaceXS: 4
     readonly property int spaceSM: 8
     readonly property int spaceMD: 12
     readonly property int spaceLG: 16
     readonly property int spaceXL: 24                  // 分节间距（页内节律的"疏"档）
+    // 药丸/小控件组的密集间隙（全库 34 处惯例值；4pt 网格外的刻意紧凑档，
+    // 收进令牌杜绝再散落——impeccable polish 2026-10-20）
+    readonly property int spacePill: 6
 
     // ---- 字体家族令牌（G-typeset：市面 GCS 惯例 = 界面 sans + 遥测等宽）----
     // QGC / Auterion Mission Control / DJI Pilot 2 的遥测读数一律等宽或
@@ -374,7 +414,12 @@ QtObject {
     readonly property string fontFamilyUi: "Segoe UI"
 
     // ---- 排版阶梯（P-typeset：语义命名，非数值命名）----
-    // 数据面板五档，紧凑比率 ~1.1（product register 建议 1.125-1.2）：
+    // 数据面板五档（impeccable typeset 2026-10-20 可读性提档）：
+    //   caption 11 / label 12 / body 13 / emphasis 14 / heading 16。
+    // 原 10/11/12/13/14 对中文（CJK 舒适下限 ~11-12）整体偏低且级差 1px
+    // 层级对比弱；现正文 13px 对齐桌面 GCS 主流（QGC/Auterion），
+    // heading 16 拉开档（步率 1.08-1.14，product register 区间内）。
+    // 紧凑档（0.9）回到旧尺寸带、大字档（1.15）到 15/18——三档语义不变。
     //   caption 角标/时间戳 → label 标签/单位 → body 遥测值/正文
     //   → emphasis 告警/小标题 → heading 分节标题
     // 双输入缩放：
@@ -385,11 +430,11 @@ QtObject {
     // 语义命名的好处：调全局字号改这里一处，调用点不知道具体像素值。
     property real screenScale: 1.0
     property real dataScale: 1.0
-    readonly property int fontCaption:  Math.round(10 * screenScale * dataScale)
-    readonly property int fontLabel:    Math.round(11 * screenScale * dataScale)
-    readonly property int fontBody:     Math.round(12 * screenScale * dataScale)
-    readonly property int fontEmphasis: Math.round(13 * screenScale * dataScale)
-    readonly property int fontHeading:  Math.round(14 * screenScale * dataScale)
+    readonly property int fontCaption:  Math.round(11 * screenScale * dataScale)
+    readonly property int fontLabel:    Math.round(12 * screenScale * dataScale)
+    readonly property int fontBody:     Math.round(13 * screenScale * dataScale)
+    readonly property int fontEmphasis: Math.round(14 * screenScale * dataScale)
+    readonly property int fontHeading:  Math.round(16 * screenScale * dataScale)
     // 特殊载体字号（不进五档正文体系，但同样随屏幕缩放）：
     //   fontMapPin —— 地图航点序号 / Home 标记内的单字符
     //   fontIcon   —— 视频全屏切换等单字形图标按钮
