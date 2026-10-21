@@ -1896,19 +1896,24 @@ ApplicationWindow {
                 // 高度公式按 videoHost 宽算：画面贴合画幅，无上下黑边。
                 // videoHost 宽依赖本区宽度、高度依赖 videoHost 宽——宽度由
                 // 布局横向决定，无绑定环。
-                // 三区比例协调（2026-10-21）：无流占位档 1/3 → 1/4——能量/
-                // 任务行加入后仪表簇固定占 ~322px，1/3 视频会把详情页挤到
-                // 不足 150px；空占位不值得三栏均分，让高给数据观测区。
-                // 有流档仍按画幅自适应（上限 1/2 不变）。
+                // 2026-10-21 比例贴合收紧（用户要求"视频再窄一点、比例合适"）：
+                // 无流占位不再按栏高比例（1/4）取高——那与画面比例无关，
+                // 栏越高占位越空；改按 16:9 由 videoHost 宽推高（与有流
+                // 同一逻辑，画幅未知回退 16:9），容器比例始终贴合画面，
+                // 占位期不再有大块空带；有流上限 1/2 → 1/3 栏高，视频更扁，
+                // 让高给仪表簇与详情区。videoHost 宽依赖布局横向、高度依赖
+                // videoHost 宽——无绑定环。
+                readonly property real videoAspectH:
+                    videoHost.width / (root.streamAspect > 0 ? root.streamAspect : (16 / 9))
                 Layout.preferredHeight: rightPanel.videoCollapsed ? 32
-                    : (!contentSwapped && root.streamAspect > 0
-                       ? Math.min(rightPanel.height / 2,
-                                  Math.max(160, videoHost.width / root.streamAspect))
+                    : (!contentSwapped
+                       ? Math.min(rightPanel.height / 3,
+                                  Math.max(160, videoAspectH))
                        : rightPanel.height / 4)
                 Layout.maximumHeight: rightPanel.videoCollapsed ? 32
-                    : (!contentSwapped && root.streamAspect > 0
-                       ? Math.min(rightPanel.height / 2,
-                                  Math.max(160, videoHost.width / root.streamAspect))
+                    : (!contentSwapped
+                       ? Math.min(rightPanel.height / 3,
+                                  Math.max(160, videoAspectH))
                        : rightPanel.height / 4)
                 Layout.minimumHeight: rightPanel.videoCollapsed ? 32 : 160
 
@@ -1934,11 +1939,10 @@ ApplicationWindow {
                     Item { Layout.fillWidth: true }
                 }
 
-                // 卡行：左右各两张大数值卡夹视频宿主——设计图 2+2 布局
-                // （左=运动量 高度/地速，右=任务量 Home/模式）。升降/航向/
-                // RSSI quick 读由仪表行竖条与详情页承担，不再占卡位。
-                // 卡片语言（surface 底 + border 边 + radiusCard）与仪表簇/
-                // 详情分节统一；无效数据显示 "—" 且状态点转灰，不拿 0 伪装。
+                // 视频区两侧环形仪表（2026-10-21 用户定稿恢复）：左右各两环
+                // 夹视频宿主——左=运动量 高度/地速，右=能量/任务 电池/Home。
+                // 环表直径 96（列宽 100，上下均布），比旧 TelemetryCard 更直观。
+                // 窄栏（<600）与互换态隐藏，videoHost 条件锚定回落两缘。
                 Item {
                     id: rightCardRow
                     anchors {
@@ -1947,59 +1951,47 @@ ApplicationWindow {
                         left: parent.left; right: parent.right; bottom: parent.bottom
                     }
 
-                    // 左卡列（运动量）：相对高度 / 地速（2+2，设计图定稿）。
-                    // 副行同族补充量：海拔（在报）、空速（SYS_STATUS 差压位
-                    // airspeedValid 门控——未装空速传感器时 VFR_HUD 恒报 0，
-                    // 显示 "—" 不伪装读数）。文案规则（critique 2026-10-20）：
-                    // 副行一律纯中文，英文码只留在 en: 角标位。
-                    // 卡列上下填满卡行（设计图卡列与画面等高，两卡均分）；
-                    // 窄栏（<600）与互换态（地图占本区）隐藏。
+                    // 左仪表列（运动量）：相对高度 / 地速
                     ColumnLayout {
                         id: videoDataLeft
-                        width: 168
+                        width: 100
                         visible: !root.contentSwapped && controlPanel.width >= 600
                         anchors {
                             left: parent.left; top: parent.top; bottom: parent.bottom
                         }
                         spacing: Theme.spaceSM
 
-                        TelemetryCard {
+                        // 相对高度环表（0~120m 量程，超量程满弧钳制）
+                        RingGauge {
                             Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            title: "相对高度"; en: "ALT HOME"
+                            Layout.preferredHeight: 96
+                            semanticName: "相对高度"
+                            arcColor: Theme.accent
                             valid: root.vehicle ? root.vehicle.positionValid : false
+                            percent: root.vehicle && root.vehicle.positionValid
+                                     ? Math.min(1, root.vehicle.altRel / 120) : 0
                             value: root.telemetryValue(root.vehicle && root.vehicle.positionValid,
                                                        root.vehicle ? root.vehicle.altRel : 0, 1)
                             unit: "m"
-                            subLabel: "海拔"
-                            subValue: root.telemetryValue(root.vehicle && root.vehicle.positionValid,
-                                                          root.vehicle ? root.vehicle.altMsl : 0, 1)
-                            subUnit: "m"
-                            // 迷你量级条：0~120m 封顶钳制（超量程满条）
-                            barFrac: root.vehicle && root.vehicle.positionValid
-                                     ? Math.min(1, Math.max(0, root.vehicle.altRel / 120)) : -1
                         }
-                        TelemetryCard {
+
+                        // 地速环表（0~30 m/s 量程，与 ASPD 竖条同量程）
+                        RingGauge {
                             Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            title: "地速"; en: "GND SPD"
+                            Layout.preferredHeight: 96
+                            semanticName: "地速"
+                            arcColor: Theme.warning
                             valid: root.vehicle ? root.vehicle.navigationValid : false
+                            percent: root.vehicle && root.vehicle.navigationValid
+                                     ? Math.min(1, root.vehicle.groundSpeed / 30) : 0
                             value: root.telemetryValue(root.vehicle && root.vehicle.navigationValid,
                                                        root.vehicle ? root.vehicle.groundSpeed : 0, 1)
                             unit: "m/s"
-                            subLabel: "空速"
-                            subValue: root.telemetryValue(root.vehicle && root.vehicle.navigationValid
-                                                          && root.vehicle.airspeedValid,
-                                                          root.vehicle ? root.vehicle.airspeed : 0, 1)
-                            subUnit: "m/s"
-                            // 量程 0~30 m/s（与 ASPD 竖条同量程）
-                            barFrac: root.vehicle && root.vehicle.navigationValid
-                                     ? Math.min(1, Math.max(0, root.vehicle.groundSpeed / 30)) : -1
                         }
                     }
 
                     // 中：视频宿主（videoContainer 动态挂这里，见其 parent 绑定）。
-                    // 窄栏卡列隐藏时锚点回落到本区两缘（固定 spaceSM 呼吸）。
+                    // 两侧仪表列隐藏时锚点回落到本区两缘（固定 spaceSM 呼吸）。
                     Item {
                         id: videoHost
                         anchors {
@@ -2008,15 +2000,10 @@ ApplicationWindow {
                                   ? videoDataLeft.right : parent.left
                             right: !root.contentSwapped && controlPanel.width >= 600
                                    ? videoDataRight.left : parent.right
-                            // 无条件 margin（规避"条件 margin"禁令）：卡列/栏缘
-                            // 与画面之间固定留一档呼吸；高度公式吃 videoHost.width
-                            // 自适应，无绑定环
                             leftMargin: Theme.spaceSM; rightMargin: Theme.spaceSM
                         }
 
-                        // 投放区高亮（2026-10-16 视频悬浮）：悬浮拖拽中画面中心
-                        // 悬进右栏即点亮，提示"松手回停靠"；平时被停靠的
-                        // videoContainer 整个盖住，不构成额外视觉。
+                        // 投放区高亮
                         Rectangle {
                             anchors.fill: parent
                             visible: root.videoDragOverDock
@@ -2033,49 +2020,47 @@ ApplicationWindow {
                         }
                     }
 
-                    // 右卡列（任务/状态量）：Home 距离 / 模式（2+2，设计图定稿）。
-                    // Home 方位副行 "222° SW" 式读数（bearingDir 8 向缩写）——
-                    // 术语向 Home 统一（与顶栏/地图 H 标记/飞控专名同锚点）。
-                    // 卡列显式宽 168、上下填满同左列；窄栏与互换态隐藏——
-                    // 不可见时 videoHost 条件锚定回落两缘，不留空白。
+                    // 右仪表列（能量/任务）：电池余量 / Home 距离
+                    // 电池在上（安全关键项更醒目），Home 在下
                     ColumnLayout {
                         id: videoDataRight
-                        width: 168
+                        width: 100
                         visible: !root.contentSwapped && controlPanel.width >= 600
                         anchors {
                             right: parent.right; top: parent.top; bottom: parent.bottom
                         }
                         spacing: Theme.spaceSM
 
-                        TelemetryCard {
+                        // 电池余量环表（0~100%），分档即色
+                        RingGauge {
                             Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            title: "Home 距离"; en: "HOME DIST"
+                            Layout.preferredHeight: 96
+                            semanticName: "电池余量"
+                            arcColor: root.vehicle && root.vehicle.batteryValid
+                                      ? (root.vehicle.batteryRemaining < 25 ? Theme.danger
+                                         : root.vehicle.batteryRemaining < 50 ? Theme.warning
+                                         : Theme.success)
+                                      : Theme.textSecondary
+                            valid: root.vehicle ? root.vehicle.batteryValid : false
+                            percent: root.vehicle && root.vehicle.batteryValid
+                                     ? root.vehicle.batteryRemaining / 100.0 : 0
+                            value: root.vehicle && root.vehicle.batteryValid
+                                   ? root.vehicle.batteryRemaining + "" : "—"
+                            unit: "%"
+                        }
+
+                        // Home 距离环表（0~5000m 量程，超量程满弧钳制）
+                        RingGauge {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 96
+                            semanticName: "Home 距离"
+                            arcColor: Theme.info
                             valid: root.vehicle ? root.vehicle.homeNavigationValid : false
+                            percent: root.vehicle && root.vehicle.homeNavigationValid
+                                     ? Math.min(1, root.vehicle.homeDistance / 5000) : 0
                             value: root.vehicle && root.vehicle.homeNavigationValid
                                    ? root.fmtDistance(root.vehicle.homeDistance) : "—"
                             unit: ""
-                            subLabel: "Home 方位"
-                            subValue: root.vehicle && root.vehicle.homeNavigationValid
-                                      ? Math.round(root.vehicle.homeBearing) + "° "
-                                        + root.bearingDir(root.vehicle.homeBearing) : "—"
-                            subUnit: ""
-                        }
-                        TelemetryCard {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            title: "模式"; en: "MODE"
-                            accentColor: Theme.success
-                            valid: root.vehicle ? root.vehicle.heartbeatValid : false
-                            value: root.vehicle && root.vehicle.heartbeatValid
-                                   ? root.modeCn(root.vehicle.flightMode) : "—"
-                            unit: ""
-                            subLabel: "解锁状态"
-                            // 心跳无效 = 解锁状态未知，显示 "—" 与全库空态同词汇；
-                            // 原回退 "DISARMED" 是断链瞬间的假"已上锁"读数（P0 修正）
-                            subValue: root.vehicle && root.vehicle.heartbeatValid
-                                      ? (root.vehicle.armed ? "已解锁" : "已上锁") : "—"
-                            subUnit: ""
                         }
                     }
                 }
@@ -2116,6 +2101,33 @@ ApplicationWindow {
                     // [V/S][ALT带]，总宽 44×3+54×2+198+5×12=504，600 内安全；
                     // 左 GND 速度带 + 右 ALT 高度带 = 真 PFD "速度带-ADI-
                     // 高度带"构成。窄栏（<600）仅中轴姿态仪保留。
+                    // PFD 两端利用空白（2026-10-21 用户要求）：外层 Row 左右
+                    // 各挂一枚竖条（返航余量/任务进度），44px 宽利用 PFD 行
+                    // 与右栏边距之间的余量——总宽 44×2+504+4×12=608，
+                    // ≥640 才显示（600~640 档回退纯 PFD 行，防溢出）。
+                    RowLayout {
+                        Layout.alignment: Qt.AlignHCenter
+                        spacing: Theme.spaceMD
+
+                        // 左端空白：返航余量竖条（分档即色：≈0 红=不够回，
+                        // <15 黄=勉强，其余绿）
+                        ZoneBarGauge {
+                            Layout.preferredWidth: 44
+                            Layout.preferredHeight: root.gaugeSize
+                            Layout.alignment: Qt.AlignVCenter
+                            visible: controlPanel.width >= 640
+                            semanticName: "返航余量"
+                            label: "返航"
+                            valid: root.returnEstimable
+                            percent: root.returnEstimable
+                                     ? Math.max(0, Math.min(1, root.returnMarginPct / 100.0)) : 0
+                            warnBelow: 0.15
+                            dangerBelow: 0.01
+                            readout: root.returnEstimable
+                                     ? (root.returnMarginPct >= 0 ? "+" : "")
+                                       + Math.round(root.returnMarginPct) + "%" : "—"
+                        }
+
                     GridLayout {
                         Layout.alignment: Qt.AlignHCenter
                         columns: controlPanel.width < 600 ? 2 : 6
@@ -2242,17 +2254,37 @@ ApplicationWindow {
                         }
                     }
 
+                        // 右端空白：任务进度竖条（航线页任务态势的常驻速读）
+                        ZoneBarGauge {
+                            Layout.preferredWidth: 44
+                            Layout.preferredHeight: root.gaugeSize
+                            Layout.alignment: Qt.AlignVCenter
+                            visible: controlPanel.width >= 640
+                            semanticName: "任务进度"
+                            label: "任务"
+                            valid: root.missionKnown
+                            percent: root.missionKnown
+                                     ? Math.max(0, Math.min(1,
+                                       root.vehicle.currentWaypoint
+                                       / root.vehicle.missionTotal)) : 0
+                            readout: root.missionKnown
+                                     ? Math.round(root.vehicle.currentWaypoint
+                                       / root.vehicle.missionTotal * 100) + "%" : "—"
+                        }
+                    }
+
                     // ================= 导航 / 能量决策行（2026-10-21 重排） =================
-                    // 圆形件一行（用户重排定稿）：自绘罗盘（Canvas 双层暗玻璃，
-                    // 航向带退役后航向的唯一常驻读数）领队，后接三枚环形仪表；
-                    // 两端竖条（电池/链路）与首行竖条同宽同形（28px 矩形圆角）。
-                    // 罗盘 home/waypoint 方位标记与地图 H 标记/航线同源。总宽
-                    // 106+44+104×3+44+5×12=566，600 断点内安全；窄栏整行隐藏
-                    // ——航向由地图机标朝向与详情页文字兜底（与竖条惯例同）。
+                    // 圆形件一行（2026-10-21 精简）：返航余量/任务进度已上移
+                    // PFD 行两端竖条，电池竖条退役（视频右列电池环表承担）——
+                    // 本行只留罗盘 + 剩余飞行时间环 + 链路竖条。总宽
+                    // 106+104+44+2×12=278，窄栏（≥400）安全。
+                    // 窄栏降级：链路竖条 <600 隐藏（详情页链路卡兜底），
+                    // 罗盘 + 剩余飞行时间环 400 断点内才整行隐藏。
                     RowLayout {
                         Layout.alignment: Qt.AlignHCenter
                         spacing: Theme.spaceMD
-                        visible: controlPanel.width >= 600
+                        // 罗盘是航向的唯一常驻读数，400 断点内才整行隐藏
+                        visible: controlPanel.width >= 400
 
                         // 自绘罗盘（HSI 风格）：盘面固定刻度 + 中心航向指针 +
                         // 返航（白环）/航点（青三角）方位标记 + 读数窗
@@ -2269,18 +2301,8 @@ ApplicationWindow {
                                              ? root.vehicle.targetBearing : -1
                         }
 
-                        // 电池余量：batteryRemaining %，<25 红 / <50 黄
-                        ZoneBarGauge {
-                            Layout.preferredWidth: 44
-                            Layout.preferredHeight: 110
-                            semanticName: "电池余量"
-                            label: "电池"
-                            valid: root.vehicle ? root.vehicle.batteryValid : false
-                            percent: root.vehicle && root.vehicle.batteryValid
-                                     ? root.vehicle.batteryRemaining / 100.0 : 0
-                            readout: root.vehicle && root.vehicle.batteryValid
-                                     ? root.vehicle.batteryRemaining + "%" : "—"
-                        }
+                        // 电池余量竖条已退役（2026-10-21）：视频右列电池环表
+                        // 承担，第二行不再重复
 
                         // 剩余飞行时间：耗电率估算，满程 30min 弧基准
                         RingGauge {
@@ -2295,47 +2317,18 @@ ApplicationWindow {
                             unit: "min"
                         }
 
-                        // 返航余量：分档即色（<0 红=不够回，<15 黄=勉强，
-                        // 其余绿）；弧=当前电量占比，数值=余量百分点
-                        RingGauge {
-                            Layout.preferredWidth: 104
-                            Layout.preferredHeight: 104
-                            semanticName: "返航余量"
-                            valid: root.returnEstimable
-                            arcColor: !root.returnEstimable ? Theme.textSecondary
-                                      : root.returnMarginPct < 0 ? Theme.danger
-                                      : root.returnMarginPct < 15 ? Theme.warning
-                                      : Theme.success
-                            percent: root.returnEstimable
-                                     ? Math.max(0, Math.min(1, root.vehicle.batteryRemaining / 100.0)) : 0
-                            value: root.returnEstimable
-                                   ? (root.returnMarginPct >= 0 ? "+" : "")
-                                     + Math.round(root.returnMarginPct) : "—"
-                            unit: "% 余量"
-                        }
-
-                        // 任务进度：currentWaypoint/missionTotal
-                        RingGauge {
-                            Layout.preferredWidth: 104
-                            Layout.preferredHeight: 104
-                            semanticName: "任务进度"
-                            arcColor: Theme.accent
-                            valid: root.missionKnown
-                            percent: root.missionKnown
-                                     ? root.vehicle.currentWaypoint / root.vehicle.missionTotal : 0
-                            value: root.missionKnown
-                                   ? Math.round(root.vehicle.currentWaypoint / root.vehicle.missionTotal * 100) + "" : "—"
-                            unit: root.missionKnown
-                                  ? "WP " + root.vehicle.currentWaypoint + "/" + root.vehicle.missionTotal : ""
-                        }
+                        // 返航余量环已退役（2026-10-21）：上移为 PFD 行左端
+                        // 返航竖条；任务进度环同理上移为 PFD 行右端竖条
 
                         // 链路信号：RSSI 归一（与竖条仪表行退役的 RSSI 同
                         // 一算法 *100/254，此处以环带分区竖条形态回归）
+                        // 窄栏隐藏（2026-10-21）：链路详情由详情页承载
                         ZoneBarGauge {
                             Layout.preferredWidth: 44
                             Layout.preferredHeight: 110
                             semanticName: "链路信号"
                             label: "链路"
+                            visible: controlPanel.width >= 600
                             warnBelow: 0.35
                             dangerBelow: 0.2
                             valid: root.vehicle ? root.vehicle.radioStatusValid : false
@@ -2482,18 +2475,21 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         label: "UTM 投影"
                                         value: "—"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
                                         label: "偏离航线 X-TRK"
                                         value: "—"
                                         unit: "m"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
                                         label: "已飞总里程"
                                         value: "—"
                                         unit: "km"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
@@ -2548,12 +2544,14 @@ ApplicationWindow {
                                         label: "单体最大压差"
                                         value: "—"
                                         unit: "mV"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
                                         label: "瞬时放电倍率"
                                         value: "—"
                                         unit: "C"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
@@ -2568,11 +2566,13 @@ ApplicationWindow {
                                         label: "电芯最高温升"
                                         value: "—"
                                         unit: "℃"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
-                                        label: "4路电调运行"
+                                        label: "4 路电调运行"
                                         value: "—"
+                                        hideEmpty: true
                                     }
                                     BarChart {
                                         Layout.fillWidth: true
@@ -2608,11 +2608,13 @@ ApplicationWindow {
                                         label: "CPU 算力负载"
                                         value: "—"
                                         unit: "%"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
                                         label: "RAM 内存占用"
                                         value: "—"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
@@ -2636,17 +2638,20 @@ ApplicationWindow {
                                         label: "地磁偏角"
                                         value: "—"
                                         unit: "°"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
                                         label: "主芯片温度"
                                         value: "—"
                                         unit: "℃"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
                                         label: "黑匣子日志"
                                         value: "—"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
@@ -2707,31 +2712,37 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         label: "双 IMU 一致性"
                                         value: "—"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
                                         label: "加速度计零偏"
                                         value: "—"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
                                         label: "双磁罗盘校验"
                                         value: "—"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
                                         label: "动压差空速计"
                                         value: "—"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
                                         label: "激光对地雷达"
                                         value: "—"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
                                         label: "机体振动水平"
                                         value: "—"
+                                        hideEmpty: true
                                     }
                                     Repeater {
                                         model: root.vehicle ? root.vehicle.sensorHealth : []
@@ -2768,16 +2779,19 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         label: "遥控上行链路"
                                         value: "—"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
                                         label: "数传频段信道"
                                         value: "—"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
                                         label: "数传吞吐速率"
                                         value: "—"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
@@ -2791,6 +2805,7 @@ ApplicationWindow {
                                         label: "往返通信延时"
                                         value: "—"
                                         unit: "ms"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
@@ -2806,6 +2821,7 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         label: "图传射频"
                                         value: "—"
+                                        hideEmpty: true
                                     }
                                     }
 

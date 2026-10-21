@@ -19,6 +19,21 @@ import QtQuick 2.12
 // 颜色全部走 Theme HUD 固定令牌（仪表盘不随 UI 主题——暗玻璃军标惯例，
 // 天地色是信息编码而非装饰）。
 //
+// 圆角实现（2026-10-21 用户要求"做成圆角"）：Qt 5.12 的 Item.clip 是
+// **矩形裁剪**，直接调大 radius 会出现"天地直角溢出盖住圆弧"的脏角
+// （天蓝色四角突出到弧外）。三段式方案（零模块依赖，不引
+// QtGraphicalEffects/OpacityMask）：
+//   1. root 不再 clip（maskRing 需要外扩超界），radius 提到 16；
+//   2. attitudeLayer 自身 clip: true——矩形裁剪天地运动层到盘面方形
+//     （与原 root clip 行为一致），四角因此被天地色填满；
+//   3. maskRing 外扩 7px 的"回"形环（border 即遮罩带）沿弧内缘
+//      精确盖掉角部月牙溢出区——环内缘弧与盘面圆弧同心同半径，
+//      不遮任何盘面内容；maskColor 默认 Theme.bgDeep（唯一消费方
+//      controlPanel 的底色令牌），宿主底色不同时经属性覆盖。
+//   4. bezelRing 重描 1px 弧形边框——原 root.border 被天地子项盖住
+//      形同虚设，描边移到最上层才真正可见。
+// 环外扩 7px < GridLayout 间距 12 / panelGap 10，不触碰邻件。
+//
 // 契约（与 main.qml 绑定、tst_mapqml 锚定一致，重写不得破坏）：
 //   property bool valid / real pitch / real roll（度，抬头/右滚为正）。
 //   valid=false 必须显示"等待姿态"（不得伪装读数）。
@@ -29,17 +44,21 @@ Rectangle {
     property real pitch: 0
     property real roll: 0
     property bool valid: true
+    // 角部遮罩色 = 宿主背景。当前唯一宿主 controlPanel 底色为
+    // Theme.bgDeep（三主题同令牌跟随）；换宿主时消费方覆盖此属性
+    property color maskColor: Theme.bgDeep
 
     // 俯仰灵敏度（px/°）：±20° 刻度梯约占盘面 60% 高，比例随盘高换算
     readonly property real pitchSensitivity: height / 66
+    // 圆角半径与遮罩环外扩量：环外扩须 ≥ 角溢出对角距 0.414×radius
+    readonly property int cornerRadius: 16
+    readonly property int maskOutset: 7
 
     implicitWidth: 106
     implicitHeight: 106
-    radius: 6
+    radius: cornerRadius
     color: Theme.hudPanel
-    border.width: 1
-    border.color: Theme.hudBezel
-    clip: true
+    clip: false
 
     // 显示值平滑（120ms InOutQuad；roll ±180 过顶跳变即物理真实，不解缠）
     property real _dispPitch: valid ? pitch : 0
@@ -57,6 +76,10 @@ Rectangle {
     Item {
         id: attitudeLayer
         anchors.fill: parent
+        // 矩形裁剪天地运动层到盘面方形（原 root.clip 行为移到这里——
+        // root.clip 已放开给 maskRing 外扩让路）。四角月牙溢出区由
+        // 末端 maskRing 沿弧遮盖（见文件头"圆角实现"）。
+        clip: true
         // 核心变换：滚转旋转（旋转中心=盘几何中心）+ 俯仰平移（抬头地平线下移）。
         // 平移走 Translate——anchors.fill 钉住 x/y，直接赋 y 与锚定冲突
         //（Qt 5.12 锚定项几何不可写）
@@ -216,5 +239,32 @@ Rectangle {
             font.family: Theme.fontFamilyMono
             color: Theme.hudPrimary
         }
+    }
+
+    // ================= 3. 圆角遮罩与描边（见文件头"圆角实现"） =================
+
+    // 回形遮罩环：border 带即遮罩——外扩 maskOutset、radius 同步加大，
+    // border 向内涂 maskOutset 后内缘 = 尺寸 root、radius cornerRadius
+    // 的圆角矩形（与盘面弧同心同半径），恰好只盖住四角月牙溢出区，
+    // 不遮任何盘面内容。放在固定指示层之后（环体不与盘内元素重叠）。
+    Rectangle {
+        x: -root.maskOutset
+        y: -root.maskOutset
+        width: root.width + root.maskOutset * 2
+        height: root.height + root.maskOutset * 2
+        radius: root.cornerRadius + root.maskOutset
+        color: "transparent"
+        border.width: root.maskOutset
+        border.color: root.maskColor
+    }
+
+    // 弧形描边环：root.border 会被天地子项盖住（子项恒画在父 paint 之上），
+    // 描边移到最上层才真正可见——直段与弧段全周 1px hudBezel。
+    Rectangle {
+        anchors.fill: parent
+        radius: root.cornerRadius
+        color: "transparent"
+        border.width: 1
+        border.color: Theme.hudBezel
     }
 }

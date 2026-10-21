@@ -15,6 +15,9 @@ Item {
     property string label: ""
     property string value: "—"
     property string unit: ""
+    // 空态隐藏（2026-10-21 改进）：true 时 value 为 "—" 整行不渲染，
+    // 减少无 MAVLink 源时的视觉噪音。默认 false 保持向后兼容。
+    property bool hideEmpty: false
     property int labelWidth: 88
     // 单位列宽可调（2026-10-19 顶部卡/仪表文本卡/详情 5 列等窄行复用：
     // 默认 40 的固定单位列在窄行里吃掉值空间）；unit 为空时整列零宽，
@@ -44,6 +47,9 @@ Item {
     property real barFrac: -1
     readonly property real _barClamped: Math.max(0, Math.min(1, barFrac))
 
+    // 空态隐藏：value 为 "—" 且 hideEmpty=true 时整行不可见，
+    // GridLayout/ColumnLayout 自动跳过不可见项，不占空间
+    visible: !hideEmpty || value !== "—"
     implicitWidth: layout.implicitWidth
     implicitHeight: layout.implicitHeight + (divider ? 1 : 0) + (barFrac >= 0 ? 4 : 0)
 
