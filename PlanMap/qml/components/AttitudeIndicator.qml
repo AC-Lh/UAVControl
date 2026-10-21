@@ -1,16 +1,20 @@
 import QtQuick 2.12
 
-// 姿态仪（ADI，2026-10-20 按用户参考代码重写为声明式风格）。
+// 姿态仪（ADI，2026-10-21 纯色换版 + 滚转弧去 Canvas）。
 //
-// 形态（对照参考代码）：深蓝/深绿渐变天地 + 白色细地平线 + ±10/±20 对称
-// 俯仰刻度梯（随姿态旋转平移）；顶部滚转刻度弧 + 青色中央指针（固定）、
-// 中央琥珀色机身准星（固定）、底部 PITCH 数值胶囊（固定，无效时显示
-// "等待姿态"——不伪装读数，与 Accessible 语义同源）。
+// 形态（用户参考图定稿，QGC 风格纯色人工地平线）：天蓝 #42B9FF / 橙地
+// #F95706 纯色平涂 + 绿色地平线带 #27D14A（弃天地渐变——对齐"禁止渐变"
+// 硬约束）；±10/±20 对称俯仰刻度梯（随姿态旋转平移）；顶部滚转刻度组
+// （-30~30 每 10° 一根，声明式 Repeater+旋转，零 Canvas）+ 深蓝滚转指针
+// （亮蓝天空上的锚点，旧青色在亮底糊掉）；中央琥珀色机身准星（固定）、
+// 底部 PITCH 数值胶囊（固定，无效时显示"等待姿态"——不伪装读数，与
+// Accessible 语义同源）。
 //
-// 实现选型：声明式 Item 变换（rotation + y）替代原 Canvas 手绘——天地
-// 渐变 Rectangle.gradient 原生支持，刻度/准星/胶囊是静态元素，无需逐帧
-// 重绘。遥测 100+ 包/秒，显示值仍走 120ms InOutQuad 平滑（与竖条仪表
-// 同一惯例，rotation/y 是变换属性不进布局，无绑定环）。
+// 实现选型：全程声明式 Item 变换（rotation + y + Translate）——天地是
+// Rectangle 纯色、刻度是 Repeater 委托、指针是旋转 Item，遥测 100+ 包/秒
+// 只改变换属性，GPU 合成零重绘（本组件已无 Canvas，主题切换也无需重绘）。
+// 显示值仍走 120ms InOutQuad 平滑（与竖条仪表同一惯例，rotation/y 是变换
+// 属性不进布局，无绑定环）。
 //
 // 颜色全部走 Theme HUD 固定令牌（仪表盘不随 UI 主题——暗玻璃军标惯例，
 // 天地色是信息编码而非装饰）。
@@ -26,8 +30,7 @@ Rectangle {
     property real roll: 0
     property bool valid: true
 
-    // 俯仰灵敏度（px/°）：±20° 刻度梯约占盘面 60% 高（参考代码 1.6px/°
-    // 对应 ~110px 盘，按比例随盘高换算，大字档/大屏档不挤刻度）
+    // 俯仰灵敏度（px/°）：±20° 刻度梯约占盘面 60% 高，比例随盘高换算
     readonly property real pitchSensitivity: height / 66
 
     implicitWidth: 106
@@ -38,8 +41,7 @@ Rectangle {
     border.color: Theme.hudBezel
     clip: true
 
-    // 显示值平滑（原组件同款：120ms InOutQuad；roll ±180 过顶跳变即物理
-    // 真实，不解缠）
+    // 显示值平滑（120ms InOutQuad；roll ±180 过顶跳变即物理真实，不解缠）
     property real _dispPitch: valid ? pitch : 0
     property real _dispRoll: valid ? roll : 0
     Behavior on _dispPitch { NumberAnimation { duration: 120; easing.type: Easing.InOutQuad } }
@@ -51,7 +53,7 @@ Rectangle {
         ? "姿态指示器：俯仰 " + Math.round(pitch) + " 度，横滚 " + Math.round(roll) + " 度"
         : "姿态指示器：等待姿态数据"
 
-    // ================= 1. 姿态运动层（天地 + 地平线 + 俯仰刻度） =================
+    // ================= 1. 姿态运动层（纯色天地 + 地平线带 + 俯仰刻度） =================
     Item {
         id: attitudeLayer
         anchors.fill: parent
@@ -61,26 +63,24 @@ Rectangle {
         rotation: -root._dispRoll
         transform: Translate { y: root._dispPitch * root.pitchSensitivity }
 
-        // 天地渐变（宽 2.4 倍、高 3 倍覆盖大姿态与滚转角；0.49/0.51 让
-        // 地平线色带留出 1.5px 白线位）
+        // 天（纯色平涂，宽 2.4 倍、高 3 倍覆盖大姿态与滚转角）
         Rectangle {
             anchors.centerIn: parent
             width: parent.width * 2.4
             height: parent.height * 3
-            gradient: Gradient {
-                GradientStop { position: 0.0;  color: Theme.hudSkyTop }
-                GradientStop { position: 0.49; color: Theme.hudSkyBottom }
-                GradientStop { position: 0.51; color: Theme.hudGroundTop }
-                GradientStop { position: 1.0;  color: Theme.hudGroundBottom }
+            color: Theme.hudSky
+            // 地：下半区同尺寸纯色矩形（贴天地上线）
+            Rectangle {
+                anchors { top: parent.verticalCenter; left: parent.left; right: parent.right }
+                height: parent.height / 2
+                color: Theme.hudGround
             }
-        }
-
-        // 地平线（白色细实线，随层运动）
-        Rectangle {
-            anchors.centerIn: parent
-            width: parent.width * 2.4
-            height: 1.5
-            color: Theme.hudPrimary
+            // 地平线绿带（4px，取代旧白色细线——参考图定稿）
+            Rectangle {
+                anchors { top: parent.verticalCenter; topMargin: -2; left: parent.left; right: parent.right }
+                height: 4
+                color: Theme.hudHorizonGreen
+            }
         }
 
         // 俯仰刻度梯：±10/±20 对称（数字-横线-数字），精确落在
@@ -97,25 +97,26 @@ Rectangle {
                 readonly property bool dim: Math.abs(modelData) === 20
                 Text {
                     text: Math.abs(modelData)
-                    font.pixelSize: 8
+                    font.pixelSize: Theme.fontGaugeTick
                     font.family: Theme.fontFamilyMono
                     font.bold: !parent.dim
-                    color: Theme.hudMinor
+                    color: Theme.hudPrimary
                     opacity: parent.dim ? 0.6 : 1.0
                 }
                 Rectangle {
                     width: parent.dim ? 28 : 24
-                    height: 1
+                    height: 2
+                    radius: 1
                     anchors.verticalCenter: parent.verticalCenter
-                    color: parent.dim ? Theme.hudMinor : Theme.hudPrimary
+                    color: Theme.hudPrimary
                     opacity: parent.dim ? 0.6 : 1.0
                 }
                 Text {
                     text: Math.abs(modelData)
-                    font.pixelSize: 8
+                    font.pixelSize: Theme.fontGaugeTick
                     font.family: Theme.fontFamilyMono
                     font.bold: !parent.dim
-                    color: Theme.hudMinor
+                    color: Theme.hudPrimary
                     opacity: parent.dim ? 0.6 : 1.0
                 }
             }
@@ -124,60 +125,74 @@ Rectangle {
 
     // ================= 2. 固定指示层 =================
 
-    // 2.1 顶部滚转刻度弧（±30° 弧段）+ 青色中央指针（参考代码同款几何）
-    Canvas {
-        id: rollArc
-        anchors { top: parent.top; topMargin: 2; horizontalCenter: parent.horizontalCenter }
-        width: Math.round(root.width * 0.72)
-        height: 18
-        antialiasing: true
-        onWidthChanged: requestPaint()
-        onPaint: {
-            var ctx = getContext("2d")
-            ctx.clearRect(0, 0, width, height)
-            var cx = width / 2
-            ctx.strokeStyle = Theme.hudMinor.toString()
-            ctx.lineWidth = 1
-            ctx.beginPath()
-            ctx.arc(cx, height + 8, 22, Math.PI * 1.25, Math.PI * 1.75)
-            ctx.stroke()
-            ctx.fillStyle = Theme.hudCyan.toString()
-            ctx.beginPath()
-            ctx.moveTo(cx, 2)
-            ctx.lineTo(cx - 3, 7)
-            ctx.lineTo(cx + 3, 7)
-            ctx.closePath()
-            ctx.fill()
+    // 2.1 顶部滚转刻度组（±30° 每 10° 一根，声明式旋转委托，零 Canvas）
+    //     手法：容器 Item 底边钉盘心、高=半径，rotation 绕底边中点 → 顶端的
+    //     短刻度精确落在刻度圆上（transformOrigin Item.Bottom 是 5.12 合法值）
+    Repeater {
+        model: [-30, -20, -10, 0, 10, 20, 30]
+        Item {
+            id: rollTick
+            width: 2
+            height: root.height / 2 - 4
+            x: root.width / 2 - width / 2
+            y: 4
+            transformOrigin: Item.Bottom
+            rotation: modelData
+            Rectangle {
+                anchors { top: parent.top; horizontalCenter: parent.horizontalCenter }
+                width: rollTick.modelData === 0 ? 2 : 1.5
+                height: rollTick.modelData === 0 ? 10 : 7
+                radius: 1
+                color: rollTick.modelData === 0 ? Theme.hudPrimary : Theme.hudMinor
+            }
         }
     }
 
-    // 2.2 机身参考准星（固定中心，琥珀色双翼 + 中心环——最不能丢的元素）
+    // 2.2 滚转指针（随 _dispRoll 旋转的深蓝短杆——亮蓝天空上的视线锚点）
+    Item {
+        width: 3
+        height: root.height / 2 - 4
+        x: root.width / 2 - width / 2
+        y: 4
+        transformOrigin: Item.Bottom
+        rotation: -root._dispRoll
+        visible: root.valid
+        Rectangle {
+            anchors { top: parent.top; horizontalCenter: parent.horizontalCenter }
+            width: 3
+            height: 12
+            radius: 1.5
+            color: Theme.hudPointerDark
+        }
+    }
+
+    // 2.3 机身参考准星（固定中心，琥珀色双翼 + 中心环——最不能丢的元素）
     Item {
         anchors.centerIn: parent
         width: Math.round(root.width * 0.47)
         height: 10
         Rectangle {
             anchors { left: parent.left; verticalCenter: parent.verticalCenter }
-            width: Math.round(parent.width * 0.32); height: 2
-            radius: 1
-            color: Theme.hudWarning
+            width: Math.round(parent.width * 0.32); height: 3
+            radius: 1.5
+            color: Theme.hudGold
         }
         Rectangle {
             anchors.centerIn: parent
-            width: 6; height: 6; radius: 3
+            width: 8; height: 8; radius: 4
             color: "transparent"
-            border.color: Theme.hudWarning
-            border.width: 1.5
+            border.color: Theme.hudGold
+            border.width: 2
         }
         Rectangle {
             anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-            width: Math.round(parent.width * 0.32); height: 2
-            radius: 1
-            color: Theme.hudWarning
+            width: Math.round(parent.width * 0.32); height: 3
+            radius: 1.5
+            color: Theme.hudGold
         }
     }
 
-    // 2.3 底部俯仰数值胶囊（有效=PITCH 读数 + 青色锚点描边；
+    // 2.4 底部俯仰数值胶囊（有效=PITCH 读数 + 青色锚点描边；
     // 无效="等待姿态" + 中性描边——同位互斥，不伪装读数）
     Rectangle {
         anchors {
@@ -185,8 +200,8 @@ Rectangle {
             horizontalCenter: parent.horizontalCenter
         }
         width: pitchReadout.implicitWidth + 16
-        height: 18
-        radius: 3
+        height: 22
+        radius: 4
         color: Theme.hudMask
         border.width: 1
         border.color: root.valid ? Theme.hudCyan : Theme.hudBezel
@@ -196,7 +211,7 @@ Rectangle {
             text: root.valid
                   ? "PITCH " + (root.pitch >= 0 ? "+" : "") + root.pitch.toFixed(1) + "°"
                   : "等待姿态"
-            font.pixelSize: 9
+            font.pixelSize: Theme.fontGaugeReadout
             font.bold: true
             font.family: Theme.fontFamilyMono
             color: Theme.hudPrimary

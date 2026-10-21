@@ -39,9 +39,8 @@ import QtQuick 2.12
 //     trackOrange、hudGold、hudWarning、cautionDeep 同族）/ 红（danger、
 //     alarm 族）；
 //   · 中性灰阶承担一切背景/文字/边框，不计入色系；
-//   · 行业编码例外 —— 姿态仪天地渐变（hudSkyTop/Bottom、hudGroundTop/
-//     Bottom）与青色锚点 hudCyan 是 PFD 信息编码配色而非装饰，
-//     固定不随主题；
+//   · 行业编码例外 —— 姿态仪天地纯色（hudSky/hudGround/hudHorizonGreen）
+//     与青色锚点 hudCyan 是 PFD 信息编码配色而非装饰，固定不随主题；
 //   · 禁止新增游离色（青/紫/品红等与上述色系无关的颜色一律不收）。
 //
 // 对比度备忘（WCAG，深色对 surface #1C1F22 / 浅色对 surface #FFFFFF /
@@ -351,9 +350,11 @@ QtObject {
     // hudMinor 中灰：次级刻度（辅助图形，对暗盘 ~4.6:1）；
     // hudGold 琥珀黄：机身参考符号（军标惯例色，固定中心最不能丢的元素）；
     // hudWarning 橙：±30° 俯仰限位、横滚 >60° 超限告警（与项目黄/红语义区分）；
-    // hudSkyTop/hudSkyBottom/hudGroundTop/hudGroundBottom：姿态仪天地渐变
-    // 四档（2026-10-20 ADI 按用户参考代码重写：深蓝天空/深绿地面低饱和
-    // 渐变——行业编码例外，天地色是信息编码非装饰，固定不随 UI 主题）；
+    // hudSky/hudGround/hudHorizonGreen：姿态仪天地纯色（2026-10-21 用户
+    // 参考图定稿换版：QGC 风格纯色天蓝/橙地 + 绿色地平线带——弃用旧四档
+    // 渐变令牌，对齐"禁止渐变"硬约束；天地色是信息编码非装饰，固定不随
+    // UI 主题）；hudPointerDark：滚转指针深蓝（亮蓝天空上的锚点，旧青色
+    // 在亮底糊掉——2026-10-21 随纯色换版）；
     // hudCyan 青：ADI 中央滚转指针与 PITCH 读数框描边（蓝族亮档，
     // "当前值在此"的视线锚点，同样固定）；
     // hudPanel 深蓝灰盘（2026-10-16 配色优化：近黑盘贴近黑右栏背景糊成
@@ -364,13 +365,19 @@ QtObject {
     readonly property color hudGold:    "#FFC53D"
     readonly property color hudWarning: "#FFA24D"
     readonly property color hudMinor:   "#8C97A6"
-    readonly property color hudSkyTop:      "#0F2847"
-    readonly property color hudSkyBottom:   "#1D5584"
-    readonly property color hudGroundTop:   "#1C4D36"
-    readonly property color hudGroundBottom:"#0D291C"
+    readonly property color hudSky:         "#42B9FF"
+    readonly property color hudGround:      "#F95706"
+    readonly property color hudHorizonGreen:"#27D14A"
+    readonly property color hudPointerDark: "#0B3A5E"
     readonly property color hudCyan:        "#38BDF8"
     readonly property color hudPanel:   "#141E28"
     readonly property color hudBezel:   "#5A6B80"
+    // 电平三色（2026-10-21 竖条统一暗玻璃族新增）：电池/链路等"量级分档"
+    // 仪表在暗玻璃盘上的档位色——取深板 success/warning/danger 同档值固定
+    //（仪表族不随 UI 主题，浅色主题下亮底配暗盘族会翻转割裂）
+    readonly property color hudLevelOk:   "#2DAB62"
+    readonly property color hudLevelWarn: "#E0A800"
+    readonly property color hudLevelLow:  "#E86A4A"
 
     // ---- 圆角 ----
     readonly property int radiusCard: 10              // 面板/卡片/对话框
@@ -440,4 +447,12 @@ QtObject {
     //   fontIcon   —— 视频全屏切换等单字形图标按钮
     readonly property int fontMapPin: Math.round(9 * screenScale)
     readonly property int fontIcon:   Math.round(18 * screenScale)
+    // 仪表族字号（2026-10-21 typeset：仪表盘为固定几何暗玻璃盘，只随
+    // screenScale 缩放、不随 dataScale——大字档会撑爆 198 盘面；与
+    // fontMapPin/fontIcon 同惯例。此前 SpeedTape/AltitudeTape/罗盘/竖条
+    // 散落 9/10/12px 字面量不缩放，同排组件与 ZoneBarGauge 的双缩放档
+    // 行为不一致——全部归档到此）
+    readonly property int fontGaugeTick:    Math.round(10 * screenScale)            // 仪表刻度数字/小标
+    readonly property int fontGaugeReadout: Math.round(12 * screenScale)            // 仪表读数/标签
+    readonly property int fontRingValue:    Math.round(22 * screenScale * dataScale) // 环形仪表主读数（UI 层随双缩放）
 }

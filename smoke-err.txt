@@ -1,0 +1,27 @@
+[SSL] supportsSsl   = true
+[SSL] build-time ver= "OpenSSL 1.1.1k  25 Mar 2021"
+[SSL] runtime  ver= "OpenSSL 1.1.1w  11 Sep 2023"
+[Mission] root = "D:/Users/余祥皓/Documents/PlanMap/missions" (每机一个子目录)
+[Tiles] disk cache at "C:/Users/余祥皓/AppData/Local/PlanMap/PlanMap/cache/tiles/" max 2048 MB (cache-first: browsed tiles work offline)
+[Control] SITL controls enabled = true
+[MAVLink] link state -> 1
+[MAVLink] listening on udp:0.0.0.0: 14550
+QObject::setParent: Cannot set parent, new parent is in a different thread
+[MAVLink] peer learned: "192.168.150.101:41225"
+[MAVLink] link state -> 2
+[Registry] current vehicle -> sysid 1
+[MAVLink] state=2 rx=546 drop=0 rej=0 last=11030 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0
+[MAVLink] state=2 rx=1092 drop=0 rej=0 last=11030 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0
+[MAVLink] state=2 rx=1638 drop=0 rej=0 last=11030 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0
+[MAVLink] state=2 rx=2183 drop=0 rej=0 last=11030 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0
+[MAVLink] state=2 rx=2729 drop=0 rej=0 last=11030 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0
+[MAVLink] state=2 rx=3282 drop=0 rej=0 last=152 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0
+[MAVLink] state=2 rx=3847 drop=0 rej=0 last=11030 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0
+[MAVLink] state=2 rx=4386 drop=0 rej=0 last=164 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0
+[MAVLink] state=2 rx=4939 drop=0 rej=0 last=11030 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0
+[MAVLink] state=2 rx=5484 drop=0 rej=0 last=11030 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0
+[MAVLink] state=2 rx=6030 drop=0 rej=0 last=11030 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0
+[MAVLink] state=2 rx=6575 drop=0 rej=0 last=11030 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0
+[MAVLink] state=2 rx=7121 drop=0 rej=0 last=11030 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0
+[MAVLink] state=2 rx=7667 drop=0 rej=0 last=11030 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0
+[MAVLink] state=2 rx=8213 drop=0 rej=0 last=11030 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0

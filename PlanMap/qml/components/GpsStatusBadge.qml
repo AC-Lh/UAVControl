@@ -66,34 +66,26 @@ Rectangle {
         anchors.leftMargin: Theme.spaceSM; anchors.rightMargin: Theme.spaceSM
         spacing: Theme.spacePill
 
-        // 信号弧图标：卫星点 + 三道弧，颜色随定位质量变化。
-        // 14px 里画不出可辨识的卫星本体，信号弧是同尺寸下可读性最好的隐喻。
-        Canvas {
-            id: iconCanvas
+        // 信号图标（2026-10-21 去 Canvas）：卫星点 + 三根阶梯信号条——
+        // 信号强度条与弧线同隐喻且更现代；颜色即定位质量编码（文字徽章
+        // 是主编码，图标颜色辅助）
+        Item {
             width: 14; height: 14
             Layout.alignment: Qt.AlignVCenter
 
-            Connections {
-                target: root
-                // 属性名不能叫 state/stateColor：Item 自带 state 属性与
-                // stateChanged 信号，同名会在 Connections 里产生歧义。
-                onQualityColorChanged: iconCanvas.requestPaint()
+            Rectangle {
+                x: 1.5; y: 8.5; width: 4; height: 4
+                radius: 2
+                color: root.qualityColor
             }
-            onPaint: {
-                var ctx = getContext("2d")
-                ctx.clearRect(0, 0, width, height)
-                ctx.strokeStyle = root.qualityColor
-                ctx.fillStyle = root.qualityColor
-                ctx.lineWidth = 1.5
-                // 卫星点（左下角）
-                ctx.beginPath()
-                ctx.arc(3.5, 10.5, 2, 0, Math.PI * 2)
-                ctx.fill()
-                // 三道扇形弧（右上方向）
-                for (var i = 1; i <= 3; ++i) {
-                    ctx.beginPath()
-                    ctx.arc(3.5, 10.5, 3 + i * 3, -Math.PI / 2, 0)
-                    ctx.stroke()
+            Repeater {
+                model: [5, 9, 13]
+                Rectangle {
+                    x: 7 + index * 2.6
+                    y: 13 - modelData
+                    width: 1.8; height: modelData
+                    radius: 0.9
+                    color: root.qualityColor
                 }
             }
         }

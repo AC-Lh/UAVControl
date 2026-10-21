@@ -48,7 +48,7 @@ Button {
         : Qt.darker(control.baseColor, 1.12)
 
     implicitHeight: 44
-    font.pixelSize: 14
+    font.pixelSize: Theme.fontEmphasis
     font.bold: true
 
     background: Rectangle {

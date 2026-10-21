@@ -38,8 +38,14 @@ Item {
     readonly property int _effLabelWidth: compact ? 60 : labelWidth
     readonly property int _effUnitWidth: compact ? 20 : unitWidth
 
+    // 迷你量级条（2026-10-21 typeset 可视化）：0~1 填充比，<0 不显示
+    //（默认纯文字行零侵入）。条横跨行底、紧贴分隔线上方，量程由调用方
+    // 换算钳制；详情页"电压负荷/电流/RSSI"等量纲行余光可读
+    property real barFrac: -1
+    readonly property real _barClamped: Math.max(0, Math.min(1, barFrac))
+
     implicitWidth: layout.implicitWidth
-    implicitHeight: layout.implicitHeight + (divider ? 1 : 0)
+    implicitHeight: layout.implicitHeight + (divider ? 1 : 0) + (barFrac >= 0 ? 4 : 0)
 
     RowLayout {
         id: layout
@@ -80,6 +86,27 @@ Item {
             font.pixelSize: row.compact ? Theme.fontCaption : Theme.fontLabel
             color: Theme.textSecondary
             Layout.preferredWidth: row.unit !== "" ? row._effUnitWidth : 0
+        }
+    }
+
+    // 迷你量级条（barFrac >= 0 时显示；120ms 平滑，accent 低饱和档）
+    Rectangle {
+        anchors {
+            left: parent.left; right: parent.right
+            bottom: parent.bottom; bottomMargin: row.divider ? 1 : 0
+        }
+        visible: row.barFrac >= 0
+        height: 2
+        radius: 1
+        color: Theme.border
+        opacity: 0.6
+
+        Rectangle {
+            anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+            width: Math.max(2, parent.width * row._barClamped)
+            radius: 1
+            color: Theme.accent
+            Behavior on width { NumberAnimation { duration: 120; easing.type: Easing.InOutQuad } }
         }
     }
 

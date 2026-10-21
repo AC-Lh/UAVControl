@@ -172,13 +172,8 @@ void TestMapQml::instrumentValidityContractIsPresent()
     QVERIFY(compass.contains(QStringLiteral("property bool valid")));
     QVERIFY(compass.contains(QStringLiteral("无航向数据")));
 
-    // 横向航向带（2026-10-16 罗盘退役后的航向读数）：同一 valid 契约，
-    // 无效显示 "HDG --" 不拿 0° 伪装正北（与姿态仪/罗盘遮罩语义一致）
-    const QString hdgTape = qmlSource(QStringLiteral(":/qml/components/HeadingTape.qml"));
-    QVERIFY2(!hdgTape.isEmpty(), "HeadingTape.qml must be available to the test");
-    QVERIFY(hdgTape.contains(QStringLiteral("property bool valid")));
-    QVERIFY(hdgTape.contains(QStringLiteral("等待航向数据")));
-    QVERIFY(hdgTape.contains(QStringLiteral("Accessible.name: valid")));
+    // 横向航向带已退役（2026-10-21 用户定稿）：航向读数回归自绘罗盘
+    //（CompassGauge，Canvas 双层暗玻璃族），入"导航/能量决策行"领队位。
 
     // main.qml 把 VehicleState 的有效性接进仪表（vehicle 为 null 时必须为 false，
     // 不能把 null 短路值赋给 bool 属性）
@@ -199,6 +194,28 @@ void TestMapQml::instrumentValidityContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("label: \"ASPD\"")));
     QVERIFY(source.contains(QStringLiteral("label: \"V/S\"")));
     QVERIFY(source.contains(QStringLiteral("* 100 / 254")));
+
+    // 能量/任务决策行（2026-10-21 现代仪表行，用户视觉基准定稿）：
+    // 形态按数据性质分配——竖条=线性量（电池/链路），环=百分比/进度
+    //（剩余飞行/返航余量/任务进度）。环用 ShaderEffect 弧零 Canvas，
+    // 两组件同守 valid 遮罩 + Accessible 契约。
+    QVERIFY(source.count(QStringLiteral("RingGauge {")) == 3);
+    QVERIFY(source.count(QStringLiteral("ZoneBarGauge {")) == 2);
+    const QString ring = qmlSource(QStringLiteral(":/qml/components/RingGauge.qml"));
+    QVERIFY2(!ring.isEmpty(), "RingGauge.qml must be available to the test");
+    QVERIFY(ring.contains(QStringLiteral("ShaderEffect")));
+    QVERIFY(ring.contains(QStringLiteral("qrc:/qml/shaders/ring.frag")));
+    QVERIFY(ring.contains(QStringLiteral("Accessible.name")));
+    QVERIFY(ring.contains(QStringLiteral("等待数据")));
+    const QString zbar = qmlSource(QStringLiteral(":/qml/components/ZoneBarGauge.qml"));
+    QVERIFY2(!zbar.isEmpty(), "ZoneBarGauge.qml must be available to the test");
+    QVERIFY(zbar.contains(QStringLiteral("Accessible.name")));
+    QVERIFY(zbar.contains(QStringLiteral("无数据")));
+    // 姿态仪纯色换版（2026-10-21 用户参考图定稿）：天地纯色令牌 + 绿地平线带，
+    // 滚转弧去 Canvas（全组件零 Canvas 声明）
+    QVERIFY(attitude.contains(QStringLiteral("Theme.hudSky")));
+    QVERIFY(attitude.contains(QStringLiteral("Theme.hudHorizonGreen")));
+    QVERIFY(!attitude.contains(QStringLiteral("Canvas {")));
 }
 
 // 详情区布局契约：导航/健康/电池详情在面板内部裁剪滚动；飞控控制移入"控制"页签；
@@ -230,39 +247,47 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY2(!source.contains(QStringLiteral("title: \"机队\"")),
              "fleet section must stay retired (2026-10-20 design)");
     QVERIFY(source.count(QStringLiteral("stretchRows: true")) == 5);
-    QVERIFY(source.count(QStringLiteral("dividers: true")) == 7);
+    // dividers 共 5 处 = 详情五卡（仪表行 ATT/WIND 文本卡已退役，
+    // 2026-10-21 纯图形行）
+    QVERIFY(source.count(QStringLiteral("dividers: true")) == 5);
     QVERIFY(source.contains(QStringLiteral("height: Math.max(detailFlick.height, implicitHeight)")));
-    // 仪表行右卡按稿改微气象流场 WIND（本 vendored MAVLink 的 VFR_HUD 无
-    // wind 字段，六行按稿 "—" 占位——缺失如实可辨）
-    QVERIFY(source.contains(QStringLiteral("title: \"微气象流场\"")));
-    QVERIFY(source.contains(QStringLiteral("label: \"估算水平风速 WIND\"")));
+    QVERIFY2(!source.contains(QStringLiteral("title: \"微气象流场\"")),
+             "WIND placeholder card must stay retired (2026-10-21)");
 
     // 飞控控制移入"控制"页签（页签样式收敛进 DetailTabButton 后业务语义是 label）
     QVERIFY(source.contains(QStringLiteral("label: \"控制\"")));
 
     // PFD 对称重排（2026-10-16 用户方案定稿）：宽栏（≥600）五格一行
-    // [THR][ASPD] (方形姿态+HeadingTape航向带) [V/S][ALT带] —— 中轴在姿态仪，
+    // [THR][ASPD] (方形姿态仪) [V/S][ALT带] —— 中轴在姿态仪，
     // 左右镜像；罗盘圆盘退役（方位空间表达由地图 Home H + 机标朝向箭头
     // 承载），关键遥测行退役，速览数据上移视频两侧数据列（直接属性绑定）。
     // 窄栏（<600）竖条/高度带隐藏，中轴（姿态+航向带）保留——航向带是
     // 窄栏下唯一常驻航向读数
-    // 2026-10-19 设计图对齐：≥780 扩七格，左右各加一张文本卡
-    // [ATT 姿态动态][THR][ASPD] 中轴 [V/S][ALT带][WIND 微气象流场]
-    //（七格总宽 734 需内容宽 ≥758，断点取 780 留余量；600-780 维持五格）
-    QVERIFY(source.contains(QStringLiteral("controlPanel.width < 780 ? 5 : 7")));
+    // 2026-10-21 纯图形行（用户定稿）：ATT/WIND 文本卡退役（WIND 六行
+    // 全 "—" 占位零信息、姿态数字与姿态仪同屏冗余）——宽栏六格
+    // [THR][ASPD][GND带] (姿态仪) [V/S][ALT带]，左速度带右高度带 =
+    // 真 PFD "速度带-ADI-高度带"构成；窄栏（<600）仅中轴姿态仪保留
+    QVERIFY(source.contains(QStringLiteral("controlPanel.width < 600 ? 2 : 6")));
     QVERIFY(source.contains(QStringLiteral("visible: controlPanel.width >= 600")));
-    QVERIFY(source.count(QStringLiteral("visible: controlPanel.width >= 780")) == 2);
+    QVERIFY2(!source.contains(QStringLiteral("controlPanel.width >= 780")),
+             "ATT/WIND cards must stay retired (2026-10-21 pure-graphic row)");
     QVERIFY(source.contains(QStringLiteral("Layout.alignment: Qt.AlignHCenter")));
-    QVERIFY(source.contains(QStringLiteral("HeadingTape {")));
-    // 行高钳制（2026-10-20 布局爆炸修复）：ATT/ENV 文本卡显式 preferred/
-    // maximumHeight 钉在 gaugeSize——大字档+大屏档下 DetailSection
-    // implicitHeight 可达 ~550，会把固定 198 的仪表行撑爆（竖条被顶出、
-    // 详情页挤没）。preferredHeight 计 6 处（4 竖条/高度带 + 2 文本卡），
-    // maximumHeight 仅文本卡 2 处，count 防回归
-    QVERIFY(source.count(QStringLiteral("Layout.preferredHeight: root.gaugeSize")) == 6);
-    QVERIFY(source.count(QStringLiteral("Layout.maximumHeight: root.gaugeSize")) == 2);
-    // 仪表簇文本卡紧凑行（设计图小字号六行）：双语文侏不截断
-    QVERIFY(source.count(QStringLiteral("compactRows: true")) == 2);
+    // 航向带退役（2026-10-21）：航向读数回归自绘罗盘，入第二行
+    // "导航/能量决策行"领队位（[罗盘][电池][三环][链路]圆形件一行）
+    QVERIFY(source.contains(QStringLiteral("CompassGauge {")));
+    QVERIFY(!source.contains(QStringLiteral("HeadingTape {")));
+    // 地速带新增契约（GND -- 遮罩不伪装 0，与 ALT -- 同铁律）
+    QVERIFY(source.contains(QStringLiteral("SpeedTape {")));
+    const QString spdTape = qmlSource(QStringLiteral(":/qml/components/SpeedTape.qml"));
+    QVERIFY2(!spdTape.isEmpty(), "SpeedTape.qml must be available to the test");
+    QVERIFY(spdTape.contains(QStringLiteral("property bool valid")));
+    QVERIFY(spdTape.contains(QStringLiteral("GND")));
+    // 行高钳制遗留断言：preferredHeight 计 5 处（THR/ASPD/V-S 三竖条 +
+    // GND 速度带 + ALT 高度带）；文本卡已退役，maximumHeight/compactRows
+    // 归零（count 防回归）
+    QVERIFY(source.count(QStringLiteral("Layout.preferredHeight: root.gaugeSize")) == 5);
+    QVERIFY(source.count(QStringLiteral("Layout.maximumHeight: root.gaugeSize")) == 0);
+    QVERIFY(source.count(QStringLiteral("compactRows: true")) == 0);
     // 顶部卡列上下填满卡行（副行按高度阈值自适应），卡列宽 168（原型）
     QVERIFY(source.count(QStringLiteral("width: 168")) == 2);
 
@@ -279,10 +304,10 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY(source.count(QStringLiteral("armed ? \"上锁\" : \"解锁\"")) >= 2);
 
     // 顶部遥测卡（2026-10-20 设计图定稿）：视频两侧 2+2 大数值卡
-    // （TelemetryCard，标题行右端三态状态点+标题英文+大值+副行），区标题行右端
-    // 是图传状态 chip + 连接/断开按钮（与视频区按钮共用 toggleVideoConnection
-    // 一套行为）；互换态标题行与卡列隐藏——此时 mapContainer 换父到本区，
-    // 叠在地图上是误触陷阱
+    // （TelemetryCard，标题行右端三态状态点+标题英文+大值+副行）。
+    // 图传状态 chip + 连接/断开按钮已迁入顶栏（2026-10-21 用户要求，
+    // 互换态也常驻可见）；互换态标题行与卡列隐藏——此时 mapContainer
+    // 换父到本区，叠在地图上是误触陷阱
     const QString tcard = qmlSource(QStringLiteral(":/qml/components/TelemetryCard.qml"));
     QVERIFY2(!tcard.isEmpty(), "TelemetryCard.qml must be available to the test");
     // 状态点三态（无效灰/警告琥珀/身份色）由组件契约保证
@@ -293,6 +318,9 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("id: rightAreaTitleRow")));
     QVERIFY(source.count(QStringLiteral("visible: !root.contentSwapped && controlPanel.width >= 600")) == 2);
     QVERIFY(source.contains(QStringLiteral("function toggleVideoConnection()")));
+    // 图传组顶栏常驻契约（2026-10-21）：状态 chip + 连接按钮在顶栏
+    //（GPS/电池徽章同排），并入 HTCAPTION 豁免账
+    QVERIFY(source.contains(QStringLiteral("id: videoLinkGroup")));
     // 文案契约（impeccable critique 2026-10-20）：副行一律纯中文，英文码只留
     // en: 角标位；Home 术语统一向 Home；心跳/无传感器一律 "—" 不伪装读数。
     // 空速卡副行：airspeedValid（SYS_STATUS 差压位）门控，未装传感器不显示 0
@@ -319,12 +347,13 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
 
     // 无源视频区自动折叠：高度条件化（32px 标题条）+ 折叠态隐藏大件内容。
     // 把 1/3 栏高让给遥测/曲线 —— 最小窗口下内容区从 ~180px 回到 ~280px。
-    // O3：有流时高度改按画幅比自适应（streamAspect，上限 1/2 栏高），
-    // 无流/互换态仍回退 1/3 占位
+    // O3：有流时高度改按画幅比自适应（streamAspect，上限 1/2 栏高）。
+    // 2026-10-21 三区比例协调：无流/互换态占位档 1/3 → 1/4——能量/任务行
+    // 加入后仪表簇固定高 ~322px，空占位让高给数据观测区（详情页保底 200）
     QVERIFY(source.contains(QStringLiteral("readonly property bool videoCollapsed:")));
     QVERIFY(source.contains(QStringLiteral("readonly property real streamAspect:")));
     QVERIFY(source.contains(QStringLiteral("rightPanel.height / 2")));
-    QVERIFY(source.contains(QStringLiteral("rightPanel.height / 3")));
+    QVERIFY(source.contains(QStringLiteral("rightPanel.height / 4")));
     QVERIFY(source.contains(QStringLiteral("clip: true")));
 
     // F-2 多告警可见性：计数角标 + 点击弹出完整列表（单行 elide 会把
@@ -1147,8 +1176,8 @@ void TestMapQml::p1SafetyPresentationContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("root.activeDroneOnline && root.controlActionEnabled(")));
     // 全屏时视频左上角标让位（防重叠，PRODUCT.md 无重叠约束）；
     // 有流后"图传"角标也隐藏——画面本身即身份（P-distill 减法）。
-    // 停靠右栏普通态角标也隐藏——图传状态/连接入口上移到右栏标题行
-    //（2026-10-19 原型布局对齐），此处只服务悬浮/互换态（不重复显示）。
+    // 停靠右栏普通态角标也隐藏——图传状态/连接入口上移到顶栏
+    //（2026-10-21 迁入顶栏），此处只服务悬浮/互换态（不重复显示）。
     // 断言随 main.qml 实际缩进层级更新（critique 全量 UI 改造时同步）
     QVERIFY(source.contains(QStringLiteral("id: videoHintBox\n"
                                            "                visible: (root.videoFloating || root.contentSwapped)\n"
@@ -1237,6 +1266,8 @@ void TestMapQml::typesetTokenContractIsPresent()
 {
     const QString theme = qmlSource(QStringLiteral(":/qml/components/Theme.qml"));
     QVERIFY2(!theme.isEmpty(), "Theme.qml must be available to the test");
+    const QString tape = qmlSource(QStringLiteral(":/qml/components/AltitudeTape.qml"));
+    const QString attitude = qmlSource(QStringLiteral(":/qml/components/AttitudeIndicator.qml"));
 
     // ---- Theme：五档语义令牌 + 双输入 ----
     QVERIFY(theme.contains(QStringLiteral("property real screenScale: 1.0")));
@@ -1246,8 +1277,9 @@ void TestMapQml::typesetTokenContractIsPresent()
     QVERIFY(theme.contains(QStringLiteral("readonly property int fontBody:")));
     QVERIFY(theme.contains(QStringLiteral("readonly property int fontEmphasis:")));
     QVERIFY(theme.contains(QStringLiteral("readonly property int fontHeading:")));
-    // 双输入相乘（屏幕 × 用户档），单一真相
-    QVERIFY(theme.count(QStringLiteral("* screenScale * dataScale")) == 5);
+    // 双输入相乘（屏幕 × 用户档），单一真相。6 处 = 五档正文 +
+    // fontRingValue（2026-10-21 typeset：环形仪表主读数为 UI 层随双缩放）
+    QVERIFY(theme.count(QStringLiteral("* screenScale * dataScale")) == 6);
     // 五档值带（impeccable typeset 2026-10-20 可读性提档）：
     // caption 11 / label 12 / body 13 / emphasis 14 / heading 16——
     // CJK 舒适下限 + 桌面 GCS 正文惯例，钉死防无声回落
@@ -1256,6 +1288,14 @@ void TestMapQml::typesetTokenContractIsPresent()
     QVERIFY(theme.contains(QStringLiteral("Math.round(13 * screenScale * dataScale)")));
     QVERIFY(theme.contains(QStringLiteral("Math.round(14 * screenScale * dataScale)")));
     QVERIFY(theme.contains(QStringLiteral("Math.round(16 * screenScale * dataScale)")));
+    // 仪表族档（2026-10-21 typeset）：固定盘面只随 screenScale、不随
+    // dataScale（大字档撑爆 198 盘）；fontRingValue 随双缩放
+    QVERIFY(theme.contains(QStringLiteral("fontGaugeTick:    Math.round(10 * screenScale)")));
+    QVERIFY(theme.contains(QStringLiteral("fontGaugeReadout: Math.round(12 * screenScale)")));
+    QVERIFY(theme.contains(QStringLiteral("fontRingValue:    Math.round(22 * screenScale * dataScale)")));
+    // 仪表组件字号令牌化：刻度/读数禁止散落字面量（typeset 单一真相）
+    QVERIFY(!tape.contains(QStringLiteral("font.pixelSize: 10")));
+    QVERIFY(!attitude.contains(QStringLiteral("font.pixelSize: 11")));
 
     // ---- main.qml：持久化 + 接线 ----
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));

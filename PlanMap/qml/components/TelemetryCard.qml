@@ -22,6 +22,11 @@ Rectangle {
     property string subValue: ""
     property string subUnit: ""
     property color accentColor: Theme.accent
+    // 迷你量级条（2026-10-21 typeset 可视化：数字保精确 + 图形供余光判读）。
+    // 0~1 填充比；<0 不显示（默认纯文字卡，对既有消费零侵入）。量程由
+    // 调用方换算钳制；色随 warning 三态与状态圆点同源双编码
+    property real barFrac: -1
+    readonly property real _barClamped: Math.max(0, Math.min(1, barFrac))
 
     implicitWidth: 140
     implicitHeight: cardCol.implicitHeight + Theme.spaceSM * 2
@@ -117,6 +122,26 @@ Rectangle {
                 font.pixelSize: Theme.fontCaption
                 font.family: Theme.fontFamilyMono
                 color: Theme.textSoft
+            }
+        }
+
+        // 迷你量级条：轨道 border 低透明，填充随三态色；120ms 平滑
+        //（动效预算内——量级渐变是状态传达）。排在最末，卡高不足时
+        // 先被 clip 裁掉（大值 > 副行 > 条的优先序）
+        Rectangle {
+            Layout.fillWidth: true
+            visible: card.barFrac >= 0 && card.valid
+            height: 3
+            radius: 1.5
+            color: Theme.border
+            opacity: 0.6
+
+            Rectangle {
+                anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+                width: Math.max(3, parent.width * card._barClamped)
+                radius: 1.5
+                color: card.warning ? Theme.warning : card.accentColor
+                Behavior on width { NumberAnimation { duration: 120; easing.type: Easing.InOutQuad } }
             }
         }
     }

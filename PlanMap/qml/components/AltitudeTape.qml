@@ -4,10 +4,14 @@ import QtQuick 2.12
 // 为什么值得做：高度是飞行监控五要素之一，原先藏在曲线页/详情页要切页签；
 // HUD 角标只有瞬时数值、没有趋势感。滑尺把"当前高度 + 升降方向"变成
 // 余光可读的图形——刻度流动，一眼看出正在接近/远离哪个高度档。
-// 绘制与 PFD 暗盘族同语言（2026-10-16 样式统一）：hudPanel 盘面 +
-// hudBezel 描边 + hudPrimary 白刻度 + hudMinor 次级 + 中央读数窗，
-// 与竖条仪表/航向带同一固定色系（不随 UI 主题——同一行仪表混两种
-// 色族会在浅色主题下割裂）。
+//
+// 2026-10-21 去 Canvas → 全声明式矢量：刻度 = Repeater 51 项（1m 一格，
+// 窗 ±25m），每项 y 绑定 _dispAlt——遥测只改一个属性，GPU 合成零 CPU
+// 光栅（原 Canvas 全画布重绘 + 纹理重传退役）；显示值走 120ms InOutQuad
+// 平滑（与姿态仪/竖条同惯例），绑定重算收敛到动画帧率。
+// 绘制与 PFD 暗盘族同语言：hudPanel 盘面 + hudBezel 描边 + hudPrimary
+// 白刻度 + hudMinor 次级 + 中央读数窗（固定青锚点描边），与竖条/罗盘
+// 同一固定色系（不随 UI 主题——同一行仪表混两种色族会在浅色主题下割裂）。
 //
 // 数据契约：valid=false 时显示 "ALT --" 遮罩，不拿 0m 伪装成在地面
 // （全 UI 铁律：缺失值禁止伪装成 0）。climbRate 仅用于方向箭头。
@@ -16,91 +20,114 @@ Item {
     implicitWidth: 54
     implicitHeight: 220
 
-    property real altitude: 0           // m（相对高度）
+    property real altitude: 0           // m（海拔 MSL）
     property bool valid: false
     property real climbRate: 0          // m/s，navigationValid 门控下传入
     property real windowM: 25           // 可视窗 ±25m
     readonly property int majorStep: 5  // 主刻度 5m（±25m 窗内 11 条）
 
-    onAltitudeChanged: tape.requestPaint()
-    onValidChanged: tape.requestPaint()
-    onClimbRateChanged: tape.requestPaint()
-    onWindowMChanged: tape.requestPaint()
+    // 显示值平滑（绑定重算收敛到动画帧率，遥测直灌也不抖）
+    property real _dispAlt: valid ? altitude : 0
+    Behavior on _dispAlt { NumberAnimation { duration: 120; easing.type: Easing.InOutQuad } }
 
-    Canvas {
-        id: tape
+    readonly property real _pxPerM: height / (2 * windowM)
+
+    // 盘面（hudPanel 暗盘 + hudBezel 描边，圆角 6 与竖条同形）；clip 裁掉
+    // 平滑动画期间滑出上下缘的刻度（矩形裁剪对纵向流带刚好够用）
+    Rectangle {
         anchors.fill: parent
-        antialiasing: true
+        radius: 6
+        color: Theme.hudPanel
+        border.width: 1
+        border.color: Theme.hudBezel
+        clip: true
 
-        onPaint: {
-            var ctx = getContext("2d")
-            ctx.clearRect(0, 0, width, height)
+        // 刻度：1m 一格（右缘短线），majorStep 主刻度带数字。
+        // m 从 ceil(alt-25) 起 51 项，覆盖 [alt-25, alt+25] 整窗
+        Repeater {
+            model: 51
 
-            // 盘面（hudPanel 暗盘 + hudBezel 描边，与竖条仪表同语言）
-            ctx.fillStyle = Theme.hudPanel
-            ctx.beginPath()
-            ctx.roundedRect(0.5, 0.5, width - 1, height - 1, 6, 6)
-            ctx.fill()
-            ctx.strokeStyle = Theme.hudBezel
-            ctx.lineWidth = 1
-            ctx.stroke()
+            Item {
+                readonly property int m: Math.ceil(root._dispAlt - root.windowM) + index
+                readonly property bool major: m % root.majorStep === 0
+                readonly property real yC: root.height / 2 - (m - root._dispAlt) * root._pxPerM
+                width: root.width
+                y: 0
 
-            // 顶部标签（2026-10-20 设计图 "ALT(MSL)"）：盘面色盖住顶端
-            // 流入的刻度，标签恒可辨（与竖条仪表顶部标签区同语言）
-            ctx.fillStyle = Theme.hudPanel
-            ctx.fillRect(1, 1, width - 2, 13)
-            ctx.fillStyle = Theme.hudMinor
-            ctx.font = "bold 9px " + Theme.fontFamilyMono
-            ctx.textAlign = "center"
-            ctx.textBaseline = "middle"
-            ctx.fillText("ALT(MSL)", width / 2, 8)
-            ctx.textBaseline = "alphabetic"
-
-            if (!root.valid) {
-                ctx.fillStyle = Theme.hudMinor
-                ctx.font = "10px " + Theme.fontFamilyMono
-                ctx.textAlign = "center"
-                ctx.fillText("ALT", width / 2, height / 2 - 7)
-                ctx.fillText("--", width / 2, height / 2 + 8)
-                return
-            }
-
-            // 刻度：1m 一格（右缘短线），majorStep 主刻度带数字。
-            // m 循环从下往上：ceil(bot)..floor(top)，窗内约 51 条短线。
-            var pxPerM = height / (2 * root.windowM)
-            var bot = root.altitude - root.windowM
-            var top = root.altitude + root.windowM
-            ctx.textAlign = "left"
-            ctx.font = "10px " + Theme.fontFamilyMono
-            for (var m = Math.ceil(bot); m <= Math.floor(top); ++m) {
-                var y = height / 2 - (m - root.altitude) * pxPerM
-                var major = (m % root.majorStep === 0)
-                ctx.strokeStyle = major ? Theme.hudPrimary : Theme.hudMinor
-                ctx.beginPath()
-                ctx.moveTo(width, y)
-                ctx.lineTo(width - (major ? 14 : 7), y)
-                ctx.stroke()
-                if (major) {
-                    ctx.fillStyle = Theme.hudMinor
-                    ctx.fillText(String(m), 4, y + 3)
+                Rectangle {
+                    x: parent.width - (parent.major ? 14 : 7)
+                    y: parent.yC - 0.5
+                    width: parent.major ? 14 : 7
+                    height: 1
+                    color: parent.major ? Theme.hudPrimary : Theme.hudMinor
+                    opacity: parent.major ? 1.0 : 0.8
+                }
+                Text {
+                    visible: parent.major
+                    x: 4
+                    y: parent.yC - height / 2
+                    text: parent.m
+                    font.pixelSize: Theme.fontGaugeTick
+                    font.family: Theme.fontFamilyMono
+                    color: Theme.hudMinor
                 }
             }
+        }
 
-            // 中央指针：accent 横条 + 左缘三角（当前高度位置）
-            var cy = height / 2
-            ctx.fillStyle = Theme.accent
-            ctx.fillRect(0, cy - 1, width, 2)
-            ctx.beginPath()
-            ctx.moveTo(0, cy - 5)
-            ctx.lineTo(7, cy)
-            ctx.lineTo(0, cy + 5)
-            ctx.closePath()
-            ctx.fill()
+        // 中央指针：固定青横线 + 左缘三角（当前高度位置）——
+        // 固定青是"当前值在此"的视线锚点（原 Theme.accent 随主题翻转，
+        // 在固定暗盘上割裂，2026-10-21 族统一）
+        Rectangle {
+            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter }
+            height: 2
+            color: Theme.hudCyan
+        }
+        Text {
+            anchors { left: parent.left; leftMargin: -1; verticalCenter: parent.verticalCenter }
+            text: "◀"
+            font.pixelSize: Theme.fontGaugeTick
+            color: Theme.hudCyan
+        }
+
+        // 顶部标签（盘面色盖住顶端流入的刻度，标签恒可辨）
+        Rectangle {
+            anchors { top: parent.top; left: parent.left; right: parent.right }
+            height: 14
+            color: Theme.hudPanel
+            Text {
+                anchors.centerIn: parent
+                text: "ALT(MSL)"
+                font.pixelSize: Theme.fontGaugeTick
+                font.bold: true
+                font.family: Theme.fontFamilyMono
+                color: Theme.hudMinor
+            }
+        }
+
+        // 无效态：不画刻度只画 ALT --（测试锚定文案；不拿 0m 伪装在地面）
+        Column {
+            anchors.centerIn: parent
+            visible: !root.valid
+            spacing: 2
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "ALT"
+                font.pixelSize: Theme.fontGaugeTick
+                font.family: Theme.fontFamilyMono
+                color: Theme.hudMinor
+            }
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "--"
+                font.pixelSize: Theme.fontGaugeTick
+                font.family: Theme.fontFamilyMono
+                color: Theme.hudMinor
+            }
         }
     }
 
     // 中央读数框：盖住中段刻度（主流高度带做法——读数固定、刻度流动）。
-    // hudPanel 暗底 + hudPrimary 白字（与竖条/航向带读数窗同语言）；
+    // hudPanel 暗底 + hudPrimary 白字（与竖条/罗盘读数窗同语言）；
     // 升降箭头只在 navigationValid 的 climbRate 显著非零时出现。
     Rectangle {
         anchors.verticalCenter: parent.verticalCenter
@@ -111,21 +138,21 @@ Item {
         // "Invalid property assignment"），半透明一律用 Theme 令牌或 #AARRGGBB
         color: Theme.hudPanel
         border.width: 1
-        border.color: root.valid ? Theme.accent : Theme.hudBezel
+        border.color: root.valid ? Theme.hudCyan : Theme.hudBezel
 
         Row {
             anchors.centerIn: parent
             spacing: Theme.spaceTight
             Text {
                 text: root.valid ? root.altitude.toFixed(1) : "--"
-                font.pixelSize: 12; font.bold: true; font.family: Theme.fontFamilyMono
+                font.pixelSize: Theme.fontGaugeReadout; font.bold: true; font.family: Theme.fontFamilyMono
                 color: root.valid ? Theme.hudPrimary : Theme.hudMinor
             }
             Text {
                 visible: root.valid && Math.abs(root.climbRate) > 0.3
                 text: root.climbRate > 0 ? "▲" : "▼"
-                font.pixelSize: 9
-                color: root.climbRate > 0 ? Theme.success : Theme.info
+                font.pixelSize: Theme.fontGaugeTick
+                color: Theme.hudCyan
             }
         }
     }

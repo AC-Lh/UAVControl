@@ -34,7 +34,7 @@ Item {
         id: noDataLabel
         visible: !root.valid
         text: "无 EKF 数据"
-        font.pixelSize: 11
+        font.pixelSize: Theme.fontCaption
         color: Theme.textSecondary
     }
 
