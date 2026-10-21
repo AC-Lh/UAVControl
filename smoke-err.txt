@@ -25,3 +25,5 @@ QObject::setParent: Cannot set parent, new parent is in a different thread
 [MAVLink] state=2 rx=7121 drop=0 rej=0 last=11030 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0
 [MAVLink] state=2 rx=7667 drop=0 rej=0 last=11030 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0
 [MAVLink] state=2 rx=8213 drop=0 rej=0 last=11030 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0
+[MAVLink] state=2 rx=8758 drop=0 rej=0 last=11030 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0
+[MAVLink] state=2 rx=9304 drop=0 rej=0 last=11030 peer=192.168.150.101:41225 sysid=1 mode=LAND armed=0
