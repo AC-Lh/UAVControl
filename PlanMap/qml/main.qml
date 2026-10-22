@@ -147,13 +147,14 @@ ApplicationWindow {
         if (appSettings.windowResolution === 3) return Math.min(base, 1.2)   // 1920×1080
         return base
     }
-    // 圆形仪表直径：2026-10-15 用户指定放大 1/2 —— 132→198（窄右栏回退
-    // 100→150 同比例）。不再乘 uiScale：五联仪表行（198×2 + 3 竖条 +
-    // 间距 ≈ 576px 内容宽）必须放进 640px 右栏，乘 uiScale 1.4 档会溢出；
-    // 仪表内部字号随直径自适应，固定 198 在 4K@100% 下仍大于旧值
-    // 132×1.4=185。controlPanel 尺寸由 Layout 决定，不依赖 gaugeSize，
-    // 无绑定循环。
-    readonly property int  gaugeSize: controlPanel.width < 600 ? 150 : 198
+    // 圆形仪表直径（现 PFD 行唯一消费方）：随右栏宽度三档伸展——
+    // 2026-10-22 竖条删除后行内容 592 在宽右栏下两侧留白过大（用户反馈
+    // "左边空缺太大"），≥800 档放大 PFD 与罗盘铺满行宽；窄档同比例回退
+    // 防挤压（原 150/198 两档保留）。不再乘 uiScale：仪表内部字号随直径
+    // 自适应，固定值在 4K@100% 下仍大于旧值 132×1.4=185。controlPanel
+    // 尺寸由 Layout 决定，不依赖 gaugeSize，无绑定循环。
+    readonly property int  gaugeSize: controlPanel.width < 600 ? 150
+                                    : controlPanel.width < 800 ? 198 : 240
     readonly property int  btnHeight: Math.round(44 * uiScale)    // 操作按钮高
     readonly property int  panelGap:  Math.round(10 * uiScale)    // 面板内间距
     // 小按钮令牌（B-2）：页签内/标题行的紧凑按钮原先写死 20/22/24/40px，
@@ -1393,49 +1394,12 @@ ApplicationWindow {
     // 图源变化即持久化（与 tileUrl 模板三处消费同一属性，单一真相）
     onSatelliteModeChanged: appSettings.mapSatellite = satelliteMode
 
-    // ================= 能量/任务派生值（2026-10-21 现代仪表行） =================
-    // 剩余飞行时间/返航余量是基于平均耗电率的估算：每 10s 采样
-    // batteryRemaining %，瞬时耗电率 %/min 走 EMA（α=0.3）平滑。
-    // 估算未建立（样本不足/未接电池）时仪表显示"等待数据"（valid=false）
-    // ——不拿拍脑袋初值伪装读数（PRODUCT.md 真实状态优先）。
-    property real drainPctPerMin: -1          // -1 = 尚未建立估算
-    property int _lastDrainPct: -1
-    property real _drainElapsedMin: 0
-    Timer {
-        id: drainSampleTimer
-        interval: 10000
-        repeat: true
-        running: root.vehicle ? root.vehicle.batteryValid : false
-        onTriggered: {
-            var now = root.vehicle.batteryRemaining
-            _drainElapsedMin += interval / 60000.0
-            if (_lastDrainPct >= 0 && now >= 0 && _drainElapsedMin > 0.5) {
-                var inst = (_lastDrainPct - now) / _drainElapsedMin
-                // 换电/充电复位会产生负耗电率，丢弃该样本
-                if (inst >= 0)
-                    drainPctPerMin = drainPctPerMin < 0
-                                     ? inst : drainPctPerMin * 0.7 + inst * 0.3
-            }
-            _lastDrainPct = now
-            _drainElapsedMin = 0
-        }
-    }
-    readonly property bool enduranceKnown: vehicle && vehicle.batteryValid
-                                            && drainPctPerMin > 0.05 && vehicle.batteryRemaining > 0
-    readonly property real enduranceMinutes: enduranceKnown
-                                             ? vehicle.batteryRemaining / drainPctPerMin : -1
-    // 剩余飞行时间环已退役（2026-10-22）：估算值经 returnEstimable/
-    // returnNeedPct 继续服务 PFD 行返航余量竖条
-    // 返航余量 = 当前电量% − 预计返航耗电%（1.3 安全系数：顶风/爬升裕度，
-    // 地面站宁保守勿乐观）。地速过低/无 Home 点时不可估算。
-    readonly property bool returnEstimable: enduranceKnown && vehicle.homeNavigationValid
-                                            && vehicle.navigationValid && vehicle.groundSpeed > 0.5
-    readonly property real returnNeedPct: returnEstimable
-        ? (vehicle.homeDistance / vehicle.groundSpeed) / 60.0 * drainPctPerMin * 1.3 : -1
-    readonly property real returnMarginPct: returnEstimable
-        ? vehicle.batteryRemaining - returnNeedPct : -1
-    readonly property bool missionKnown: vehicle && vehicle.missionCurrentValid
-                                         && vehicle.missionTotal > 0
+    // 能量/任务派生值整段退役（2026-10-22 用户要求）：最后两个消费者——
+    // PFD 行返航余量/任务进度竖条删除后，drainSampleTimer 耗电估算链
+    //（enduranceKnown/returnEstimable/returnMarginPct）与 missionKnown
+    // 均无消费者，按单一真相原则整体退场，不保留无源计算。
+    // 任务进度判读由地图任务态势与详情页承担，返航余量由电量环+地图
+    // Home 距离承担。
 
     // ---- 排版双输入接线（P-typeset）----
     // Theme 排版令牌的两个缩放输入：屏幕分档跟随 uiScale（4K 数据文字
@@ -2198,47 +2162,33 @@ ApplicationWindow {
                     // [高度带][V/S]——组件内部按右栏高度等比缩放，原 ScaleTape
                     // 刻度带能力收进组件内（组件外不再有实例）。行宽由组件
                     // implicitWidth 决定（约 420@248 高），断点 600 不受影响。
-                    // PFD 两端利用空白（2026-10-21 用户要求）：外层 Row 左右
-                    // 各挂一枚竖条（返航余量/任务进度），44px 宽利用 PFD 行
-                    // 与右栏边距之间的余量——总宽 44×2+组件宽+4×12，
-                    // ≥640 才显示（600~640 档回退纯 PFD 行，防溢出）。
+                    // PFD 两端竖条（2026-10-21 挂载）已删除（2026-10-22 用户
+                    // 要求）：返航余量/任务进度判读改由地图任务态势、详情页
+                    // 与电量环承担——释放的宽度给罗盘放大（106→128）。
+                    // 行左对齐（2026-10-22 用户要求：罗盘再往左移）——居中
+                    // 会在行两侧各留一段空白，左对齐后罗盘贴近右栏左缘，
+                    // 仪表簇随宽档放大时多余空白集中在行尾。
                     RowLayout {
-                        Layout.alignment: Qt.AlignHCenter
+                        Layout.alignment: Qt.AlignLeft
                         spacing: Theme.spaceMD
 
                         // 罗盘融合 PFD 行（2026-10-22 用户要求）：置于 PFD 左端
                         // 垂直居中——航向与姿态/速度/高度同一视线，扫读不再跨行。
-                        // 窄栏（<560）隐藏防溢出（航向判读由地图 Home 标记与
-                        // 机标朝向兜底）；总宽 106+44×2+组件宽+4×12，≥560 安全。
+                        // 竖条删除后罗盘放大（2026-10-22 用户要求），并随右栏
+                        // 宽度与 PFD 同步两档（128@600-799 / 164@800+，gaugeSize
+                        // 240 档 PFD 高 300 宽 518，行宽 164+12+518+12=706，
+                        // 800 起不溢出）；窄栏航向判读由地图 Home 标记与机标
+                        // 朝向兜底。
                         CompassGauge {
-                            Layout.preferredWidth: 106
-                            Layout.preferredHeight: 106
+                            Layout.preferredWidth: controlPanel.width >= 800 ? 164 : 128
+                            Layout.preferredHeight: controlPanel.width >= 800 ? 164 : 128
                             Layout.alignment: Qt.AlignVCenter
-                            visible: controlPanel.width >= 560
+                            visible: controlPanel.width >= 600
                             valid: root.vehicle ? root.vehicle.navigationValid : false
                             heading: root.vehicle && root.vehicle.navigationValid
                                      ? root.vehicle.heading : 0
                             homeBearing: root.vehicle && root.vehicle.homeNavigationValid
                                          ? root.vehicle.homeBearing : -1
-                        }
-
-                        // 左端空白：返航余量竖条（分档即色：≈0 红=不够回，
-                        // <15 黄=勉强，其余绿）
-                        ZoneBarGauge {
-                            Layout.preferredWidth: 44
-                            Layout.preferredHeight: root.gaugeSize
-                            Layout.alignment: Qt.AlignVCenter
-                            visible: controlPanel.width >= 640
-                            semanticName: "返航余量"
-                            label: "返航"
-                            valid: root.returnEstimable
-                            percent: root.returnEstimable
-                                     ? Math.max(0, Math.min(1, root.returnMarginPct / 100.0)) : 0
-                            warnBelow: 0.15
-                            dangerBelow: 0.01
-                            readout: root.returnEstimable
-                                     ? (root.returnMarginPct >= 0 ? "+" : "")
-                                       + Math.round(root.returnMarginPct) + "%" : "—"
                         }
 
                         // ================= 主飞行显示（PFD）=================
@@ -2263,31 +2213,14 @@ ApplicationWindow {
                             altitude: root.vehicle && root.vehicle.positionValid ? root.vehicle.altMsl : 0
                             climbRate: root.vehicle && root.vehicle.navigationValid ? root.vehicle.climbRate : 0
                         }
-
-                        // 右端空白：任务进度竖条（航线页任务态势的常驻速读）
-                        ZoneBarGauge {
-                            Layout.preferredWidth: 44
-                            Layout.preferredHeight: root.gaugeSize
-                            Layout.alignment: Qt.AlignVCenter
-                            visible: controlPanel.width >= 640
-                            semanticName: "任务进度"
-                            label: "任务"
-                            valid: root.missionKnown
-                            percent: root.missionKnown
-                                     ? Math.max(0, Math.min(1,
-                                       root.vehicle.currentWaypoint
-                                       / root.vehicle.missionTotal)) : 0
-                            readout: root.missionKnown
-                                     ? Math.round(root.vehicle.currentWaypoint
-                                       / root.vehicle.missionTotal * 100) + "%" : "—"
-                        }
                     }
 
                     // 导航 / 能量决策行已删（2026-10-22 用户定稿）：罗盘上移
                     // PFD 行左端后本行只剩剩余飞行时间环与链路竖条两个常显
-                    // "等待数据"的组件，整体退役——剩余飞行时间/返航余量估算
-                    //（drainSampleTimer）保留供 PFD 行返航竖条消费；链路速读
-                    // 由顶栏图传组与"链路"页签承担。
+                    // "等待数据"的组件，整体退役；其下游耗电估算链与 PFD 行
+                    // 返航/任务竖条也已删除（2026-10-22 用户要求，见上方
+                    // 能量/任务派生值退役注释）。链路速读由顶栏图传组与
+                    // "链路"页签承担。
 
                     // ================= 详情 / 机队（标签页）=================
                     // 让每页独占剩余空间，而不是把 14 项详情和机队列表一起挤在竖排里。

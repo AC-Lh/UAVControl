@@ -234,9 +234,10 @@ void TestMapQml::instrumentValidityContractIsPresent()
     // 计数 4（2026-10-22 再同步）：导航/能量决策行退役，剩余飞行时间环
     // 删除（PFD 行返航/任务竖条 + 视频区 4 环不变）
     QVERIFY(source.count(QStringLiteral("RingGauge {")) == 4);
-    // 计数 2（2026-10-22 同步）：链路竖条随决策行退役（PFD 行返航/任务
-    // 竖条保留）
-    QVERIFY(source.count(QStringLiteral("ZoneBarGauge {")) == 2);
+    // 计数 0（2026-10-22 用户要求）：PFD 行返航余量/任务进度竖条删除，
+    // 下游耗电估算链（drainSampleTimer/returnEstimable/missionKnown）
+    // 一并退役——归零守护防复活；视频区 4 环不变
+    QVERIFY(source.count(QStringLiteral("ZoneBarGauge {")) == 0);
     const QString ring = qmlSource(QStringLiteral(":/qml/components/RingGauge.qml"));
     QVERIFY2(!ring.isEmpty(), "RingGauge.qml must be available to the test");
     QVERIFY(ring.contains(QStringLiteral("ShaderEffect")));
@@ -329,11 +330,12 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     //（组件内部按右栏高度等比排布），断言改为锚定组件实例与其尺寸公式
     QVERIFY(source.contains(QStringLiteral("DronePFD {")));
     QVERIFY(source.contains(QStringLiteral("Math.round(root.gaugeSize * 1.25)")));
-    // 窄栏降级断点（链路竖条随决策行退役后由 PFD 行竖条 640 承担）
-    QVERIFY(source.contains(QStringLiteral("visible: controlPanel.width >= 640")));
+    // 窄栏降级断点（2026-10-22 返航/任务竖条删除后由罗盘 600 承担）
+    QVERIFY(source.contains(QStringLiteral("visible: controlPanel.width >= 600")));
     QVERIFY2(!source.contains(QStringLiteral("controlPanel.width >= 780")),
              "ATT/WIND cards must stay retired (2026-10-21 pure-graphic row)");
-    QVERIFY(source.contains(QStringLiteral("Layout.alignment: Qt.AlignHCenter")));
+    // PFD 行左对齐（2026-10-22 用户要求：罗盘贴右栏左缘，空白集中行尾）
+    QVERIFY(source.contains(QStringLiteral("Layout.alignment: Qt.AlignLeft")));
     // 航向带退役（2026-10-21）：航向读数回归自绘罗盘，入第二行
     // "导航/能量决策行"领队位（[罗盘][电池][三环][链路]圆形件一行）
     QVERIFY(source.contains(QStringLiteral("CompassGauge {")));
@@ -344,10 +346,10 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY2(!spdTape.isEmpty(), "SpeedTape.qml must be available to the test");
     QVERIFY(spdTape.contains(QStringLiteral("property bool valid")));
     QVERIFY(spdTape.contains(QStringLiteral("GND")));
-    // 行高钳制遗留断言：preferredHeight 计 2 处（PFD 行两端返航/任务
-    // 竖条；2026-10-22 移植 DronePFD 后原六格 5 处退场）；文本卡已退役，
-    // maximumHeight/compactRows 归零（count 防回归）
-    QVERIFY(source.count(QStringLiteral("Layout.preferredHeight: root.gaugeSize")) == 2);
+    // 行高钳制遗留断言：preferredHeight 计 0 处（PFD 行返航/任务竖条
+    // 2026-10-22 用户要求删除，DronePFD 高度走 1.25 倍公式；原六格 5 处
+    // 已随移植退场）；文本卡已退役，maximumHeight/compactRows 归零（count 防回归）
+    QVERIFY(source.count(QStringLiteral("Layout.preferredHeight: root.gaugeSize")) == 0);
     QVERIFY(source.count(QStringLiteral("Layout.maximumHeight: root.gaugeSize")) == 0);
     QVERIFY(source.count(QStringLiteral("compactRows: true")) == 0);
     // 顶部 2+2 TelemetryCard 卡列已退役（2026-10-21 用户定稿：环表仪表簇
@@ -361,7 +363,10 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("Math.min(1920, availW)")));
     QVERIFY(source.contains(QStringLiteral("Math.min(1080, availH)")));
     QVERIFY(source.contains(QStringLiteral("availW >= 3300 ? 1.4")));
-    QVERIFY(source.contains(QStringLiteral("controlPanel.width < 600 ? 150 : 198")));
+    // gaugeSize 三档（2026-10-22 竖条删除后 PFD 行唯一消费方，宽档放大
+    // 铺满行宽——用户反馈两侧留白过大）
+    QVERIFY(source.contains(QStringLiteral("controlPanel.width < 600 ? 150")));
+    QVERIFY(source.contains(QStringLiteral(": controlPanel.width < 800 ? 198 : 240")));
 
     // 解锁/上锁常驻按钮：最高频安全操作一次点击直达（确认弹窗与 SITL 门禁
     // 完全复用），文案随 armed 状态切换 —— 常驻 + 控制页各一处，≥2 验证常驻存在
@@ -1699,7 +1704,7 @@ void TestMapQml::motorPanelContractIsPresent()
 //      百分比呈现（*100/254 与顶栏徽章同一真相），不得回退 dBm；
 //   3. 无源项零呈现：延迟/带宽/频段信道无协议数据源，面板内不得出现；
 //   4. 罗盘融合 PFD 行：CompassGauge 实例位于 DronePFD 之前的同一
-//      RowLayout（航向与姿态同一视线），窄栏 560 断点隐藏防溢出。
+//      RowLayout（航向与姿态同一视线），窄栏 600 断点隐藏防溢出。
 void TestMapQml::linkPanelContractIsPresent()
 {
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
@@ -1712,12 +1717,13 @@ void TestMapQml::linkPanelContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("root.vehicle.radioRemoteRssi")));
     QVERIFY(source.contains(QStringLiteral("linkStateText: root.activeDroneLink")));
 
-    // 罗盘融合 PFD 行：实例顺序（罗盘在 PFD 前）+ 窄栏 560 断点
+    // 罗盘融合 PFD 行：实例顺序（罗盘在 PFD 前）+ 窄栏 600 断点
+    //（2026-10-22 竖条删除、罗盘放大 128 后行宽 592，600 起安全）
     const int compassPos = source.indexOf(QStringLiteral("CompassGauge {"));
     const int pfdPos = source.indexOf(QStringLiteral("DronePFD {"));
     QVERIFY2(compassPos >= 0 && pfdPos > compassPos,
              "compass must precede DronePFD in the same PFD row");
-    QVERIFY(source.contains(QStringLiteral("visible: controlPanel.width >= 560")));
+    QVERIFY(source.contains(QStringLiteral("visible: controlPanel.width >= 600")));
 
     const QString panel = qmlSource(
         QStringLiteral(":/qml/components/LinkPanel.qml"));
