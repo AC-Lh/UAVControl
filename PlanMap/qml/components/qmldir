@@ -2,13 +2,17 @@ singleton Theme 1.0 Theme.qml
 ActionButton 1.0 ActionButton.qml
 AltitudeTape 1.0 AltitudeTape.qml
 SpeedTape 1.0 SpeedTape.qml
+DronePFD 1.0 DronePFD.qml
 AttitudeIndicator 1.0 AttitudeIndicator.qml
 RingGauge 1.0 RingGauge.qml
 ZoneBarGauge 1.0 ZoneBarGauge.qml
 VerticalBarGauge 1.0 VerticalBarGauge.qml
 CompassGauge 1.0 CompassGauge.qml
+MotorPanel 1.0 MotorPanel.qml
+LinkPanel 1.0 LinkPanel.qml
 GpsStatusBadge 1.0 GpsStatusBadge.qml
 BatteryBadge 1.0 BatteryBadge.qml
+DroneBattery 1.0 DroneBattery.qml
 HealthMatrix 1.0 HealthMatrix.qml
 MapToolButton 1.0 MapToolButton.qml
 TopBarIconButton 1.0 TopBarIconButton.qml

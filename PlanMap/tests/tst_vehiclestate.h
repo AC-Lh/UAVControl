@@ -46,4 +46,9 @@ private slots:
     void sysStatusIsSingleBatteryFallback();
     void batteryCurrentUsesCentiampUnits();
     void gpsHdopSentinelIsUnavailable();
+    void autopilotVersionDecodesFirmwareIdentity();
+    // 动力遥测（2026-10-22 动力页签）：SERVO_OUTPUT_RAW + ESC_TELEMETRY_1_TO_4
+    void servoAndEscTelemetryFeedMotors();
+    void auxPortServoOutputIsIgnored();
+    void motorTelemetryBecomesStale();
 };

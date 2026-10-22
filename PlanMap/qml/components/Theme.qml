@@ -337,6 +337,8 @@ QtObject {
 
     // ---- 仪表 ----
     // 仪表外圈：深色与 bgDeep/surface 对比约 5.7；浅色对 bgDeep 约 4.0（≥3 图形标准）。
+    // RingGauge 空轨道用其实档（全不透明，对 bgDeep 三主题 ~6:1，
+    // 2026-10-22 空环与背景同色问题两轮提比后定稿）。
     readonly property color gaugeRing: _tok("gaugeRing")
     // 仪表"等待数据"遮罩（随仪表球的暗玻璃固定，不随 UI 主题翻转）
     readonly property color hudMask: "#CC111827"
@@ -378,6 +380,13 @@ QtObject {
     readonly property color hudLevelOk:   "#2DAB62"
     readonly property color hudLevelWarn: "#E0A800"
     readonly property color hudLevelLow:  "#E86A4A"
+    // 导航罗盘红色航向箭头（2026-10-22 DroneCompass 参考件换版新增）：
+    // 黑盘白字红箭头形态中"当前航向所指"的信息编码——导航罗盘惯例的
+    // 高饱和双瓣红（受光/背光两瓣 + 中央脊线高光），非告警语义；红族
+    // 固定不随 UI 主题（与 hudSky/hudGround 同性质）。
+    readonly property color hudNeedle:      "#F33128"   // 箭头受光瓣（亮红）
+    readonly property color hudNeedleDeep:  "#B01D16"   // 箭头背光瓣（暗红）
+    readonly property color hudNeedleRidge: "#FFD9D4"   // 箭头中央脊线高光
 
     // ---- 圆角 ----
     readonly property int radiusCard: 10              // 面板/卡片/对话框

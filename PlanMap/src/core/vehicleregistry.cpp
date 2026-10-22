@@ -1,5 +1,6 @@
 #include "vehicleregistry.h"
 
+#include "../link/mavlinklink.h"
 #include "vehiclestate.h"
 
 #include <QDebug>
@@ -15,6 +16,11 @@ VehicleRegistry::VehicleRegistry(const QList<quint8> &allowedSysIds,
     : QObject(parent)
     , m_allowedSysIds(allowedSysIds)
 {
+}
+
+void VehicleRegistry::setLink(MavlinkLink *link)
+{
+    m_link = link;
 }
 
 void VehicleRegistry::setRemovalTimeoutMs(int timeoutMs)
@@ -126,6 +132,25 @@ bool VehicleRegistry::accepts(quint8 sysid) const
     return m_allowedSysIds.isEmpty() || m_allowedSysIds.contains(sysid);
 }
 
+void VehicleRegistry::requestAutopilotVersion(quint8 sysid, quint8 compid)
+{
+    if (!m_link) {
+        return;   // 测试探针/未注入链路：静默跳过
+    }
+    // 发送方 255/190 与控制类同约定；COMMAND_LONG 只用 param1（1=请求
+    // AUTOPILOT_VERSION），其余保留参数补 0。
+    mavlink_message_t message{};
+    mavlink_msg_command_long_pack(
+        255, 190, &message, sysid, compid,
+        MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES,
+        0 /*confirmation*/,
+        1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    if (!m_link->sendMessage(message)) {
+        qWarning() << "[Registry] autopilot version request send failed for sysid"
+                   << sysid;
+    }
+}
+
 void VehicleRegistry::handleMessage(const mavlink_message_t &msg)
 {
     if (!accepts(msg.sysid)) {
@@ -138,6 +163,10 @@ void VehicleRegistry::handleMessage(const mavlink_message_t &msg)
         m_vehicles.insert(msg.sysid, state);
         emit vehicleAdded(state);
         emit vehiclesChanged();
+        // 注册沿索取 AUTOPILOT_VERSION：该消息飞控不自发（流式心跳里
+        // 没有），须显式请求才回。目标用首个包的 sysid/compid（心跳通常
+        // 来自飞控主组件），与消息本身来源精确对上。
+        requestAutopilotVersion(msg.sysid, msg.compid);
     }
 
     state->handleMessage(msg);

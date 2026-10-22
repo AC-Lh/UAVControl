@@ -6,6 +6,7 @@
 #include <QList>
 #include <QObject>
 
+class MavlinkLink;
 class VehicleState;
 
 class VehicleRegistry : public QObject
@@ -21,6 +22,11 @@ public:
 
     void handleMessage(const mavlink_message_t &msg);
     void expireStaleData();
+
+    // 注入链路（可选）：设置后，新车辆注册沿自动发 AUTOPILOT_VERSION
+    // 索取命令（MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES）。测试探针不注入
+    // 时安全空转。
+    void setLink(MavlinkLink *link);
 
     // 断开车辆的移除宽限期（心跳静默超过它 → 回收 VehicleState）。
     // 默认 30000ms：远大于 staleTimeoutMs（3s，仅标数据失效），
@@ -54,9 +60,11 @@ private:
     bool accepts(quint8 sysid) const;
     void removeSilentVehicles();
     void removeVehicle(quint8 sysid);
+    void requestAutopilotVersion(quint8 sysid, quint8 compid);
 
     QList<quint8> m_allowedSysIds;
     QHash<quint8, VehicleState *> m_vehicles;
     VehicleState *m_current = nullptr;
     int m_removalTimeoutMs = 30000;
+    MavlinkLink *m_link = nullptr;
 };

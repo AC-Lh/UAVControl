@@ -4,6 +4,7 @@
         <file>qml/components/ActionButton.qml</file>
         <file>qml/components/AltitudeTape.qml</file>
         <file>qml/components/SpeedTape.qml</file>
+        <file>qml/components/DronePFD.qml</file>
         <file>qml/components/AttitudeIndicator.qml</file>
         <file>qml/components/RingGauge.qml</file>
         <file>qml/components/ZoneBarGauge.qml</file>
@@ -13,10 +14,13 @@
         <file>qml/components/TelemetryCard.qml</file>
         <file>qml/components/TelemetryChart.qml</file>
         <file>qml/components/CompassGauge.qml</file>
+        <file>qml/components/MotorPanel.qml</file>
+        <file>qml/components/LinkPanel.qml</file>
         <file>qml/components/MapToolButton.qml</file>
         <file>qml/components/TopBarIconButton.qml</file>
         <file>qml/components/GpsStatusBadge.qml</file>
         <file>qml/components/BatteryBadge.qml</file>
+        <file>qml/components/DroneBattery.qml</file>
         <file>qml/components/HealthMatrix.qml</file>
         <file>qml/components/PieChart.qml</file>
         <file>qml/components/BarChart.qml</file>

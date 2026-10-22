@@ -60,7 +60,8 @@ docs\            设计规格与可视化指南
 **主题与视觉类**
 - 所有颜色收敛到 Theme 令牌（qml\components\Theme.qml），**禁止散落硬编码色值**；深/浅/柔雾三主题下都可读；地图/视频叠层用固定暗玻璃组（overlayDark 系），不随主题翻转。
 - 字号一律走 Theme.font* 五档令牌 + screenScale/dataScale 双输入缩放，禁止魔数。
-- 动效预算：只传达状态（层切换/模态开合/选中反馈/告警色变），全部 ≤240ms OutCubic；遥测数值/告警脉冲/仪表平滑/地图/ComboBox popup 不动。**禁止花哨动画/发光/渐变**。
+- 动效预算：只传达状态（层切换/模态开合/选中反馈/告警色变），全部 ≤240ms OutCubic；遥测数值/告警脉冲/仪表平滑/地图/ComboBox popup 不动，**禁止花哨动画**。
+- 渐变/发光/投影**不设禁令**（2026-10-22 用户决策解禁，原"禁止发光/渐变"废止；DronePFD 等既有纯色实现不变，是否引入新效果按需个案决定）。底线仍是两条：颜色收敛 Theme 令牌（半透明叠层可用 #AARRGGBB 或新增令牌档）+ 深/浅/柔雾三主题逐一验证可读。刻度线/告警色等细线与小字号元素上叠加发光会直接降低辨识度，引入前自查对比度。
 - 同锚点多 chip 必须收进 Row/RowLayout（不可见项自动跳位），禁止条件 margin 或互相锚定。
 - 窗口恒无边框（WM_NCCALCSIZE + DWMWA_BORDER_COLOR），仅保留 DWM 阴影与 Win11 圆角。
 
@@ -99,6 +100,7 @@ docs\            设计规格与可视化指南
 - 真机接入：`MAVLINK_PEER=192.168.1.20` 锁定仅接受树莓派数据包（环境变量锁了 IP 时 127.0.0.1 全 drop，症状 rx=0 drop=N）。
 - Windows 自动化点击验证两件利器：NCHITTEST SendMessage 直查窗口命中；临时挂 contentItem 级 TapHandler 打印命中链。**截图点击坐标先放大裁剪定位**，凭缩略图目测 y 轴普遍偏低 15-30px。
 - FramelessHelper 的 HTCAPTION 拖动区是纯几何判定：全窗覆盖层的顶部交互按钮会被吞，须检查 setCaptionExcludeLeft/Right 豁免带。
+- **QML 新引入 import 模块后必须重跑 deploy.ps1**（2026-10-22 罗盘换 Shapes 首例）：qrc 内嵌 qml 不经 windeployqt 扫描源目录就不会部署对应 QML 插件（如 QtQuick\Shapes），qmllint/契约测试全查不出（测试 offscreen 加载走 Qt 安装目录），只有真实启动报"模块未安装"才裁决——新增 import 后冒烟前先 deploy。
 - 树莓派远端（图传/数传调试）：plink/pscp + 固定 hostkey 指纹，`-batch` 必须配 `-hostkey`；sudo 密码禁止内嵌命令，root 操作写脚本让用户自跑。
 
 ## 8. 改动自检清单（提交前）

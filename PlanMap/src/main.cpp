@@ -286,6 +286,8 @@ int main(int argc, char *argv[])
     VehicleRegistry vehicleRegistry(&app);
     QObject::connect(&mavlinkLink, &MavlinkLink::messageReceived,
                      &vehicleRegistry, &VehicleRegistry::handleMessage);
+    // 注册沿索取 AUTOPILOT_VERSION（详情页固件识别数据源）
+    vehicleRegistry.setLink(&mavlinkLink);
 
     const bool sitlControlsEnabled =
         qEnvironmentVariable("PLANMAP_SITL_CONTROLS") == QStringLiteral("1");

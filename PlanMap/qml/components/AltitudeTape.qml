@@ -32,6 +32,14 @@ Item {
 
     readonly property real _pxPerM: height / (2 * windowM)
 
+    // 刻度边缘淡出（2026-10-22 参考件细节）：离中心越远越淡，替代遮罩层
+    //（纯声明式：每个刻度项按自身距中心距离算 opacity，零额外图元）
+    function _edgeFade(yc) {
+        var half = height / 2
+        var d = Math.abs(yc - half) / Math.max(1, half - 20)
+        return Math.max(0.15, 1 - d * d)
+    }
+
     // 盘面（hudPanel 暗盘 + hudBezel 描边，圆角 6 与竖条同形）；clip 裁掉
     // 平滑动画期间滑出上下缘的刻度（矩形裁剪对纵向流带刚好够用）
     Rectangle {
@@ -53,6 +61,8 @@ Item {
                 readonly property real yC: root.height / 2 - (m - root._dispAlt) * root._pxPerM
                 width: root.width
                 y: 0
+                // 边缘淡出（与刻度自身的主/次档透明度相乘）
+                opacity: root._edgeFade(yC)
 
                 Rectangle {
                     x: parent.width - (parent.major ? 14 : 7)
@@ -74,18 +84,13 @@ Item {
             }
         }
 
-        // 中央指针：固定青横线 + 左缘三角（当前高度位置）——
-        // 固定青是"当前值在此"的视线锚点（原 Theme.accent 随主题翻转，
-        // 在固定暗盘上割裂，2026-10-21 族统一）
+        // 中央指针：固定青横线（当前高度位置；固定青是"当前值在此"的
+        // 视线锚点，原 Theme.accent 随主题翻转在固定暗盘上割裂）。
+        // 三角指针改挂读数框右缘（2026-10-22 参考件：指针属于读数框，
+        // 不再挂盘缘——同屏双三角重复）
         Rectangle {
             anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter }
             height: 2
-            color: Theme.hudCyan
-        }
-        Text {
-            anchors { left: parent.left; leftMargin: -1; verticalCenter: parent.verticalCenter }
-            text: "◀"
-            font.pixelSize: Theme.fontGaugeTick
             color: Theme.hudCyan
         }
 
@@ -129,10 +134,12 @@ Item {
     // 中央读数框：盖住中段刻度（主流高度带做法——读数固定、刻度流动）。
     // hudPanel 暗底 + hudPrimary 白字（与竖条/罗盘读数窗同语言）；
     // 升降箭头只在 navigationValid 的 climbRate 显著非零时出现。
+    // 2026-10-22 参考件：宽度铺满盘内（留 2px 边），右缘三角指向刻度
+    //（窄盘放不下框外三角，收进框内右缘，内容随之中偏左 4px）。
     Rectangle {
         anchors.verticalCenter: parent.verticalCenter
         anchors.horizontalCenter: parent.horizontalCenter
-        width: 46; height: 20
+        width: parent.width - 4; height: 20
         radius: 4
         // 注意：QML color 字面量不支持 rgba() 函数语法（编译期 fatal，
         // "Invalid property assignment"），半透明一律用 Theme 令牌或 #AARRGGBB
@@ -142,6 +149,7 @@ Item {
 
         Row {
             anchors.centerIn: parent
+            anchors.horizontalCenterOffset: -4
             spacing: Theme.spaceTight
             Text {
                 text: root.valid ? root.altitude.toFixed(1) : "--"
@@ -154,6 +162,13 @@ Item {
                 font.pixelSize: Theme.fontGaugeTick
                 color: Theme.hudCyan
             }
+        }
+        Text {
+            anchors { right: parent.right; rightMargin: 2; verticalCenter: parent.verticalCenter }
+            text: "▶"
+            font.pixelSize: Theme.fontGaugeTick
+            font.family: Theme.fontFamilyMono
+            color: root.valid ? Theme.hudCyan : Theme.hudMinor
         }
     }
 }

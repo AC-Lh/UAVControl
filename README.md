@@ -224,11 +224,12 @@ pwsh -NoProfile -File tools\run-tests.ps1 -Incremental -Class TestVehicleState
   不要直接盯着控制台等输出。
 - **exit code = 失败数**，0 = 全过。
 - `build-tests\` 里是历次验收留下的测试日志证据，**不要清理**。
-- 截至 2026-10-11 全量 15 类全绿，逐类 Totals 合计 214 项（含各类自动的
-  initTestCase/cleanupTestCase 各 2 项，实际用例 194）：Smoke 4 / MavlinkLink 16 /
-  VehicleState 36 / VehicleRegistry 11 / MapQml 13 / FlightControl 24 /
+- 截至 2026-10-22 全量 16 类全绿，逐类 Totals 合计 233 项（含各类自动的
+  initTestCase/cleanupTestCase 各 2 项）：Smoke 4 / MavlinkLink 16 /
+  VehicleState 38 / VehicleRegistry 13 / MapQml 23 / FlightControl 24 /
   MissionControl 30 / ParameterControl 23 / TileDownloader 6 / ChartExporter 8 /
-  RtspClient 9 / RtpSession 11 / RtpDepacketizer 11 / AvDecoder 6 / VideoController 6。
+  RtspClient 9 / RtpSession 11 / RtpDepacketizer 12 / AvDecoder 6 /
+  VideoController 6 / SrtReceiver 4。
   （AvDecoder 按 FFmpeg 就位口径 6 项；二进制缺失时桩口径 3 项，全量相应 -3。）
   逐类数字以 `-o` 落盘文件的 Totals 行为准（exit code = 失败数）。
 

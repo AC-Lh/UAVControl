@@ -106,41 +106,44 @@ Rectangle {
             }
         }
 
-        // 俯仰刻度梯：±10/±20 对称（数字-横线-数字），精确落在
-        // deg × pitchSensitivity 偏移位；±20 弱档（余光层），±10 主判读
+        // 俯仰刻度梯（2026-10-22 参考件加密）：每 5° 一格，逢 10° 长线并
+        // 左右两侧标数（数字-横线-数字，参考件双侧标数）；精确落在
+        // deg × pitchSensitivity 偏移位。±40 覆盖盘面可视范围（198 高、
+        // 3px/° ≈ ±33°，留滚转余量），越界项由 attitudeLayer.clip 裁掉。
         Repeater {
-            model: [20, 10, -10, -20]
+            model: 17
             // 显式 x/y 定位（Qt 5.12 坑：anchors.centerOffset 是 QPointF
             // 值类型，其 .y 子属性不可写——实测加载失败；锚定项直接赋 y
             // 同样冲突，故用几何中心 + 偏移算式）
             Row {
+                readonly property int p: (index - 8) * 5
+                readonly property bool major: p % 10 === 0
+                // 0° 由地平线绿带表达，刻度梯不重复画
+                visible: p !== 0
                 x: (attitudeLayer.width - width) / 2
-                y: attitudeLayer.height / 2 - height / 2 - modelData * root.pitchSensitivity
+                y: attitudeLayer.height / 2 - height / 2 - p * root.pitchSensitivity
                 spacing: Theme.spaceXS
-                readonly property bool dim: Math.abs(modelData) === 20
                 Text {
-                    text: Math.abs(modelData)
+                    visible: parent.major
+                    text: Math.abs(parent.p)
                     font.pixelSize: Theme.fontGaugeTick
                     font.family: Theme.fontFamilyMono
-                    font.bold: !parent.dim
                     color: Theme.hudPrimary
-                    opacity: parent.dim ? 0.6 : 1.0
                 }
                 Rectangle {
-                    width: parent.dim ? 28 : 24
-                    height: 2
-                    radius: 1
+                    width: parent.major ? Math.round(root.width * 0.17)
+                                        : Math.round(root.width * 0.07)
+                    height: parent.major ? 2 : 1
                     anchors.verticalCenter: parent.verticalCenter
                     color: Theme.hudPrimary
-                    opacity: parent.dim ? 0.6 : 1.0
+                    opacity: parent.major ? 1.0 : 0.55
                 }
                 Text {
-                    text: Math.abs(modelData)
+                    visible: parent.major
+                    text: Math.abs(parent.p)
                     font.pixelSize: Theme.fontGaugeTick
                     font.family: Theme.fontFamilyMono
-                    font.bold: !parent.dim
                     color: Theme.hudPrimary
-                    opacity: parent.dim ? 0.6 : 1.0
                 }
             }
         }
@@ -148,11 +151,33 @@ Rectangle {
 
     // ================= 2. 固定指示层 =================
 
-    // 2.1 顶部滚转刻度组（±30° 每 10° 一根，声明式旋转委托，零 Canvas）
+    // 2.0 滚转弧轨（2026-10-22 参考件）：±45° 连续弧线，用 24 段短线段
+    //     沿刻度圆拼接（每段 3.75°，段长略大于弧长形成重叠，视觉连续）。
+    //     与刻度同一"容器底边钉盘心 + 绕底边中点旋转"手法，零新模块。
+    Repeater {
+        model: 24
+        Item {
+            width: 2
+            height: root.height / 2 - 4
+            x: root.width / 2 - width / 2
+            y: 4
+            transformOrigin: Item.Bottom
+            // 段中心角：-45 + (index+0.5) × 3.75
+            rotation: -45 + (index + 0.5) * 3.75
+            Rectangle {
+                anchors { top: parent.top; horizontalCenter: parent.horizontalCenter }
+                width: 1.5
+                height: Math.max(4, Math.round(root.height / 2 * 0.075))
+                color: Theme.hudBezel
+            }
+        }
+    }
+
+    // 2.1 顶部滚转刻度组（±45° 每 15° 一根，声明式旋转委托，零 Canvas）
     //     手法：容器 Item 底边钉盘心、高=半径，rotation 绕底边中点 → 顶端的
     //     短刻度精确落在刻度圆上（transformOrigin Item.Bottom 是 5.12 合法值）
     Repeater {
-        model: [-30, -20, -10, 0, 10, 20, 30]
+        model: [-45, -30, -15, 0, 15, 30, 45]
         Item {
             id: rollTick
             width: 2
@@ -171,20 +196,21 @@ Rectangle {
         }
     }
 
-    // 2.2 滚转指针（随 _dispRoll 旋转的深蓝短杆——亮蓝天空上的视线锚点）
+    // 2.2 滚转指针（三角，随 _dispRoll 旋转；深蓝在亮蓝天空上的视线锚点）
     Item {
-        width: 3
+        width: 14
         height: root.height / 2 - 4
         x: root.width / 2 - width / 2
         y: 4
         transformOrigin: Item.Bottom
         rotation: -root._dispRoll
         visible: root.valid
-        Rectangle {
-            anchors { top: parent.top; horizontalCenter: parent.horizontalCenter }
-            width: 3
-            height: 12
-            radius: 1.5
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: 0
+            text: "▲"
+            font.pixelSize: Math.max(Theme.fontGaugeTick, Math.round(root.width * 0.08))
+            font.family: Theme.fontFamilyMono
             color: Theme.hudPointerDark
         }
     }

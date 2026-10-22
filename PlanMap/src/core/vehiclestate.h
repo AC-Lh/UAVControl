@@ -103,6 +103,28 @@ class VehicleState : public QObject
     Q_PROPERTY(QString lastStatustext READ lastStatustext NOTIFY statustextChanged)
     Q_PROPERTY(int statustextSeverity READ statustextSeverity NOTIFY statustextChanged)
 
+    // 固件识别（AUTOPILOT_VERSION，注册沿主动索取）。静态事实语义：
+    // 不随 stale 计时失效（同 autopilotType），车辆对象回收重连后
+    // 由注册沿重新索取刷新。无源时 firmwareValid=false，UI 显示 "—"。
+    Q_PROPERTY(bool firmwareValid READ firmwareValid NOTIFY firmwareChanged)
+    Q_PROPERTY(QString firmwareVersion READ firmwareVersion NOTIFY firmwareChanged)
+    Q_PROPERTY(QString firmwareGitHash READ firmwareGitHash NOTIFY firmwareChanged)
+    Q_PROPERTY(int boardVersion READ boardVersion NOTIFY firmwareChanged)
+
+    // 动力遥测（2026-10-22 动力页签新增）：SERVO_OUTPUT_RAW（MAIN 1-4 输出
+    // PWM）+ ESC_TELEMETRY_1_TO_4（转速/温度/电流）。每项分字段带 valid 位——
+    // 电调不发遥测时对应项 false，UI 显示 "—"（真实状态优先，不伪装读数）。
+    // 元素固定 4 个（{index, pwmUs, pwmValid, rpm, rpmValid, tempC,
+    // tempValid, currentA, currentValid}），UI 卡片骨架不随包重建。
+    Q_PROPERTY(QVariantList motors READ motors NOTIFY motorsChanged)
+    // 每次电机数据实际变化自增：QVariantList 读取不建立绑定依赖，QML
+    // 侧由 revision 驱动显式刷新（missionRevision 同款模式，防 10Hz 包
+    // 整卡重建 delegate）
+    Q_PROPERTY(int motorsRevision READ motorsRevision NOTIFY motorsRevisionChanged)
+    // 动力遥测新鲜度汇总：PWM 或 ESC 任一源在 stale 窗口期内（NOTIFY 复用
+    // motorsChanged）
+    Q_PROPERTY(bool motorsValid READ motorsValid NOTIFY motorsChanged)
+
 public:
     explicit VehicleState(QObject *parent = nullptr);
     explicit VehicleState(quint8 sysid, QObject *parent);
@@ -206,6 +228,15 @@ public:
     QString lastStatustext() const { return m_lastStatustext; }
     int statustextSeverity() const { return m_statustextSeverity; }
 
+    bool firmwareValid() const { return m_firmwareValid; }
+    QString firmwareVersion() const { return m_firmwareVersion; }
+    QString firmwareGitHash() const { return m_firmwareGitHash; }
+    int boardVersion() const { return m_boardVersion; }
+
+    QVariantList motors() const { return m_motorsCache; }
+    int motorsRevision() const { return m_motorsRevision; }
+    bool motorsValid() const { return m_motorsValid; }
+
 signals:
     void identityChanged();
     void heartbeatChanged();
@@ -232,8 +263,24 @@ signals:
     void homeChanged();
     void landedStateChanged();
     void statustextChanged();
+    void firmwareChanged();
+    void motorsChanged();
+    void motorsRevisionChanged();
 
 private:
+    // 动力遥测单电机记录：两层有效性——记录层（最近包里该通道是否上报）
+    // 与新鲜度层（updateMotors 汇总时叠加 stale 窗口判定）
+    struct MotorRecord {
+        quint16 pwmUs = 0;          // SERVO_OUTPUT_RAW servo1..4_raw（μs）
+        bool pwmValid = false;      // 最近包中该通道 > 0（未配置通道报 0）
+        quint16 rpm = 0;            // ESC_TELEMETRY eRPM（0 = 停转，合法读数）
+        bool rpmValid = false;
+        quint8 tempC = 0;           // ESC 温度（摄氏，uint8；0 = 无传感器哨兵）
+        bool tempValid = false;
+        double currentA = 0.0;      // ESC 电流（消息 cA → A，与电池同惯例）
+        bool currentValid = false;
+    };
+
     struct BatteryRecord {
         int id = 0;
         double voltage = 0.0;
@@ -258,6 +305,9 @@ private:
     void markPositionStale();
     void markHeartbeatStale();
     void appendTrailPoint(double lat, double lon);
+    // 重建 motors 缓存并按需广播（数据与缓存全等时静默，防过期检查周期
+    // 空转发信号；stale 窗口判定在重建时叠加）
+    void updateMotors();
 
     int m_sysid = 0;
     int m_componentId = 0;
@@ -373,6 +423,22 @@ private:
 
     QString m_lastStatustext;
     int m_statustextSeverity = 0;
+
+    bool m_firmwareValid = false;
+    QString m_firmwareVersion;
+    QString m_firmwareGitHash;
+    int m_boardVersion = 0;
+
+    // 动力遥测（固定 4 电机：四旋翼 MAIN 1-4）
+    static constexpr int kMotorCount = 4;
+    MotorRecord m_motors[kMotorCount];
+    QElapsedTimer m_pwmAge;
+    QElapsedTimer m_escAge;
+    bool m_pwmSeen = false;
+    bool m_escSeen = false;
+    bool m_motorsValid = false;
+    int m_motorsRevision = 0;
+    QVariantList m_motorsCache;
 
     int m_staleTimeoutMs = 3000;
 };

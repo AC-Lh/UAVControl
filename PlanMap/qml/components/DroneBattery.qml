@@ -1,0 +1,163 @@
+/**
+ * 电池电量图形组件（横向电池外形 · 10 格分段变色）。
+ *
+ * 参考件移植（2026-10-22，用户 Downloads/DroneBattery.qml）：保留外形语言
+ * （壳 + 正极凸头 + 10 格 + 中央百分比叠字 + 状态语），按项目惯例合规改造：
+ *   · Window 演示件 → Item 纯显示件；模拟 Timer/背景渐变/柔光/DropShadow/
+ *     Shapes/GraphicalEffects 全部不搬（详情卡自带底色，渐变属装饰）；
+ *   · 电量分档从参考件四档（60/30/15）收敛为项目三档 50/20 —— 与
+ *     BatteryBadge 徽章、低电 fatal 告警（<20%）同阈值同语义，颜色一律
+ *     Theme.success/warning/danger 令牌，禁止参考件游离色；
+ *   · 电压/电流小字不搬——动力电池节的 TelemetryRow 已有同源行（去重）；
+ *   · 呼吸告警对齐项目告警脉冲惯例 350ms×2（参考件 480ms，超动效档）；
+ *   · 补 valid 遮罩与 Accessible（参考件没有）——真实状态优先：
+ *     valid=false 整体"无数据"遮罩；电压在而余量未报告时读数 "—"，
+ *     不拿 0% 伪装读数。
+ * 数据由 main.qml 从 VehicleState 直绑，本组件是纯显示件。
+ */
+import QtQuick 2.12
+
+Item {
+    id: root
+    implicitWidth: 200
+    implicitHeight: shell.height + Theme.spaceXS + statusRow.height
+
+    // batteryValid / batteryRemaining（-1 = 未报告哨兵，与 BatteryBadge 一致）
+    property bool valid: false
+    property int percent: -1
+
+    readonly property bool known: valid && percent >= 0
+    // 分档即色：>50 绿 / 20~50 黄 / ≤20 红（<20 即 fatal 低电告警阈值，
+    // 与 BatteryBadge/告警条同源同语义；文字是主编码，颜色辅助）
+    readonly property color levelColor:
+        !known             ? Theme.textSecondary
+        : percent < 20     ? Theme.danger
+        : percent < 50     ? Theme.warning
+        :                  Theme.success
+    readonly property bool low: known && percent < 20
+    // 点亮格数：10 格满量程；保底 1 格让低电呼吸始终可见（0% 极罕见，
+    // 真实枯竭态由红色状态语与 fatal 告警承担）
+    property int litCount: known ? Math.max(1, Math.round(percent / 10)) : 0
+
+    Accessible.role: Accessible.Indicator
+    Accessible.name: known ? "电池电量 " + percent + "%"
+                           : "电池电量 无数据"
+
+    // ---------- 电池外壳（粗描边圆角矩形）+ 正极凸头 ----------
+    Rectangle {
+        id: shell
+        anchors {
+            left: parent.left; right: parent.right
+            top: parent.top
+            rightMargin: 6          // 右侧留凸头位（凸头 4 + 间隙 2）
+        }
+        height: 32
+        radius: Theme.radiusControl
+        color: Theme.fieldBg
+        border.width: 2
+        border.color: root.known ? Theme.borderStrong : Theme.border
+
+        Rectangle {
+            // 正极凸头：贴壳右缘外侧，垂直居中
+            x: shell.width + 2
+            anchors.verticalCenter: parent.verticalCenter
+            width: 4
+            height: 14
+            radius: 2
+            color: Theme.borderStrong
+        }
+
+        // ---------- 内部 10 格（间距走 spaceTight，格宽自适应卡宽） ----------
+        Item {
+            x: 5; y: 5
+            width: parent.width - 10
+            height: parent.height - 10
+
+            property int cellGap: Theme.spaceTight
+            property real cellW: (width - 9 * cellGap) / 10
+
+            Repeater {
+                model: 10
+                delegate: Rectangle {
+                    property bool lit: root.known && index < root.litCount
+                    x: index * (parent.cellW + parent.cellGap)
+                    width: parent.cellW
+                    height: parent.height
+                    radius: 4
+                    // 未点亮 = 更深一档底 + 细描边（在 fieldBg 壳内可辨）；
+                    // 点亮 = 档位色纯色，色变 150ms 传达档位切换
+                    color: lit ? root.levelColor : Theme.bgDeep
+                    border.width: 1
+                    border.color: lit ? root.levelColor : Theme.border
+                    visible: lit || root.known
+                    Behavior on color { ColorAnimation { duration: 150 } }
+
+                    // 低电呼吸告警（对齐告警条脉冲惯例 350ms×2；只在
+                    // 告警态运转，alwaysRunToEnd 防卡在半透明帧）
+                    SequentialAnimation on opacity {
+                        loops: Animation.Infinite
+                        running: root.low && root.visible && lit
+                        alwaysRunToEnd: true
+                        NumberAnimation { to: 0.35; duration: 350; easing.type: Easing.InOutQuad }
+                        NumberAnimation { to: 1.0; duration: 350; easing.type: Easing.InOutQuad }
+                    }
+                }
+            }
+        }
+
+        // ---------- 中央百分比叠字（等宽 mono，未报告显示 "—"） ----------
+        Text {
+            anchors.centerIn: parent
+            text: root.known ? root.percent + "%" : "—"
+            font.pixelSize: Theme.fontRingValue
+            font.family: Theme.fontFamilyMono
+            font.bold: true
+            color: root.low ? Theme.danger : Theme.textPrimary
+            style: Text.Outline
+            styleColor: "#A0000000"     // 半透明描边压彩格，保证读数可辨
+        }
+    }
+
+    // ---------- 状态行：档位色点 + 状态语（壳下方居中） ----------
+    Row {
+        id: statusRow
+        anchors {
+            horizontalCenter: shell.horizontalCenter
+            top: shell.bottom; topMargin: Theme.spaceXS
+        }
+        spacing: Theme.spaceXS
+
+        Rectangle {
+            width: 6; height: 6; radius: 3
+            anchors.verticalCenter: parent.verticalCenter
+            color: root.levelColor
+            Behavior on color { ColorAnimation { duration: 150 } }
+        }
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            text: !root.valid ? "无数据"
+                : !root.known ? "余量未报告"
+                : root.low ? "电量低"
+                : root.percent < 50 ? "电量中等"
+                : "电量充足"
+            font.pixelSize: Theme.fontCaption
+            color: root.levelColor
+        }
+    }
+
+    // ---------- invalid 遮罩（真实状态优先：无 BATTERY_STATUS 不伪装读数） ----------
+    Rectangle {
+        anchors.fill: parent
+        radius: Theme.radiusControl
+        color: Theme.hudMask
+        visible: !root.valid
+
+        Text {
+            anchors.centerIn: parent
+            text: "无数据"
+            font.pixelSize: Theme.fontCaption
+            font.family: Theme.fontFamilyMono
+            color: Theme.hudMaskText
+        }
+    }
+}
