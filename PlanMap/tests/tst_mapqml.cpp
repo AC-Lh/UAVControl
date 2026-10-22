@@ -199,14 +199,32 @@ void TestMapQml::instrumentValidityContractIsPresent()
     // 形态按数据性质分配——竖条=线性量（电池/链路），环=百分比/进度
     //（剩余飞行/返航余量/任务进度）。环用 ShaderEffect 弧零 Canvas，
     // 两组件同守 valid 遮罩 + Accessible 契约。
-    QVERIFY(source.count(QStringLiteral("RingGauge {")) == 3);
-    QVERIFY(source.count(QStringLiteral("ZoneBarGauge {")) == 2);
+    // 计数 5（2026-10-22 同步 a86282c）：决策行 3 环退役 2（返航/任务
+    // 上移为 PFD 竖条）剩 1，视频区两侧仪表簇加入 4 环（高度/地速/
+    // 电池/Home）。
+    QVERIFY(source.count(QStringLiteral("RingGauge {")) == 5);
+    // 计数 3（2026-10-22 同步 a86282c）：PFD 行返航/任务竖条旁区间条
+    // 加入 1（原决策行 2 处布局不变）
+    QVERIFY(source.count(QStringLiteral("ZoneBarGauge {")) == 3);
     const QString ring = qmlSource(QStringLiteral(":/qml/components/RingGauge.qml"));
     QVERIFY2(!ring.isEmpty(), "RingGauge.qml must be available to the test");
     QVERIFY(ring.contains(QStringLiteral("ShaderEffect")));
     QVERIFY(ring.contains(QStringLiteral("qrc:/qml/shaders/ring.frag")));
     QVERIFY(ring.contains(QStringLiteral("Accessible.name")));
     QVERIFY(ring.contains(QStringLiteral("等待数据")));
+    // 3/4 圆环（2026-10-22 用户要求，缺口朝下）：环表簇 4 件
+    // arcSpan 0.75 + arcStart 0.625、高度 76；shader 带 span 弧跨度、
+    // uStart 起始角与 uCenter 圆心偏移 uniform；决策行剩余飞行环保持
+    // 全环（不加 arcSpan，默认 1.0）
+    QVERIFY(ring.contains(QStringLiteral("property real arcSpan")));
+    QVERIFY(ring.contains(QStringLiteral("property real arcStart")));
+    const QString ringFrag = qmlSource(QStringLiteral(":/qml/shaders/ring.frag"));
+    QVERIFY2(!ringFrag.isEmpty(), "shaders/ring.frag must be available to the test");
+    QVERIFY(ringFrag.contains(QStringLiteral("uniform float span")));
+    QVERIFY(ringFrag.contains(QStringLiteral("uniform float uStart")));
+    QVERIFY(ringFrag.contains(QStringLiteral("uniform vec2  uCenter")));
+    QVERIFY(source.count(QStringLiteral("arcSpan: 0.75")) == 4);
+    QVERIFY(source.count(QStringLiteral("arcStart: 0.625")) == 4);
     const QString zbar = qmlSource(QStringLiteral(":/qml/components/ZoneBarGauge.qml"));
     QVERIFY2(!zbar.isEmpty(), "ZoneBarGauge.qml must be available to the test");
     QVERIFY(zbar.contains(QStringLiteral("Accessible.name")));
@@ -282,14 +300,17 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY2(!spdTape.isEmpty(), "SpeedTape.qml must be available to the test");
     QVERIFY(spdTape.contains(QStringLiteral("property bool valid")));
     QVERIFY(spdTape.contains(QStringLiteral("GND")));
-    // 行高钳制遗留断言：preferredHeight 计 5 处（THR/ASPD/V-S 三竖条 +
-    // GND 速度带 + ALT 高度带）；文本卡已退役，maximumHeight/compactRows
-    // 归零（count 防回归）
-    QVERIFY(source.count(QStringLiteral("Layout.preferredHeight: root.gaugeSize")) == 5);
+    // 行高钳制遗留断言：preferredHeight 计 7 处（THR/ASPD/V-S 三竖条 +
+    // GND 速度带 + ALT 高度带；2026-10-22 同步 a86282c：PFD 行加入返航/
+    // 任务两竖条）；文本卡已退役，maximumHeight/compactRows 归零
+    //（count 防回归）
+    QVERIFY(source.count(QStringLiteral("Layout.preferredHeight: root.gaugeSize")) == 7);
     QVERIFY(source.count(QStringLiteral("Layout.maximumHeight: root.gaugeSize")) == 0);
     QVERIFY(source.count(QStringLiteral("compactRows: true")) == 0);
-    // 顶部卡列上下填满卡行（副行按高度阈值自适应），卡列宽 168（原型）
-    QVERIFY(source.count(QStringLiteral("width: 168")) == 2);
+    // 顶部 2+2 TelemetryCard 卡列已退役（2026-10-21 用户定稿：环表仪表簇
+    // 取代，rightCardRow/videoDataLeft/videoDataRight，a86282c）。归零守护
+    // 防复活（组件文件 TelemetryCard.qml 保留备用）
+    QVERIFY(source.count(QStringLiteral("width: 168")) == 0);
 
     // 窗口目标 1920×1080（2026-10-15 用户指定），小屏按可用桌面收缩不超屏；
     // uiScale 按屏幕逻辑宽度自动分档；gaugeSize 放大 1/2（132→198，
@@ -303,17 +324,12 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     // 完全复用），文案随 armed 状态切换 —— 常驻 + 控制页各一处，≥2 验证常驻存在
     QVERIFY(source.count(QStringLiteral("armed ? \"上锁\" : \"解锁\"")) >= 2);
 
-    // 顶部遥测卡（2026-10-20 设计图定稿）：视频两侧 2+2 大数值卡
-    // （TelemetryCard，标题行右端三态状态点+标题英文+大值+副行）。
-    // 图传状态 chip + 连接/断开按钮已迁入顶栏（2026-10-21 用户要求，
-    // 互换态也常驻可见）；互换态标题行与卡列隐藏——此时 mapContainer
-    // 换父到本区，叠在地图上是误触陷阱
+    // 顶部遥测卡 2+2 卡列已退役（2026-10-21 环表仪表簇取代，a86282c）：
+    // 组件文件保留，main.qml 用法与专属属性归零守护
     const QString tcard = qmlSource(QStringLiteral(":/qml/components/TelemetryCard.qml"));
     QVERIFY2(!tcard.isEmpty(), "TelemetryCard.qml must be available to the test");
-    // 状态点三态（无效灰/警告琥珀/身份色）由组件契约保证
-    QVERIFY2(tcard.contains(QStringLiteral("property color accentColor")),
-             "TelemetryCard must expose accentColor for the title status dot");
-    QVERIFY(source.count(QStringLiteral("TelemetryCard {")) == 4);
+    QVERIFY(source.count(QStringLiteral("TelemetryCard {")) == 0);
+    QVERIFY(source.count(QStringLiteral("subLabel:")) == 0);
     QVERIFY(source.contains(QStringLiteral("text: \"关键遥测\"")));
     QVERIFY(source.contains(QStringLiteral("id: rightAreaTitleRow")));
     QVERIFY(source.count(QStringLiteral("visible: !root.contentSwapped && controlPanel.width >= 600")) == 2);
@@ -321,25 +337,11 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     // 图传组顶栏常驻契约（2026-10-21）：状态 chip + 连接按钮在顶栏
     //（GPS/电池徽章同排），并入 HTCAPTION 豁免账
     QVERIFY(source.contains(QStringLiteral("id: videoLinkGroup")));
-    // 文案契约（impeccable critique 2026-10-20）：副行一律纯中文，英文码只留
-    // en: 角标位；Home 术语统一向 Home；心跳/无传感器一律 "—" 不伪装读数。
-    // 空速卡副行：airspeedValid（SYS_STATUS 差压位）门控，未装传感器不显示 0
-    QVERIFY(source.contains(QStringLiteral("subLabel: \"空速\"")));
-    QVERIFY(source.contains(QStringLiteral("root.vehicle.airspeedValid")));
     // 解锁状态回退不得再出现假 "DISARMED" 读数（锚代码形态，注释允许提及）
     QVERIFY(!source.contains(QStringLiteral(": \"DISARMED\"")));
-    // 2+2 卡列（设计图定稿）：左列 相对高度(ALT HOME)/海拔、地速/空速；
-    // 右列 Home 距离(HOME DIST)/Home 方位、模式/解锁
-    QVERIFY(source.contains(QStringLiteral("title: \"相对高度\"; en: \"ALT HOME\"")));
-    QVERIFY(source.contains(QStringLiteral("subLabel: \"海拔\"")));
-    QVERIFY(source.contains(QStringLiteral("title: \"Home 距离\"; en: \"HOME DIST\"")));
-    QVERIFY(source.contains(QStringLiteral("subLabel: \"Home 方位\"")));
-    QVERIFY(source.contains(QStringLiteral("subLabel: \"解锁状态\"")));
     // 负零归一：舍入到 0 的读数不带负号（"-0.0" 读感是负高度）
     QVERIFY(source.contains(QStringLiteral("if (parseFloat(s) === 0) s = s.replace(\"-\", \"\")")));
     QVERIFY(source.contains(QStringLiteral("function rssiPercent()")));
-    // 模式卡健康语义身份色（状态点绿）
-    QVERIFY(source.contains(QStringLiteral("accentColor: Theme.success")));
     // 告警条右端健康摘要（EKF2/罗盘/GPS 速读）：无告警时显示，与计数
     // 角标互斥（有告警整段让位）；未连接显示"自检通过 · 等待飞控数据流"
     QVERIFY(source.contains(QStringLiteral("root.healthSummary()")));
@@ -347,12 +349,13 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
 
     // 无源视频区自动折叠：高度条件化（32px 标题条）+ 折叠态隐藏大件内容。
     // 把 1/3 栏高让给遥测/曲线 —— 最小窗口下内容区从 ~180px 回到 ~280px。
-    // O3：有流时高度改按画幅比自适应（streamAspect，上限 1/2 栏高）。
+    // O3：有流时高度改按画幅比自适应（streamAspect，2026-10-21 上限
+    // 1/2 → 1/3 栏高，视频更扁让高给仪表簇）。
     // 2026-10-21 三区比例协调：无流/互换态占位档 1/3 → 1/4——能量/任务行
     // 加入后仪表簇固定高 ~322px，空占位让高给数据观测区（详情页保底 200）
     QVERIFY(source.contains(QStringLiteral("readonly property bool videoCollapsed:")));
     QVERIFY(source.contains(QStringLiteral("readonly property real streamAspect:")));
-    QVERIFY(source.contains(QStringLiteral("rightPanel.height / 2")));
+    QVERIFY(source.contains(QStringLiteral("rightPanel.height / 3")));
     QVERIFY(source.contains(QStringLiteral("rightPanel.height / 4")));
     QVERIFY(source.contains(QStringLiteral("clip: true")));
 
@@ -1182,6 +1185,20 @@ void TestMapQml::p1SafetyPresentationContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("id: videoHintBox\n"
                                            "                visible: (root.videoFloating || root.contentSwapped)\n"
                                            "                         && !root.videoFullscreen && !videoStream.streaming")));
+    // 视频叠层 chip 用固定暗玻璃组（overlayDark/overlayBorder/overlayText/
+    // overlayForeground，不随主题翻转）——随主题的 overlay 在浅色主题是白玻璃，
+    // 压视频区浅灰底上白字直接消失；状态 chip 描边承载连接态（success/中性），
+    // 字色恒固定浅色（polish 2026-10-22）。空态取景括号全屏让位（P1-1 同逻辑）。
+    QVERIFY(source.count(QStringLiteral("color: Theme.overlayDark")) >= 3);
+    QVERIFY(source.contains(QStringLiteral(
+        "border.color: activeFocus ? Theme.accent\n"
+        "                              : videoStream.streaming ? Theme.success\n"
+        "                              : Theme.overlayBorder")));
+    QVERIFY(source.count(QStringLiteral(
+        "visible: videoImage.source == \"\" && !rightTopArea.videoCollapsed")) == 2);
+    QVERIFY(source.contains(QStringLiteral(
+        "visible: videoImage.source == \"\" && !rightTopArea.videoCollapsed\n"
+        "                     && !root.videoFullscreen")));
 
     // ---- P1-3：Canvas 读屏语义 ----
     const QString attitude = qmlSource(

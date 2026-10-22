@@ -1962,9 +1962,14 @@ ApplicationWindow {
                         spacing: Theme.spaceSM
 
                         // 相对高度环表（0~120m 量程，超量程满弧钳制）
+                        // 环表簇用 3/4 圆环（2026-10-22 用户要求，缺口朝下）：
+                        // 圆心居中弧从 7 点半扫到 4 点半，高度 96→76 让高
+                        // 给详情区（组件 arcSpan/arcStart 契约见其注释）
                         RingGauge {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 96
+                            Layout.preferredHeight: 76
+                            arcSpan: 0.75
+                            arcStart: 0.625
                             semanticName: "相对高度"
                             arcColor: Theme.accent
                             valid: root.vehicle ? root.vehicle.positionValid : false
@@ -1978,7 +1983,9 @@ ApplicationWindow {
                         // 地速环表（0~30 m/s 量程，与 ASPD 竖条同量程）
                         RingGauge {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 96
+                            Layout.preferredHeight: 76
+                            arcSpan: 0.75
+                            arcStart: 0.625
                             semanticName: "地速"
                             arcColor: Theme.warning
                             valid: root.vehicle ? root.vehicle.navigationValid : false
@@ -2031,10 +2038,12 @@ ApplicationWindow {
                         }
                         spacing: Theme.spaceSM
 
-                        // 电池余量环表（0~100%），分档即色
+                        // 电池余量环表（0~100%），分档即色（3/4 圆环同左列）
                         RingGauge {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 96
+                            Layout.preferredHeight: 76
+                            arcSpan: 0.75
+                            arcStart: 0.625
                             semanticName: "电池余量"
                             arcColor: root.vehicle && root.vehicle.batteryValid
                                       ? (root.vehicle.batteryRemaining < 25 ? Theme.danger
@@ -2052,7 +2061,9 @@ ApplicationWindow {
                         // Home 距离环表（0~5000m 量程，超量程满弧钳制）
                         RingGauge {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 96
+                            Layout.preferredHeight: 76
+                            arcSpan: 0.75
+                            arcStart: 0.625
                             semanticName: "Home 距离"
                             arcColor: Theme.info
                             valid: root.vehicle ? root.vehicle.homeNavigationValid : false
@@ -4661,39 +4672,6 @@ exit: PopupExitTransition { }
                 fillMode: Image.PreserveAspectFit
                 visible: source != "" }
 
-        // 四角瞄准框（2026-10-19 原型布局对齐）：静态取景角线压在画面上，
-        // 无流时低亮提示"这是取景区"，有流时 accent 点亮 HUD 感。纯静态
-        // 线条（无动画，符合动效预算）；全屏态隐藏——独占观影不给画面加框。
-        // Repeater 4 组（横线+竖线各 14px），index 奇偶定左右、前后定上下。
-        Repeater {
-            model: 4
-            Item {
-                anchors.fill: parent
-                anchors.margins: Theme.spaceSM
-                visible: !root.videoFullscreen
-                readonly property bool atLeft: index % 2 === 0
-                readonly property bool atTop: index < 2
-                readonly property color cornerColor: videoStream.streaming
-                                                     ? Theme.accent : Theme.textSoft
-                Rectangle {
-                    width: 14; height: 2
-                    color: parent.cornerColor
-                    anchors.left: parent.atLeft ? parent.left : undefined
-                    anchors.right: parent.atLeft ? undefined : parent.right
-                    anchors.top: parent.atTop ? parent.top : undefined
-                    anchors.bottom: parent.atTop ? undefined : parent.bottom
-                }
-                Rectangle {
-                    width: 2; height: 14
-                    color: parent.cornerColor
-                    anchors.left: parent.atLeft ? parent.left : undefined
-                    anchors.right: parent.atLeft ? undefined : parent.right
-                    anchors.top: parent.atTop ? parent.top : undefined
-                    anchors.bottom: parent.atTop ? undefined : parent.bottom
-                }
-            }
-        }
-
         // 空占位角标：无流时标识"这是什么区"；有流后画面本身即身份，
         // 常驻角标盖在画面上是纯噪音（P-distill 减法）。视频全屏时同样
         // 隐藏（P1-1）：左上角让位给全屏安全条，"这是什么区"的标识在
@@ -4707,30 +4685,48 @@ exit: PopupExitTransition { }
             anchors.margins: Theme.spaceXS
             spacing: Theme.spaceXS
 
-            // 停靠右栏普通态由右栏标题行的图传状态 chip 承担（2026-10-19
-            // 原型布局对齐），此处只服务悬浮/互换/全屏三态，避免同屏两份
+            // 停靠右栏普通态由顶栏图传组承担（2026-10-21 迁入顶栏），
+            // 此处只服务悬浮/互换两态，避免同屏两份。
+            // 固定暗玻璃组（overlayDark/overlayBorder/overlayForeground/
+            // overlayText，不随主题翻转——AGENTS 视频叠层约定）：随主题的
+            // overlay 在浅色主题是白玻璃，压视频区浅灰底上白字直接消失。
+            // radius 与顶栏同语义 chip（videoTitleChip）对齐为 4。
             Rectangle {
                 id: videoHintBox
                 visible: (root.videoFloating || root.contentSwapped)
                          && !root.videoFullscreen && !videoStream.streaming
                 width: videoHint.width + 12; height: videoHint.height + 6
-                radius: 8; color: Theme.overlay
-                border.width: 1; border.color: Theme.border
+                radius: 4; color: Theme.overlayDark
+                border.width: 1; border.color: Theme.overlayBorder
                 Text { id: videoHint; anchors.centerIn: parent
-                       text: "图传"; font.pixelSize: Theme.fontBody; color: Theme.textSoft }
+                       text: "图传"; font.pixelSize: Theme.fontBody; color: Theme.overlayForeground }
             }
             Rectangle {
                 id: videoStatusBox
                 visible: (root.videoFloating || root.contentSwapped)
                          && !root.videoFullscreen
                 width: videoStatusText.width + 12; height: videoStatusText.height + 6
-                radius: 8; color: Theme.overlay
-                border.width: 1; border.color: Theme.border
+                radius: 4; color: Theme.overlayDark
+                // 状态双通道（文字 + 描边色）：字面"未连接/statusText" +
+                // 描边 success/中性。字色恒用固定浅色——随主题的
+                // textSecondary/success 在浅色主题视频区叠层上对比不足。
+                activeFocusOnTab: true
+                border.width: activeFocus ? 2 : 1
+                border.color: activeFocus ? Theme.accent
+                              : videoStream.streaming ? Theme.success
+                              : Theme.overlayBorder
+                Keys.onReturnPressed: videoStatusMouse.clicked()
+                Keys.onEnterPressed: videoStatusMouse.clicked()
+                Keys.onSpacePressed: videoStatusMouse.clicked()
+                Accessible.role: Accessible.Button
+                Accessible.name: "图传状态，点击修改图传地址"
+                Accessible.onPressAction: videoStatusMouse.clicked()
                 Text { id: videoStatusText; anchors.centerIn: parent
                        text: videoStream.statusText; font.pixelSize: Theme.fontLabel
-                       color: videoStream.streaming ? Theme.success : Theme.textSecondary }
+                       color: Theme.overlayText }
                 // 点状态改地址：一键直连模式下唯一改地址入口（换图传 IP 场景）
                 MouseArea {
+                    id: videoStatusMouse
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
                     onClicked: videoUrlDialog.open()
@@ -4747,11 +4743,11 @@ exit: PopupExitTransition { }
             visible: root.videoFloating || root.contentSwapped || root.videoFullscreen
             anchors.right: parent.right; anchors.top: parent.top; anchors.margins: Theme.spaceXS
             width: videoConnectText.width + 16; height: 24
-            radius: 4; color: Theme.overlay
+            radius: 4; color: Theme.overlayDark
             // 键盘可达（C2/WCAG 2.1.1 + 2.4.7）：连接/断开图传是唯一入口按钮
             activeFocusOnTab: true
             border.width: activeFocus ? 2 : 1
-            border.color: activeFocus ? Theme.accent : Theme.border
+            border.color: activeFocus ? Theme.accent : Theme.overlayBorder
             Keys.onReturnPressed: videoConnectMouse.clicked()
             Keys.onEnterPressed: videoConnectMouse.clicked()
             Keys.onSpacePressed: videoConnectMouse.clicked()
@@ -4760,7 +4756,7 @@ exit: PopupExitTransition { }
             Accessible.onPressAction: videoConnectMouse.clicked()
             Text { id: videoConnectText; anchors.centerIn: parent
                    text: videoStream.streaming ? "断开" : "连接图传"
-                   font.pixelSize: Theme.fontBody; color: "white" }
+                   font.pixelSize: Theme.fontBody; color: Theme.overlayForeground }
             MouseArea {
                 id: videoConnectMouse
                 anchors.fill: parent
@@ -4783,11 +4779,15 @@ exit: PopupExitTransition { }
                font.pixelSize: Theme.fontHeading; color: Theme.textSecondary
                visible: videoImage.source == "" && !rightTopArea.videoCollapsed }
 
-        // 四角取景括号（2026-10-20 设计图）：空态青色 L 形角标框出画面区，
-        // 与占位文字同可见条件——有流即退，不与 HUD 叠加层抢画面。
+        // 四角取景括号（2026-10-20 设计图定稿；2026-10-22 polish 合并去重）：
+        // 空态青色 L 形角标框出画面区。与占位文字同可见条件——有流即退
+        //（P-distill：有流后画面本身即身份；原 10-19 双态取景框与本组
+        // 无流态双框重叠，已删）。全屏态同样隐藏——独占观影不给画面
+        // 加框，左上角让位全屏安全条（P1-1，与角标排同逻辑）。
         Item {
             anchors.fill: parent
             visible: videoImage.source == "" && !rightTopArea.videoCollapsed
+                     && !root.videoFullscreen
             Repeater {
                 model: [
                     { left: true,  top: true  },
@@ -4895,7 +4895,7 @@ exit: PopupExitTransition { }
             Accessible.role: Accessible.Button
             Accessible.name: videoFullscreen ? "退出视频全屏" : "视频全屏"
             Accessible.onPressAction: videoFullMouse.clicked()
-            Text { anchors.centerIn: parent; text: videoFullscreen ? "⊟" : "⊞"; font.pixelSize: Theme.fontIcon; color: "white" }
+            Text { anchors.centerIn: parent; text: videoFullscreen ? "⊟" : "⊞"; font.pixelSize: Theme.fontIcon; color: Theme.overlayForeground }
             MouseArea { id: videoFullMouse; anchors.fill: parent; onClicked: videoFullscreen = !videoFullscreen; cursorShape: Qt.PointingHandCursor }
         }
     }
