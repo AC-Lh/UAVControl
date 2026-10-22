@@ -18,6 +18,7 @@
 #include "control/flightcontrol.h"
 #include "control/missioncontrol.h"
 #include "control/parametercontrol.h"
+#include "control/compasscalibration.h"
 #include "core/chartexporter.h"
 #include "core/framelesshelper.h"
 #include "core/systemtheme.h"
@@ -297,6 +298,8 @@ int main(int argc, char *argv[])
                                   sitlControlsEnabled, &app);
     ParameterControl parameterControl(&mavlinkLink, &vehicleRegistry,
                                       sitlControlsEnabled, &app);
+    CompassCalibration compassCal(&mavlinkLink, &vehicleRegistry,
+                                  sitlControlsEnabled, &app);
 
     engine.rootContext()->setContextProperty("mavlinkLink", &mavlinkLink);
     engine.rootContext()->setContextProperty("vehicleRegistry", &vehicleRegistry);
@@ -304,6 +307,7 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("missionControl", &missionControl);
     engine.rootContext()->setContextProperty("parameterControl",
                                              &parameterControl);
+    engine.rootContext()->setContextProperty("compassCal", &compassCal);
     engine.rootContext()->setContextProperty("currentVehicle",
                                              vehicleRegistry.currentObject());
     qInfo() << "[Control] SITL controls enabled =" << sitlControlsEnabled;

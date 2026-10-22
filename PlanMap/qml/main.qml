@@ -138,9 +138,15 @@ ApplicationWindow {
     //   <2200（1080P 及以下）1.0；2200~3299（2K/4K@150%）1.2；≥3300（4K@100%）1.4
     // 4K@100% 无系统缩放时物理字过小是野外语读的硬伤，靠 uiScale 补偿；
     // 触摸屏确认后在此处再抬档即可整体放大到 44px 触摸标准，不必逐个改尺寸。
-    readonly property real uiScale: availW >= 3300 ? 1.4
-                                  : availW >= 2200 ? 1.2
-                                  : 1.0
+    // 固定窗口分辨率档（设置页）：下调缩放上限，避免小窗口大字体溢出。
+    readonly property real uiScale: {
+        var base = availW >= 3300 ? 1.4 : availW >= 2200 ? 1.2 : 1.0
+        // 自适应/铺满档保持 base 不变
+        if (appSettings.windowResolution === 1) return Math.min(base, 1.0)   // 1280×720
+        if (appSettings.windowResolution === 2) return Math.min(base, 1.15)  // 1600×900
+        if (appSettings.windowResolution === 3) return Math.min(base, 1.2)   // 1920×1080
+        return base
+    }
     // 圆形仪表直径：2026-10-15 用户指定放大 1/2 —— 132→198（窄右栏回退
     // 100→150 同比例）。不再乘 uiScale：五联仪表行（198×2 + 3 竖条 +
     // 间距 ≈ 576px 内容宽）必须放进 640px 右栏，乘 uiScale 1.4 档会溢出；
@@ -1116,6 +1122,17 @@ ApplicationWindow {
         selectedWaypoint = -1
     }
 
+    // 是否有任何 Popup/Dialog 打开（含 ComboBox 下拉等瞬态层）。
+    // 遍历 Overlay 的 children 而不是逐个枚举名字：弹层集合会持续增加，
+    // 枚举必然漏（删除航点快捷键曾因此漏掉设置页）。绑定依赖在首次求值时
+    // 建立在已存在弹层的 visible 上 —— 本项目的弹层都是静态声明，覆盖足够。
+    function anyPopupOpen() {
+        var items = Overlay.overlay.children
+        for (var i = 0; i < items.length; ++i)
+            if (items[i].visible) return true
+        return false
+    }
+
     // 航线总长。显式读一次 missionRevision 以建立依赖（见该属性的注释）。
     readonly property real missionDistanceM: {
         var rev = missionRevision
@@ -1199,12 +1216,14 @@ ApplicationWindow {
 
     // 保存的公共实现：显式保存与草稿自动保存共用，
     // 避免两处各写一遍 Home 回退逻辑而分叉。
-    function saveMissionAs(name) {
+    // key 可选：切机接力要用旧 key 落盘，其余调用沿用当前 key
+    function saveMissionAs(name, key) {
         if (missionModel.count === 0) return false
+        var k = (key === undefined) ? currentDroneKey : key
         var fallback = !homeValid
         var hLat = homeValid ? homeLat : Number(missionModel.get(0).lat)
         var hLon = homeValid ? homeLon : Number(missionModel.get(0).lon)
-        return missionFile.saveWpl(currentDroneKey, name, missionToVariantList(), hLat, hLon, fallback)
+        return missionFile.saveWpl(k, name, missionToVariantList(), hLat, hLon, fallback)
     }
 
     function doSaveMission() {
@@ -1235,10 +1254,12 @@ ApplicationWindow {
     // 草稿按飞机分目录（与其他任务文件同一套规则），所以切换飞机时天然不会串机。
     // 选"静默自动保存"而不是"弹框提醒"，是因为提醒会被习惯性忽略，自动保存不会 ——
     // 而丢一条规划好的航线比丢一个数字严重得多。
-    // M3/M4 实现切换飞机时，只需：切走前 saveDraft()、切入后 restoreDraft()。
+    // 切机接力由下方 onCurrentDroneKeyChanged 实现（切走用旧 key 落盘、切入恢复新机草稿）。
+    function saveDraftAs(key) {
+        saveMissionAs("_draft", key)
+    }
     function saveDraft() {
-        if (missionModel.count === 0) return
-        saveMissionAs("_draft")
+        saveDraftAs(currentDroneKey)
     }
 
     function restoreDraft() {
@@ -1257,6 +1278,23 @@ ApplicationWindow {
     }
     onMissionRevisionChanged: draftTimer.restart()
 
+    // 切机接力：key 变化的瞬间，用**旧 key**同步落一份草稿，再恢复新机草稿。
+    // 必须在这里同步落盘、不能等 draftTimer——防抖窗口（2s）内切机的话，
+    // Timer 触发时 currentDroneKey 已经换人，旧机的航线会写进新机的草稿目录
+    // （串机污染：B 机上传的是 A 机路线，且 B 原有草稿被覆盖）。落盘后立即停
+    // Timer，防止同一份内容稍后又被写给新机。新机没有草稿时保留当前编辑内容
+    // 不清空：保住"在办公室先规划（unassigned）→ 连机后上传"的流程。
+    // _draftKeyOwner 在 Component.onCompleted 里初始化为启动时的 key，
+    // 之前的 key 变化（实际上不会有）不落盘。
+    property string _draftKeyOwner: ""
+    onCurrentDroneKeyChanged: {
+        draftTimer.stop()
+        if (_draftKeyOwner !== "")
+            saveDraftAs(_draftKeyOwner)
+        _draftKeyOwner = currentDroneKey
+        restoreDraft()
+    }
+
     // ---- 窗口分辨率档（2026-10-16 设置页"显示"节）----
     // 把 appSettings.windowResolution 应用到本窗口。命令式赋值会取代
     // width/height 顶部的声明式绑定（QML 语义：赋值断开绑定），所以
@@ -1264,31 +1302,40 @@ ApplicationWindow {
     // 的屏幕上按可用桌面收缩——无边框窗口超屏的后果是右下按钮不可达。
     // "铺满"= 系统级最大化（拖动/贴边仍是原生行为）；从铺满切回固定档
     // 先还原 Windowed 再赋尺寸，覆盖最大化还原的旧几何。
-    function applyWindowResolution() {
-        switch (appSettings.windowResolution) {
-        case 1:
-            root.visibility = Window.Windowed
-            root.width  = Math.min(1280, availW)
-            root.height = Math.min(720,  availH)
-            break
-        case 2:
-            root.visibility = Window.Windowed
-            root.width  = Math.min(1600, availW)
-            root.height = Math.min(900,  availH)
-            break
-        case 3:
-            root.visibility = Window.Windowed
-            root.width  = Math.min(1920, availW)
-            root.height = Math.min(1080, availH)
-            break
-        case 4:
-            root.visibility = Window.Maximized
-            break
-        default:
-            root.visibility = Window.Windowed
-            root.width  = Math.min(1920, availW)
-            root.height = Math.min(1080, availH)
+    // 延迟 200ms 确保窗口已创建完成，避免 Component.onCompleted 中的赋值被初始绑定覆盖
+    Timer {
+        id: windowResTimer
+        interval: 200
+        repeat: false
+        onTriggered: {
+            switch (appSettings.windowResolution) {
+            case 1:
+                root.width  = Math.min(1280, availW)
+                root.height = Math.min(720,  availH)
+                root.visibility = Window.Windowed
+                break
+            case 2:
+                root.width  = Math.min(1600, availW)
+                root.height = Math.min(900,  availH)
+                root.visibility = Window.Windowed
+                break
+            case 3:
+                root.width  = Math.min(1920, availW)
+                root.height = Math.min(1080, availH)
+                root.visibility = Window.Windowed
+                break
+            case 4:
+                root.visibility = Window.Maximized
+                break
+            default:
+                root.width  = Math.min(1920, availW)
+                root.height = Math.min(1080, availH)
+                root.visibility = Window.Windowed
+            }
         }
+    }
+    function applyWindowResolution() {
+        windowResTimer.start()
     }
 
     // 根级唯一 Component.onCompleted（同一对象重复声明会致命，合并入口）
@@ -1317,6 +1364,7 @@ ApplicationWindow {
                 && appSettings.mavlinkPort !== mavlinkLink.listenPort) {
             mavlinkLink.start(appSettings.mavlinkPort)
         }
+        root._draftKeyOwner = root.currentDroneKey
         root.restoreDraft()
         applySavedChartConfig()
         // 窗口分辨率档（P4 设置页）：启动恢复上次的窗口尺寸/最大化态
@@ -5362,6 +5410,7 @@ exit: PopupExitTransition { }
         anchors.fill: parent
         z: 60
         store: appSettings
+        currentVehicle: root.vehicle
         satelliteMode: root.satelliteMode
         uiScaleValue: root.uiScale
         // 图传预设：数据与落盘函数都归 main.qml（单一真相），设置页只做管理 UI
@@ -5400,11 +5449,17 @@ exit: PopupExitTransition { }
     // 航点编辑是高频动作，每次删除都去右键菜单会非常低效。
     Shortcut {
         sequences: [StandardKey.Delete, "Backspace"]
-        // 必须排除"对话框打开"的情况。QML 的 Shortcut 默认是 Qt.WindowShortcut：
-        // 只要窗口有焦点就生效，而且会在焦点项之前拦截按键 ——
+        // 必须排除"焦点不在航点操作面"的情况。QML 的 Shortcut 默认是
+        // Qt.WindowShortcut：只要窗口有焦点就生效，而且会在焦点项之前拦截按键 ——
         // 结果是在"航线文件"对话框里输入文件名时按退格，会删掉选中的航点而不是删字符。
         // 这类冲突只有真正往文本框里打字才会暴露，静态检查与"能启动"都发现不了。
-        enabled: root.selectedWaypoint > 0 && !missionFileDialog.visible
+        // 排除法曾经只枚举 missionFileDialog，后来设置页的文本框里按退格
+        // 又静默删航点 —— 枚举必然漏（弹层会持续增加），改为两层通用防线：
+        // 1) 全窗覆盖层（设置页）显式排除；2) 其余 Popup/Dialog（含各确认框、
+        // ComboBox 下拉等瞬态层）经 Overlay.overlay 统一探测，未来新增弹层不再漏。
+        enabled: root.selectedWaypoint > 0
+                 && !settingsPage.visible
+                 && !root.anyPopupOpen()
         onActivated: root.deleteSelectedWaypoint()
     }
 
