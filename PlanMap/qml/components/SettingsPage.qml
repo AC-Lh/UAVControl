@@ -115,13 +115,17 @@ Rectangle {
 
     // ============ 头部：返回 + 标题 ============
     // G-chrome 分层：设置页是全屏覆盖层，headerBar 与主界面顶栏同属
-    // "chrome 层"（全局导航），统一 bgDeep + borderStrong 分隔线，
-    // 与工作区（surface）一眼分层。
+    // "chrome 层"（全局导航），borderStrong 分隔线与工作区（surface）
+    // 一眼分层。G-layer 2026-10-23：与顶栏同步走 chrome 头部微渐变
+    //（全库唯一允许的渐变，见 Theme.qml 渐变限档）。
     Rectangle {
         id: headerBar
         anchors { top: parent.top; left: parent.left; right: parent.right }
         height: Math.round(44 * Theme.screenScale)
-        color: Theme.bgDeep
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: Theme.chromeGradTop }
+            GradientStop { position: 1.0; color: Theme.chromeGradBottom }
+        }
 
         Rectangle {
             anchors { left: parent.left; right: parent.right; bottom: parent.bottom }

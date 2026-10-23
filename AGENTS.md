@@ -62,6 +62,7 @@ docs\            设计规格与可视化指南
 - 字号一律走 Theme.font* 五档令牌 + screenScale/dataScale 双输入缩放，禁止魔数。
 - 动效预算：只传达状态（层切换/模态开合/选中反馈/告警色变），全部 ≤240ms OutCubic；遥测数值/告警脉冲/仪表平滑/地图/ComboBox popup 不动，**禁止花哨动画**。
 - 渐变/发光/投影**不设禁令**（2026-10-22 用户决策解禁，原"禁止发光/渐变"废止；DronePFD 等既有纯色实现不变，是否引入新效果按需个案决定）。底线仍是两条：颜色收敛 Theme 令牌（半透明叠层可用 #AARRGGBB 或新增令牌档）+ 深/浅/柔雾三主题逐一验证可读。刻度线/告警色等细线与小字号元素上叠加发光会直接降低辨识度，引入前自查对比度。
+- **渐变限档与四层约定（G-layer 2026-10-23）**：全库唯一允许的渐变是 chrome 头部条微渐变（`chromeGradTop`→`chromeGradBottom`，明度差 ~1.1:1 近乎不可察，仅顶栏/设置页头部）；主按钮/药丸/卡片/语义色一律平色，按压反馈走 surfacePressed 色变。层次感靠"层+线"而非光效：四层色阶越抬越亮（bgDeep→surface→surfaceRaised，fieldBg 反向下陷=输入框），结构用 1px border（常规）/borderStrong（激活/浮层）表达，禁止用渐变/发光造层次（AI 模板脸的来源）。
 - 同锚点多 chip 必须收进 Row/RowLayout（不可见项自动跳位），禁止条件 margin 或互相锚定。
 - 窗口恒无边框（WM_NCCALCSIZE + DWMWA_BORDER_COLOR），仅保留 DWM 阴影与 Win11 圆角。
 

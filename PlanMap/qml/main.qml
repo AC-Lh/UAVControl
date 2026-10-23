@@ -1469,14 +1469,20 @@ ApplicationWindow {
         // 放在窗口最顶而不是右栏内部，是因为它约束的是整个作业上下文
         // （地图、视频、遥测三处都跟随当前选中机），不属于任何单一分区。
         // G-chrome 分层（对照 QGC / Auterion / DJI Pilot 2 的全局工具栏
-        // 惯例）：顶栏属"chrome 层"，用 bgDeep 比工作区深一档，一眼分清
+        // 惯例）：顶栏属"chrome 层"，比工作区深一档，一眼分清
         // 全局状态条与业务面板；分隔线同步加强一档保证深底上分界可读。
+        // G-layer 2026-10-23：顶栏底走 chrome 头部微渐变（chromeGradTop→
+        // chromeGradBottom，明度差 ~1.1:1 近乎不可察，让 chrome"沉"下去）
+        // ——全库唯一允许的渐变，限档见 Theme.qml，其余控件一律平色。
         // 高度 32 与市面 GCS 顶栏下限一致（原 30 塞 22px 徽章偏挤），
         // 须与 main.cpp 的 setTitleBarHeight(32) 保持同步。
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: 32
-            color: Theme.bgDeep
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: Theme.chromeGradTop }
+                GradientStop { position: 1.0; color: Theme.chromeGradBottom }
+            }
 
             // 底部一条分隔线，避免状态栏和下方内容糊在一起
             Rectangle {

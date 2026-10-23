@@ -21,9 +21,10 @@ import QtQuick.Shapes 1.12
 //
 // 业务契约（与 main.qml 绑定、tst_mapqml 锚定一致）：
 //   valid=false 不是"航向未知读数"，必须显示"无航向数据"遮罩。
-//   homeBearing（返航方位）用绝对方位角，-1 = 无数据（白环隐藏）——
-//   这个"该往哪转"的标记必须保留。航点方位标记已按用户要求退役
-//   （2026-10-22），"该往哪飞"由地图航线与任务进度竖条承担。
+//   homeBearing（返航方位）用绝对方位角，-1 = 无数据——盘面白环已按
+//   用户要求退役（2026-10-23），数值仍经 Accessible 语义层报告。
+//   航点方位标记已按用户要求退役（2026-10-22），"该往哪飞"由地图
+//   航线与任务进度竖条承担。
 Item {
     id: root
 
@@ -190,18 +191,11 @@ Item {
         }
     }
 
-    // ---- 方位标记（绝对方位，固定盘面位置；极坐标绑定）----
-    // homeBearing：空心白环（返航）
-    Rectangle {
-        visible: root.homeBearing >= 0
-        width: root._R * 0.14; height: width
-        radius: width / 2
-        color: "transparent"
-        border.width: 2
-        border.color: root.cTick
-        x: root._cx + Math.cos((root.homeBearing - 90) * Math.PI / 180) * root._R * 0.62 - width / 2
-        y: root._cy + Math.sin((root.homeBearing - 90) * Math.PI / 180) * root._R * 0.62 - height / 2
-    }
+    // ---- 方位标记 ----
+    // homeBearing 空心白环（0.62R 处小圆圈）已按用户要求退役
+    //（2026-10-23"罗盘内的小圆圈可以删除掉了"）。属性与读屏语义保留：
+    // 返航方位数值仍经 Accessible.name 报告，main.qml 绑定不断（契约
+    // 测试锚定），只是不再画盘面圆环。
 
     // ---- 底部航向读数（参考件"盘外底部"位置，等宽字体）----
     Text {

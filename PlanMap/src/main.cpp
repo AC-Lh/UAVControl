@@ -13,6 +13,7 @@
 #include <QFont>
 #include <QTimer>
 #include <QSslSocket>
+#include <QSurfaceFormat>
 #include <QWindow>
 
 #include "control/flightcontrol.h"
@@ -202,6 +203,18 @@ int main(int argc, char *argv[])
     // 必须在构造 QGuiApplication 之前开启，否则高 DPI 屏上界面会异常偏小。
     QGuiApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QGuiApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
+
+    // 抗锯齿（2026-10-23 组件锯齿修复）：Qt Quick 场景窗口默认 0 samples、
+    // 无 MSAA，而 Qt 5 的两处绘制全依赖帧缓冲多重采样做边缘 AA——
+    //   · QtQuick.Shapes（GeometryRenderer）：Qt 5 自身不做边缘 AA，罗盘
+    //     指针（CompassGauge）的 PathSvg 全靠它；
+    //   · 所有旋转图元：姿态仪天地/地平线/刻度梯（DronePFD）是滚转旋转
+    //     的矩形，非轴向直边在 0 sample 下硬边锯齿 + 滚转时闪烁爬行。
+    // 8x MSAA 在桌面 GPU 上开销可忽略（整窗一块多重采样 FBO，非逐元素）。
+    // 必须在 QGuiApplication 构造前设置默认格式才生效。
+    QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
+    fmt.setSamples(8);
+    QSurfaceFormat::setDefaultFormat(fmt);
 
     // QSettings（Qt.labs.settings 持久化）的标识：不设这两个值，
     // QSettings 初始化失败，全部配置保存静默失效（启动日志有

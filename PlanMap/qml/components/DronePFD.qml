@@ -250,9 +250,12 @@ Item {
                         opacity: spdPanel.edgeFade(yC)
 
                         Rectangle {
-                            x: parent.width - (parent.major ? 14 : 12)
+                            // 刻度长随 _k 缩放（同高度带：46/36×_k，2026-10-23 二次加长）
+                            x: parent.width - (parent.major ? Math.max(12, Math.round(46 * root._k))
+                                                            : Math.max(10, Math.round(36 * root._k)))
                             y: parent.major ? Math.round(parent.yC) - 1 : Math.round(parent.yC)
-                            width: parent.major ? 14 : 12
+                            width: parent.major ? Math.max(12, Math.round(46 * root._k))
+                                                : Math.max(10, Math.round(36 * root._k))
                             height: parent.major ? 2 : 1
                             color: parent.major ? Theme.hudPrimary : Theme.hudMinor
                         }
@@ -439,17 +442,20 @@ Item {
                 border.color: Theme.bgDeep
             }
 
-            // ---- 滚转弧轨（±45°，24 段短线段拼连续弧）----
-            // hudMinor：原 hudBezel 对暗盘对比仅 ~2.2:1，弧轨形同虚设
+            // ---- 滚转弧轨（±45°，12 段短线段拼连续弧）----
+            // hudMinor：原 hudBezel 对暗盘对比仅 ~2.2:1，弧轨形同虚设。
+            // 24 段（3.75° 间距）过密显得糊成一片（2026-10-23 用户反馈
+            // "上弯形刻度过于密集影响观感"），减半到 12 段（7.5° 间距），
+            // 与 15° 滚转刻度错档呼吸
             Repeater {
-                model: 24
+                model: 12
                 Item {
                     width: 2
                     height: adi.height / 2 - 4
                     x: adi.width / 2 - width / 2
                     y: 4
                     transformOrigin: Item.Bottom
-                    rotation: -45 + (index + 0.5) * 3.75
+                    rotation: -45 + (index + 0.5) * 7.5
                     Rectangle {
                         anchors { top: parent.top; horizontalCenter: parent.horizontalCenter }
                         width: 2
@@ -597,8 +603,17 @@ Item {
                 readonly property real pxPer: (yBot - yTop) / (2 * windowM)
                 property real _disp: root.positionValid ? root.altitude : 0
                 Behavior on _disp { NumberAnimation { duration: 120; easing.type: Easing.InOutQuad } }
+                // 整数分裂（2026-10-23 高度带掉帧修复）：高度带 51 格 +
+                // 4.4px/m，连续 _disp 驱动时每个动画帧重估全部 delegate 的
+                // m/几何/显隐并逐米跨越重排版数字，120Hz 屏 8.33ms 帧预算
+                // 下掉帧（空速带 21 格、10.9px/(m/s)，压力仅约 1/4 所以不
+                // 卡）。现 m/文字/几何只随整数跨越（_dispInt）重估，连续
+                // 运动交给刻度容器单个 Translate（每帧一次 GPU 变换）。
+                readonly property int _dispInt: Math.round(_disp)
+                readonly property real _frac: _disp - _dispInt
 
-                function yOf(v) { return (yTop + yBot) / 2 - (v - _disp) * pxPer }
+                // 整数基准位（不含亚像素部分，亚像素由容器 Translate 提供）
+                function yOfBase(m) { return (yTop + yBot) / 2 - (m - _dispInt) * pxPer }
                 function edgeFade(yc) {
                     var half = (yBot - yTop) / 2
                     var d = Math.abs(yc - (yTop + yBot) / 2) / Math.max(1, half - 14)
@@ -615,33 +630,49 @@ Item {
                 }
 
                 // 刻度：窗 ±25m，1m 一格，5m 主刻度带数字（1m 间距仅 ~4.5px，
-                // 次刻度保持 1px 整数像素防糊成色带；主刻度 2px + 亮数字）
-                Repeater {
-                    model: 51
-                    Item {
-                        readonly property int m: Math.ceil(altPanel._disp - altPanel.windowM) + index
-                        readonly property bool major: m % 5 === 0
-                        readonly property real yC: altPanel.yOf(m)
-                        width: altPanel.width
-                        y: 0
-                        visible: yC > altPanel.yTop - 6 && yC < altPanel.yBot + 6
-                        opacity: altPanel.edgeFade(yC)
+                // 次刻度保持 1px 整数像素防糊成色带；主刻度 2px + 亮数字）。
+                // 结构见 yOfBase/_frac 注释：delegate 定位在整数基准位，
+                // 容器 Translate 补亚像素连续运动——每帧仅一次变换更新。
+                Item {
+                    anchors.fill: parent
+                    transform: Translate { y: altPanel._frac * altPanel.pxPer }
 
-                        Rectangle {
-                            x: parent.width - (parent.major ? 14 : 12)
-                            y: parent.major ? Math.round(parent.yC) - 1 : Math.round(parent.yC)
-                            width: parent.major ? 14 : 12
-                            height: parent.major ? 2 : 1
-                            color: parent.major ? Theme.hudPrimary : Theme.hudMinor
-                        }
-                        Text {
-                            visible: parent.major
-                            x: 4
-                            y: Math.round(parent.yC - height / 2)
-                            text: parent.m
-                            font.pixelSize: Theme.fontGaugeReadout
-                            font.family: Theme.fontFamilyMono
-                            color: Theme.hudPrimary
+                    Repeater {
+                        model: 51
+                        Item {
+                            readonly property int m: altPanel._dispInt - altPanel.windowM + index
+                            readonly property bool major: m % 5 === 0
+                            readonly property real yC: altPanel.yOfBase(m)
+                            // 屏幕位 = 整数基准 + 容器亚像素（显隐/淡出按屏幕位算，
+                            // 与视觉一致；几何 y 保持整数基准，每帧零重排）
+                            readonly property real yScreen: yC + altPanel._frac * altPanel.pxPer
+                            width: altPanel.width
+                            y: 0
+                            visible: yScreen > altPanel.yTop - 6 && yScreen < altPanel.yBot + 6
+                            opacity: altPanel.edgeFade(yScreen)
+
+                            Rectangle {
+                                // 刻度长随 _k 缩放（2026-10-23 二次加长：14→18px
+                                // 用户实测无感——绝对像素在参考件比例下占比过小；
+                                // 现 46/36×_k 在 300 高盘约 28/22px，占带宽
+                                // 42%/33%，下限保窄右栏 4 位数字不重叠）
+                                x: parent.width - (parent.major ? Math.max(12, Math.round(46 * root._k))
+                                                                : Math.max(10, Math.round(36 * root._k)))
+                                y: parent.major ? Math.round(parent.yC) - 1 : Math.round(parent.yC)
+                                width: parent.major ? Math.max(12, Math.round(46 * root._k))
+                                                    : Math.max(10, Math.round(36 * root._k))
+                                height: parent.major ? 2 : 1
+                                color: parent.major ? Theme.hudPrimary : Theme.hudMinor
+                            }
+                            Text {
+                                visible: parent.major
+                                x: 4
+                                y: Math.round(parent.yC - height / 2)
+                                text: parent.m
+                                font.pixelSize: Theme.fontGaugeReadout
+                                font.family: Theme.fontFamilyMono
+                                color: Theme.hudPrimary
+                            }
                         }
                     }
                 }

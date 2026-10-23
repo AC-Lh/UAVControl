@@ -839,8 +839,8 @@ void TestMapQml::themeSingletonLoadsAndSwitches()
     QQmlEngine engine;
 
     // 探针：深色板取值 → 切浅色 → 等动画到浅色板 → 切柔雾 → 柔雾板取值。
-    // bgDeep 深板 #131518 / 浅板 #F2F3F4 / 柔雾板 #292C3C——三值必须都
-    // 取到且互不相同（G-color 2026-10-17：深浅板中性化换值，柔雾不动）。
+    // bgDeep 深板 #0A0C0E / 浅板 #E7E1D5 / 柔雾板 #292C3C——三值必须都
+    // 取到且互不相同（G-layer 2026-10-23：深浅两板换工程分层板，柔雾不动）。
     const char *probe =
         "import QtQml 2.12\n"
         "import \"components\"\n"
@@ -880,14 +880,14 @@ void TestMapQml::themeSingletonLoadsAndSwitches()
     const QColor darkBg = obj->property("darkBg").value<QColor>();
     const bool switched = obj->property("switched").toBool();
     QVERIFY2(switched, "Theme.isDark must default to true (dark)");
-    QVERIFY2(darkBg == QColor(QStringLiteral("#131518")),
-             qPrintable(QStringLiteral("dark bgDeep expected #131518, got %1")
+    QVERIFY2(darkBg == QColor(QStringLiteral("#0A0C0E")),
+             qPrintable(QStringLiteral("dark bgDeep expected #0A0C0E, got %1")
                            .arg(darkBg.name())));
 
     // 切换后 lightBg 仍绑定 Theme.bgDeep——等 Behavior 动画（240ms）走完
     // 必须到达浅色板值（QTRY_ 内部驱动事件循环，动画得以推进）
     QTRY_COMPARE(obj->property("lightBg").value<QColor>(),
-                 QColor(QStringLiteral("#F2F3F4")));
+                 QColor(QStringLiteral("#E7E1D5")));
     QVERIFY2(darkBg != obj->property("lightBg").value<QColor>(),
              "theme switch must change token values");
 
