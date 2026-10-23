@@ -25,6 +25,7 @@
         <file>qml/components/PieChart.qml</file>
         <file>qml/components/BarChart.qml</file>
         <file>qml/components/SettingsPage.qml</file>
+        <file>qml/components/ParamPanel.qml</file>
         <file>qml/components/DetailTabButton.qml</file>
         <file>qml/components/DetailSection.qml</file>
         <file>qml/components/ThemeField.qml</file>

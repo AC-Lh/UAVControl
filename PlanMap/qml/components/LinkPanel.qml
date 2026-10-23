@@ -129,6 +129,8 @@ ColumnLayout {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.preferredWidth: 196
                     Layout.preferredHeight: 186
+                    arcSpan: 0.75
+                    arcStart: 0.625
                     title: "质量"
                     unit: "%"
                     value: localPct >= 0 ? localPct.toString() : "—"
@@ -264,6 +266,8 @@ ColumnLayout {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.preferredWidth: 196
                     Layout.preferredHeight: 186
+                    arcSpan: 0.75
+                    arcStart: 0.625
                     title: "远端"
                     unit: "%"
                     value: remotePct >= 0 ? remotePct.toString() : "—"

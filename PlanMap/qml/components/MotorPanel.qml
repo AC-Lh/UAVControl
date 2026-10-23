@@ -233,10 +233,14 @@ ColumnLayout {
                     }
 
                     // 输出环表（RPM / PWM 档双形态；无源 → "等待数据"）
+                    // 3/4 环缺口朝下（2026-10-23 图2 定稿）：title/读数/单位
+                    // 下移进缺口，指针不再穿过中央文字（全环档重叠根因）
                     RingGauge {
                         Layout.alignment: Qt.AlignHCenter
                         Layout.preferredWidth: 158
                         Layout.preferredHeight: 150
+                        arcSpan: 0.75
+                        arcStart: 0.625
                         title: card.gaugeTitle
                         unit: card.gaugeUnit
                         value: card.gaugeValue
