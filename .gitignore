@@ -23,6 +23,7 @@ Makefile.Release
 .vscode/
 .idea/
 .trae/
+.workbuddy/
 docs/superpowers/
 Thumbs.db
 desktop.ini
