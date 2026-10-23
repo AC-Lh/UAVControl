@@ -347,29 +347,43 @@ Item {
             }
 
             // ---- 姿态运动层（纯色天地 + 地平线带 + 俯仰刻度）----
+            // clip 与 rotation 必须分层（2026-10-23 仿真测试修复）：QML 的
+            // clip 在 Item 自身坐标系裁剪后再随 Item 整体旋转，clip+rotation
+            // 同体会让矩形裁剪框跟着滚转转出盘面——大滚转角时天地色溢出
+            // 圆弧外（45° 滚转下边缘中点外溢可达 ~0.2×盘宽，固定遮罩环
+            // 盖不住）。现 attLayer 只裁剪不旋转，滚转+俯仰变换移入内层
+            // attMover（变换组合顺序与原同体写法一致，显示行为不变）。
             Item {
                 id: attLayer
                 anchors.fill: parent
                 clip: true
-                rotation: -adi._dispRoll
-                transform: Translate { y: adi._dispPitch * adi.sens }
 
-                Rectangle {
-                    anchors.centerIn: parent
-                    width: parent.width * 2.4
-                    height: parent.height * 3
-                    color: Theme.hudSky
+                Item {
+                    id: attMover
+                    anchors.fill: parent
+                    rotation: -adi._dispRoll
+                    transform: Translate { y: adi._dispPitch * adi.sens }
+
+                    // 天地矩形 2.4×6 倍盘面：旋转后须完整盖住方形裁剪窗
+                    //（窗角距盘心 0.707×盘宽）加俯仰平移（±90° 平移
+                    // ≈1.36×盘高）——原 3 倍高在大俯仰角下会露底色，6 倍
+                    // 覆盖到 ±150° 俯仰。
                     Rectangle {
-                        anchors { top: parent.verticalCenter; left: parent.left; right: parent.right }
-                        height: parent.height / 2
-                        color: Theme.hudGround
+                        anchors.centerIn: parent
+                        width: parent.width * 2.4
+                        height: parent.height * 6
+                        color: Theme.hudSky
+                        Rectangle {
+                            anchors { top: parent.verticalCenter; left: parent.left; right: parent.right }
+                            height: parent.height / 2
+                            color: Theme.hudGround
+                        }
+                        Rectangle {
+                            anchors { top: parent.verticalCenter; topMargin: -2; left: parent.left; right: parent.right }
+                            height: 4
+                            color: Theme.hudHorizonGreen
+                        }
                     }
-                    Rectangle {
-                        anchors { top: parent.verticalCenter; topMargin: -2; left: parent.left; right: parent.right }
-                        height: 4
-                        color: Theme.hudHorizonGreen
-                    }
-                }
 
                 // 俯仰刻度梯（每 5° 一格，逢 10° 长线 + 双侧标数）
                 Repeater {
@@ -378,8 +392,8 @@ Item {
                         readonly property int p: (index - 8) * 5
                         readonly property bool major: p % 10 === 0
                         visible: p !== 0
-                        x: (attLayer.width - width) / 2
-                        y: attLayer.height / 2 - height / 2 - p * adi.sens
+                        x: (attMover.width - width) / 2
+                        y: attMover.height / 2 - height / 2 - p * adi.sens
                         spacing: 3
                         Text {
                             visible: parent.major
@@ -404,6 +418,7 @@ Item {
                             color: Theme.hudPrimary
                         }
                     }
+                }
                 }
             }
 

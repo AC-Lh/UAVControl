@@ -91,6 +91,7 @@ docs\            设计规格与可视化指南
 - **测试进程必须 QGuiApplication**（默认 offscreen）：QML 探针实例化 QQuickControl 读 QStyleHints，QCoreApplication 下 0xC0000005；QML stub 必须用 setContextProperty 注册（组件内非限定名只走上下文链），stub 的 Q_INVOKABLE 用 property var 函数模拟。
 - **同步读动画中间值会拿到过渡态颜色**，断言前等动画完成。
 - **Positioner（Column/Row）的 implicitWidth 按子项当前 width 计算**——子项 width 绑父 implicitWidth 是真绑定环，实测布局随机错乱（标签与值挤同行，qmllint 查不出）。子项块内右/中对齐用"父级显式固定宽 + 子项 width: parent.width + horizontalAlignment"，不绑 implicitWidth（视频右数据列即此写法）。
+- **clip 与 rotation 禁止同一 Item**（2026-10-23 姿态仪仿真溢出首例）：clip 在 Item 自身坐标系裁剪后才随 Item 整体旋转，rotation 一转裁剪框跟着转出目标区域——矩形窗旋转 45° 时边缘中点外溢可达 ~0.2×边长，固定遮罩环盖不住。须拆两层：外层只 clip 不旋转，内层只做旋转/平移变换（AttitudeIndicator 与 DronePFD 姿态层即此结构）。
 
 ## 7. 环境与进程坑（Windows）
 
@@ -103,6 +104,7 @@ docs\            设计规格与可视化指南
 - **QML 新引入 import 模块后必须重跑 deploy.ps1**（2026-10-22 罗盘换 Shapes 首例）：qrc 内嵌 qml 不经 windeployqt 扫描源目录就不会部署对应 QML 插件（如 QtQuick\Shapes），qmllint/契约测试全查不出（测试 offscreen 加载走 Qt 安装目录），只有真实启动报"模块未安装"才裁决——新增 import 后冒烟前先 deploy。
 - 树莓派远端（图传/数传调试）：plink/pscp + 固定 hostkey 指纹，`-batch` 必须配 `-hostkey`；sudo 密码禁止内嵌命令，root 操作写脚本让用户自跑。SSH 免密走 `ssh pi137`（~/.ssh/config 绑定专用免口令密钥 `id_ed25519_pi137`，直接 `ssh zf@192.168.137.91` 会失败——主密钥有口令保护）。
 - 树莓派数传链路（2026-10-22 搭建）：飞控 USB（ArduPilot fmuv3，`/dev/serial/by-id/usb-ArduPilot_fmuv3_*`，115200）→ 树莓派 mavlink-router（源码 `~/mavlink-router`，meson 编译需加 `-Dsystemdsystemunitdir=/lib/systemd/system` 绕过缺 libsystemd-dev）→ UDP 双出口：电台网 192.168.1.100:14550（主，实测遥测流 ~3KB/s）+ 热点网 192.168.137.1:14550（冗余）。systemd 服务 `mavlink-router.service` 开机自启；重装/改配置重跑 `~/mavlink-router/install-mavlink-router.sh`（root，用户自跑）。GCS 侧 PlanMap 默认监听 14550，真机接入配 `MAVLINK_PEER=192.168.1.20`。
+- **GCS 数传双后端（2026-10-23 串口直连落地）**：UDP 监听或串口直连二选一（8N1 无流控固定，设置页数传链路节配置，键 `mavlinkTransport`/`mavlinkSerialName`/`mavlinkBaud`/`mavlinkAutoConnect`）。自动识别走独立 worker 线程试探 115200/57600（串口枚举绝不能进主线程——USB CDC 驱动会挂死 GUI）；串口恢复失败自动回退 UDP 且**不改写设置**（下次启动仍按串口恢复）；首次连上主动请求遥测流（旧 `REQUEST_DATA_STREAM` + 新 `SET_MESSAGE_INTERVAL` 双路径）。配置语义与回退规则详见 README 5a，勿在本文件重复展开。测试工程 tests.pro 故意不链 serialport，`serialAvailable=false` 覆盖 QML 串口档隐藏分支——串口 C++ 新逻辑要保证无串口形态可编过。
 
 ## 8. 改动自检清单（提交前）
 

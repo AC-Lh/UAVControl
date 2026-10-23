@@ -3,9 +3,24 @@
   libssl-1_1-x64.dll
   libcrypto-1_1-x64.dll
 
-版本要求见 ..\..\..\README.md「快速开始 → OpenSSL 准备」：1.1.1 系列，且必须是 1.1.1h 及以上
+版本要求见 ..\..\..\README.md「5b 之前的第 2 节 → OpenSSL 准备」：1.1.1 系列，且必须是 1.1.1h 及以上
 
-发布时需把这两个文件拷到 PlanMap.exe 同级目录（windeployqt 不会代劳）。
+发布时需把这两个文件拷到 PlanMap.exe 同级目录（windeployqt 不会代劳），
+推荐直接用：pwsh -NoProfile -File tools\deploy.ps1 -OpenSslSource PlanMap\third_party\openssl\bin
 
-注意：目前 build-release/release/ 里那两个是开发期临时从本机第三方应用里取的，
-仅供解封使用，发布前必须替换为可信来源并记录版本号 + SHA256。
+============================================================
+当前目录内 DLL 的来源与校验记录（2026-10-23 落位）
+============================================================
+来源：FireDaemon 官方构建包（OpenSSL 官方 wiki Binaries 页推荐的 Windows
+分发渠道之一），下载地址：
+  https://download.firedaemon.com/FireDaemon-OpenSSL/openssl-1.1.1w.zip
+  （zip 内路径 openssl-1.1/x64/bin/，x86 子目录未采用）
+版本：1.1.1w（1.1.1 系列最终版，满足 ≥1.1.1h 要求）
+
+SHA256（下载后原样拷入，未做任何修改）：
+  libssl-1_1-x64.dll    A2A8CA61ED7490251332E9792F797E76FBCD3AFDA51D8FED6CC8E7165FAAE295
+  libcrypto-1_1-x64.dll BA485625776661186E664CC1FB5B5B460A96406FE05AC2F17EAD060EABDD7F84
+
+历史备注：2026-10-23 之前 build-release/release/ 里的 DLL 是开发期临时从本机
+第三方应用里取的（同为 1.1.1w 但哈希不同、来源不可审计），已由本目录的
+FireDaemon 构建替换部署。对外发布以本目录 DLL + 本记录为准。

@@ -51,4 +51,8 @@ private slots:
     void servoAndEscTelemetryFeedMotors();
     void auxPortServoOutputIsIgnored();
     void motorTelemetryBecomesStale();
+    // 机体振动（2026-10-23 L3：VIBRATION 消费）：原值直读 + stale + 畸形包防御
+    void vibrationExposesAxesAndClipping();
+    void vibrationBecomesStale();
+    void nonFiniteVibrationPacketIsRejected();
 };

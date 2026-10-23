@@ -125,6 +125,18 @@ class VehicleState : public QObject
     // motorsChanged）
     Q_PROPERTY(bool motorsValid READ motorsValid NOTIFY motorsChanged)
 
+    // 机体振动（2026-10-23 L3：VIBRATION 消息消费）：三轴振动水平（m/s²，
+    // ArduPilot 报文原值）与三轴加速度计削波累计计数。该流默认不常发，
+    // 链路层首连时经 SET_MESSAGE_INTERVAL 请求 1Hz。无效/过期
+    // vibrationValid=false，UI 显示 "—" 不伪装 0（真实状态优先）。
+    Q_PROPERTY(bool vibrationValid READ vibrationValid NOTIFY vibrationChanged)
+    Q_PROPERTY(double vibrationX READ vibrationX NOTIFY vibrationChanged)
+    Q_PROPERTY(double vibrationY READ vibrationY NOTIFY vibrationChanged)
+    Q_PROPERTY(double vibrationZ READ vibrationZ NOTIFY vibrationChanged)
+    Q_PROPERTY(quint32 vibrationClip0 READ vibrationClip0 NOTIFY vibrationChanged)
+    Q_PROPERTY(quint32 vibrationClip1 READ vibrationClip1 NOTIFY vibrationChanged)
+    Q_PROPERTY(quint32 vibrationClip2 READ vibrationClip2 NOTIFY vibrationChanged)
+
 public:
     explicit VehicleState(QObject *parent = nullptr);
     explicit VehicleState(quint8 sysid, QObject *parent);
@@ -237,6 +249,14 @@ public:
     int motorsRevision() const { return m_motorsRevision; }
     bool motorsValid() const { return m_motorsValid; }
 
+    bool vibrationValid() const { return m_vibrationValid; }
+    double vibrationX() const { return m_vibrationX; }
+    double vibrationY() const { return m_vibrationY; }
+    double vibrationZ() const { return m_vibrationZ; }
+    quint32 vibrationClip0() const { return m_vibrationClip0; }
+    quint32 vibrationClip1() const { return m_vibrationClip1; }
+    quint32 vibrationClip2() const { return m_vibrationClip2; }
+
 signals:
     void identityChanged();
     void heartbeatChanged();
@@ -266,6 +286,7 @@ signals:
     void firmwareChanged();
     void motorsChanged();
     void motorsRevisionChanged();
+    void vibrationChanged();
 
 private:
     // 动力遥测单电机记录：两层有效性——记录层（最近包里该通道是否上报）
@@ -439,6 +460,16 @@ private:
     bool m_motorsValid = false;
     int m_motorsRevision = 0;
     QVariantList m_motorsCache;
+
+    // 机体振动：VIBRATION 原值直读，stale 窗口与其他遥测同规
+    double m_vibrationX = 0.0;
+    double m_vibrationY = 0.0;
+    double m_vibrationZ = 0.0;
+    quint32 m_vibrationClip0 = 0;
+    quint32 m_vibrationClip1 = 0;
+    quint32 m_vibrationClip2 = 0;
+    bool m_vibrationValid = false;
+    QElapsedTimer m_vibrationAge;
 
     int m_staleTimeoutMs = 3000;
 };

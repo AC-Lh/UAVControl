@@ -4,6 +4,7 @@
 #include "core/vehiclestate.h"
 
 #include <cstring>
+#include <limits>
 
 #include <QtTest>
 
@@ -186,6 +187,15 @@ mavlink_message_t radioStatusMessage(uint8_t rssi, uint8_t remrssi, uint8_t txbu
     mavlink_message_t msg{};
     mavlink_msg_radio_status_pack(1, 1, &msg, rssi, remrssi, txbuf, noise,
                                   remnoise, rxerrors, fixed);
+    return msg;
+}
+
+// 机体振动（2026-10-23 L3）：VIBRATION 三轴 + 三轴削波累计
+mavlink_message_t vibrationMessage(float x, float y, float z,
+                                   uint32_t clip0, uint32_t clip1, uint32_t clip2)
+{
+    mavlink_message_t msg{};
+    mavlink_msg_vibration_pack(1, 1, &msg, 0, x, y, z, clip0, clip1, clip2);
     return msg;
 }
 
@@ -965,4 +975,59 @@ void TestVehicleState::motorTelemetryBecomesStale()
     QVERIFY(!state.property("motorsValid").toBool());
     const QVariantList motors = state.property("motors").toList();
     QVERIFY(!motors[0].toMap().value("pwmValid").toBool());
+}
+
+// 机体振动（L3）：初始无数据 valid=false（UI "—"），VIBRATION 到包后
+// 三轴原值与三轴削波累计直读，重复到包以最新为准
+void TestVehicleState::vibrationExposesAxesAndClipping()
+{
+    VehicleState state;
+    QVERIFY(!state.vibrationValid());
+
+    state.handleMessage(vibrationMessage(0.4f, 0.3f, 0.8f, 2, 0, 5));
+    QVERIFY(state.vibrationValid());
+    QVERIFY(qAbs(state.vibrationX() - 0.4) < 0.001);
+    QVERIFY(qAbs(state.vibrationY() - 0.3) < 0.001);
+    QVERIFY(qAbs(state.vibrationZ() - 0.8) < 0.001);
+    QCOMPARE(state.vibrationClip0(), 2u);
+    QCOMPARE(state.vibrationClip1(), 0u);
+    QCOMPARE(state.vibrationClip2(), 5u);
+
+    // 累计计数随包推进（单调不减语义由飞控侧保证，地面站直读不加工）
+    state.handleMessage(vibrationMessage(0.5f, 0.6f, 0.7f, 3, 1, 5));
+    QCOMPARE(state.vibrationClip0(), 3u);
+    QCOMPARE(state.vibrationClip1(), 1u);
+    QVERIFY(qAbs(state.vibrationZ() - 0.7) < 0.001);
+}
+
+// 振动数据过期：stale 窗口后 valid 翻 false（不把最后读数伪装成实时）
+void TestVehicleState::vibrationBecomesStale()
+{
+    VehicleState state;
+    state.setStaleTimeoutMs(20);
+    state.handleMessage(vibrationMessage(0.4f, 0.3f, 0.8f, 0, 0, 0));
+    QVERIFY(state.vibrationValid());
+
+    QTest::qWait(60);
+    state.expireStaleData();
+    QVERIFY(!state.vibrationValid());
+}
+
+// 畸形包防御：非有限 float 整包拒绝（与姿态/HUD 同规），
+// 有效位不点亮、旧值不被污染
+void TestVehicleState::nonFiniteVibrationPacketIsRejected()
+{
+    VehicleState state;
+    state.handleMessage(vibrationMessage(0.4f, 0.3f, 0.8f, 1, 2, 3));
+    QVERIFY(state.vibrationValid());
+
+    const float nanValue = std::numeric_limits<float>::quiet_NaN();
+    state.handleMessage(vibrationMessage(nanValue, 0.3f, 0.8f, 9, 9, 9));
+    QVERIFY(state.vibrationValid());
+    QVERIFY(qAbs(state.vibrationX() - 0.4) < 0.001);
+    QCOMPARE(state.vibrationClip0(), 1u);
+
+    state.handleMessage(vibrationMessage(0.4f, std::numeric_limits<float>::infinity(), 0.8f, 9, 9, 9));
+    QVERIFY(qAbs(state.vibrationY() - 0.3) < 0.001);
+    QCOMPARE(state.vibrationClip1(), 2u);
 }

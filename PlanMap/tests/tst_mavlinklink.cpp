@@ -391,9 +391,13 @@ void TestMavlinkLink::requestsTelemetryStreamsAfterFirstHeartbeat()
 
     bool sawRequestStream = false;
     bool sawSetInterval = false;
+    // L3 振动流请求：VIBRATION 不在飞控默认流里，不主动请求则机体振动
+    // 全程盲区——与 ATTITUDE 档同判据（msgid + 间隔值）
+    bool sawVibInterval = false;
     QElapsedTimer timer;
     timer.start();
-    while (timer.elapsed() < 2000 && !(sawRequestStream && sawSetInterval)) {
+    while (timer.elapsed() < 2000
+           && !(sawRequestStream && sawSetInterval && sawVibInterval)) {
         if (!receiver.waitForReadyRead(200) && !receiver.hasPendingDatagrams()) {
             continue;
         }
@@ -426,11 +430,18 @@ void TestMavlinkLink::requestsTelemetryStreamsAfterFirstHeartbeat()
                         QCOMPARE(static_cast<int>(c.param2), 100000);
                         sawSetInterval = true;
                     }
+                    if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL
+                        && static_cast<int>(c.param1)
+                           == static_cast<int>(MAVLINK_MSG_ID_VIBRATION)) {
+                        QCOMPARE(static_cast<int>(c.param2), 1000000);
+                        sawVibInterval = true;
+                    }
                 }
             }
         }
     }
     QVERIFY2(sawRequestStream, "REQUEST_DATA_STREAM not sent");
     QVERIFY2(sawSetInterval, "SET_MESSAGE_INTERVAL not sent");
+    QVERIFY2(sawVibInterval, "VIBRATION SET_MESSAGE_INTERVAL not sent");
     link.stop();
 }

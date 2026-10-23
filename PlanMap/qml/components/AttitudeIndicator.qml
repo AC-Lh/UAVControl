@@ -73,6 +73,11 @@ Rectangle {
         : "姿态指示器：等待姿态数据"
 
     // ================= 1. 姿态运动层（纯色天地 + 地平线带 + 俯仰刻度） =================
+    // clip 与 rotation 必须分层（2026-10-23 仿真测试修复，DronePFD 同步）：
+    // QML 的 clip 在 Item 自身坐标系裁剪后再随 Item 整体旋转，clip+rotation
+    // 同体会让矩形裁剪框跟着滚转转出盘面——大滚转角时天地色溢出圆弧外
+    // （45° 滚转下边缘中点外溢可达 ~0.2×盘宽，固定遮罩环盖不住）。
+    // 现 attitudeLayer 只裁剪不旋转，滚转+俯仰变换移入内层 attitudeMover。
     Item {
         id: attitudeLayer
         anchors.fill: parent
@@ -80,70 +85,77 @@ Rectangle {
         // root.clip 已放开给 maskRing 外扩让路）。四角月牙溢出区由
         // 末端 maskRing 沿弧遮盖（见文件头"圆角实现"）。
         clip: true
+
         // 核心变换：滚转旋转（旋转中心=盘几何中心）+ 俯仰平移（抬头地平线下移）。
         // 平移走 Translate——anchors.fill 钉住 x/y，直接赋 y 与锚定冲突
         //（Qt 5.12 锚定项几何不可写）
-        rotation: -root._dispRoll
-        transform: Translate { y: root._dispPitch * root.pitchSensitivity }
+        Item {
+            id: attitudeMover
+            anchors.fill: parent
+            rotation: -root._dispRoll
+            transform: Translate { y: root._dispPitch * root.pitchSensitivity }
 
-        // 天（纯色平涂，宽 2.4 倍、高 3 倍覆盖大姿态与滚转角）
-        Rectangle {
-            anchors.centerIn: parent
-            width: parent.width * 2.4
-            height: parent.height * 3
-            color: Theme.hudSky
-            // 地：下半区同尺寸纯色矩形（贴天地上线）
+            // 天（纯色平涂，宽 2.4 倍、高 6 倍——高须覆盖旋转后方形裁剪窗
+            // 角距（0.707×盘宽）加俯仰平移（±90° ≈1.36×盘高），原 3 倍
+            // 在大俯仰角下露底色，6 倍覆盖到 ±150° 俯仰）
             Rectangle {
-                anchors { top: parent.verticalCenter; left: parent.left; right: parent.right }
-                height: parent.height / 2
-                color: Theme.hudGround
-            }
-            // 地平线绿带（4px，取代旧白色细线——参考图定稿）
-            Rectangle {
-                anchors { top: parent.verticalCenter; topMargin: -2; left: parent.left; right: parent.right }
-                height: 4
-                color: Theme.hudHorizonGreen
-            }
-        }
-
-        // 俯仰刻度梯（2026-10-22 参考件加密）：每 5° 一格，逢 10° 长线并
-        // 左右两侧标数（数字-横线-数字，参考件双侧标数）；精确落在
-        // deg × pitchSensitivity 偏移位。±40 覆盖盘面可视范围（198 高、
-        // 3px/° ≈ ±33°，留滚转余量），越界项由 attitudeLayer.clip 裁掉。
-        Repeater {
-            model: 17
-            // 显式 x/y 定位（Qt 5.12 坑：anchors.centerOffset 是 QPointF
-            // 值类型，其 .y 子属性不可写——实测加载失败；锚定项直接赋 y
-            // 同样冲突，故用几何中心 + 偏移算式）
-            Row {
-                readonly property int p: (index - 8) * 5
-                readonly property bool major: p % 10 === 0
-                // 0° 由地平线绿带表达，刻度梯不重复画
-                visible: p !== 0
-                x: (attitudeLayer.width - width) / 2
-                y: attitudeLayer.height / 2 - height / 2 - p * root.pitchSensitivity
-                spacing: Theme.spaceXS
-                Text {
-                    visible: parent.major
-                    text: Math.abs(parent.p)
-                    font.pixelSize: Theme.fontGaugeTick
-                    font.family: Theme.fontFamilyMono
-                    color: Theme.hudPrimary
-                }
+                anchors.centerIn: parent
+                width: parent.width * 2.4
+                height: parent.height * 6
+                color: Theme.hudSky
+                // 地：下半区同尺寸纯色矩形（贴天地上线）
                 Rectangle {
-                    width: parent.major ? Math.round(root.width * 0.17)
-                                        : Math.round(root.width * 0.07)
-                    height: parent.major ? 2 : 1
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: Theme.hudPrimary
-                    opacity: parent.major ? 1.0 : 0.55
+                    anchors { top: parent.verticalCenter; left: parent.left; right: parent.right }
+                    height: parent.height / 2
+                    color: Theme.hudGround
                 }
-                Text {
-                    visible: parent.major
-                    text: Math.abs(parent.p)
-                    font.pixelSize: Theme.fontGaugeTick
-                    font.family: Theme.fontFamilyMono
-                    color: Theme.hudPrimary
+                // 地平线绿带（4px，取代旧白色细线——参考图定稿）
+                Rectangle {
+                    anchors { top: parent.verticalCenter; topMargin: -2; left: parent.left; right: parent.right }
+                    height: 4
+                    color: Theme.hudHorizonGreen
+                }
+            }
+
+            // 俯仰刻度梯（2026-10-22 参考件加密）：每 5° 一格，逢 10° 长线并
+            // 左右两侧标数（数字-横线-数字，参考件双侧标数）；精确落在
+            // deg × pitchSensitivity 偏移位。±40 覆盖盘面可视范围（198 高、
+            // 3px/° ≈ ±33°，留滚转余量），越界项由 attitudeLayer.clip 裁掉。
+            Repeater {
+                model: 17
+                // 显式 x/y 定位（Qt 5.12 坑：anchors.centerOffset 是 QPointF
+                // 值类型，其 .y 子属性不可写——实测加载失败；锚定项直接赋 y
+                // 同样冲突，故用几何中心 + 偏移算式）
+                Row {
+                    readonly property int p: (index - 8) * 5
+                    readonly property bool major: p % 10 === 0
+                    // 0° 由地平线绿带表达，刻度梯不重复画
+                    visible: p !== 0
+                    x: (attitudeMover.width - width) / 2
+                    y: attitudeMover.height / 2 - height / 2 - p * root.pitchSensitivity
+                    spacing: Theme.spaceXS
+                    Text {
+                        visible: parent.major
+                        text: Math.abs(parent.p)
+                        font.pixelSize: Theme.fontGaugeTick
+                        font.family: Theme.fontFamilyMono
+                        color: Theme.hudPrimary
+                    }
+                    Rectangle {
+                        width: parent.major ? Math.round(root.width * 0.17)
+                                            : Math.round(root.width * 0.07)
+                        height: parent.major ? 2 : 1
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: Theme.hudPrimary
+                        opacity: parent.major ? 1.0 : 0.55
+                    }
+                    Text {
+                        visible: parent.major
+                        text: Math.abs(parent.p)
+                        font.pixelSize: Theme.fontGaugeTick
+                        font.family: Theme.fontFamilyMono
+                        color: Theme.hudPrimary
+                    }
                 }
             }
         }
