@@ -22,6 +22,7 @@ TelemetryChart 1.0 TelemetryChart.qml
 PieChart 1.0 PieChart.qml
 BarChart 1.0 BarChart.qml
 SettingsPage 1.0 SettingsPage.qml
+ParamPanel 1.0 ParamPanel.qml
 DetailTabButton 1.0 DetailTabButton.qml
 DetailSection 1.0 DetailSection.qml
 ThemeField 1.0 ThemeField.qml

@@ -110,6 +110,7 @@ Rectangle {
         { key: "video",   name: "图传",   desc: "RTSP/SRT 视频接入" },
         { key: "link",    name: "数传链路", desc: "MAVLink UDP" },
         { key: "sensor",  name: "传感器", desc: "罗盘与校准" },
+        { key: "params",  name: "飞控参数", desc: "读取与写入飞控参数" },
         { key: "about",   name: "关于",   desc: "版本与部署信息" }
     ]
 
@@ -1354,6 +1355,12 @@ Rectangle {
 
                     Item { Layout.fillHeight: true }
                 }
+            }
+
+            // ================= 飞控参数 =================
+            // ParamPanel 自管滚动（内部 ListView）+ 填满内容区；
+            // parameterControl 是全局 context property，面板内直接读写
+            ParamPanel {
             }
 
             // ================= 关于 =================

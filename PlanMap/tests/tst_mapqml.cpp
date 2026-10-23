@@ -83,6 +83,10 @@ void TestMapQml::flightControlUiContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("v.armed && v.gpsValid && v.homeValid")));
     QVERIFY(source.contains(QStringLiteral("controlActionDisabledReason(actions[i][0])")));
     QVERIFY(source.contains(QStringLiteral("root.controlGateSummary() !== \"\"")));
+    // 门禁态去重（2026-10-23 用户截图反馈两行红字重复）：
+    // controlGateSummary 不再兜底返回 blockReason——同义门禁/链路文案由
+    // statusText 独自承载，本行只留确认提示与逐操作前置条件
+    QVERIFY(source.contains(QStringLiteral("两行红字重复")));
     QVERIFY(source.contains(QStringLiteral("text: flightControl.busy ? \"处理中\" : \"清除状态\"")));
     QVERIFY(source.contains(QStringLiteral("enabled: !flightControl.busy && flightControl.statusCode !== 0")));
     QVERIFY(source.contains(QStringLiteral("enabled: !flightControl.busy")));
@@ -257,6 +261,10 @@ void TestMapQml::instrumentValidityContractIsPresent()
     // 0 进度空轨道可见性（2026-10-22 用户反馈：空环与窗口底同色不可辨）：
     // 轨道必须走仪表外圈令牌 gaugeRing，不得退回 borderStrong 透明档
     QVERIFY(ring.contains(QStringLiteral("Theme.gaugeRing")));
+    // 指针形态（2026-10-23 二轮定稿）：维持 3px 细针原样——粗圆头短棒
+    // 用户看实机后否决；重叠由读数下移进 3/4 环缺口解决（见各调用点
+    // arcSpan 断言），与针形无关
+    QVERIFY(ring.contains(QStringLiteral("width: 3")));
     QVERIFY(!ring.contains(QStringLiteral("NumberAnimation")));
     QVERIFY(!ring.contains(QStringLiteral("Consolas")));
     const QString ringFrag = qmlSource(QStringLiteral(":/qml/shaders/ring.frag"));
@@ -457,10 +465,11 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     // 若回退成实例侧 handler，QML 覆盖语义会静默吞掉组件级重绘
     QVERIFY(chart.contains(QStringLiteral("onSamplesChanged: refresh()")));
     // 页签样式已收敛进 DetailTabButton：业务语义只剩 label/count
-    // （详情/动力/链路/曲线/航线/控制/参数 7 个；链路页签 2026-10-22 新增）
+    // （详情/动力/链路/曲线/航线/控制 6 个；参数页签 2026-10-23 迁入系统设置页）
     QVERIFY(source.contains(QStringLiteral("label: \"曲线\"")));
-    QVERIFY(source.count(QStringLiteral("DetailTabButton {")) == 7);
-    QVERIFY(source.contains(QStringLiteral("label: \"参数\"")));
+    QVERIFY(source.count(QStringLiteral("DetailTabButton {")) == 6);
+    QVERIFY2(!source.contains(QStringLiteral("label: \"参数\"")),
+             "param tab must stay migrated to the settings page");
     QVERIFY(source.contains(QStringLiteral("function pushChartSample()")));
     QVERIFY(source.contains(QStringLiteral("root.clearChartSamples()")));
 
@@ -600,16 +609,27 @@ void TestMapQml::visualizationDashboardContractsPresent()
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
     QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
 
-    // ---- D1：看板不再存在，页签 7 个（详情/动力/链路/曲线/航线/控制/
-    //      参数；链路页签 2026-10-22 新增） ----
-    QVERIFY(source.count(QStringLiteral("DetailTabButton {")) == 7);
-    // 参数页 2026-10-22 恢复（协议层 ParameterControl 闭环 + UI 入口回归）：
-    // 页面持 paramModel 命令式刷新（Q_INVOKABLE 不可当绑定源）、
+    // ---- D1：看板不再存在，页签 6 个（详情/动力/链路/曲线/航线/控制；
+    //      链路页签 2026-10-22 新增、参数页签 2026-10-23 迁入系统设置页） ----
+    QVERIFY(source.count(QStringLiteral("DetailTabButton {")) == 6);
+    // 参数页 2026-10-23 迁入设置页（协议层 ParameterControl 闭环不变）：
+    // 面板持 paramModel 命令式刷新（Q_INVOKABLE 不可当绑定源）、
     // bulk 读取按钮与行内写入按钮走 canControl 门禁
-    QVERIFY(source.contains(QStringLiteral("id: paramPage")));
-    QVERIFY(source.contains(QStringLiteral("paramModel = parameterControl.paramList(")));
-    QVERIFY(source.contains(QStringLiteral("onClicked: parameterControl.requestAll()")));
-    QVERIFY(source.contains(QStringLiteral("onClicked: parameterControl.setParam(")));
+    const QString paramPanel = qmlSource(
+        QStringLiteral(":/qml/components/ParamPanel.qml"));
+    QVERIFY2(!paramPanel.isEmpty(), "ParamPanel.qml must be available to the test");
+    QVERIFY(paramPanel.contains(QStringLiteral("paramModel = parameterControl.paramList(")));
+    QVERIFY(paramPanel.contains(QStringLiteral("onClicked: parameterControl.requestAll()")));
+    QVERIFY(paramPanel.contains(QStringLiteral("onClicked: parameterControl.setParam(")));
+    QVERIFY(paramPanel.contains(QStringLiteral("enabled: parameterControl.canControl")));
+    // 设置页承载参数管理：分类注册 + ParamPanel 挂载（缺一即失联）
+    const QString settingsPage = qmlSource(
+        QStringLiteral(":/qml/components/SettingsPage.qml"));
+    QVERIFY2(!settingsPage.isEmpty(), "SettingsPage.qml must be available to the test");
+    QVERIFY(settingsPage.contains(QStringLiteral("key: \"params\"")));
+    QVERIFY(settingsPage.contains(QStringLiteral("ParamPanel {")));
+    QVERIFY2(!source.contains(QStringLiteral("id: paramPage")),
+             "param page must stay migrated to the settings page");
     QVERIFY2(!source.contains(QStringLiteral("label: \"看板\"")),
              "dashboard tab must stay retired");
     QVERIFY2(!source.contains(QStringLiteral("label: \"机队\"")),
@@ -1122,6 +1142,21 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "    // 真实实现是 Q_INVOKABLE 方法（main.qml 调 missionsRoot()）\n"
         "    property var missionsRoot: function() { return \"C:/stub/missions\" }\n"
         "  }\n"
+        "  property QtObject parameterControl: QtObject {\n"
+        "    objectName: \"parameterControl\"\n"
+        "    // 2026-10-23 ParamPanel 迁入设置页：探针补参数协议 stub\n"
+        "    //（Q_INVOKABLE 用 property var 函数模拟，AGENTS 既定模式）\n"
+        "    property int paramCount: 0\n"
+        "    property int state: 0\n"       // 供 ParamPanel 的 Connections onStateChanged 连接（property 自带 change signal）
+        "    property int bulkState: 0\n"
+        "    property int singleState: 0\n"
+        "    property int progressReceived: 0\n"
+        "    property string statusText: \"stub\"\n"
+        "    property bool canControl: false\n"
+        "    property var paramList: function(f) { return [] }\n"
+        "    property var requestAll: function() { }\n"
+        "    property var setParam: function(n, v) { }\n"
+        "  }\n"
         "  property QtObject systemTheme: QtObject {\n"
         "    objectName: \"systemTheme\"\n"
         "    property bool appUsesDarkTheme: false\n"   // 跟随系统档 → 应切浅色
@@ -1140,7 +1175,7 @@ void TestMapQml::settingsPageLoadsAndApplies()
         QStringLiteral("appSettings"),   QStringLiteral("tileDownloader"),
         QStringLiteral("videoStream"),   QStringLiteral("mavlinkLink"),
         QStringLiteral("compassCal"),    QStringLiteral("missionFile"),
-        QStringLiteral("systemTheme")
+        QStringLiteral("parameterControl"), QStringLiteral("systemTheme")
     };
     for (const QString &name : stubNames) {
         QObject *stub = stubs->findChild<QObject *>(name);
@@ -1726,6 +1761,10 @@ void TestMapQml::motorPanelContractIsPresent()
     // 环表 RPM→PWM 档降级链
     QVERIFY(panel.contains(QStringLiteral("gaugeMax = 10000")));
     QVERIFY(panel.contains(QStringLiteral("gaugeMax = 100")));
+    // 环表 3/4 环缺口朝下（2026-10-23 图2 定稿）：读数进底部缺口区，
+    // 指针不穿中央 title/数值（全环档重叠根因）
+    QVERIFY(panel.contains(QStringLiteral("arcSpan: 0.75")));
+    QVERIFY(panel.contains(QStringLiteral("arcStart: 0.625")));
     // revision 驱动显式刷新（QVariantList 不建绑定依赖）
     QVERIFY(panel.contains(QStringLiteral("onMotorsRevisionChanged: _refreshCards()")));
     // 读屏语义进卡片（含无效项 "未知" 表达）
@@ -1771,6 +1810,10 @@ void TestMapQml::linkPanelContractIsPresent()
     // 五格信号条与双环
     QVERIFY(panel.contains(QStringLiteral("barCount")));
     QVERIFY(panel.contains(QStringLiteral("remoteRssiRaw")));
+    // 双环 3/4 环缺口朝下（2026-10-23 与动力环同步）：读数进底部缺口，
+    // 指针不穿中央 title/数值
+    QVERIFY(panel.contains(QStringLiteral("arcSpan: 0.75")));
+    QVERIFY(panel.contains(QStringLiteral("arcStart: 0.625")));
     // 无源项零呈现（参考件的编造数据面不得回流——锚定字符串字面量，
     // 头注释的合规说明不算回流）
     QVERIFY2(!panel.contains(QStringLiteral("\"dBm\"")),

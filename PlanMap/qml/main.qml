@@ -97,7 +97,7 @@ ApplicationWindow {
     onHeightChanged: if (videoFloating) videoContainer.clampFloatPos()
 
     // ---- 离线包（瓦片预下载）----
-    property int  offlinePackRadiusKm: 5
+    property int  offlinePackRadiusKm: 10
     property int  offlinePackZoomMax: 17
     // zoomMin 自动 = zoomMax - 3（低缩放瓦片数少、覆盖大，多下几层不亏）
     readonly property int offlinePackZoomMin:
@@ -316,11 +316,14 @@ ApplicationWindow {
     }
 
     function controlGateSummary() {
-        if (!flightControl.canControl || !controlConfirmCheck
-                || !controlConfirmCheck.checked)
-            return flightControl.canControl
-                    ? "请确认当前连接是 SITL 仿真"
-                    : flightControl.blockReason
+        // 门禁未启用/链路未连接/busy 等 blockReason 态不在此重复——命令
+        // 状态行 statusText 已承载同义文案（含 PLANMAP_SITL_CONTROLS=1
+        // 指引；2026-10-23 用户截图反馈两行红字重复）。本行只留确认提示
+        // 与逐操作前置条件。
+        if (!flightControl.canControl)
+            return ""
+        if (!controlConfirmCheck || !controlConfirmCheck.checked)
+            return "请确认当前连接是 SITL 仿真"
 
         var toggleAction = root.vehicle && root.vehicle.armed
                 ? ["disarm", "上锁"] : ["arm", "解锁"]
@@ -2318,13 +2321,12 @@ ApplicationWindow {
                         // 视口外还互相争抢高度；收进页签后详情区可以安心滚动，
                         // 控制逻辑（requestControl/SITL 门禁/确认框）一行不动。
                         DetailTabButton { label: "控制"; compact: controlPanel.width < 560 }
-                        // 参数页：飞控参数的读取 / 过滤 / 写入（2026-10-22 恢复，
-                        // 原实现于 P-distill 删除；协议层 ParameterControl 一直保留）
-                        DetailTabButton { label: "参数"; compact: controlPanel.width < 560 }
+                        // 参数页签 2026-10-23 迁入系统设置页（用户要求：飞控所有
+                        // 参数管理归"系统设置"，组件 ParamPanel.qml）。
                         // 看板页签已删（P-distill）：六卡中状态行/告警摘要/EKF 为
                         // 详情页与告警条的超集重复，EKF 矩阵本就在详情状态节；
                         // 电池对比条迁入详情动力节。StackLayout 子项顺序与
-                        // TabButton 顺序一致（详情/动力/链路/曲线/航线/控制/参数）。
+                        // TabButton 顺序一致（详情/动力/链路/曲线/航线/控制）。
                     }
 
                     Rectangle {
@@ -3930,200 +3932,10 @@ exit: PopupExitTransition { }
                                 }
                             }
 
-                            // ---- 参数页：飞控参数的读取 / 过滤 / 写入 ----
-                            // 2026-10-22 恢复（P-distill 曾删，协议层闭环一直保留）。
-                            // paramList() 是 Q_INVOKABLE，不能直接当绑定源：页面持一份
-                            // paramModel，stateChanged / 过滤词变化时命令式刷新。
-                            ColumnLayout {
-                                id: paramPage
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                spacing: root.panelGap
-
-                                property var paramModel: []
-                                function refreshParams() {
-                                    // model 整体替换会把 ListView 拉回顶部：
-                                    // 单条写入触发的刷新不能打断用户浏览，
-                                    // 保存并恢复浏览位置（首次无内容时是 0，无副作用）
-                                    const savedY = paramListView.contentY
-                                    const savedIndex = paramListView.currentIndex
-                                    paramModel = parameterControl.paramList(
-                                        paramFilterField.text)
-                                    paramListView.currentIndex = savedIndex
-                                    paramListView.contentY = savedY
-                                }
-                                // MAV_PARAM_TYPE 数字 → 短标签（列表里只认这几种）
-                                function paramNameTypeLabel(type) {
-                                    switch (type) {
-                                        case 1: return "UINT8"
-                                        case 2: return "INT8"
-                                        case 3: return "UINT16"
-                                        case 4: return "INT16"
-                                        case 5: return "UINT32"
-                                        case 6: return "INT32"
-                                        case 9: return "REAL32"
-                                        default: return "T" + type
-                                    }
-                                }
-
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    implicitHeight: paramHeaderCol.implicitHeight + 16
-                                    radius: Theme.radiusCard
-                                    color: Theme.surfaceRaised
-                                    border.width: 1
-                                    border.color: parameterControl.canControl
-                                                 ? Theme.surfacePressed : Theme.border
-
-                                    ColumnLayout {
-                                        id: paramHeaderCol
-                                        anchors { left: parent.left; right: parent.right; top: parent.top }
-                                        anchors.margins: Theme.spaceSM
-                                        spacing: Theme.spacePill
-
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            Text {
-                                                text: "飞控参数"
-                                                font.pixelSize: Theme.fontEmphasis; font.bold: true
-                                                color: Theme.textSecondary
-                                                Layout.fillWidth: true
-                                            }
-                                            Text {
-                                                text: parameterControl.paramCount > 0
-                                                      ? "已缓存 " + parameterControl.paramCount + " 项"
-                                                      : ""
-                                                font.pixelSize: Theme.fontCaption
-                                                color: Theme.textSecondary
-                                            }
-                                        }
-
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: Theme.spacePill
-                                            ActionButton {
-                                                // bulkState: 0 Idle / 1 Reading / 2 Ok / 3 Fail
-                                                text: parameterControl.bulkState === 1
-                                                      ? "读取中 " + parameterControl.progressReceived + " 项…"
-                                                      : "读取全部参数"
-                                                implicitHeight: root.btnHeight
-                                                font.pixelSize: Theme.fontEmphasis
-                                                Layout.fillWidth: true
-                                                enabled: parameterControl.canControl
-                                                onClicked: parameterControl.requestAll()
-                                            }
-                                        }
-
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: Theme.spaceSM
-                                            Text { text: "过滤"; font.pixelSize: Theme.fontBody; color: Theme.textSecondary }
-                                            // ThemeField：统一表单词汇（含悬停边框态）
-                                            ThemeField {
-                                                id: paramFilterField
-                                                Layout.fillWidth: true
-                                                placeholderText: "按名称过滤（大小写不敏感）"
-                                                onTextChanged: paramPage.refreshParams()
-                                            }
-                                        }
-
-                                        // 状态行：传输中 / 完成文案（失败红字）
-                                        Text {
-                                            visible: parameterControl.bulkState !== 0
-                                                     || parameterControl.singleState !== 0
-                                            text: parameterControl.statusText
-                                            font.pixelSize: Theme.fontLabel
-                                            color: (parameterControl.bulkState === 3
-                                                    || parameterControl.singleState === 3)
-                                                   ? Theme.danger : Theme.textSecondary
-                                            Layout.fillWidth: true
-                                            elide: Text.ElideRight
-                                        }
-                                    }
-                                }
-
-                                // 参数表：行内编辑 + 写入（ListView 自滚动）
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    radius: Theme.radiusCard
-                                    color: Theme.surface
-                                    border.color: Theme.border; border.width: 1
-
-                                    ListView {
-                                        id: paramListView
-                                        anchors.fill: parent; anchors.margins: Theme.spaceSM
-                                        clip: true
-                                        model: paramPage.paramModel
-                                        boundsBehavior: Flickable.StopAtBounds
-                                        spacing: Theme.spaceTight
-                                        ScrollBar.vertical: ScrollBar { }
-
-                                        Text {
-                                            anchors.centerIn: parent
-                                            // 空态判定用 paramModel（refreshParams 同步刷新）
-                                            // 而非 paramCount：bulk 完成瞬间 paramCount 先变、
-                                            // 模型后到，用 count 判定会闪一帧"无匹配项"（实测）。
-                                            // 且"无匹配项"只在确有过滤词时显示——
-                                            // 读取完成的瞬时空模型不再误导。
-                                            visible: paramPage.paramModel.length === 0
-                                                     && (parameterControl.paramCount === 0
-                                                         || paramFilterField.text !== "")
-                                            text: parameterControl.paramCount === 0
-                                                  ? "尚未读取参数（点击“读取全部参数”）"
-                                                  : "无匹配项"
-                                            color: Theme.textSecondary; font.pixelSize: Theme.fontBody
-                                        }
-
-                                        delegate: RowLayout {
-                                            width: paramListView.width
-                                            spacing: Theme.spacePill
-
-                                            Text {
-                                                text: modelData.name
-                                                font.pixelSize: Theme.fontLabel
-                                                color: Theme.textPrimary
-                                                Layout.preferredWidth: paramListView.width * 0.38
-                                                elide: Text.ElideMiddle
-                                            }
-                                            Text {
-                                                text: paramPage.paramNameTypeLabel(modelData.type)
-                                                font.pixelSize: Theme.fontCaption
-                                                color: Theme.textSecondary
-                                            }
-                                            // ThemeField：统一表单词汇；行内编辑高度
-                                            // 用 szSmall 令牌（B-2 收编了写死的 24px 档，
-                                            // 组件默认 28×screenScale 不适用密集列表行）
-                                            ThemeField {
-                                                id: paramValueField
-                                                Layout.fillWidth: true
-                                                implicitHeight: root.touchMode ? 44 : root.szSmall
-                                                text: modelData.value
-                                                horizontalAlignment: Text.AlignRight
-                                            }
-                                            ActionButton {
-                                                text: "写入"
-                                                implicitHeight: root.touchMode ? 44 : root.szSmall
-                                                // 2 汉字 + 16px 内边距：宽度复用 btnHeight
-                                                // 数值（44×uiScale），1.4 档（15.4px 字号）不截字
-                                                implicitWidth: root.btnHeight
-                                                font.pixelSize: Theme.fontCaption
-                                                enabled: parameterControl.canControl
-                                                onClicked: parameterControl.setParam(
-                                                    modelData.name,
-                                                    parseFloat(paramValueField.text))
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Component.onCompleted: refreshParams()
-                                Connections {
-                                    target: parameterControl
-                                    // 隐式语法（Qt 5.12；function 语法 5.15 才支持）
-                                    onStateChanged: paramPage.refreshParams()
-                                }
-                            }
+                            // ---- 参数页已迁（2026-10-23）----
+                            // 飞控参数的读取/过滤/写入整块迁入系统设置页
+                            //（ParamPanel.qml，用户要求：飞控所有参数管理归
+                            // "系统设置"）。协议层 ParameterControl 不动。
 
                             // ---- 看板页已删（P-distill）----
                             // 六卡去向：飞行状态行/告警摘要/"打开曲线页"入口 =
@@ -5436,7 +5248,7 @@ exit: PopupExitTransition { }
         // 运行态归 main.qml：设置页只发请求（回显经上两行绑定回流）
         onSetSatelliteModeRequested: root.satelliteMode = satellite
         onRequestOfflinePack: {
-            offlinePackRadiusKm = 5
+            offlinePackRadiusKm = 10
             offlinePackZoomMax = Math.max(15, Math.min(18, mapZoom + 1))
             offlinePackDone = false
             offlinePackDialog.open()
