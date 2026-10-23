@@ -16,23 +16,27 @@ class QWindow;
 //      最大化动画/Alt+Space 菜单全部原生可用）；
 //   2. WM_NCCALCSIZE 返回 0 —— 非客户区被吃掉，客户区占满整个窗口，
 //      系统标题栏视觉消失，由 QML 顶部状态栏充当自绘标题栏；
-//   3. WM_NCHITTEST 自定义命中：窗口边缘 8 向缩放、顶部 30 逻辑像素内
+//   3. WM_NCHITTEST 自定义命中：窗口边缘 8 向缩放、顶部 32 逻辑像素内
 //      HTCAPTION（系统级拖动，双击最大化/拖拽还原免费获得）、右端窗口
 //      控制按钮区除外（否则按钮收不到鼠标——HTCAPTION 的点击由系统消费）。
 //
 // 仅支持单主窗口（本应用无第二个无边框需求）。仅 Windows 有效，其他
 // 平台 nativeEventFilter 不被触发，setWindow 后等于无操作。
-class FramelessHelper : public QAbstractNativeEventFilter
+// QObject 多继承（2026-10-20）：告警条迁入顶栏后，其可点击区需要随告警
+// 状态动态扩豁免带（HTCAPTION 纯几何判定，QML 侧按条宽实时调
+// setCaptionExcludeRight），故经 setContextProperty 暴露给 QML。
+class FramelessHelper : public QObject, public QAbstractNativeEventFilter
 {
+    Q_OBJECT
 public:
-    FramelessHelper() = default;
+    explicit FramelessHelper(QObject *parent = nullptr) : QObject(parent) {}
 
     void setWindow(QWindow *window);
     // 标题栏拖动区高度（逻辑像素），须与 QML 顶部状态栏高度一致
     void setTitleBarHeight(int logicalPx) { m_titleBarHeight = logicalPx; }
     // 标题栏右端排除区宽度（逻辑像素）：窗口控制按钮组 + 右边距，
     // 该区域内不返回 HTCAPTION，让 QML 按钮收到点击
-    void setCaptionExcludeRight(int logicalPx) { m_excludeRight = logicalPx; }
+    Q_INVOKABLE void setCaptionExcludeRight(int logicalPx) { m_excludeRight = logicalPx; }
     // 标题栏左端排除区宽度（逻辑像素）：设置页等全窗覆盖层若把可交互
     // 按钮放在窗口左上角（如设置页"‹ 返回"），落在拖动区内的点击会被
     // 系统消费，必须豁免。主界面顶栏左端对应区域为 logo/标题（非交互），
@@ -46,7 +50,7 @@ public:
 
 private:
     QPointer<QWindow> m_window;
-    int m_titleBarHeight = 30;
+    int m_titleBarHeight = 32;
     int m_excludeRight = 144;
     int m_excludeLeft = 0;
     int m_resizeBorder = 6;

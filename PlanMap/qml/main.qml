@@ -36,8 +36,9 @@ ApplicationWindow {
     title: "UAV Mission Planner"
     color: Theme.bgDeep
     // 统一 UI 字体：Controls 2 子控件（按钮/页签/下拉框）继承此设置。
-    // 中文按字形回退到系统字体（微软雅黑），数值读数仍单独用 Consolas 等宽。
-    font.family: "Segoe UI"
+    // 中文按字形回退到系统字体（微软雅黑），数值读数统一走
+    // Theme.fontFamilyMono 等宽（G-typeset 收敛，市面 GCS 惯例）。
+    font.family: Theme.fontFamilyUi
 
     // 退出时停掉自己的 QML Timer。
     // 背景：偶尔（实测约 6 次里 1 次）退出时会打印
@@ -107,9 +108,9 @@ ApplicationWindow {
 
     // 视频 HUD 叠加的数值（半透明小字压在画面上）。
     // M3 接入 MAVLink 后绑定到当前飞机的 C++ 状态属性（带 NOTIFY 信号）。
-    // 注：这里没有直接复用 keyTelemetryModel —— QML 里用 get(i) 读 ListModel
+    // 注：HUD 走独立属性而不是 ListModel —— QML 里用 get(i) 读 ListModel
     // 不会建立依赖，值变了界面不刷新；ListModel 只有在 Repeater delegate 内
-    // 按 model.role 访问才具备响应性。故 HUD 走独立属性。
+    // 按 model.role 访问才具备响应性（关键遥测行退役前的既有教训）。
     property var vehicle: (typeof vehicleRegistry !== "undefined")
                           ? vehicleRegistry.current : null
     property string hudHeading:
@@ -137,16 +138,23 @@ ApplicationWindow {
     //   <2200（1080P 及以下）1.0；2200~3299（2K/4K@150%）1.2；≥3300（4K@100%）1.4
     // 4K@100% 无系统缩放时物理字过小是野外语读的硬伤，靠 uiScale 补偿；
     // 触摸屏确认后在此处再抬档即可整体放大到 44px 触摸标准，不必逐个改尺寸。
-    readonly property real uiScale: availW >= 3300 ? 1.4
-                                  : availW >= 2200 ? 1.2
-                                  : 1.0
-    // 圆形仪表直径：2026-10-15 用户指定放大 1/2 —— 132→198（窄右栏回退
-    // 100→150 同比例）。不再乘 uiScale：五联仪表行（198×2 + 3 竖条 +
-    // 间距 ≈ 576px 内容宽）必须放进 640px 右栏，乘 uiScale 1.4 档会溢出；
-    // 仪表内部字号随直径自适应，固定 198 在 4K@100% 下仍大于旧值
-    // 132×1.4=185。controlPanel 尺寸由 Layout 决定，不依赖 gaugeSize，
-    // 无绑定循环。
-    readonly property int  gaugeSize: controlPanel.width < 600 ? 150 : 198
+    // 固定窗口分辨率档（设置页）：下调缩放上限，避免小窗口大字体溢出。
+    readonly property real uiScale: {
+        var base = availW >= 3300 ? 1.4 : availW >= 2200 ? 1.2 : 1.0
+        // 自适应/铺满档保持 base 不变
+        if (appSettings.windowResolution === 1) return Math.min(base, 1.0)   // 1280×720
+        if (appSettings.windowResolution === 2) return Math.min(base, 1.15)  // 1600×900
+        if (appSettings.windowResolution === 3) return Math.min(base, 1.2)   // 1920×1080
+        return base
+    }
+    // 圆形仪表直径（现 PFD 行唯一消费方）：随右栏宽度三档伸展——
+    // 2026-10-22 竖条删除后行内容 592 在宽右栏下两侧留白过大（用户反馈
+    // "左边空缺太大"），≥800 档放大 PFD 与罗盘铺满行宽；窄档同比例回退
+    // 防挤压（原 150/198 两档保留）。不再乘 uiScale：仪表内部字号随直径
+    // 自适应，固定值在 4K@100% 下仍大于旧值 132×1.4=185。controlPanel
+    // 尺寸由 Layout 决定，不依赖 gaugeSize，无绑定循环。
+    readonly property int  gaugeSize: controlPanel.width < 600 ? 150
+                                    : controlPanel.width < 800 ? 198 : 240
     readonly property int  btnHeight: Math.round(44 * uiScale)    // 操作按钮高
     readonly property int  panelGap:  Math.round(10 * uiScale)    // 面板内间距
     // 小按钮令牌（B-2）：页签内/标题行的紧凑按钮原先写死 20/22/24/40px，
@@ -206,7 +214,12 @@ ApplicationWindow {
         activeDroneOnline ? ("飞机 " + activeDroneSysid) : "未连接"
 
     function telemetryValue(valid, value, decimals) {
-        return valid ? Number(value).toFixed(decimals) : "—"
+        if (!valid) return "—"
+        var s = Number(value).toFixed(decimals)
+        // 负零归一：-0.04 → "-0.0" 是舍入伪影，"负高度"读感误导
+        //（视频左卡实测 -0.0 m；impeccable critique 2026-10-20）
+        if (parseFloat(s) === 0) s = s.replace("-", "")
+        return s
     }
 
     // 控制确认弹窗主按钮的语义色（P2 评审修复）：
@@ -281,7 +294,7 @@ ApplicationWindow {
             if (!v.armed)
                 return "起飞前需要先解锁"
             if (v.flightMode !== "GUIDED")
-                return "起飞前需要切换到 GUIDED 模式"
+                return "起飞前需要切换到 引导(GUIDED) 模式"
             if (!v.gpsValid || !v.positionValid)
                 return "起飞前需要有效 GPS 和位置"
             if (root.controlTakeoffAltitude < 1 || root.controlTakeoffAltitude > 100)
@@ -400,37 +413,11 @@ ApplicationWindow {
         var hasBattery = v && v.batteryValid
         var hasGps = v && v.gpsValid
 
-        keyTelemetryModel.setProperty(0, "value",
-                                      telemetryValue(hasPosition, v ? v.altRel : 0, 1))
-        // O4 趋势：climbRate 阈值 ±0.3 m/s 与 AltitudeTape 的箭头判据一致
-        keyTelemetryModel.setProperty(0, "trend",
-                                      hasNavigation && v.climbRate > 0.3 ? 1
-                                      : hasNavigation && v.climbRate < -0.3 ? -1 : 0)
-        keyTelemetryModel.setProperty(1, "value",
-                                      telemetryValue(hasNavigation, v ? v.groundSpeed : 0, 1))
-        // D1（2026-10-11）：电压/剩余的 setProperty 已随模型行删除——顶部
-        // BatteryBadge 是它们的唯一显示位。GPS（星数/fix/HDOP）已移到顶部
-        // 状态栏 GpsStatusBadge 直绑 VehicleState。
-        // 2026-10-15：原 index 2"信号"行删除——顶栏本就有链路状态文字
-        //（同源重复），信号强度改由仪表行 RSSI 竖条承载；模式索引 3→2。
-        keyTelemetryModel.setProperty(2, "value",
-                                      hasHeartbeat ? v.flightMode : "—")
-
-        navTelemetryModel.setProperty(0, "value",
-                                      telemetryValue(hasPosition, v ? v.lat : 0, 6))
-        navTelemetryModel.setProperty(1, "value",
-                                      telemetryValue(hasPosition, v ? v.lon : 0, 6))
-        navTelemetryModel.setProperty(2, "value",
-                                      telemetryValue(hasPosition, v ? v.altMsl : 0, 1))
-        navTelemetryModel.setProperty(3, "value",
-                                      telemetryValue(hasNavigation, v ? v.climbRate : 0, 1))
-        // HDOP：eph 哨兵（无估计值）必须显示 "—"，不能拿 0 冒充精度读数
-        statusTelemetryModel.setProperty(0, "value",
-                                         root.vehicle && root.vehicle.gpsValid
-                                             && root.vehicle.hdopValid
-                                         ? root.vehicle.hdop.toFixed(2) : "—")
-        statusTelemetryModel.setProperty(1, "value",
-                                         hasHeartbeat ? (v.armed ? "已解锁" : "已上锁") : "—")
+        // keyTelemetryModel 已随三段对称改造退役（速览数据上移视频两侧，
+        // 直接属性绑定不再走 ListModel）。2026-10-20 设计图定稿：详情五卡
+        // 全部直绑 VehicleState（值与有效性同源），navTelemetryModel /
+        // statusTelemetryModel 随之退役——不再有"数值刷新了、有效性忘更新"
+        // 的模型同步问题。
 
         // 机队列表：单一事实 = vehicleRegistry.fleetSnapshot（全机队，
         // 非仅当前机）。diff 守卫——refreshTelemetryModels 随遥测信号
@@ -442,7 +429,7 @@ ApplicationWindow {
             var snap = vehicleRegistry.fleetSnapshot()
             for (var fi = 0; fi < snap.length; ++fi) {
                 var s = snap[fi]
-                fleetRows.push({ sysid: s.sysid, callsign: s.flightMode,
+                fleetRows.push({ sysid: s.sysid, callsign: root.modeCn(s.flightMode),
                                  armed: s.armed, online: s.heartbeatValid })
                 fleetKey += s.sysid + "|" + s.flightMode + "|"
                             + (s.armed ? 1 : 0) + "|" + (s.heartbeatValid ? 1 : 0) + ";"
@@ -652,6 +639,108 @@ ApplicationWindow {
         return TimeFmt.hms(seconds)
     }
 
+    // ArduPilot Copter 飞行模式中文对照（2026-10-16 用户要求：显示层中文化，
+    // "哪来那么多洋相"）。仅用于**显示**——模式下发/门控链路（availableModes、
+    // flightMode === "GUIDED" 等协议语义）必须保持英文标识，不可经此转换。
+    // 未收录的模式回退原英文名（鲁棒：飞控固件可能上报新模式）。
+    function modeCn(mode) {
+        var table = {
+            "STABILIZE": "自稳",       "ACRO": "特技",
+            "ALT_HOLD": "定高",        "AUTO": "自动",
+            "GUIDED": "引导",          "LOITER": "悬停",
+            "RTL": "返航",             "CIRCLE": "环绕",
+            "LAND": "降落",            "DRIFT": "漂移",
+            "SPORT": "运动",           "FLIP": "翻滚",
+            "POSHOLD": "定点",         "BRAKE": "刹车",
+            "THROW": "抛飞",           "FOLLOW": "跟随",
+            "GUIDED_NOGPS": "引导(无GPS)",
+            "SMART_RTL": "智能返航",   "FLOWHOLD": "光流悬停",
+            "ZIGZAG": "之字",          "SYSTEMID": "系统识别",
+            "AUTOTUNE": "自动调参"
+        }
+        return table[mode] !== undefined ? table[mode] : mode
+    }
+
+    // 方位角 → 8 向缩写（2026-10-19 顶部遥测卡副行："222° SW" 式读数）。
+    // 纯显示格式化，角度无效由调用方门控。
+    function bearingDir(deg) {
+        var dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+        return dirs[Math.round(((deg % 360) + 360) % 360 / 45) % 8]
+    }
+
+    // 链路信号百分比（2026-10-20 原型对齐：LINK 卡副行）。RADIO_STATUS.rssi
+    // 按 MAVLink 约定 0~254（255=无效，C++ 已转 -1）归一；-1 = 未上报，
+    // 调用方显示 "—"（全库 UI 空态占位统一档），不拿 0% 伪装弱信号（与 RSSI 竖条同一判据）。
+    function rssiPercent() {
+        var v = root.vehicle
+        if (!v || !v.radioStatusValid || v.radioRssi < 0) return -1
+        return Math.round(v.radioRssi * 100 / 254)
+    }
+
+    // 顶栏告警条的 HTCAPTION 豁免带同步（2026-10-20 告警条迁入顶栏）：
+    // FramelessHelper 的拖动区是纯几何判定（AGENTS.md 坑），顶栏内可交互
+    // 区必须经 setCaptionExcludeRight 豁免才收得到点击。告警条有告警时
+    // 才可点（知悉/弹列表）——此时把右端豁免扩到"设置组 76 + 间距 14 +
+    // 条宽"；无告警回落 76，告警条区域保持可拖窗（它只是状态显示）。
+    // framelessHelper 由 main.cpp setContextProperty 注入（测试环境没有，
+    // typeof 守卫静默跳过）。
+    function syncAlarmBarCaptionExclude() {
+        if (typeof framelessHelper === "undefined") return
+        // 豁免带（从右端累加）：设置/退出按钮组 76 + spacing + 图传组恒宽
+        //（chip/连接按钮恒可点）+ 有告警时的告警条宽。图传组 2026-10-21
+        // 迁入顶栏后并入本账——中间可点区不豁免会被 HTCAPTION 吞点击
+        framelessHelper.setCaptionExcludeRight(
+            76 + Theme.spaceSM + videoLinkGroup.implicitWidth + Theme.spaceSM
+            + (alarmModel.count > 0 ? Math.round(alarmBar.width) : 0))
+    }
+
+    // 传感器健康摘要（2026-10-19 设计图对齐：告警条右端速读）。
+    // 返回 [文本, 全正常]：EKF2 核心位判据与详情页 EKF 行同一语义
+    // （bit0-6 全 1 = 收敛）；罗盘/GPS 按 name 匹配 SYS_STATUS 健康列表
+    // （C++ 固定顺序不当契约，列表重排不漂移）。未上报如实标"未报"，
+    // 不拿"正常"冒充——真实状态优先。
+    function healthSummary() {
+        var v = root.vehicle
+        if (!v) return ["自检通过 · 等待飞控数据流", true]
+        var parts = []
+        var allOk = true
+        if (v.ekfStatusValid) {
+            var ok = (v.ekfStatusFlags & 0x7F) === 0x7F
+            parts.push(ok ? "EKF2 正常" : "EKF2 未收敛")
+            allOk = allOk && ok
+        } else {
+            parts.push("EKF2 未报")
+            allOk = false
+        }
+        var compassState = -1, gpsState = -1
+        for (var i = 0; i < v.sensorHealth.length; ++i) {
+            var s = v.sensorHealth[i]
+            if (s.name === "罗盘") compassState = s.status === "正常" ? 1 : (s.status === "故障" ? 0 : -1)
+            if (s.name === "GPS") gpsState = s.status === "正常" ? 1 : (s.status === "故障" ? 0 : -1)
+        }
+        if (compassState < 0) { parts.push("罗盘未报"); allOk = false }
+        else { parts.push(compassState === 1 ? "罗盘健康" : "罗盘异常"); allOk = allOk && compassState === 1 }
+        if (gpsState < 0) { parts.push("GPS 未报"); allOk = false }
+        else { parts.push(gpsState === 1 ? "GPS 健康" : "GPS 异常"); allOk = allOk && gpsState === 1 }
+        return [parts.join(" · "), allOk]
+    }
+
+    // 图传连接/断开唯一逻辑入口（2026-10-19 标题行快捷按钮与视频区按钮
+    // 共用——两处入口一套行为，不复制代码）。已连接断开；未连接时有
+    // 保存配置一键直连（同址记到当前飞机名下），否则弹地址对话框。
+    function toggleVideoConnection() {
+        if (videoStream.streaming) {
+            videoStream.stop()
+        } else if (appSettings.videoLastUrl !== "") {
+            videoStream.transport = appSettings.videoLastTransport
+            videoStream.start(appSettings.videoLastUrl)
+            root.saveFleetVideoUrl(root.activeDroneSysid,
+                                   appSettings.videoLastUrl)
+        } else {
+            videoUrlDialog.open()
+        }
+    }
+
     // M2：到达下一航点的 ETA（目标距离 / 地速）。
     // 数据任一无效或地速过低（悬停/起飞前摇，除法发散无意义）返回 "—"，
     // 不给假预估。函数体引用的属性变化会自动驱动绑定重算。
@@ -702,6 +791,10 @@ ApplicationWindow {
     // 无效样本存 null（图表断线显示），不伪装成 0。
     readonly property int chartCapacity: 1800
     property int chartWindowSec: 300    // 当前时间窗：60 / 300 / 900
+    // 当前查看的曲线图：0 飞行 / 1 电池 / 2 链路 / 3 振动（2026-10-22 用户"尽量不要
+    // 滑动查看"——三图纵滚换为切换查看，单图占满视口判读性更好；查看态
+    // 不持久化，重启回到第一张。2026-10-23 L3 增第四图"振动"）
+    property int chartIndex: 0
     property var chartSamples: []
     property var chartSnapshot: []      // 浅拷贝引用，赋新值触发图表重绘
 
@@ -725,6 +818,13 @@ ApplicationWindow {
     property var chartLinkFields: [
         { key: "rssi",    name: "RSSI", color: Theme.accent, unit: "%", axis: "l" },
         { key: "remrssi", name: "远端", color: Theme.chartSecondary, unit: "%", axis: "r" }
+    ]
+    // L3 机体振动：VIBRATION 三轴原值（m/s²）。序列色沿用飞行图三色系
+    //（accent/warning/success），同一色系跨图同语义不新增色板
+    property var chartVibFields: [
+        { key: "vibx", name: "X", color: Theme.accent,  unit: "m/s²", axis: "l" },
+        { key: "viby", name: "Y", color: Theme.warning, unit: "m/s²", axis: "l" },
+        { key: "vibz", name: "Z", color: Theme.success, unit: "m/s²", axis: "l" }
     ]
 
     // EKF 位定义单一真相：详情页状态节 HealthMatrix 消费
@@ -812,13 +912,22 @@ ApplicationWindow {
         // MAVLink UDP 监听端口：0 = 未自定义（用环境变量/默认 14550）。
         // 设置页「应用」即重启监听并落盘
         property int mavlinkPort: 0
+        // 数传链路传输方式（2026-10-22 串口链路）："udp" / "serial"。
+        // 串口档记录端口名与波特率（8N1 无流控固定，不持久化进阶参数）
+        property string mavlinkTransport: "udp"
+        property string mavlinkSerialName: ""
+        property int mavlinkBaud: 57600
+        // 串口自动识别（QGC autoconnect 惯例）：UDP 未连上心跳时后台
+        // 试探 USB 串口飞控，插入即连接（设置页开关）
+        property bool mavlinkAutoConnect: true
         // 数据字号档（P-typeset）：0 紧凑 / 1 标准 / 2 大字（强光/低视力）。
         // 经 Theme.dataScale 作用于全部数据面板文字（遥测/告警/徽章/看板）
         property int dataTextScale: 1
         // 详情页模块显示偏好（P-distill 后迁移模块的可见性开关）：
         // 关闭 = 该模块不渲染（非仅隐藏——省 Canvas/图表开销）。
         // 电池对比条另有 ≥2 电池门控，两条件 AND。
-        property bool showFleetSection: true
+        // showFleetSection 已退役（2026-10-20 设计图定稿：详情仅五卡，
+        // 机队节删除，多机切换由机群列承载）。
         property bool showBatteryBars: true
         property bool showEkfMatrix: true
         // 窗口分辨率档（2026-10-16 设置页）：0 自适应（默认 1920×1080，
@@ -847,7 +956,8 @@ ApplicationWindow {
         appSettings.chartFieldConfig = JSON.stringify({
             alt: root._cleanFieldDefs(root.chartAltFields),
             volt: root._cleanFieldDefs(root.chartVoltFields),
-            link: root._cleanFieldDefs(root.chartLinkFields)
+            link: root._cleanFieldDefs(root.chartLinkFields),
+            vib: root._cleanFieldDefs(root.chartVibFields)
         })
     }
 
@@ -869,6 +979,7 @@ ApplicationWindow {
                 if (cfg.alt  && cfg.alt.length)  root.chartAltFields  = cfg.alt
                 if (cfg.volt && cfg.volt.length) root.chartVoltFields = cfg.volt
                 if (cfg.link && cfg.link.length) root.chartLinkFields = cfg.link
+                if (cfg.vib  && cfg.vib.length)  root.chartVibFields  = cfg.vib
             } catch (e) {
                 // 坏配置忽略，保持默认序列定义
             }
@@ -888,7 +999,8 @@ ApplicationWindow {
             fields: {
                 alt: root.chartAltFields,
                 volt: root.chartVoltFields,
-                link: root.chartLinkFields
+                link: root.chartLinkFields,
+                vib: root.chartVibFields
             }
         }
         return chartExporter.exportProfile(name, cfg)
@@ -900,6 +1012,7 @@ ApplicationWindow {
         if (p.fields.alt  && p.fields.alt.length)  root.chartAltFields  = p.fields.alt
         if (p.fields.volt && p.fields.volt.length) root.chartVoltFields = p.fields.volt
         if (p.fields.link && p.fields.link.length) root.chartLinkFields = p.fields.link
+        if (p.fields.vib  && p.fields.vib.length)  root.chartVibFields  = p.fields.vib
         if (p.chartWindowSec === 60 || p.chartWindowSec === 300
                 || p.chartWindowSec === 900) {
             root.chartWindowSec = p.chartWindowSec
@@ -922,7 +1035,12 @@ ApplicationWindow {
             // rssi 哨兵 -1（本端未上报）→ null 断线，不画 -1% 假线（与 remrssi 同规）
             rssi:    v && v.radioStatusValid && v.radioRssi >= 0 ? v.radioRssi : null,
             remrssi: v && v.radioStatusValid && v.radioRemoteRssi >= 0
-                     ? v.radioRemoteRssi : null
+                     ? v.radioRemoteRssi : null,
+            // L3 机体振动：VIBRATION 三轴原值。无数据/过期存 null 断线，
+            // 不画 0 假线（真实状态优先）
+            vibx: v && v.vibrationValid ? v.vibrationX : null,
+            viby: v && v.vibrationValid ? v.vibrationY : null,
+            vibz: v && v.vibrationValid ? v.vibrationZ : null
         })
         if (chartSamples.length > chartCapacity)
             chartSamples.shift()        // 环形语义：丢最旧
@@ -949,14 +1067,18 @@ ApplicationWindow {
                 s.volt === null ? "" : s.volt,
                 s.rem === null ? "" : s.rem,
                 s.rssi === null ? "" : s.rssi,
-                s.remrssi === null ? "" : s.remrssi
+                s.remrssi === null ? "" : s.remrssi,
+                s.vibx === null ? "" : s.vibx,
+                s.viby === null ? "" : s.viby,
+                s.vibz === null ? "" : s.vibz
             ])
         }
         var stamp = Qt.formatDateTime(new Date(), "yyyyMMdd_HHmmss")
         chartExporter.exportCsv(
             chartExporter.defaultDir() + "/telemetry_" + stamp + ".csv",
             ["time", "alt_rel_m", "ground_speed_ms", "climb_ms",
-             "voltage_v", "remaining_pct", "rssi_pct", "remote_rssi_pct"],
+             "voltage_v", "remaining_pct", "rssi_pct", "remote_rssi_pct",
+             "vib_x_ms2", "vib_y_ms2", "vib_z_ms2"],
             rows)
     }
 
@@ -1027,6 +1149,17 @@ ApplicationWindow {
         renumberMission()
         missionRevision++
         selectedWaypoint = -1
+    }
+
+    // 是否有任何 Popup/Dialog 打开（含 ComboBox 下拉等瞬态层）。
+    // 遍历 Overlay 的 children 而不是逐个枚举名字：弹层集合会持续增加，
+    // 枚举必然漏（删除航点快捷键曾因此漏掉设置页）。绑定依赖在首次求值时
+    // 建立在已存在弹层的 visible 上 —— 本项目的弹层都是静态声明，覆盖足够。
+    function anyPopupOpen() {
+        var items = Overlay.overlay.children
+        for (var i = 0; i < items.length; ++i)
+            if (items[i].visible) return true
+        return false
     }
 
     // 航线总长。显式读一次 missionRevision 以建立依赖（见该属性的注释）。
@@ -1112,12 +1245,14 @@ ApplicationWindow {
 
     // 保存的公共实现：显式保存与草稿自动保存共用，
     // 避免两处各写一遍 Home 回退逻辑而分叉。
-    function saveMissionAs(name) {
+    // key 可选：切机接力要用旧 key 落盘，其余调用沿用当前 key
+    function saveMissionAs(name, key) {
         if (missionModel.count === 0) return false
+        var k = (key === undefined) ? currentDroneKey : key
         var fallback = !homeValid
         var hLat = homeValid ? homeLat : Number(missionModel.get(0).lat)
         var hLon = homeValid ? homeLon : Number(missionModel.get(0).lon)
-        return missionFile.saveWpl(currentDroneKey, name, missionToVariantList(), hLat, hLon, fallback)
+        return missionFile.saveWpl(k, name, missionToVariantList(), hLat, hLon, fallback)
     }
 
     function doSaveMission() {
@@ -1148,10 +1283,12 @@ ApplicationWindow {
     // 草稿按飞机分目录（与其他任务文件同一套规则），所以切换飞机时天然不会串机。
     // 选"静默自动保存"而不是"弹框提醒"，是因为提醒会被习惯性忽略，自动保存不会 ——
     // 而丢一条规划好的航线比丢一个数字严重得多。
-    // M3/M4 实现切换飞机时，只需：切走前 saveDraft()、切入后 restoreDraft()。
+    // 切机接力由下方 onCurrentDroneKeyChanged 实现（切走用旧 key 落盘、切入恢复新机草稿）。
+    function saveDraftAs(key) {
+        saveMissionAs("_draft", key)
+    }
     function saveDraft() {
-        if (missionModel.count === 0) return
-        saveMissionAs("_draft")
+        saveDraftAs(currentDroneKey)
     }
 
     function restoreDraft() {
@@ -1170,6 +1307,23 @@ ApplicationWindow {
     }
     onMissionRevisionChanged: draftTimer.restart()
 
+    // 切机接力：key 变化的瞬间，用**旧 key**同步落一份草稿，再恢复新机草稿。
+    // 必须在这里同步落盘、不能等 draftTimer——防抖窗口（2s）内切机的话，
+    // Timer 触发时 currentDroneKey 已经换人，旧机的航线会写进新机的草稿目录
+    // （串机污染：B 机上传的是 A 机路线，且 B 原有草稿被覆盖）。落盘后立即停
+    // Timer，防止同一份内容稍后又被写给新机。新机没有草稿时保留当前编辑内容
+    // 不清空：保住"在办公室先规划（unassigned）→ 连机后上传"的流程。
+    // _draftKeyOwner 在 Component.onCompleted 里初始化为启动时的 key，
+    // 之前的 key 变化（实际上不会有）不落盘。
+    property string _draftKeyOwner: ""
+    onCurrentDroneKeyChanged: {
+        draftTimer.stop()
+        if (_draftKeyOwner !== "")
+            saveDraftAs(_draftKeyOwner)
+        _draftKeyOwner = currentDroneKey
+        restoreDraft()
+    }
+
     // ---- 窗口分辨率档（2026-10-16 设置页"显示"节）----
     // 把 appSettings.windowResolution 应用到本窗口。命令式赋值会取代
     // width/height 顶部的声明式绑定（QML 语义：赋值断开绑定），所以
@@ -1177,31 +1331,40 @@ ApplicationWindow {
     // 的屏幕上按可用桌面收缩——无边框窗口超屏的后果是右下按钮不可达。
     // "铺满"= 系统级最大化（拖动/贴边仍是原生行为）；从铺满切回固定档
     // 先还原 Windowed 再赋尺寸，覆盖最大化还原的旧几何。
-    function applyWindowResolution() {
-        switch (appSettings.windowResolution) {
-        case 1:
-            root.visibility = Window.Windowed
-            root.width  = Math.min(1280, availW)
-            root.height = Math.min(720,  availH)
-            break
-        case 2:
-            root.visibility = Window.Windowed
-            root.width  = Math.min(1600, availW)
-            root.height = Math.min(900,  availH)
-            break
-        case 3:
-            root.visibility = Window.Windowed
-            root.width  = Math.min(1920, availW)
-            root.height = Math.min(1080, availH)
-            break
-        case 4:
-            root.visibility = Window.Maximized
-            break
-        default:
-            root.visibility = Window.Windowed
-            root.width  = Math.min(1920, availW)
-            root.height = Math.min(1080, availH)
+    // 延迟 200ms 确保窗口已创建完成，避免 Component.onCompleted 中的赋值被初始绑定覆盖
+    Timer {
+        id: windowResTimer
+        interval: 200
+        repeat: false
+        onTriggered: {
+            switch (appSettings.windowResolution) {
+            case 1:
+                root.width  = Math.min(1280, availW)
+                root.height = Math.min(720,  availH)
+                root.visibility = Window.Windowed
+                break
+            case 2:
+                root.width  = Math.min(1600, availW)
+                root.height = Math.min(900,  availH)
+                root.visibility = Window.Windowed
+                break
+            case 3:
+                root.width  = Math.min(1920, availW)
+                root.height = Math.min(1080, availH)
+                root.visibility = Window.Windowed
+                break
+            case 4:
+                root.visibility = Window.Maximized
+                break
+            default:
+                root.width  = Math.min(1920, availW)
+                root.height = Math.min(1080, availH)
+                root.visibility = Window.Windowed
+            }
         }
+    }
+    function applyWindowResolution() {
+        windowResTimer.start()
     }
 
     // 根级唯一 Component.onCompleted（同一对象重复声明会致命，合并入口）
@@ -1224,12 +1387,29 @@ ApplicationWindow {
             mapCenterLat = appSettings.savedCenterLat
             mapCenterLon = appSettings.savedCenterLon
         }
-        // 自定义数传端口（P4 设置页）：0 = 未自定义（沿用 main.cpp 的
-        // 环境变量/默认 14550）；与当前监听端口一致则不重启（无谓抖动）
-        if (appSettings.mavlinkPort >= 1024
+        // 数传链路（P4 设置页）：串口模式恢复串口链路——main.cpp 启动时
+        // 默认开的 UDP 由 startSerial 内部 stop 掉；UDP 模式沿用端口恢复
+        // 逻辑（0 = 未自定义沿用环境变量/默认 14550；与当前监听一致不重启）。
+        // 自动识别开关即时生效（写入 C++ 探测状态机，不重启链路）
+        mavlinkLink.autoConnectEnabled = appSettings.mavlinkAutoConnect
+        if (appSettings.mavlinkTransport === "serial"
+                && appSettings.mavlinkSerialName !== "") {
+            // 恢复失败（设备未插/被占用）不能留在无链路状态：startSerial
+            // 已先 stop 掉默认 UDP，失败必须回退重开 UDP——端口沿重连
+            // 按钮语义（自定义 > 启动实际端口 _lastListenPort > 14550）。
+            // store 不改写：设备可能只是本次未插，下次启动仍按串口恢复
+            if (!mavlinkLink.startSerial(appSettings.mavlinkSerialName,
+                                         appSettings.mavlinkBaud)) {
+                console.warn("[MAVLink] serial restore failed, fallback to UDP listen")
+                mavlinkLink.start(appSettings.mavlinkPort >= 1024
+                                  ? appSettings.mavlinkPort
+                                  : root._lastListenPort)
+            }
+        } else if (appSettings.mavlinkPort >= 1024
                 && appSettings.mavlinkPort !== mavlinkLink.listenPort) {
             mavlinkLink.start(appSettings.mavlinkPort)
         }
+        root._draftKeyOwner = root.currentDroneKey
         root.restoreDraft()
         applySavedChartConfig()
         // 窗口分辨率档（P4 设置页）：启动恢复上次的窗口尺寸/最大化态
@@ -1258,6 +1438,13 @@ ApplicationWindow {
     // 图源变化即持久化（与 tileUrl 模板三处消费同一属性，单一真相）
     onSatelliteModeChanged: appSettings.mapSatellite = satelliteMode
 
+    // 能量/任务派生值整段退役（2026-10-22 用户要求）：最后两个消费者——
+    // PFD 行返航余量/任务进度竖条删除后，drainSampleTimer 耗电估算链
+    //（enduranceKnown/returnEstimable/returnMarginPct）与 missionKnown
+    // 均无消费者，按单一真相原则整体退场，不保留无源计算。
+    // 任务进度判读由地图任务态势与详情页承担，返航余量由电量环+地图
+    // Home 距离承担。
+
     // ---- 排版双输入接线（P-typeset）----
     // Theme 排版令牌的两个缩放输入：屏幕分档跟随 uiScale（4K 数据文字
     // 与按钮同步放大），数据字号档跟随设置（大字档面向强光/低视力）。
@@ -1281,22 +1468,33 @@ ApplicationWindow {
         // 全局上下文：当前在控哪一架、机队在网几架。
         // 放在窗口最顶而不是右栏内部，是因为它约束的是整个作业上下文
         // （地图、视频、遥测三处都跟随当前选中机），不属于任何单一分区。
+        // G-chrome 分层（对照 QGC / Auterion / DJI Pilot 2 的全局工具栏
+        // 惯例）：顶栏属"chrome 层"，比工作区深一档，一眼分清
+        // 全局状态条与业务面板；分隔线同步加强一档保证深底上分界可读。
+        // G-layer 2026-10-23：顶栏底走 chrome 头部微渐变（chromeGradTop→
+        // chromeGradBottom，明度差 ~1.1:1 近乎不可察，让 chrome"沉"下去）
+        // ——全库唯一允许的渐变，限档见 Theme.qml，其余控件一律平色。
+        // 高度 32 与市面 GCS 顶栏下限一致（原 30 塞 22px 徽章偏挤），
+        // 须与 main.cpp 的 setTitleBarHeight(32) 保持同步。
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: 30
-            color: Theme.surface
+            implicitHeight: 32
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: Theme.chromeGradTop }
+                GradientStop { position: 1.0; color: Theme.chromeGradBottom }
+            }
 
             // 底部一条分隔线，避免状态栏和下方内容糊在一起
             Rectangle {
                 anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
                 height: 1
-                color: Theme.border
+                color: Theme.borderStrong
             }
 
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: Theme.spaceMD; anchors.rightMargin: Theme.spaceMD
-                spacing: 14
+                spacing: Theme.spaceLG
 
                 // 应用名已删（P-distill）：窗口自绘标题的重复身份信息，
                 // 顶栏聚焦飞行上下文（当前飞机 / GPS / 电池）。
@@ -1305,7 +1503,7 @@ ApplicationWindow {
                 // 色块是该机的识别色，与地图机标、机队列表三处必须一致 ——
                 // 否则颜色编码形同虚设，操作员无法把它们对应起来。
                 RowLayout {
-                    spacing: 7
+                    spacing: Theme.spacePill
 
                     Rectangle {
                         width: 11; height: 11; radius: 2
@@ -1339,6 +1537,13 @@ ApplicationWindow {
                             enabled: parent.restartable
                             cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                             onClicked: {
+                                // 串口模式重连：用持久化的端口名/波特率
+                                if (mavlinkLink.transport === 1) {
+                                    mavlinkLink.startSerial(
+                                        appSettings.mavlinkSerialName,
+                                        appSettings.mavlinkBaud)
+                                    return
+                                }
                                 var port = appSettings.mavlinkPort >= 1024
                                     ? appSettings.mavlinkPort
                                     : (root._lastListenPort > 0 ? root._lastListenPort : 14550)
@@ -1369,11 +1574,306 @@ ApplicationWindow {
                     drainRate: root.batteryDrainRate
                 }
 
+                // 图传组（2026-10-21 迁入顶栏，用户要求）：状态 chip + 连接/
+                // 断开按钮与 GPS/电池徽章同排——图传是飞行安全链路，状态
+                // 应全局余光可读（原在视频区标题行，互换态即不可见）。
+                // chip 点击改地址（与悬浮/互换态 videoStatusBox 同语义），
+                // 按钮与视频区按钮共用 toggleVideoConnection（一套行为）。
+                // HTCAPTION 豁免：本组恒可点，宽度计入
+                // syncAlarmBarCaptionExclude 豁免账（见函数注释）。
+                RowLayout {
+                    id: videoLinkGroup
+                    spacing: Theme.spaceSM
+
+                    Rectangle {
+                        id: videoTitleChip
+                        height: videoTitleChipText.height + 6
+                        width: videoTitleChipText.width + 12
+                        radius: 4
+                        color: videoStream.streaming ? Theme.successSurface : Theme.surface
+                        border.width: 1
+                        border.color: videoStream.streaming ? Theme.success : Theme.border
+                        Text {
+                            id: videoTitleChipText
+                            anchors.centerIn: parent
+                            text: videoStream.streaming ? videoStream.statusText : "未连接"
+                            font.pixelSize: Theme.fontCaption
+                            font.family: Theme.fontFamilyMono
+                            color: videoStream.streaming ? Theme.success : Theme.textSecondary
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: videoUrlDialog.open()
+                        }
+                    }
+                    ActionButton {
+                        id: videoLinkBtn
+                        text: videoStream.streaming ? "断开图传" : "连接图传"
+                        implicitHeight: root.szSmall
+                        font.pixelSize: Math.round(11 * uiScale)
+                        baseColor: videoStream.streaming ? Theme.border : Theme.accent
+                        pressedColor: videoStream.streaming
+                                      ? Theme.surfacePressed : Theme.accentBright
+                        onClicked: root.toggleVideoConnection()
+                    }
+                }
+                Connections {
+                    target: videoLinkGroup
+                    function onImplicitWidthChanged() { root.syncAlarmBarCaptionExclude() }
+                }
+
                 // D5（2026-10-11）：原"机队在线 N"文字已删——与页签"机队 N"
                 // 计数同屏重复（同源 droneModel.count）。保留页签计数（导航
                 // 上下文），顶部状态栏以 GPS/电池徽章收尾。
 
-                Item { Layout.fillWidth: true }
+                // ================= 状态 / 告警条（常驻，顶栏）=================
+                // 2026-10-20 用户要求迁入顶栏（与设置/退出同一条），右栏让出
+                // 一整行给仪表/详情。由「有告警才显示」改为「常驻」，三个理由：
+                //  1. 原实现有告警时把下方全部内容下推 22px，而告警恰恰出现在
+                //     最需要操作员稳定操作的时刻 —— 界面重排会把控件从光标下挪走。
+                //     这正是人因规范点名的 GCS 缺陷类型。
+                //  2. 常驻不遮挡内容（浮层会盖住遥测，同样不好）。
+                //  3. 满足规范要求的「持续指示系统状态」，而不是"没事时什么都不显示"。
+                // 状态点 + 文字双重编码，不靠颜色单独表意（强光/色盲下也能读）。
+                // 致命级未知悉时整条呼吸脉冲（见 fatalAlarmPulse），点击=知悉。
+                // 顶栏高度约束：条高 ≤26（顶栏 32 与 main.cpp
+                // setTitleBarHeight(32) 同步钉死，触摸 44 档不适用顶栏——
+                // 整条即热区，26px 达桌面可用性下限）。
+                // HTCAPTION 豁免（AGENTS.md 坑：顶栏拖动区纯几何判定）：
+                // 有告警才可点 → 豁免带按条宽动态扩展（见
+                // syncAlarmBarCaptionExclude）；无告警不扩、整条仍可拖窗。
+                Rectangle {
+                    id: alarmBar
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.maximumHeight: 26
+                    radius: 8
+                    color: alarmModel.count > 0 ? Theme.alarmSurface : Theme.successSurface
+
+                    // 顶栏右端豁免带同步：设置组 76 + RowLayout spacing 14 +
+                    // 条宽（有告警才可点；无告警回落 76 保留拖动区）
+                    onWidthChanged: root.syncAlarmBarCaptionExclude()
+                    Connections {
+                        target: alarmModel
+                        function onCountChanged() { root.syncAlarmBarCaptionExclude() }
+                    }
+
+                    // 致命告警呼吸脉冲：700ms 完整往复（1 → 0.55 → 1）。
+                    // alwaysRunToEnd 保证知悉后动画收在 1.0，不会停在半透明。
+                    opacity: 1.0
+                    SequentialAnimation on opacity {
+                        running: root.fatalAlarmPulse
+                        alwaysRunToEnd: true
+                        loops: Animation.Infinite
+                        NumberAnimation { to: 0.55; duration: 350; easing.type: Easing.InOutQuad }
+                        NumberAnimation { to: 1.0; duration: 350; easing.type: Easing.InOutQuad }
+                    }
+
+                    // 键盘可达（C2/WCAG 2.1.1）：有告警时 Tab 进入、回车/空格
+                    // 知悉致命告警并打开完整列表，焦点环 accent。
+                    activeFocusOnTab: alarmModel.count > 0
+                    border.width: activeFocus ? 2 : 0
+                    border.color: Theme.accent
+                    Keys.onReturnPressed: root.ackFatalAlarms()
+                    Keys.onEnterPressed: root.ackFatalAlarms()
+                    Keys.onSpacePressed: root.ackFatalAlarms()
+                    Accessible.role: Accessible.Button
+                    Accessible.name: {
+                        if (alarmModel.count === 0) return "系统正常，无告警"
+                        return root.fatalAlarmPulse
+                            ? "致命告警 " + alarmModel.count + " 条，点击或按回车键确认知悉"
+                            : "告警 " + alarmModel.count + " 条，回车查看列表"
+                    }
+                    Accessible.onPressAction: root.ackFatalAlarms()
+
+                    // 左侧色条 —— 不是装饰，是必需的。
+                    // 实测：条带底 #1f2b22 与面板底 #2d2d44 对比只有 1.10，
+                    // 两条深色根本分不出来，只描一圈细边框（1.21）也没用。
+                    // 结果是"看得出几行字、但看不出这是个状态条"。
+                    // 色条是图形元素，对比足够（正常 7.05 / 告警 4.53），
+                    // 既建立了条带边界，又不必让整条变亮刺眼。
+                    Rectangle {
+                        anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+                        width: 4
+                        radius: 2
+                        color: alarmModel.count > 0 ? Theme.danger : Theme.success
+                    }
+
+                    // 文字/角标/健康摘要同排收编 RowLayout（impeccable layout
+                    // 2026-10-20）：原"告警文字 anchors.fill + 角标/摘要右锚"是
+                    // "同锚点多 chip 必须进 Row"禁令的现场违规——1024 档条宽
+                    // 不足时摘要与告警文字直接叠字（实测）。现在不可见项自动
+                    // 跳位，空间不足时告警文字 elide 截断而不是被叠盖。
+                    RowLayout {
+                        id: alarmBarRow
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.spaceMD
+                        anchors.rightMargin: Theme.spaceMD
+                        spacing: Theme.spaceSM
+
+                        // 文字本身也带语义（"系统正常" / 告警内容），不靠颜色单独表意。
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.alignment: Qt.AlignVCenter
+                            // alarmText 含飞控 STATUSTEXT 透传：PlainText 防富文本伪造
+                            text: alarmModel.count > 0 ? root.alarmText : "系统正常 · 无告警"
+                            textFormat: Text.PlainText
+                            font.pixelSize: Theme.fontEmphasis
+                            color: alarmModel.count > 0 ? Theme.alarmText : Theme.success
+                            elide: Text.ElideRight
+                        }
+
+                        // 计数角标：>1 条告警时单行必然显示不全 —— 角标 + 点击弹出
+                        // 完整列表（Popup）保证最严重的告警（追加序在后）不丢。
+                        // 追加顺序即严重度顺序（链路→GPS→位置→电池→姿态→飞控文本）。
+                        Rectangle {
+                            visible: alarmModel.count > 1
+                            Layout.alignment: Qt.AlignVCenter
+                            width: alarmCountText.width + 12
+                            height: 16
+                            radius: 8
+                            color: Theme.alarmBorder
+                            Text {
+                                id: alarmCountText
+                                anchors.centerIn: parent
+                                text: alarmModel.count + " 条"
+                                font.pixelSize: Theme.fontCaption
+                                font.bold: true
+                                color: Theme.alarmText
+                            }
+                        }
+
+                        // 右端健康摘要（2026-10-19 设计图对齐）：无告警时
+                        // 展示 EKF2/罗盘/GPS 三项子系统速读——告警条回答
+                        // "有没有事"，摘要回答"各子系统好不好"。未连接时
+                        // 显示"自检通过 · 等待飞控数据流"（healthSummary
+                        // 内处理）。有告警时整段让位（Row 自动跳位）。
+                        // 全正常次亮色（不与左侧"系统正常"抢层级），
+                        // 任一异常/未报转警示色。
+                        Text {
+                            visible: alarmModel.count === 0
+                            Layout.alignment: Qt.AlignVCenter
+                            text: root.healthSummary()[0]
+                            font.pixelSize: Theme.fontCaption
+                            font.family: Theme.fontFamilyMono
+                            color: root.healthSummary()[1] ? Theme.textSecondary : Theme.alarmText
+                        }
+                    }
+
+                    // 点击语义（P1 评审修复）：知悉致命脉冲是第一动作——
+                    // 操作员看向/点中告警条本身就是"已看到"；多条时顺带弹出
+                    // 完整列表。此前仅 count>1 可点，单条致命告警无法知悉。
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: alarmModel.count > 0
+                        cursorShape: alarmModel.count > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: {
+                            root.ackFatalAlarms()
+                            if (alarmModel.count > 1) alarmListPopup.open()
+                        }
+                    }
+
+                    Popup {
+                        id: alarmListPopup
+                        y: parent.height + 4
+                        width: parent.width
+                        // 动效收敛（impeccable critique 重复项 #8）：与全部
+                        // Dialog 共用同一进出场过渡组件
+                        enter: PopupEnterTransition { }
+                        exit: PopupExitTransition { }
+                        transformOrigin: Item.Top
+                        // M3：加了时间线后内容变高，限高防溢出窗口
+                        height: Math.min(360, alarmColumn.implicitHeight + 20)
+                        padding: 10
+                        modal: false
+                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+                        background: Rectangle {
+                            color: Theme.surface
+                            radius: Theme.radiusControl
+                            border.width: 1
+                            border.color: Theme.alarmBorder
+                        }
+
+                        ColumnLayout {
+                            id: alarmColumn
+                            anchors.fill: parent
+                            spacing: Theme.spacePill
+
+                            Text {
+                                text: "当前告警（" + alarmModel.count + "）"
+                                font.pixelSize: Theme.fontLabel
+                                font.bold: true
+                                color: Theme.alarmText
+                            }
+                            Repeater {
+                                model: alarmModel
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spacePill
+                                    Rectangle {
+                                        width: 6; height: 6; radius: 3
+                                        color: Theme.danger
+                                        Layout.alignment: Qt.AlignVCenter
+                                    }
+                                    Text {
+                                        // 飞控 STATUSTEXT 透传进告警文本：显式
+                                        // PlainText，防富文本自动检测伪造 UI 内容
+                                        text: model.text
+                                        textFormat: Text.PlainText
+                                        font.pixelSize: Theme.fontBody
+                                        color: Theme.textPrimary
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.WordWrap
+                                    }
+                                }
+                            }
+
+                            // M3 告警时间线：出现/恢复事件按时间倒序，
+                            // PreArm 序列一闪过后仍能回溯（roadmap M3）
+                            Text {
+                                text: "时间线（最近 50 条）"
+                                font.pixelSize: Theme.fontLabel; font.bold: true
+                                color: Theme.textSecondary
+                                Layout.topMargin: Theme.spacePill
+                            }
+                            ListView {
+                                id: alarmHistoryList
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 150
+                                clip: true
+                                model: alarmHistoryModel
+                                spacing: Theme.spaceTight
+                                delegate: RowLayout {
+                                    width: alarmHistoryList.width
+                                    spacing: Theme.spacePill
+                                    Text {
+                                        text: model.time
+                                        font.pixelSize: Theme.fontCaption; font.family: Theme.fontFamilyMono
+                                        color: Theme.textSecondary
+                                    }
+                                    Text {
+                                        text: model.text
+                                        textFormat: Text.PlainText
+                                        font.pixelSize: Theme.fontLabel
+                                        color: model.resolved ? Theme.success : Theme.textPrimary
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                                Text {
+                                    anchors.centerIn: parent
+                                    visible: alarmHistoryModel.count === 0
+                                    text: "暂无记录"
+                                    font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                                }
+                                ScrollBar.vertical: ScrollBar { }
+                            }
+                        }
+                    }
+                }
+
 
                 // ---- 系统按钮组（QGC 风格，2026-10-16）----
                 // 设置/退出从右栏标题行迁到顶栏右端：QGC 把系统级入口放在
@@ -1382,11 +1882,11 @@ ApplicationWindow {
                 // 在右栏操作按钮区与全屏叠层（同一 requestControl 门禁）。
                 // 退出保留确认框（exitConfirmDialog）不直退。
                 //
-                // 顶栏 0..30px 是 HTCAPTION 拖动区，本组按钮可点击的前提是
+                // 顶栏 0..32px 是 HTCAPTION 拖动区，本组按钮可点击的前提是
                 // main.cpp 的 setCaptionExcludeRight 把右端豁免到本组之外
                 //（豁免宽度 = 12 边距 + 28 + 4 + 28 = 72 → 76 留缓冲）。
                 RowLayout {
-                    spacing: 4
+                    spacing: Theme.spaceXS
 
                     TopBarIconButton {
                         iconType: "gear"
@@ -1461,83 +1961,220 @@ ApplicationWindow {
                 //（上限 1/2 栏高、下限 160px），无流/互换态保持 1/3 占位。
                 // 互换态守卫：videoContainer 已挂去左栏，右栏此处是纯占位，
                 // 不跟随流比例（避免左栏大画面 + 右栏同步变化的联动跳变）。
-                // 2026-10-16 两列改造：视频不再横向占满——左侧 videoHost
-                // 承载视频容器，右侧预留竖列（用户要求留空待用）。高度
-                // 公式改按 videoHost 宽算：视频列变窄后画面仍贴合，不因
-                // 整行宽度产生上下黑边。videoHost 宽依赖本区宽度、高度
-                // 依赖 videoHost 宽——宽度由布局横向决定，无绑定环。
+                // 2026-10-16 三段对称改造（用户方案）：关键遥测数据上移到
+                // 画面两侧（左=运动量 高度/地速，右=任务量 Home 距离/模式），
+                // 航向由第二行自绘罗盘承担（2026-10-21 航向带退役）。
+                // 高度公式按 videoHost 宽算：画面贴合画幅，无上下黑边。
+                // videoHost 宽依赖本区宽度、高度依赖 videoHost 宽——宽度由
+                // 布局横向决定，无绑定环。
+                // 2026-10-21 比例贴合收紧（用户要求"视频再窄一点、比例合适"）：
+                // 无流占位不再按栏高比例（1/4）取高——那与画面比例无关，
+                // 栏越高占位越空；改按 16:9 由 videoHost 宽推高（与有流
+                // 同一逻辑，画幅未知回退 16:9），容器比例始终贴合画面，
+                // 占位期不再有大块空带；videoHost 宽依赖布局横向、高度依赖
+                // videoHost 宽——无绑定环。
+                // 2026-10-22 表盘加大（用户要求"仪表盘再大一点，适当压缩
+                // 视频占位"）：非互换态上限 1/3 → 0.42 栏高——宽右栏下
+                // videoAspectH（画面贴合高）先触顶，区域随画面比例变高，
+                // 两侧表盘行高上限同步 128→160；画面在更高容器内轻微
+                // fit（左右小黑边），换表盘显著放大。
+                readonly property real videoAspectH:
+                    videoHost.width / (root.streamAspect > 0 ? root.streamAspect : (16 / 9))
                 Layout.preferredHeight: rightPanel.videoCollapsed ? 32
-                    : (!contentSwapped && root.streamAspect > 0
-                       ? Math.min(rightPanel.height / 2,
-                                  Math.max(160, videoHost.width / root.streamAspect))
-                       : rightPanel.height / 3)
+                    : (!contentSwapped
+                       ? Math.min(rightPanel.height * 0.42,
+                                  Math.max(160, videoAspectH))
+                       : rightPanel.height / 4)
                 Layout.maximumHeight: rightPanel.videoCollapsed ? 32
-                    : (!contentSwapped && root.streamAspect > 0
-                       ? Math.min(rightPanel.height / 2,
-                                  Math.max(160, videoHost.width / root.streamAspect))
-                       : rightPanel.height / 3)
+                    : (!contentSwapped
+                       ? Math.min(rightPanel.height * 0.42,
+                                  Math.max(160, videoAspectH))
+                       : rightPanel.height / 4)
                 Layout.minimumHeight: rightPanel.videoCollapsed ? 32 : 160
 
-                // 左：视频宿主（videoContainer 动态挂这里，见其 parent 绑定）
-                Item {
-                    id: videoHost
-                    anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
-                    width: parent.width - videoSideColumn.width - Theme.spaceSM
-
-                    // 投放区高亮（2026-10-16 视频悬浮）：悬浮拖拽中画面中心
-                    // 悬进右栏即点亮，提示"松手回停靠"；平时被停靠的
-                    // videoContainer 整个盖住，不构成额外视觉。
-                    Rectangle {
-                        anchors.fill: parent
-                        visible: root.videoDragOverDock
-                        radius: 4
-                        color: "transparent"
-                        border.width: 2
-                        border.color: Theme.accent
-                        Text {
-                            anchors.centerIn: parent
-                            text: "松手回停靠"
-                            font.pixelSize: Theme.fontEmphasis
-                            color: Theme.accent
-                        }
+                // 区标题行（2026-10-19 原型布局对齐）：左"关键遥测"。
+                // 图传状态 chip + 连接按钮已迁入顶栏（2026-10-21 用户要求，
+                // 互换态也常驻可见）；视频区内的角标/按钮在停靠右栏时隐藏
+                //（不重复）。互换态整行隐藏：此时 mapContainer 换父到本区
+                //（地图占满），标题叠在地图上是误触陷阱。
+                RowLayout {
+                    id: rightAreaTitleRow
+                    visible: !root.contentSwapped
+                    anchors {
+                        top: parent.top; left: parent.left; right: parent.right
                     }
-                }
-
-                // 右：航向罗盘 + 预留空间（2026-10-16）：罗盘从仪表簇迁入，
-                // "盯画面时余光看航向"；绑定与仪表簇同源（单一真相，无双显），
-                // 返航/航点方位标记随行。互换态/全屏态罗盘继续显示——数据
-                // 来自遥测不依赖视频。剩余空间留空待用（上限 1/3 栏宽，
-                // 防止窄栏时视频被挤到不可读）。
-                Rectangle {
-                    id: videoSideColumn
-                    anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
-                    width: Math.min(Math.round(120 * uiScale), parent.width / 3)
-                    radius: 6
-                    color: "transparent"
-                    border.width: 1
-                    border.color: Theme.border
-
-                    CompassGauge {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        anchors.top: parent.top
-                        anchors.topMargin: Theme.spaceSM
-                        width: Math.min(parent.width - 12, parent.height - 12)
-                        height: width
-                        valid: root.vehicle ? root.vehicle.navigationValid : false
-                        heading: root.vehicle && root.vehicle.navigationValid ? root.vehicle.heading : 0
-                        homeBearing: root.vehicle && root.vehicle.homeNavigationValid
-                                     ? root.vehicle.homeBearing : -1
-                        waypointBearing: root.vehicle && root.vehicle.navigationTargetValid
-                                         ? root.vehicle.targetBearing : -1
-                    }
+                    spacing: Theme.spaceSM
 
                     Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        anchors.bottom: parent.bottom
-                        anchors.bottomMargin: Theme.spaceXS
-                        text: "预留"
-                        font.pixelSize: Theme.fontCaption
-                        color: Theme.textSoft
+                        text: "关键遥测"
+                        font.pixelSize: Theme.fontLabel
+                        font.bold: true
+                        color: Theme.textSecondary
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+
+                // 视频区两侧环形仪表（2026-10-21 用户定稿恢复；2026-10-22
+                // 表盘换版）：左右各两盘夹视频宿主——左=运动量 高度/地速，
+                // 右=能量/任务 电池/Home。完整表盘形态（刻度/指针/光晕/
+                // 端点珠/中心 title），列宽 160、行高随 rightCardRow 高度
+                // 均分自适应 96..160（组件内 <112 自动降级舍刻度数字，
+                // 3/4 环完整档读数落底部缺口区）。
+                // 窄栏（<600）与互换态隐藏，videoHost 条件锚定回落两缘。
+                Item {
+                    id: rightCardRow
+                    anchors {
+                        top: rightAreaTitleRow.visible ? rightAreaTitleRow.bottom : parent.top
+                        topMargin: Theme.spaceXS
+                        left: parent.left; right: parent.right; bottom: parent.bottom
+                    }
+
+                    // 左仪表列（运动量）：相对高度 / 地速
+                    // 列宽 160（2026-10-22 用户二轮加大：盘径由列宽卡住
+                    // min(宽,高)，加宽列 = 盘变大 + videoHost 变窄 → 画面
+                    // 比例高自动下降，视频区同步压缩）
+                    ColumnLayout {
+                        id: videoDataLeft
+                        width: 160
+                        visible: !root.contentSwapped && controlPanel.width >= 600
+                        anchors {
+                            left: parent.left; top: parent.top; bottom: parent.bottom
+                        }
+                        spacing: Theme.spaceSM
+
+                        // 相对高度盘（0~120m 量程，超量程满弧钳制）
+                        // 盘表簇用 3/4 圆环（2026-10-22 用户要求，缺口朝下）：
+                        // 圆心居中弧从 7 点半扫到 4 点半，行高随 rightCardRow
+                        // 高度均分自适应（96..160，组件内再按盘径降级）
+                        RingGauge {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.max(96, Math.min(160,
+                                Math.round((rightCardRow.height - Theme.spaceSM) / 2)))
+                            arcSpan: 0.75
+                            arcStart: 0.625
+                            min: 0; max: 120; tickInterval: 30
+                            title: "相对高度"
+                            semanticName: "相对高度"
+                            arcColor: Theme.accent
+                            valid: root.vehicle ? root.vehicle.positionValid : false
+                            percent: root.vehicle && root.vehicle.positionValid
+                                     ? Math.min(1, root.vehicle.altRel / 120) : 0
+                            value: root.telemetryValue(root.vehicle && root.vehicle.positionValid,
+                                                       root.vehicle ? root.vehicle.altRel : 0, 1)
+                            unit: "m"
+                        }
+
+                        // 地速盘（0~30 m/s 量程，与 ASPD 竖条同量程）
+                        RingGauge {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.max(96, Math.min(160,
+                                Math.round((rightCardRow.height - Theme.spaceSM) / 2)))
+                            arcSpan: 0.75
+                            arcStart: 0.625
+                            min: 0; max: 30; tickInterval: 10
+                            title: "地速"
+                            semanticName: "地速"
+                            arcColor: Theme.warning
+                            valid: root.vehicle ? root.vehicle.navigationValid : false
+                            percent: root.vehicle && root.vehicle.navigationValid
+                                     ? Math.min(1, root.vehicle.groundSpeed / 30) : 0
+                            value: root.telemetryValue(root.vehicle && root.vehicle.navigationValid,
+                                                       root.vehicle ? root.vehicle.groundSpeed : 0, 1)
+                            unit: "m/s"
+                        }
+                    }
+
+                    // 中：视频宿主（videoContainer 动态挂这里，见其 parent 绑定）。
+                    // 两侧仪表列隐藏时锚点回落到本区两缘（固定 spaceSM 呼吸）。
+                    Item {
+                        id: videoHost
+                        anchors {
+                            top: parent.top; bottom: parent.bottom
+                            left: !root.contentSwapped && controlPanel.width >= 600
+                                  ? videoDataLeft.right : parent.left
+                            right: !root.contentSwapped && controlPanel.width >= 600
+                                   ? videoDataRight.left : parent.right
+                            leftMargin: Theme.spaceSM; rightMargin: Theme.spaceSM
+                        }
+
+                        // 投放区高亮
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: root.videoDragOverDock
+                            radius: 4
+                            color: "transparent"
+                            border.width: 2
+                            border.color: Theme.accent
+                            Text {
+                                anchors.centerIn: parent
+                                text: "松手回停靠"
+                                font.pixelSize: Theme.fontEmphasis
+                                color: Theme.accent
+                            }
+                        }
+                    }
+
+                    // 右仪表列（能量/任务）：电池余量 / Home 距离
+                    // 电池在上（安全关键项更醒目），Home 在下（列宽 160 同左列）
+                    ColumnLayout {
+                        id: videoDataRight
+                        width: 160
+                        visible: !root.contentSwapped && controlPanel.width >= 600
+                        anchors {
+                            right: parent.right; top: parent.top; bottom: parent.bottom
+                        }
+                        spacing: Theme.spaceSM
+
+                        // 电池余量盘（0~100%），分档即色（3/4 圆环同左列）。
+                        // remainingKnown 必须显式判 >= 0：batteryValid 可由电压/
+                        // 电流成立而 remaining 仍为 -1（未上报哨兵）——只判
+                        // batteryValid 会把 "-1 %" 画成红色有效读数（真实状态
+                        // 优先红线）。分档 20/50 与 BatteryBadge/DroneBattery/
+                        // 低电 fatal 告警同一真相。
+                        RingGauge {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.max(96, Math.min(160,
+                                Math.round((rightCardRow.height - Theme.spaceSM) / 2)))
+                            arcSpan: 0.75
+                            arcStart: 0.625
+                            min: 0; max: 100; tickInterval: 25
+                            title: "电池余量"
+                            semanticName: "电池余量"
+                            readonly property bool remainingKnown: root.vehicle
+                                && root.vehicle.batteryValid
+                                && root.vehicle.batteryRemaining >= 0
+                            arcColor: remainingKnown
+                                      ? (root.vehicle.batteryRemaining < 20 ? Theme.danger
+                                         : root.vehicle.batteryRemaining < 50 ? Theme.warning
+                                         : Theme.success)
+                                      : Theme.textSecondary
+                            valid: remainingKnown
+                            percent: remainingKnown
+                                     ? root.vehicle.batteryRemaining / 100.0 : 0
+                            value: remainingKnown
+                                   ? root.vehicle.batteryRemaining + "" : "—"
+                            unit: "%"
+                        }
+
+                        // Home 距离盘（0~5000m 量程，超量程满弧钳制；
+                        // 刻度数字 ≥1000 由组件缩写 k）
+                        RingGauge {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.max(96, Math.min(160,
+                                Math.round((rightCardRow.height - Theme.spaceSM) / 2)))
+                            arcSpan: 0.75
+                            arcStart: 0.625
+                            min: 0; max: 5000; tickInterval: 1000
+                            title: "Home 距离"
+                            semanticName: "Home 距离"
+                            arcColor: Theme.info
+                            valid: root.vehicle ? root.vehicle.homeNavigationValid : false
+                            percent: root.vehicle && root.vehicle.homeNavigationValid
+                                     ? Math.min(1, root.vehicle.homeDistance / 5000) : 0
+                            value: root.vehicle && root.vehicle.homeNavigationValid
+                                   ? root.fmtDistance(root.vehicle.homeDistance) : "—"
+                            unit: ""
+                        }
                     }
                 }
             }
@@ -1554,353 +2191,93 @@ ApplicationWindow {
                     anchors.fill: parent; anchors.margins: Theme.spaceMD
                     spacing: root.panelGap
 
-                    // ================= 状态 / 告警条（常驻）=================
-                    // 由「有告警才显示」改为「常驻」，三个理由：
-                    //  1. 原实现有告警时把下方全部内容下推 22px，而告警恰恰出现在
-                    //     最需要操作员稳定操作的时刻 —— 界面重排会把控件从光标下挪走。
-                    //     这正是人因规范点名的 GCS 缺陷类型。
-                    //  2. 常驻不遮挡内容（浮层会盖住遥测，同样不好）。
-                    //  3. 满足规范要求的「持续指示系统状态」，而不是"没事时什么都不显示"。
-                    // 状态点 + 文字双重编码，不靠颜色单独表意（强光/色盲下也能读）。
-                    // P1 评审修复：高度 22→28px、字号 12→13px——致命告警是全应用
-                    // 后果最严重的事件，呈现预算必须配得上后果（强光/余光可读）；
-                    // 致命级未知悉时整条呼吸脉冲（见 fatalAlarmPulse），点击=知悉。
-                    Rectangle {
-                        id: alarmBar
-                        Layout.fillWidth: true
-                        implicitHeight: root.touchMode ? 44 : Math.round(28 * uiScale)
-                        radius: 8
-                        color: alarmModel.count > 0 ? Theme.alarmSurface : Theme.successSurface
-
-                        // 致命告警呼吸脉冲：700ms 完整往复（1 → 0.55 → 1）。
-                        // alwaysRunToEnd 保证知悉后动画收在 1.0，不会停在半透明。
-                        opacity: 1.0
-                        SequentialAnimation on opacity {
-                            running: root.fatalAlarmPulse
-                            alwaysRunToEnd: true
-                            loops: Animation.Infinite
-                            NumberAnimation { to: 0.55; duration: 350; easing.type: Easing.InOutQuad }
-                            NumberAnimation { to: 1.0; duration: 350; easing.type: Easing.InOutQuad }
-                        }
-
-                        // 键盘可达（C2/WCAG 2.1.1）：有告警时 Tab 进入、回车/空格
-                        // 知悉致命告警并打开完整列表，焦点环 accent。
-                        activeFocusOnTab: alarmModel.count > 0
-                        border.width: activeFocus ? 2 : 0
-                        border.color: Theme.accent
-                        Keys.onReturnPressed: root.ackFatalAlarms()
-                        Keys.onEnterPressed: root.ackFatalAlarms()
-                        Keys.onSpacePressed: root.ackFatalAlarms()
-                        Accessible.role: Accessible.Button
-                        Accessible.name: {
-                            if (alarmModel.count === 0) return "系统正常，无告警"
-                            return root.fatalAlarmPulse
-                                ? "致命告警 " + alarmModel.count + " 条，点击或按回车键确认知悉"
-                                : "告警 " + alarmModel.count + " 条，回车查看列表"
-                        }
-                        Accessible.onPressAction: root.ackFatalAlarms()
-
-                        // 左侧色条 —— 不是装饰，是必需的。
-                        // 实测：条带底 #1f2b22 与面板底 #2d2d44 对比只有 1.10，
-                        // 两条深色根本分不出来，只描一圈细边框（1.21）也没用。
-                        // 结果是"看得出几行字、但看不出这是个状态条"。
-                        // 色条是图形元素，对比足够（正常 7.05 / 告警 4.53），
-                        // 既建立了条带边界，又不必让整条变亮刺眼。
-                        Rectangle {
-                            anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
-                            width: 4
-                            radius: 2
-                            color: alarmModel.count > 0 ? Theme.danger : Theme.success
-                        }
-
-                        // 文字本身也带语义（"系统正常" / 告警内容），不靠颜色单独表意。
-                        // 右侧让位给计数角标（多告警时单行必然截断，角标明示"还有几条"）
-                        Text {
-                            anchors.fill: parent
-                            anchors.leftMargin: Theme.spaceMD; anchors.rightMargin: Theme.spaceSM
-                            verticalAlignment: Text.AlignVCenter
-                            // alarmText 含飞控 STATUSTEXT 透传：PlainText 防富文本伪造
-                            text: alarmModel.count > 0 ? root.alarmText : "系统正常 · 无告警"
-                            textFormat: Text.PlainText
-                            font.pixelSize: Theme.fontEmphasis
-                            color: alarmModel.count > 0 ? Theme.alarmText : Theme.success
-                            elide: Text.ElideRight
-                        }
-
-                        // 计数角标：>1 条告警时单行必然显示不全 —— 角标 + 点击弹出
-                        // 完整列表（Popup）保证最严重的告警（追加序在后）不丢。
-                        // 追加顺序即严重度顺序（链路→GPS→位置→电池→姿态→飞控文本）。
-                        Rectangle {
-                            visible: alarmModel.count > 1
-                            anchors.right: parent.right
-                            anchors.rightMargin: 6
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: alarmCountText.width + 12
-                            height: 16
-                            radius: 8
-                            color: Theme.alarmBorder
-                            Text {
-                                id: alarmCountText
-                                anchors.centerIn: parent
-                                text: alarmModel.count + " 条"
-                                font.pixelSize: Theme.fontCaption
-                                font.bold: true
-                                color: Theme.alarmText
-                            }
-                        }
-
-                        // 点击语义（P1 评审修复）：知悉致命脉冲是第一动作——
-                        // 操作员看向/点中告警条本身就是"已看到"；多条时顺带弹出
-                        // 完整列表。此前仅 count>1 可点，单条致命告警无法知悉。
-                        MouseArea {
-                            anchors.fill: parent
-                            enabled: alarmModel.count > 0
-                            cursorShape: alarmModel.count > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onClicked: {
-                                root.ackFatalAlarms()
-                                if (alarmModel.count > 1) alarmListPopup.open()
-                            }
-                        }
-
-                        Popup {
-                            id: alarmListPopup
-                            y: parent.height + 4
-                            width: parent.width
-                            // 动效收敛（impeccable critique 重复项 #8）：与全部
-                            // Dialog 共用同一进出场过渡组件
-                            enter: PopupEnterTransition { }
-                            exit: PopupExitTransition { }
-                            transformOrigin: Item.Top
-                            // M3：加了时间线后内容变高，限高防溢出窗口
-                            height: Math.min(360, alarmColumn.implicitHeight + 20)
-                            padding: 10
-                            modal: false
-                            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-
-                            background: Rectangle {
-                                color: Theme.surface
-                                radius: Theme.radiusControl
-                                border.width: 1
-                                border.color: Theme.alarmBorder
-                            }
-
-                            ColumnLayout {
-                                id: alarmColumn
-                                anchors.fill: parent
-                                spacing: 5
-
-                                Text {
-                                    text: "当前告警（" + alarmModel.count + "）"
-                                    font.pixelSize: Theme.fontLabel
-                                    font.bold: true
-                                    color: Theme.alarmText
-                                }
-                                Repeater {
-                                    model: alarmModel
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 6
-                                        Rectangle {
-                                            width: 6; height: 6; radius: 3
-                                            color: Theme.danger
-                                            Layout.alignment: Qt.AlignVCenter
-                                        }
-                                        Text {
-                                            // 飞控 STATUSTEXT 透传进告警文本：显式
-                                            // PlainText，防富文本自动检测伪造 UI 内容
-                                            text: model.text
-                                            textFormat: Text.PlainText
-                                            font.pixelSize: Theme.fontBody
-                                            color: Theme.textPrimary
-                                            Layout.fillWidth: true
-                                            wrapMode: Text.WordWrap
-                                        }
-                                    }
-                                }
-
-                                // M3 告警时间线：出现/恢复事件按时间倒序，
-                                // PreArm 序列一闪过后仍能回溯（roadmap M3）
-                                Text {
-                                    text: "时间线（最近 50 条）"
-                                    font.pixelSize: Theme.fontLabel; font.bold: true
-                                    color: Theme.textSecondary
-                                    Layout.topMargin: 6
-                                }
-                                ListView {
-                                    id: alarmHistoryList
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: 150
-                                    clip: true
-                                    model: alarmHistoryModel
-                                    spacing: 2
-                                    delegate: RowLayout {
-                                        width: alarmHistoryList.width
-                                        spacing: 6
-                                        Text {
-                                            text: model.time
-                                            font.pixelSize: Theme.fontCaption; font.family: "Consolas"
-                                            color: Theme.textSecondary
-                                        }
-                                        Text {
-                                            text: model.text
-                                            textFormat: Text.PlainText
-                                            font.pixelSize: Theme.fontLabel
-                                            color: model.resolved ? Theme.success : Theme.textPrimary
-                                            Layout.fillWidth: true
-                                            elide: Text.ElideRight
-                                        }
-                                    }
-                                    Text {
-                                        anchors.centerIn: parent
-                                        visible: alarmHistoryModel.count === 0
-                                        text: "暂无记录"
-                                        font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                                    }
-                                    ScrollBar.vertical: ScrollBar { }
-                                }
-                            }
-                        }
-                    }
-
-                    // ================= 常驻关键遥测 =================
-                    // 这 6 项是"飞的时候必须盯着的"，不吃滚动、永远可见。
-                    // GPS 已移到顶部状态栏徽章；详情项放下面的标签页里，
-                    // 平铺一定放不下。
+                    // ================= 常驻飞行仪表 =================
+                    // 仪表不吃滚动、永远可见（飞的时候必须盯着的）。
                     // 2026-10-16：原标题行（"遥测"标题 + 解锁按钮 + 弹性分隔
                     // + 设置/退出）已解散——设置/退出迁顶栏右端（QGC 风格
                     // 图标按钮），解锁入口保留在下方操作按钮区与全屏叠层。
-                    // 标题行删除后仪表簇直接顶到告警条下方，右栏省出一行。
+                    // 关键遥测行（高度/地速/模式 + Home 距离）已上移到视频
+                    // 两侧数据列（三段对称），仪表簇下方直连页签。
+                    // 2026-10-16 PFD 对称重排（用户方案）：罗盘圆盘退役（返航/
+                    // 航点方位的空间表达由地图承载——Home H 标记 + 机标朝向
+                    // 箭头），五格 [THR][ASPD] (方形姿态+航向带) [V/S][ALT带] ——
+                    // 中轴落在姿态仪上，左右各两竖条严格镜像；左翼=控制面
+                    // （油门/空速），右翼=状态面（升降/高度），正是真实 PFD
+                    // "速度带-ADI-HSI带-高度带"的构成。整簇去 fillWidth 改
+                    // 内容宽居中——宽右栏下不再堆行尾空白，且与上方视频区/
+                    // 窗口同轴。
+                    // 断点 600：五格行宽 44×4+198+54+4×12=476，600 起绰绰
+                    // 有余（1920 机群展开右栏 680、收纳 934 均宽栏）。
+                    // 2026-10-21 纯图形行（用户定稿）：ATT/WIND 文本卡退役
+                    //（WIND 六行全 "—" 占位零信息；姿态数字与姿态仪/读数窗
+                    // 同屏冗余）——宽栏六格 [THR][ASPD][GND带] (姿态仪)
+                    // [V/S][ALT带]，总宽 44×3+54×2+198+5×12=504，600 内安全；
+                    // 左 GND 速度带 + 右 ALT 高度带 = 真 PFD "速度带-ADI-
+                    // 高度带"构成。窄栏（<600）仅中轴姿态仪保留。
+                    // 2026-10-22 移植 DronePFD（用户定稿）：原六格仪表行整体
+                    // 退场，改由单一 DronePFD 组件承载 [THR][空速带][姿态仪]
+                    // [高度带][V/S]——组件内部按右栏高度等比缩放，原 ScaleTape
+                    // 刻度带能力收进组件内（组件外不再有实例）。行宽由组件
+                    // implicitWidth 决定（约 420@248 高），断点 600 不受影响。
+                    // PFD 两端竖条（2026-10-21 挂载）已删除（2026-10-22 用户
+                    // 要求）：返航余量/任务进度判读改由地图任务态势、详情页
+                    // 与电量环承担——释放的宽度给罗盘放大（106→128）。
+                    // 行左对齐（2026-10-22 用户要求：罗盘再往左移）——居中
+                    // 会在行两侧各留一段空白，左对齐后罗盘贴近右栏左缘，
+                    // 仪表簇随宽档放大时多余空白集中在行尾。
+                    RowLayout {
+                        Layout.alignment: Qt.AlignLeft
+                        spacing: Theme.spaceMD
 
-                    // 仪表簇 + 关键遥测（2026-10-15 改版：仪表放大 1/2 +
-                    // 三支竖条仪表加入，原 C1/W3 双形态随之升级）。
-                    //   宽栏（≥600）4 列：[姿态][油门][升降][信号]
-                    //                     一行仪表簇，关键遥测 span4 下一行 3 列；
-                    //   窄栏（<600）2 列：圆形仪表首行（竖条隐藏——油门/升降/
-                    //                     信号在详情页有文字行、曲线页有趋势兜底），
-                    //                     遥测 span2 独占整行。
-                    // 断点 560→600：五联行内容宽 198×2 + 3×~44 + 4×12 ≈ 576，
-                    // 右栏 600 起才放得下；竖条 Layout.fillWidth 弹性吸收
-                    // 600~640 面板间的富余宽（44~57px 自适应）。
-                    // W3：关键遥测独占整行后不再有"钉在仪表顶部"的对齐问题。
-                    GridLayout {
-                        Layout.fillWidth: true
-                        // 罗盘 2026-10-16 迁视频侧列（盯画面时余光看航向），
-                        // 仪表簇收敛为姿态仪 + 三支竖条。同源信息不双显。
-                        columns: controlPanel.width < 600 ? 2 : 4
-                        columnSpacing: Theme.spaceMD
-                        rowSpacing: Theme.spaceSM
+                        // 罗盘融合 PFD 行（2026-10-22 用户要求）：置于 PFD 左端
+                        // 垂直居中——航向与姿态/速度/高度同一视线，扫读不再跨行。
+                        // 竖条删除后罗盘放大（2026-10-22 用户要求），并随右栏
+                        // 宽度与 PFD 同步两档（128@600-799 / 164@800+，gaugeSize
+                        // 240 档 PFD 高 300 宽 518，行宽 164+12+518+12=706，
+                        // 800 起不溢出）；窄栏航向判读由地图 Home 标记与机标
+                        // 朝向兜底。
+                        CompassGauge {
+                            Layout.preferredWidth: controlPanel.width >= 800 ? 164 : 128
+                            Layout.preferredHeight: controlPanel.width >= 800 ? 164 : 128
+                            Layout.alignment: Qt.AlignVCenter
+                            visible: controlPanel.width >= 600
+                            valid: root.vehicle ? root.vehicle.navigationValid : false
+                            heading: root.vehicle && root.vehicle.navigationValid
+                                     ? root.vehicle.heading : 0
+                            homeBearing: root.vehicle && root.vehicle.homeNavigationValid
+                                         ? root.vehicle.homeBearing : -1
+                        }
 
-                        // 姿态仪由当前飞机的 ATTITUDE 消息驱动。无效姿态不是
-                        // "水平飞行"，遮罩交给组件的 valid 状态呈现。
-                        AttitudeIndicator {
-                            Layout.preferredWidth: root.gaugeSize
-                            Layout.preferredHeight: root.gaugeSize
-                            valid: root.vehicle ? root.vehicle.attitudeValid : false
-                            pitch: root.vehicle && root.vehicle.attitudeValid ? root.vehicle.pitch : 0
+                        // ================= 主飞行显示（PFD）=================
+                        // 2026-10-22 用户要求：删除原六格仪表行，移植参考件
+                        // DronePFD.qml 源码（合规改造版），按右栏可用高度等比
+                        // 缩放——[THR][空速带][姿态仪][高度带][V/S] 收进单一组件，
+                        // 组件内已含 valid 遮罩 / Accessible / 边缘淡出 / 刻度指针。
+                        // 高 = gaugeSize × 1.25（198→248），姿态仪随之为 248 见方。
+                        // 旧 AttitudeIndicator/SpeedTape/AltitudeTape/VerticalBarGauge
+                        // 组件保留在库中（契约与备用复用），本行不再实例化；
+                        // 地速读数由视频左列"地速"环表承担，不丢数据面。
+                        DronePFD {
+                            Layout.preferredHeight: Math.round(root.gaugeSize * 1.25)
+                            Layout.alignment: Qt.AlignVCenter
+                            attitudeValid: root.vehicle ? root.vehicle.attitudeValid : false
+                            navigationValid: root.vehicle ? root.vehicle.navigationValid : false
+                            positionValid: root.vehicle ? root.vehicle.positionValid : false
                             roll: root.vehicle && root.vehicle.attitudeValid ? root.vehicle.roll : 0
-                        }
-
-                        // ---- 竖条仪表（PFD 仪表簇扩充，数据全部来自既有
-                        // VehicleState 属性，无新增 C++）----
-                        // 油门：VFR_HUD.throttle（0~100），>90% 转警示橙
-                        // （自动任务里长时间满油门通常意味着爬升吃力或顶风）。
-                        VerticalBarGauge {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: Math.round(40 * uiScale)
-                            Layout.maximumWidth: Math.round(64 * uiScale)
-                            Layout.preferredHeight: root.gaugeSize
-                            visible: controlPanel.width >= 600
-                            semanticName: "油门"
-                            label: "THR"
-                            valid: root.vehicle ? root.vehicle.navigationValid : false
-                            value: root.vehicle && root.vehicle.navigationValid
-                                   ? root.vehicle.throttle : 0
-                            readout: root.vehicle && root.vehicle.navigationValid
-                                     ? Math.round(root.vehicle.throttle) + "%" : "—"
-                            warning: root.vehicle && root.vehicle.navigationValid
-                                     ? root.vehicle.throttle > 90 : false
-                        }
-
-                        // 升降速度：climbRate ±10 m/s 中心零点，向上=爬升。
-                        // 与 O4 趋势箭头（±0.3 m/s 阈值）同源不同形——那是
-                        // "方向提示"，这是"幅度仪表"。
-                        VerticalBarGauge {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: Math.round(40 * uiScale)
-                            Layout.maximumWidth: Math.round(64 * uiScale)
-                            Layout.preferredHeight: root.gaugeSize
-                            visible: controlPanel.width >= 600
-                            semanticName: "升降速度"
-                            label: "VS"
-                            bipolar: true
-                            minValue: -10
-                            maxValue: 10
-                            valid: root.vehicle ? root.vehicle.navigationValid : false
-                            value: root.vehicle && root.vehicle.navigationValid
-                                   ? root.vehicle.climbRate : 0
-                            readout: root.vehicle && root.vehicle.navigationValid
-                                     ? root.vehicle.climbRate.toFixed(1) : "—"
-                        }
-
-                        // 链路信号：RADIO_STATUS.rssi 按 MAVLink 约定 0~254
-                        // （255=无效，C++ 已转 -1）归一为百分比，<30% 警示橙。
-                        // 原 keyTelemetryModel"信号"行随之删除：顶栏本就有
-                        // 链路状态文字（同源重复），信号判读改由本仪表承载。
-                        VerticalBarGauge {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: Math.round(40 * uiScale)
-                            Layout.maximumWidth: Math.round(64 * uiScale)
-                            Layout.preferredHeight: root.gaugeSize
-                            visible: controlPanel.width >= 600
-                            semanticName: "链路信号"
-                            label: "RSSI"
-                            property int rssiRaw:
-                                root.vehicle && root.vehicle.radioStatusValid
-                                ? root.vehicle.radioRssi : -1
-                            property int rssiPct:
-                                rssiRaw >= 0 ? Math.round(rssiRaw * 100 / 254) : -1
-                            maxValue: 100
-                            valid: rssiPct >= 0
-                            value: rssiPct >= 0 ? rssiPct : 0
-                            readout: rssiPct >= 0 ? rssiPct + "%" : "—"
-                            warning: rssiPct >= 0 && rssiPct < 30
-                        }
-
-                        // 关键遥测（去"信号"行后 3 项：高度/地速/模式）。
-                        // 宽栏 3 列独占一行；窄栏 2 列独占整行（C1 判读宽度保留）。
-                        GridLayout {
-                            Layout.fillWidth: true
-                            Layout.columnSpan: controlPanel.width < 600 ? 2 : 4
-                            columns: controlPanel.width < 600 ? 2 : 3
-                            columnSpacing: 12
-                            rowSpacing: 6
-
-                            Repeater {
-                                model: keyTelemetryModel
-                                delegate: RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 6
-                                    // 颜色同 TelemetryRow.qml：对比度算过，单位不能用 #5c6b7a（仅 2.80）
-                                    // 字号走排版令牌（P-typeset）：大字档/4K 随双输入缩放
-                                    Text { text: model.label; font.pixelSize: Theme.fontBody; color: Theme.textSecondary
-                                           Layout.preferredWidth: 52 }
-                                    Text { text: model.value; font.pixelSize: Theme.fontBody; color: Theme.textPrimary
-                                           font.family: "Consolas"
-                                           Layout.fillWidth: true; elide: Text.ElideRight }
-                                    // O4 趋势微指示：仅高度/电压有现成趋势源，其余行恒隐
-                                    Text {
-                                        visible: model.trend !== 0
-                                        text: model.trend > 0 ? "▲" : "▼"
-                                        font.pixelSize: Theme.fontCaption
-                                        color: model.trend > 0 ? Theme.success : Theme.info
-                                        Layout.preferredWidth: 12
-                                    }
-                                    Text { text: model.unit; font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                                           Layout.preferredWidth: 32 }
-                                }
-                            }
+                            pitch: root.vehicle && root.vehicle.attitudeValid ? root.vehicle.pitch : 0
+                            throttle: root.vehicle && root.vehicle.navigationValid ? root.vehicle.throttle : 0
+                            speed: root.vehicle && root.vehicle.navigationValid ? root.vehicle.airspeed : 0
+                            altitude: root.vehicle && root.vehicle.positionValid ? root.vehicle.altMsl : 0
+                            climbRate: root.vehicle && root.vehicle.navigationValid ? root.vehicle.climbRate : 0
                         }
                     }
+
+                    // 导航 / 能量决策行已删（2026-10-22 用户定稿）：罗盘上移
+                    // PFD 行左端后本行只剩剩余飞行时间环与链路竖条两个常显
+                    // "等待数据"的组件，整体退役；其下游耗电估算链与 PFD 行
+                    // 返航/任务竖条也已删除（2026-10-22 用户要求，见上方
+                    // 能量/任务派生值退役注释）。链路速读由顶栏图传组与
+                    // "链路"页签承担。
 
                     // ================= 详情 / 机队（标签页）=================
                     // 让每页独占剩余空间，而不是把 14 项详情和机队列表一起挤在竖排里。
@@ -1920,6 +2297,13 @@ ApplicationWindow {
                         }
 
                         DetailTabButton { label: "详情"; compact: controlPanel.width < 560 }
+                        // 动力页：四电机动力遥测（2026-10-22 参考件
+                        // DroneMotorPanel.qml 移植）——转速/输出环 + 温度条 +
+                        // 电流/PWM 读数 + PACK 电能头
+                        DetailTabButton { label: "动力"; compact: controlPanel.width < 560 }
+                        // 链路页：数据链路遥测（2026-10-22 参考件 DroneLink.qml
+                        // 移植）——质量/远端双环 + 五格信号条 + 链路详情
+                        DetailTabButton { label: "链路"; compact: controlPanel.width < 560 }
                         DetailTabButton { label: "曲线"; compact: controlPanel.width < 560 }
                         // 机队页签已删（P-distill）：单机场景恒空且信息为详情/顶栏
                         // 子集，多机列表并入详情页顶部"机队"分节。
@@ -1934,19 +2318,23 @@ ApplicationWindow {
                         // 视口外还互相争抢高度；收进页签后详情区可以安心滚动，
                         // 控制逻辑（requestControl/SITL 门禁/确认框）一行不动。
                         DetailTabButton { label: "控制"; compact: controlPanel.width < 560 }
-                        // 参数页：飞控参数的读取 / 过滤 / 写入。
-                        // 读取走 bulk 协议（PARAM_REQUEST_LIST + 静默判完成），
-                        // 写入先读类型再 SET —— 这套流程在 ParameterControl 里闭环。
+                        // 参数页：飞控参数的读取 / 过滤 / 写入（2026-10-22 恢复，
+                        // 原实现于 P-distill 删除；协议层 ParameterControl 一直保留）
                         DetailTabButton { label: "参数"; compact: controlPanel.width < 560 }
                         // 看板页签已删（P-distill）：六卡中状态行/告警摘要/EKF 为
                         // 详情页与告警条的超集重复，EKF 矩阵本就在详情状态节；
                         // 电池对比条迁入详情动力节。StackLayout 子项顺序与
-                        // TabButton 顺序一致（详情/曲线/航线/控制/参数）。
+                        // TabButton 顺序一致（详情/动力/链路/曲线/航线/控制/参数）。
                     }
 
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
+                        // 数据区保底（2026-10-21 三区比例协调）：窗口矮时
+                        // 挤压顺序=视频区先让（min 160 兜底），页签内容区
+                        // 不再被仪表簇顶到不可读（200 档区别于曲线三图的
+                        // 180 契约锚，两语义不互扰）
+                        Layout.minimumHeight: 200
                         radius: Theme.radiusCard
                         color: Theme.surface
                         border.color: Theme.border; border.width: 1
@@ -1978,118 +2366,172 @@ ApplicationWindow {
                                 Layout.fillHeight: true
                                 clip: true
                                 contentWidth: width
-                                contentHeight: detailCol.implicitHeight
+                                contentHeight: detailCol.height
                                 boundsBehavior: Flickable.StopAtBounds
                                 ScrollBar.vertical: ScrollBar { }
 
                                 GridLayout {
                                     id: detailCol
                                     width: detailFlick.width
+                                    // 高卡视口撑满（2026-10-20 设计图：详情五卡
+                                    // 纵向填满可视区、行均布）：至少一屏高，内容
+                                    // 超高（窄栏多行回流）时退化为滚动
+                                    height: Math.max(detailFlick.height, implicitHeight)
                                     // 多列分节（impeccable layout：右栏加宽后竖排一列
-                                    // 必须滚轮才能看全）——按内容宽自动 1/2/3 列，高度
-                                    // 近乎减半，多数窗口一屏看全，滚动退化为兜底。
-                                    columns: detailFlick.width > 880 ? 3 : detailFlick.width > 580 ? 2 : 1
-                                    columnSpacing: Theme.spaceLG
-                                    rowSpacing: Theme.spaceLG
+                                    // 必须滚轮才能看全）——2026-10-20 最终设计图：宽栏
+                                    // 固定 5 列并排（导航坐标/动力电池/飞控核心/传感器
+                                    // 健康/通讯射频一眼全览，TelemetryRow 窄行自动紧凑
+                                    // 字号）；中栏 2 列、窄栏 1 列回流。
+                                    columns: detailFlick.width > 860 ? 5 : detailFlick.width > 580 ? 2 : 1
+                                    columnSpacing: Theme.spaceMD
+                                    rowSpacing: Theme.spaceMD
 
-                                    // ---------- 导航 ----------
-                                    // 分节框化（2026-10-16 用户要求方框区分增加对比度）：
-                                    // 六节统一收编 DetailSection 边框卡，节序重排为
-                                    // 高节组（导航/动力/状态）一行 + 矮节组（机队/传感器/
-                                    // 链路）一行，消除原机队节与高节同行留下的大段空白，
-                                    // 多数窗口一屏看全，滚动退化为兜底。
-                                    // 前四行随位置/导航消息高频刷新（走模型）；
-                                    // 任务与 Home 行是 Phase 1 新增的独立有效性标记，
-                                    // 直接绑定 VehicleState —— 值与有效性同源，不会出现
-                                    // "数值刷新了、有效性忘更新"的两处状态漂移。
+                                    // ---------- 导航坐标 ----------
+                                    // 2026-10-20 设计图定稿：详情五卡改高竖卡——每卡
+                                    // 七行、行间分隔细线（dividers）、行均布撑高
+                                    // （stretchRows + Layout.fillHeight）。有 MAVLink
+                                    // 源的行直绑 VehicleState（值与有效性同源，不伪装
+                                    // 读数）；无源行按稿 "—" 占位，接通后替换绑定。
                                     DetailSection {
-                                        title: "导航"
-                                    Repeater {
-                                        model: navTelemetryModel
-                                        delegate: TelemetryRow {
-                                            Layout.fillWidth: true
-                                            label: model.label; value: model.value; unit: model.unit
-                                        }
+                                        // 显式 preferredWidth：列宽需求钉死，
+                                        // 与行内容字号解耦（TelemetryRow 紧凑
+                                        // 判据读父卡宽，回流链在此断开）
+                                        Layout.preferredWidth: 160
+                                        Layout.fillHeight: true
+                                        stretchRows: true
+                                        dividers: true
+                                        compactRows: detailFlick.width > 860
+                                        dotColor: Theme.accent
+                                        title: "导航坐标"
+                                        subtitle: "NAV"
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "纬度 LAT"
+                                        value: root.telemetryValue(root.vehicle && root.vehicle.positionValid,
+                                                                   root.vehicle ? root.vehicle.lat : 0, 6)
+                                        unit: "°"
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
-                                        label: "距 Home"
-                                        value: root.vehicle && root.vehicle.homeNavigationValid
-                                               ? root.fmtDistance(root.vehicle.homeDistance) : "—"
+                                        label: "经度 LON"
+                                        value: root.telemetryValue(root.vehicle && root.vehicle.positionValid,
+                                                                   root.vehicle ? root.vehicle.lon : 0, 6)
+                                        unit: "°"
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
-                                        label: "到下一航点"
-                                        value: root.vehicle && root.vehicle.navigationTargetValid
-                                               ? root.fmtDistance(root.vehicle.targetDistance) : "—"
+                                        label: "UTM 投影"
+                                        value: "—"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
-                                        label: "航点方位"
-                                        value: root.vehicle && root.vehicle.navigationTargetValid
-                                               ? Math.round(root.vehicle.targetBearing) + "°" : "—"
+                                        label: "偏离航线 X-TRK"
+                                        value: "—"
+                                        unit: "m"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
-                                        label: "返航方位"
-                                        value: root.vehicle && root.vehicle.homeNavigationValid
-                                               ? Math.round(root.vehicle.homeBearing) + "°" : "—"
+                                        label: "已飞总里程"
+                                        value: "—"
+                                        unit: "km"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
-                                        label: "当前航点"
-                                        value: root.vehicle && root.vehicle.missionCurrentValid
-                                               ? (root.vehicle.currentWaypoint + " / " + root.vehicle.missionTotal)
-                                               : "—"
+                                        label: "航向对地 COG"
+                                        value: root.vehicle && root.vehicle.positionValid
+                                               ? Math.round(root.vehicle.groundCourse) + "°" : "—"
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "任务剩余 ETA"
+                                        hint: "到下一航点预估：目标距离 ÷ 地速；悬停/无目标不给假预估"
+                                        value: root.missionEtaText()
                                     }
                                     }
 
-                                    // ---------- 动力 ----------
-                                    // 每块电池一组，直接吃 VehicleState.batteries（按 id 升序，
-                                    // stale 项已由 C++ 剔除）。多电池 = 多条 BATTERY_STATUS 流，
-                                    // 加电池不需要改 UI。
+                                    // ---------- 动力电池 ----------
+                                    // 设计稿七行定稿：总功率=电压×电流直推；电流/
+                                    // 已耗电量走 BATTERY_STATUS（聚合属性与首包）；
+                                    // 单体压差/放电倍率/电芯温升/电调转速无标准遥测
+                                    //（BATTERY_STATUS temperature 未解析），按稿 "—"。
+                                    // 多电池对比条保留（设置门控，≥2 块才显示）。
                                     DetailSection {
-                                        title: "动力"
-                                    Repeater {
-                                        model: root.vehicle ? root.vehicle.batteries : []
-                                        delegate: ColumnLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 3
-
-                                            // 只有一块电池时不显示编号，避免多余标题
-                                            Text {
-                                                visible: root.vehicle && root.vehicle.batteries.length > 1
-                                                text: "电池 " + (index + 1) + "（id " + modelData.id + "）"
-                                                font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                                                Layout.fillWidth: true
-                                            }
-                                            TelemetryRow { Layout.fillWidth: true
-                                                           label: "电压"
-                                                           value: modelData.voltageValid
-                                                                  ? modelData.voltage.toFixed(1) : "—"
-                                                           unit: "V" }
-                                            TelemetryRow { Layout.fillWidth: true
-                                                           label: "电流"
-                                                           value: modelData.currentValid
-                                                                  ? modelData.current.toFixed(1) : "—"
-                                                           unit: "A" }
-                                            TelemetryRow { Layout.fillWidth: true
-                                                           label: "剩余"
-                                                           value: modelData.remainingValid
-                                                                  ? modelData.remaining : "—"
-                                                           unit: "%" }
-                                            TelemetryRow { Layout.fillWidth: true
-                                                           label: "已耗容量"
-                                                           value: modelData.consumedValid
-                                                                  ? modelData.consumedMah : "—"
-                                                           unit: "mAh" }
-                                        }
+                                        Layout.preferredWidth: 160
+                                        Layout.fillHeight: true
+                                        stretchRows: true
+                                        dividers: true
+                                        compactRows: detailFlick.width > 860
+                                        dotColor: Theme.success
+                                        title: "动力电池"
+                                        subtitle: "PWR"
+                                    // 电量图形主读数（2026-10-22 参考件移植）：
+                                    // 卡首图形化电池，明细数值仍由下方行承担——
+                                    // 组件不带电压/电流小字（本节已有同源行，去重）
+                                    DroneBattery {
+                                        Layout.fillWidth: true
+                                        valid: root.vehicle ? root.vehicle.batteryValid : false
+                                        percent: root.vehicle ? root.vehicle.batteryRemaining : -1
                                     }
-                                    // 多电池对比条（P-distill：原看板卡迁入，仅 ≥2 块
-                                    // 电池时显示——单电池没有比较语义，逐行已足够）
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "动力总功率"
+                                        value: root.vehicle && root.vehicle.batteryValid
+                                               ? (root.vehicle.batteryVoltage
+                                                  * root.vehicle.batteryCurrent).toFixed(1) : "—"
+                                        unit: "W"
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "回路放电电流"
+                                        value: root.vehicle && root.vehicle.batteryValid
+                                               ? root.vehicle.batteryCurrent.toFixed(1) : "—"
+                                        unit: "A"
+                                        // 负荷量级条：0~40A 钳制（多旋翼悬停 ~10A /
+                                        // 满油门常见 25-35A，超 40A 视为满负荷）
+                                        barFrac: root.vehicle && root.vehicle.batteryValid
+                                                 ? Math.min(1, Math.max(0, root.vehicle.batteryCurrent / 40)) : -1
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "单体最大压差"
+                                        value: "—"
+                                        unit: "mV"
+                                        hideEmpty: true
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "瞬时放电倍率"
+                                        value: "—"
+                                        unit: "C"
+                                        hideEmpty: true
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "累计已耗电量"
+                                        value: root.vehicle && root.vehicle.batteries.length > 0
+                                               && root.vehicle.batteries[0].consumedValid
+                                               ? root.vehicle.batteries[0].consumedMah : "—"
+                                        unit: "mAh"
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "电芯最高温升"
+                                        value: "—"
+                                        unit: "℃"
+                                        hideEmpty: true
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "4 路电调运行"
+                                        value: "—"
+                                        hideEmpty: true
+                                    }
                                     BarChart {
                                         Layout.fillWidth: true
-                                        Layout.topMargin: 4
+                                        Layout.topMargin: Theme.spaceXS
                                         // 显示偏好（设置页）与 ≥2 电池门控 AND
                                         visible: appSettings.showBatteryBars
                                                  && root.vehicle
@@ -2101,37 +2543,37 @@ ApplicationWindow {
                                     }
                                     }
 
-                                    // ---------- 状态 ----------
-                                    // HDOP 是"能不能飞"的判据之一：eph 哨兵（无估计值）必须
-                                    // 显示 "—" 而不是 0。飞行时间/传感器/EKF/链路同段直绑。
+                                    // ---------- 飞控核心 ----------
+                                    // 设计稿七行定稿（原"状态 SYS"节更名重排）：EKF
+                                    // 融合与系统运行计时有源直绑；CPU/RAM/芯片温度/
+                                    // 黑匣子/地磁偏角飞控无标准 MAVLink 遥测，按稿 "—"
+                                    // 占位。HDOP/卫星颗数在顶栏 GPS 徽章、解锁状态在
+                                    // 顶部模式卡承载，不再重复成行。
                                     DetailSection {
-                                        title: "状态"
-                                    Repeater {
-                                        model: statusTelemetryModel
-                                        delegate: TelemetryRow {
-                                            Layout.fillWidth: true
-                                            label: model.label; value: model.value; unit: model.unit
-                                            // ListElement 的 hint 字段可选：未定义时回退空
-                                            hint: model.hint !== undefined ? model.hint : ""
-                                        }
+                                        Layout.preferredWidth: 160
+                                        Layout.fillHeight: true
+                                        stretchRows: true
+                                        dividers: true
+                                        compactRows: detailFlick.width > 860
+                                        dotColor: Theme.warning
+                                        title: "飞控核心"
+                                        subtitle: "FCU"
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "CPU 算力负载"
+                                        value: "—"
+                                        unit: "%"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
-                                        label: "飞行时间"
-                                        value: root.vehicle && root.vehicle.flightTimeValid
-                                               ? root.fmtHms(root.vehicle.flightTimeSeconds) : "—"
+                                        label: "RAM 内存占用"
+                                        value: "—"
+                                        hideEmpty: true
                                     }
                                     TelemetryRow {
                                         Layout.fillWidth: true
-                                        label: "计时来源"
-                                        hint: "无飞控起飞基准时，由地面站从解锁沿开始计时"
-                                        value: root.vehicle && root.vehicle.flightTimeValid
-                                               ? (root.vehicle.flightTimeSource === "flight_information"
-                                                  ? "飞控上报" : "地面站计时") : "—"
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "EKF"
+                                        label: "EKF3 融合状态"
                                         hint: "扩展卡尔曼滤波状态：姿态/速度/位置估计收敛情况"
                                         value: {
                                             if (!root.vehicle || !root.vehicle.ekfStatusValid) return "—"
@@ -2142,9 +2584,55 @@ ApplicationWindow {
                                             var core = 0x7F
                                             var hex = "0x" + ("0000" + f.toString(16)).slice(-4)
                                             return (f & core) === core
-                                                ? "正常 (" + hex + ")"
-                                                : "估计未收敛 (" + hex + ")"
+                                                ? "收敛 (" + hex + ")"
+                                                : "未收敛 (" + hex + ")"
                                         }
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "地磁偏角"
+                                        value: "—"
+                                        unit: "°"
+                                        hideEmpty: true
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "主芯片温度"
+                                        value: "—"
+                                        unit: "℃"
+                                        hideEmpty: true
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "黑匣子日志"
+                                        value: "—"
+                                        hideEmpty: true
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "系统运行计时"
+                                        hint: "无飞控起飞基准时，由地面站从解锁沿开始计时"
+                                        value: root.vehicle && root.vehicle.flightTimeValid
+                                               ? root.fmtHms(root.vehicle.flightTimeSeconds) : "—"
+                                    }
+                                    TelemetryRow {
+                                        // 固件识别（AUTOPILOT_VERSION，注册沿主动索取）：
+                                        // 版本 + 发布档 + git hash；未回包时不伪装读数
+                                        Layout.fillWidth: true
+                                        label: "固件版本"
+                                        hint: "飞控固件版本与构建哈希（AUTOPILOT_VERSION）"
+                                        value: root.vehicle && root.vehicle.firmwareValid
+                                               ? root.vehicle.firmwareVersion
+                                                 + (root.vehicle.firmwareGitHash !== ""
+                                                    ? " · " + root.vehicle.firmwareGitHash : "")
+                                               : "—"
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "硬件板卡"
+                                        hint: "飞控板卡 ID（board_version）"
+                                        value: root.vehicle && root.vehicle.firmwareValid
+                                               ? root.vehicle.boardVersion : "—"
                                     }
                                     // S3：EKF Flags 色块矩阵 —— 十六进制读数不直观，
                                     // 把核心位展开成绿/红色块一眼可判（visualization-roadmap S3）。
@@ -2165,59 +2653,88 @@ ApplicationWindow {
                                     }
                                     }
 
-                                    // ---------- 机队（页签收缩 P-distill：原机队页并入）----------
-                                    // 原机队页单机 SITL 场景恒空（只有一行 "#1 GUIDED"），
-                                    // 且当前机信息顶栏/详情页都有。收缩为详情页矮节组：
-                                    // 有机在线时列出（多机可辨、单机一行成本极低），未连接
-                                    // 时整节隐藏（GridLayout 自动补位）——空态引导由顶栏
-                                    // "未连接"承担。与传感器/链路同行避免与高节同行留白。
-                                    DetailSection {
-                                        title: "机队"
-                                        visible: droneModel.count > 0 && appSettings.showFleetSection
-                                    Repeater {
-                                        model: droneModel
-                                        delegate: RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 6
-                                            // 识别色块与顶栏/地图机标同源（三处一致的承诺）
-                                            Rectangle {
-                                                width: 10; height: 10; radius: 2
-                                                color: root.activeDroneOnline ? Theme.accent : Theme.borderStrong
-                                            }
-                                            Text {
-                                                text: "#" + model.sysid + "   " + model.callsign
-                                                      + (root.activeDroneOnline && root.vehicle
-                                                         && root.vehicle.sysid === model.sysid ? "   ·   当前" : "")
-                                                font.pixelSize: Theme.fontBody
-                                                font.family: "Consolas"
-                                                color: Theme.textSoft
-                                                elide: Text.ElideRight
-                                                Layout.fillWidth: true
-                                            }
-                                        }
-                                    }
-                                    }
-
                                     // ---------- 传感器健康 ----------
-                                    // 六项固定顺序由 C++ 提供（陀螺仪/加速度计/罗盘/气压计/GPS/RC接收机），
-                                    // SYS_STATUS 超时后 C++ 会把全部项置为"未知"。
+                                    // 设计稿七行定稿：自检上报状态由 SYS_STATUS 聚合
+                                    //（任一项故障即"存在故障"，不伪装"全部正常"）；
+                                    // 双IMU一致性/加速度计零偏/双磁罗盘校验/动压差
+                                    // 空速计/激光对地雷达无对应遥测，按稿 "—"。七行
+                                    // 之后保留 SYS_STATUS 逐项健康列表（真实数据，
+                                    // C++ 固定六项顺序：主陀螺仪/加速度计/罗盘/气压计/
+                                    // GPS/RC接收机，超时后全部置"未知"）。
                                     DetailSection {
+                                        Layout.preferredWidth: 160
+                                        Layout.fillHeight: true
+                                        stretchRows: true
+                                        dividers: true
+                                        compactRows: detailFlick.width > 860
+                                        dotColor: Theme.info
                                         title: "传感器健康"
+                                        subtitle: "SENS"
                                     TelemetryRow {
                                         Layout.fillWidth: true
-                                        label: "上报状态"
-                                        value: root.vehicle && root.vehicle.sysStatusValid
-                                               ? "已上报" : "未上报 / 超时"
+                                        label: "自检上报状态"
+                                        hint: "SYS_STATUS 3 秒未刷新即视为超时"
+                                        value: {
+                                            if (!root.vehicle || !root.vehicle.sysStatusValid) return "—"
+                                            var list = root.vehicle.sensorHealth
+                                            for (var i = 0; i < list.length; ++i)
+                                                if (list[i].status === "故障") return "存在故障"
+                                            return "全部正常"
+                                        }
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "双 IMU 一致性"
+                                        value: "—"
+                                        hideEmpty: true
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "加速度计零偏"
+                                        value: "—"
+                                        hideEmpty: true
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "双磁罗盘校验"
+                                        value: "—"
+                                        hideEmpty: true
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "动压差空速计"
+                                        value: "—"
+                                        hideEmpty: true
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "激光对地雷达"
+                                        value: "—"
+                                        hideEmpty: true
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "机体振动水平"
+                                        hint: "VIBRATION 三轴振动（m/s²）+ 加速度计削波累计；3 秒未刷新即视为超时"
+                                        value: {
+                                            if (!root.vehicle || !root.vehicle.vibrationValid) return "—"
+                                            var v = root.vehicle
+                                            var clip = v.vibrationClip0 + v.vibrationClip1 + v.vibrationClip2
+                                            return v.vibrationX.toFixed(2) + " / "
+                                                   + v.vibrationY.toFixed(2) + " / "
+                                                   + v.vibrationZ.toFixed(2)
+                                                   + " m/s² · 削波 " + clip
+                                        }
                                     }
                                     Repeater {
                                         model: root.vehicle ? root.vehicle.sensorHealth : []
                                         delegate: RowLayout {
                                             Layout.fillWidth: true
-                                            spacing: 6
+                                            spacing: Theme.spacePill
                                             Text { text: modelData.name; font.pixelSize: Theme.fontBody; color: Theme.textSecondary
                                                    Layout.preferredWidth: 52 }
                                             Text { text: modelData.status; font.pixelSize: Theme.fontBody
-                                                   font.family: "Consolas"
+                                                   font.family: Theme.fontFamilyMono
                                                    color: modelData.status === "正常" ? Theme.success
                                                           : (modelData.status === "故障" ? Theme.danger : Theme.textSoft)
                                                    Layout.fillWidth: true }
@@ -2225,44 +2742,156 @@ ApplicationWindow {
                                     }
                                     }
 
-                                    // ---------- 链路详情 ----------
-                                    // RSSI 等来自 RADIO_STATUS。数传未上报（很多链路不发这条消息）
-                                    // 时明确说"无无线电数据"，不能拿 0% 冒充读数。
+                                    // ---------- 通讯射频 ----------
+                                    // 设计稿七行定稿（原"链路"节更名）：接收错误行走
+                                    // RADIO_STATUS rxerrors（累计计数，不是百分比）；
+                                    // 链路质量行用 rssiPercent（0~254 归一，不拿 0% 冒充）；
+                                    // 遥控上行/频段信道/吞吐/RTT/图传射频无标准遥测，
+                                    // 按稿 "—" 占位。远端 RSSI/TX 缓冲稿面没有，退役。
                                     DetailSection {
-                                        title: "链路详情"
-                                    Text {
-                                        visible: !(root.vehicle && root.vehicle.radioStatusValid)
-                                        text: "无无线电数据"
-                                        font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                                        Layout.preferredWidth: 160
+                                        Layout.fillHeight: true
+                                        stretchRows: true
+                                        dividers: true
+                                        compactRows: detailFlick.width > 860
+                                        dotColor: Theme.violet
+                                        title: "通讯射频"
+                                        subtitle: "LINK"
+                                    TelemetryRow {
                                         Layout.fillWidth: true
+                                        label: "遥控上行链路"
+                                        value: "—"
+                                        hideEmpty: true
                                     }
-                                    Repeater {
-                                        // 空模型 + visible 组合：未上报时整组行直接不渲染
-                                        model: root.vehicle && root.vehicle.radioStatusValid ? 1 : 0
-                                        delegate: ColumnLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 3
-                                            TelemetryRow { Layout.fillWidth: true
-                                                           label: "RSSI"
-                                                           // MAVLink 约定 rssi 0~254（255=无效
-                                                           // → C++ 已转 -1），归一为百分比，
-                                                           // 与仪表行 RSSI 竖条同一算法
-                                                           value: root.vehicle.radioRssi >= 0
-                                                                  ? Math.round(root.vehicle.radioRssi * 100 / 254) + " %" : "—" }
-                                            TelemetryRow { Layout.fillWidth: true
-                                                           label: "远端 RSSI"
-                                                           value: root.vehicle.radioRemoteRssi >= 0
-                                                                  ? Math.round(root.vehicle.radioRemoteRssi * 100 / 254) + " %" : "—" }
-                                            TelemetryRow { Layout.fillWidth: true
-                                                           label: "TX 缓冲"
-                                                           value: root.vehicle.radioTxBuffer >= 0
-                                                                  ? root.vehicle.radioTxBuffer + " %" : "—" }
-                                            TelemetryRow { Layout.fillWidth: true
-                                                           label: "接收错误"
-                                                           value: root.vehicle.radioRxErrors >= 0
-                                                                  ? root.vehicle.radioRxErrors : "—" }
-                                        }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "数传频段信道"
+                                        value: "—"
+                                        hideEmpty: true
                                     }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "数传吞吐速率"
+                                        value: "—"
+                                        hideEmpty: true
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "接收错误"
+                                        hint: "RADIO_STATUS rxerrors：累计计数，不是百分比"
+                                        value: root.vehicle && root.vehicle.radioRxErrors >= 0
+                                               ? root.vehicle.radioRxErrors : "—"
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "往返通信延时"
+                                        value: "—"
+                                        unit: "ms"
+                                        hideEmpty: true
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "链路质量"
+                                        hint: "RADIO_STATUS.rssi 0~254 归一为百分比（与链路页同一算法）"
+                                        value: root.rssiPercent() >= 0
+                                               ? root.rssiPercent() + " %" : "—"
+                                        // 链路质量量级条（0~100%，与链路页"链路质量"同一真相）
+                                        barFrac: root.rssiPercent() >= 0
+                                                 ? root.rssiPercent() / 100.0 : -1
+                                    }
+                                    TelemetryRow {
+                                        Layout.fillWidth: true
+                                        label: "图传射频"
+                                        value: "—"
+                                        hideEmpty: true
+                                    }
+                                    }
+
+                                    // 机队节已删（2026-10-20 设计图定稿：详情仅五卡）：
+                                    // 多机切换由机群列承载，当前机信息顶栏/详情五卡都有。
+                                }
+                            }
+
+                            // ---- 动力页：四电机动力遥测（2026-10-22 参考件
+                            // DroneMotorPanel.qml 移植 + 合规改造）----
+                            // 数据源：VehicleState.motors（SERVO_OUTPUT_RAW 输出
+                            // PWM + ESC_TELEMETRY_1_TO_4 转速/温度/电流）。电调
+                            // 不发遥测时环表自动降级 PWM 输出档、温度/电流显示
+                            // "—"（真实状态优先）；QVariantList 不建绑定依赖，
+                            // 卡片由 motorsRevision 驱动显式刷新（组件内实现）。
+                            Flickable {
+                                id: powerFlick
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+                                contentWidth: width
+                                contentHeight: powerCol.height
+                                boundsBehavior: Flickable.StopAtBounds
+                                ScrollBar.vertical: ScrollBar { }
+
+                                ColumnLayout {
+                                    id: powerCol
+                                    width: powerFlick.width
+                                    spacing: Theme.spaceMD
+
+                                    MotorPanel {
+                                        Layout.fillWidth: true
+                                        motors: root.vehicle ? root.vehicle.motors : []
+                                        motorsRevision: root.vehicle
+                                                        ? root.vehicle.motorsRevision : 0
+                                        motorsValid: root.vehicle
+                                                     ? root.vehicle.motorsValid : false
+                                        packVoltage: root.vehicle
+                                                     ? root.vehicle.batteryVoltage : 0
+                                        packVoltageValid: root.vehicle
+                                                          ? root.vehicle.batteryValid : false
+                                        packCurrent: root.vehicle
+                                                     ? root.vehicle.batteryCurrent : 0
+                                        batteryRemaining: root.vehicle
+                                                          ? root.vehicle.batteryRemaining : -1
+                                    }
+                                }
+                            }
+
+                            // ---- 链路页：数据链路遥测（2026-10-22 参考件
+                            // DroneLink.qml 移植 + 合规改造）----
+                            // 数据源：RADIO_STATUS（本地/远端 RSSI 0~254、TX 缓冲、
+                            // 噪声、接收错误、FEC 修复）+ MAVLink 链路状态。参考件
+                            // 的 dBm/延迟/带宽/频段无数据源，一律不显示（真实状态
+                            // 优先）；RSSI 归一算法与顶栏徽章同一真相（*100/254）。
+                            Flickable {
+                                id: linkFlick
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+                                contentWidth: width
+                                contentHeight: linkCol.height
+                                boundsBehavior: Flickable.StopAtBounds
+                                ScrollBar.vertical: ScrollBar { }
+
+                                ColumnLayout {
+                                    id: linkCol
+                                    width: linkFlick.width
+                                    spacing: Theme.spaceMD
+
+                                    LinkPanel {
+                                        Layout.fillWidth: true
+                                        radioValid: root.vehicle
+                                                    ? root.vehicle.radioStatusValid : false
+                                        rssiRaw: root.vehicle
+                                                 ? root.vehicle.radioRssi : -1
+                                        remoteRssiRaw: root.vehicle
+                                                       ? root.vehicle.radioRemoteRssi : -1
+                                        txbufPercent: root.vehicle
+                                                      ? root.vehicle.radioTxBuffer : -1
+                                        noiseRaw: root.vehicle
+                                                  ? root.vehicle.radioNoise : -1
+                                        rxErrors: root.vehicle
+                                                  ? root.vehicle.radioRxErrors : 0
+                                        fixedErrors: root.vehicle
+                                                     ? root.vehicle.radioFixedErrors : 0
+                                        linkUp: root.activeDroneOnline
+                                        linkStateText: root.activeDroneLink
                                     }
                                 }
                             }
@@ -2277,11 +2906,38 @@ ApplicationWindow {
                             // 触摸档总宽 ~620px 超右栏最小宽 340 必然截断。
                             // 第一行 = 时间窗（高频切换，与采样状态文本同组）；
                             // 第二行 = 低频动作（清空/导出/配置），行宽 336 ≤ 340。
+                            // 2026-10-22 图切换行（用户"尽量不要滑动查看"）：
+                            // 多图一次一张占满视口，纵滚退役（工具行变三行，
+                            // 每行独立语义：选图 / 选窗 / 操作）。
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                spacing: 6
+                                spacing: Theme.spacePill
 
+                                // 图选择行：选中样式与时间窗按钮同惯例（accent 底
+                                // 选中 + 按压色随底色条件化——中性灰上突跳高饱和
+                                // 蓝是"亮蓝闪跳"，与 G-color 基调冲突）
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Repeater {
+                                        model: [{ idx: 0, label: "飞行" },
+                                                { idx: 1, label: "电池" },
+                                                { idx: 2, label: "链路" },
+                                                { idx: 3, label: "振动" }]
+                                        delegate: ActionButton {
+                                            text: modelData.label
+                                            implicitHeight: root.szSmall
+                                            font.pixelSize: Math.round(11 * uiScale)
+                                            Layout.preferredWidth: root.touchMode ? 76 : Math.round(56 * uiScale)
+                                            baseColor: root.chartIndex === modelData.idx
+                                                       ? Theme.accent : Theme.border
+                                            pressedColor: root.chartIndex === modelData.idx
+                                                          ? Theme.accentBright : Theme.surfacePressed
+                                            onClicked: root.chartIndex = modelData.idx
+                                        }
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                }
                                 RowLayout {
                                     Layout.fillWidth: true
                                     // S1 时间窗切换：1/5/15 分钟（采样缓冲 1800 点 = 15min 上限）
@@ -2296,7 +2952,11 @@ ApplicationWindow {
                                             Layout.preferredWidth: root.touchMode ? 76 : Math.round(56 * uiScale)
                                             baseColor: root.chartWindowSec === modelData.sec
                                                        ? Theme.accent : Theme.border
-                                            pressedColor: Theme.accentBright
+                                            // 按压色随底色走：选中(accent 底)按压提亮，
+                                            // 未选中(中性底)走默认 surfacePressed——中性灰上
+                                            // 突跳高饱和蓝是"亮蓝闪跳"，与 G-color 基调冲突
+                                            pressedColor: root.chartWindowSec === modelData.sec
+                                                          ? Theme.accentBright : Theme.surfacePressed
                                             onClicked: root.chartWindowSec = modelData.sec
                                         }
                                     }
@@ -2319,7 +2979,7 @@ ApplicationWindow {
                                         implicitHeight: root.szSmall
                                         font.pixelSize: Math.round(11 * uiScale)
                                         Layout.preferredWidth: root.touchMode ? 72 : Math.round(48 * uiScale)
-                                        baseColor: Theme.border; pressedColor: Theme.accentDeep
+                                        baseColor: Theme.border
                                         onClicked: root.clearChartSamples()
                                     }
                                     // M4 CSV 导出：飞行数据留档/离线分析（roadmap M4）
@@ -2328,7 +2988,7 @@ ApplicationWindow {
                                         implicitHeight: root.szSmall
                                         font.pixelSize: Math.round(11 * uiScale)
                                         Layout.preferredWidth: root.touchMode ? 84 : Math.round(64 * uiScale)
-                                        baseColor: Theme.border; pressedColor: Theme.accentBright
+                                        baseColor: Theme.border
                                         onClicked: root.exportChartCsv()
                                     }
                                     // D2 序列配置：每序列 左轴/右轴/关闭 三态
@@ -2337,7 +2997,7 @@ ApplicationWindow {
                                         implicitHeight: root.szSmall
                                         font.pixelSize: Math.round(11 * uiScale)
                                         Layout.preferredWidth: root.touchMode ? 80 : Math.round(64 * uiScale)
-                                        baseColor: Theme.border; pressedColor: Theme.accentBright
+                                        baseColor: Theme.border
                                         onClicked: {
                                             chartFieldConfigPopup.refreshFromDefs()
                                             chartFieldConfigPopup.open()
@@ -2349,7 +3009,7 @@ ApplicationWindow {
                                         implicitHeight: root.szSmall
                                         font.pixelSize: Math.round(11 * uiScale)
                                         Layout.preferredWidth: root.touchMode ? 80 : Math.round(64 * uiScale)
-                                        baseColor: Theme.border; pressedColor: Theme.accentBright
+                                        baseColor: Theme.border
                                         onClicked: {
                                             chartProfilePopup.refreshList()
                                             chartProfilePopup.open()
@@ -2367,69 +3027,83 @@ ApplicationWindow {
                                     elide: Text.ElideMiddle
                                 }
 
-                                // P1 评审修复：三图纵滚 + 每图最小高 180。
-                                // 原实现三图均分 fillHeight，右栏 ~500px 时每图
-                                // 净绘图区仅 ~120px，双轴刻度挤成一团难判读。
-                                // 视口够高时图表均摊占满（不留空洞），不够高时
-                                // 面板内纵滚——符合"低优先级详情在面板内滚动"。
-                                Flickable {
-                                    id: chartFlick
+                                // 多图切换查看（2026-10-22 用户"尽量不要滑动
+                                // 查看"，2026-10-23 L3 增振动第四图）：纵滚时
+                                // 右栏 ~500px 每图净绘图区仅
+                                // ~120px 双轴刻度挤成一团难判读，切换后单图
+                                // 占满全部可用高度。各图同位叠放 visible 切换，
+                                // 切入 150ms OutCubic 淡入（页签切换内容淡入
+                                // 同档，退场瞬时）；不可见图不重绘，采样在根层
+                                // 持续进行不丢数据。
+                                Item {
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
-                                    clip: true
-                                    contentWidth: width
-                                    contentHeight: chartCol.implicitHeight
-                                    boundsBehavior: Flickable.StopAtBounds
-                                    ScrollBar.vertical: ScrollBar { }
 
-                                    ColumnLayout {
-                                        id: chartCol
-                                        width: chartFlick.width
-                                        // 高度至少占满视口（少图时不留空洞），内容
-                                        // 更高时随内容纵滚——两态由 max 自然切换
-                                        height: Math.max(chartFlick.height, chartCol.implicitHeight)
-                                        spacing: 6
-
-                                        TelemetryChart {
-                                            id: flightChart
-                                            touchHints: root.touchMode
-                                            Layout.fillWidth: true
-                                            Layout.fillHeight: true
-                                            Layout.minimumHeight: 180
-                                            samples: root.chartWindowedSamples
-                                            windowLabel: "相对高度 / 地速"
-                                            // 序列定义在根属性 chartAltFields（指标配置弹窗
-                                            // 与持久化共用；内联数组会让配置改了曲线不跟）
-                                            fields: root.chartAltFields
-                                            // 抽列与重绘由组件内置（samples 变化自动触发）；
-                                            // 实例侧写 onSamplesChanged 会覆盖组件级 handler
-                                            // 静默吞掉重绘链 —— 禁止添加
+                                    TelemetryChart {
+                                        id: flightChart
+                                        anchors.fill: parent
+                                        touchHints: root.touchMode
+                                        visible: root.chartIndex === 0
+                                        opacity: visible ? 1 : 0
+                                        Behavior on opacity {
+                                            NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
                                         }
+                                        samples: root.chartWindowedSamples
+                                        windowLabel: "相对高度 / 地速"
+                                        // 序列定义在根属性 chartAltFields（指标配置弹窗
+                                        // 与持久化共用；内联数组会让配置改了曲线不跟）
+                                        fields: root.chartAltFields
+                                        // 抽列与重绘由组件内置（samples 变化自动触发）；
+                                        // 实例侧写 onSamplesChanged 会覆盖组件级 handler
+                                        // 静默吞掉重绘链 —— 禁止添加
+                                    }
 
-                                        TelemetryChart {
-                                            id: batteryChart
-                                            touchHints: root.touchMode
-                                            Layout.fillWidth: true
-                                            Layout.fillHeight: true
-                                            Layout.minimumHeight: 180
-                                            samples: root.chartWindowedSamples
-                                            windowLabel: "电池电压 / 剩余电量"
-                                            fields: root.chartVoltFields
+                                    TelemetryChart {
+                                        id: batteryChart
+                                        anchors.fill: parent
+                                        touchHints: root.touchMode
+                                        visible: root.chartIndex === 1
+                                        opacity: visible ? 1 : 0
+                                        Behavior on opacity {
+                                            NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
                                         }
+                                        samples: root.chartWindowedSamples
+                                        windowLabel: "电池电压 / 剩余电量"
+                                        fields: root.chartVoltFields
+                                    }
 
-                                        // M5 链路质量趋势：RSSI 劣化提前于断链可见
-                                        // （roadmap M5）。数传未上报时两条线全 null（空图），
-                                        // 与"无无线电数据"详情行语义一致，不画 0% 假象。
-                                        TelemetryChart {
-                                            id: linkChart
-                                            touchHints: root.touchMode
-                                            Layout.fillWidth: true
-                                            Layout.fillHeight: true
-                                            Layout.minimumHeight: 180
-                                            samples: root.chartWindowedSamples
-                                            windowLabel: "链路 RSSI"
-                                            fields: root.chartLinkFields
+                                    // M5 链路质量趋势：RSSI 劣化提前于断链可见
+                                    // （roadmap M5）。数传未上报时两条线全 null（空图），
+                                    // 与"无无线电数据"详情行语义一致，不画 0% 假象。
+                                    TelemetryChart {
+                                        id: linkChart
+                                        anchors.fill: parent
+                                        touchHints: root.touchMode
+                                        visible: root.chartIndex === 2
+                                        opacity: visible ? 1 : 0
+                                        Behavior on opacity {
+                                            NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
                                         }
+                                        samples: root.chartWindowedSamples
+                                        windowLabel: "链路 RSSI"
+                                        fields: root.chartLinkFields
+                                    }
+
+                                    // L3 机体振动趋势：三轴 VIBRATION 原值。飞控未发
+                                    // 振动流/数据过期时三条线全 null（空图），与详情行
+                                    // "—" 同语义，不画 0 假象（真实状态优先）
+                                    TelemetryChart {
+                                        id: vibrationChart
+                                        anchors.fill: parent
+                                        touchHints: root.touchMode
+                                        visible: root.chartIndex === 3
+                                        opacity: visible ? 1 : 0
+                                        Behavior on opacity {
+                                            NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+                                        }
+                                        samples: root.chartWindowedSamples
+                                        windowLabel: "机体振动 X/Y/Z"
+                                        fields: root.chartVibFields
                                     }
                                 }
                             }
@@ -2442,7 +3116,7 @@ ApplicationWindow {
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                spacing: 6
+                                spacing: Theme.spacePill
 
                                 // P-distill：原三钮行加入编辑模式后触摸档 5 控件超
                                 // 右栏最小宽 340——改为文本行 + 按钮网格（随宽 4/2 列
@@ -2485,7 +3159,7 @@ ApplicationWindow {
                                         text: missionControl.busy ? "上传中…" : "上传任务"
                                         implicitHeight: root.szTiny; font.pixelSize: Math.round(11 * uiScale)
                                         Layout.fillWidth: true; Layout.minimumWidth: 74
-                                        baseColor: Theme.border; pressedColor: Theme.accentBright
+                                        baseColor: Theme.border
                                         enabled: missionControl.canUpload && missionModel.count > 0
                                         onClicked: missionControl.uploadMission(
                                                        root.missionToVariantList())
@@ -2497,7 +3171,7 @@ ApplicationWindow {
                                         // 触摸档字号随 uiScale 放大（1.4 档 15.4px，5 汉字
                                         // 需 93px），固定 88 会截字 —— 宽度同步乘档
                                         Layout.fillWidth: true; Layout.minimumWidth: 74
-                                        baseColor: Theme.border; pressedColor: Theme.accentBright
+                                        baseColor: Theme.border
                                         enabled: missionControl.canDownload
                                         onClicked: missionControl.downloadMission()
                                     }
@@ -2509,7 +3183,7 @@ ApplicationWindow {
                                         // 触摸档宽度同步抬升（六字按钮比其它 88 档需 96），
                                         // 且字号随 uiScale 放大后宽度需再乘档（1.4 档需 109px）
                                         Layout.fillWidth: true; Layout.minimumWidth: 86
-                                        baseColor: Theme.border; pressedColor: Theme.accentBright
+                                        baseColor: Theme.border
                                         enabled: missionControl.canDownload && !missionControl.busy
                                         // 清除飞控侧任务是不可逆操作：误触一次按钮就把
                                         // 飞控里整条任务抹掉（本地草稿不受影响但需要
@@ -2541,7 +3215,7 @@ exit: PopupExitTransition { }
                                         }
                                         contentItem: ColumnLayout {
                                             implicitWidth: 320
-                                            spacing: 14
+                                            spacing: Theme.spaceLG
                                             Text {
                                                 text: "确认清除飞控任务"
                                                 font.pixelSize: Theme.fontHeading; font.bold: true
@@ -2557,7 +3231,7 @@ exit: PopupExitTransition { }
                                             }
                                             RowLayout {
                                                 Layout.fillWidth: true
-                                                spacing: 10
+                                                spacing: Theme.spaceMD
                                                 Item { Layout.fillWidth: true }
                                                 ActionButton {
                                                     text: "取消"
@@ -2565,7 +3239,6 @@ exit: PopupExitTransition { }
                                                     Layout.preferredWidth: 88
                                                     font.pixelSize: Theme.fontBody
                                                     baseColor: Theme.border
-                                                    pressedColor: Theme.accentBright
                                                     onClicked: clearMissionConfirmDialog.close()
                                                 }
                                                 // 危险操作主按钮用暗红系，与中性的"取消"拉开层级
@@ -2588,7 +3261,7 @@ exit: PopupExitTransition { }
                                         text: "航线文件"
                                         implicitHeight: root.szTiny; font.pixelSize: Math.round(11 * uiScale)
                                         Layout.preferredWidth: root.touchMode ? 88 : Math.round(74 * uiScale)
-                                        baseColor: Theme.border; pressedColor: Theme.accentBright
+                                        baseColor: Theme.border
                                         onClicked: {
                                             root.reloadMissionList()
                                             missionFileDialog.open()
@@ -2603,7 +3276,7 @@ exit: PopupExitTransition { }
                                 // 飞控无激活任务（missionCurrentValid=false）时整块隐藏。
                                 ColumnLayout {
                                     Layout.fillWidth: true
-                                    spacing: 3
+                                    spacing: Theme.spaceXS
                                     visible: root.vehicle && root.vehicle.missionCurrentValid
                                              && root.vehicle.missionTotal > 0
 
@@ -2704,7 +3377,7 @@ exit: PopupExitTransition { }
                                     Layout.fillHeight: true
                                     clip: true
                                     model: missionModel
-                                    spacing: 2
+                                    spacing: Theme.spaceTight
 
                                     delegate: Rectangle {
                                         width: wpListView.width
@@ -2726,7 +3399,7 @@ exit: PopupExitTransition { }
                                                ? Theme.selection
                                                : (root.vehicle && root.vehicle.missionCurrentValid
                                                   && root.vehicle.currentWaypoint === model.seq
-                                                  ? "#1F38BDF8" : "transparent")
+                                                  ? Theme.waypointExecTint : "transparent")
 
                                         // 执行航点左缘 accent 色条（色盲下不只靠底色表意）
                                         Rectangle {
@@ -2744,7 +3417,7 @@ exit: PopupExitTransition { }
                                             spacing: Theme.spaceSM
 
                                             Text { text: model.seq
-                                                   font.pixelSize: Math.round(11 * uiScale); font.family: "Consolas"
+                                                   font.pixelSize: Math.round(11 * uiScale); font.family: Theme.fontFamilyMono
                                                    color: Theme.textSecondary
                                                    // 序号可到 3 位数，字号放大后 20 固定宽会截
                                                    Layout.preferredWidth: Math.round(20 * uiScale) }
@@ -2752,10 +3425,10 @@ exit: PopupExitTransition { }
                                                    font.pixelSize: Math.round(11 * uiScale); color: Theme.textPrimary
                                                    Layout.preferredWidth: 36 }
                                             Text { text: Number(model.alt).toFixed(0) + " m"
-                                                   font.pixelSize: Math.round(11 * uiScale); font.family: "Consolas"
+                                                   font.pixelSize: Math.round(11 * uiScale); font.family: Theme.fontFamilyMono
                                                    color: Theme.textPrimary; Layout.preferredWidth: 54 }
                                             Text { text: root.legDistanceText(index)
-                                                   font.pixelSize: Math.round(11 * uiScale); font.family: "Consolas"
+                                                   font.pixelSize: Math.round(11 * uiScale); font.family: Theme.fontFamilyMono
                                                    color: Theme.textSecondary
                                                    Layout.fillWidth: true; elide: Text.ElideRight }
                                         }
@@ -2777,7 +3450,7 @@ exit: PopupExitTransition { }
                                 // 规范要求避免无关信息占据注意力。
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    spacing: 6
+                                    spacing: Theme.spacePill
                                     visible: root.selectedWaypoint > 0
 
                                     Text { text: "航点 " + root.selectedWaypoint
@@ -2797,7 +3470,9 @@ exit: PopupExitTransition { }
                                             Layout.preferredWidth: root.touchMode ? 64 : Math.round(40 * uiScale)
                                             baseColor: root.selectedCmd === modelData.cmd
                                                        ? root.accentColor : Theme.border
-                                            pressedColor: Theme.accentBright
+                                            // 按压色随底色走（与图表窗口档按钮同款）
+                                            pressedColor: root.selectedCmd === modelData.cmd
+                                                          ? Theme.accentBright : Theme.surfacePressed
                                             onClicked: root.setSelectedCmd(modelData.cmd)
                                         }
                                     }
@@ -2823,7 +3498,7 @@ exit: PopupExitTransition { }
                                 // 现场不易输错，也不必处理输入校验与虚拟键盘。
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    spacing: 6
+                                    spacing: Theme.spacePill
                                     visible: root.selectedWaypoint > 0
 
                                     Text { text: "相对高度"
@@ -2831,18 +3506,18 @@ exit: PopupExitTransition { }
                                     ActionButton {
                                         text: "−50"; implicitHeight: root.szTiny; font.pixelSize: Math.round(11 * uiScale)
                                         Layout.preferredWidth: root.touchMode ? 64 : Math.round(40 * uiScale)
-                                        baseColor: Theme.border; pressedColor: Theme.accentBright
+                                        baseColor: Theme.border
                                         onClicked: root.stepSelectedAlt(-50)
                                     }
                                     ActionButton {
                                         text: "−10"; implicitHeight: root.szTiny; font.pixelSize: Math.round(11 * uiScale)
                                         Layout.preferredWidth: root.touchMode ? 64 : Math.round(40 * uiScale)
-                                        baseColor: Theme.border; pressedColor: Theme.accentBright
+                                        baseColor: Theme.border
                                         onClicked: root.stepSelectedAlt(-10)
                                     }
                                     Text {
                                         text: root.selectedAlt.toFixed(0) + " m"
-                                        font.pixelSize: Math.round(12 * uiScale); font.family: "Consolas"
+                                        font.pixelSize: Math.round(12 * uiScale); font.family: Theme.fontFamilyMono
                                         color: Theme.textPrimary
                                         Layout.preferredWidth: root.touchMode ? 76 : Math.round(56 * uiScale)
                                         horizontalAlignment: Text.AlignHCenter
@@ -2850,13 +3525,13 @@ exit: PopupExitTransition { }
                                     ActionButton {
                                         text: "+10"; implicitHeight: root.szTiny; font.pixelSize: Math.round(11 * uiScale)
                                         Layout.preferredWidth: root.touchMode ? 64 : Math.round(40 * uiScale)
-                                        baseColor: Theme.border; pressedColor: Theme.accentBright
+                                        baseColor: Theme.border
                                         onClicked: root.stepSelectedAlt(10)
                                     }
                                     ActionButton {
                                         text: "+50"; implicitHeight: root.szTiny; font.pixelSize: Math.round(11 * uiScale)
                                         Layout.preferredWidth: root.touchMode ? 64 : Math.round(40 * uiScale)
-                                        baseColor: Theme.border; pressedColor: Theme.accentBright
+                                        baseColor: Theme.border
                                         onClicked: root.stepSelectedAlt(50)
                                     }
                                     Item { Layout.fillWidth: true }
@@ -2868,7 +3543,7 @@ exit: PopupExitTransition { }
                                 // seq 0 是 home 占位不可选（编辑行 visible 门禁已排除）。
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    spacing: 6
+                                    spacing: Theme.spacePill
                                     visible: root.selectedWaypoint > 0
 
                                     ActionButton {
@@ -2877,7 +3552,7 @@ exit: PopupExitTransition { }
                                         // 6 汉字（66px）+ 16px 内边距；触摸档宽度同步抬升，
                                         // 字号随档放大后宽度再乘 uiScale（1.4 档 6 字需 109px）
                                         Layout.preferredWidth: root.touchMode ? Math.round(96 * uiScale) : 88
-                                        baseColor: Theme.border; pressedColor: Theme.accentBright
+                                        baseColor: Theme.border
                                         enabled: missionControl.canDownload && !missionControl.busy
                                         onClicked: setCurrentItemConfirmDialog.open()
                                     }
@@ -2906,7 +3581,7 @@ exit: PopupExitTransition { }
                                     }
                                     contentItem: ColumnLayout {
                                         implicitWidth: 320
-                                        spacing: 14
+                                        spacing: Theme.spaceLG
                                         Text {
                                             text: "确认从航点 " + root.selectedWaypoint + " 继续？"
                                             font.pixelSize: Theme.fontHeading; font.bold: true
@@ -2924,7 +3599,7 @@ exit: PopupExitTransition { }
                                         }
                                         RowLayout {
                                             Layout.fillWidth: true
-                                            spacing: 10
+                                            spacing: Theme.spaceMD
                                             Item { Layout.fillWidth: true }
                                             ActionButton {
                                                 text: "取消"
@@ -2932,7 +3607,6 @@ exit: PopupExitTransition { }
                                                 Layout.preferredWidth: 88
                                                 font.pixelSize: Theme.fontBody
                                                 baseColor: Theme.border
-                                                pressedColor: Theme.accentBright
                                                 onClicked: setCurrentItemConfirmDialog.close()
                                             }
                                             // 主操作按钮：accentDeep 底（与控制确认同级惯例）
@@ -3005,7 +3679,7 @@ exit: PopupExitTransition { }
                                             id: controlGroup
                                             anchors { left: parent.left; right: parent.right; top: parent.top }
                                             anchors.margins: Theme.spaceSM
-                                            spacing: 6
+                                            spacing: Theme.spacePill
 
                                             RowLayout {
                                                 Layout.fillWidth: true
@@ -3027,10 +3701,10 @@ exit: PopupExitTransition { }
 
                                             RowLayout {
                                                 Layout.fillWidth: true
-                                                spacing: 6
+                                                spacing: Theme.spacePill
                                                 Text {
                                                     text: "当前模式：" + (root.vehicle && root.vehicle.heartbeatValid
-                                                                          ? root.vehicle.flightMode : "—")
+                                                                          ? root.modeCn(root.vehicle.flightMode) : "—")
                                                     font.pixelSize: Math.round(11 * uiScale)
                                                     color: Theme.textSecondary
                                                     Layout.fillWidth: true
@@ -3046,7 +3720,11 @@ exit: PopupExitTransition { }
                                                 ThemeComboBox {
                                                     id: controlModeBox
                                                     Layout.fillWidth: true
-                                                    model: flightControl.availableModes
+                                                    // 显示中文（modeCn 映射），下发仍用英文标识：
+                                                    // onActivated 经 index 反查 availableModes
+                                                    // 原数组——协议语义与显示层解耦。
+                                                    model: (flightControl.availableModes || []).map(
+                                                               function(m) { return root.modeCn(m) })
                                                     currentIndex: {
                                                         var modes = flightControl.availableModes
                                                         // 拆除序列防御：availableModes 可能在
@@ -3060,7 +3738,9 @@ exit: PopupExitTransition { }
                                                     // 安全关键交互：触摸档 44 热区不随组件默认值变化
                                                     implicitHeight: root.touchMode ? 44 : 28
                                                     enabled: root.controlActionEnabled("mode")
-                                                    onActivated: root.requestControl("mode", currentText)
+                                                    onActivated: root.requestControl(
+                                                                     "mode",
+                                                                     flightControl.availableModes[currentIndex])
                                                 }
                                                 ActionButton {
                                                     text: flightControl.busy ? "处理中" : "清除状态"
@@ -3071,14 +3751,13 @@ exit: PopupExitTransition { }
                                                     Layout.preferredWidth: Math.round(76 * uiScale)
                                                     enabled: !flightControl.busy && flightControl.statusCode !== 0
                                                     baseColor: Theme.border
-                                                    pressedColor: Theme.accentBright
                                                     onClicked: flightControl.clearStatus()
                                                 }
                                             }
 
                                             RowLayout {
                                                 Layout.fillWidth: true
-                                                spacing: 6
+                                                spacing: Theme.spacePill
                                                 Text {
                                                     text: "起飞高度"
                                                     font.pixelSize: Math.round(11 * uiScale)
@@ -3090,14 +3769,13 @@ exit: PopupExitTransition { }
                                                     font.pixelSize: Math.round(14 * uiScale)
                                                     Layout.preferredWidth: Math.round(32 * uiScale)
                                                     baseColor: Theme.border
-                                                    pressedColor: Theme.accentBright
                                                     onClicked: root.controlTakeoffAltitude =
                                                                Math.max(1, root.controlTakeoffAltitude - 1)
                                                 }
                                                 Text {
                                                     text: root.controlTakeoffAltitude.toFixed(0) + " m"
                                                     font.pixelSize: Math.round(12 * uiScale)
-                                                    font.family: "Consolas"
+                                                    font.family: Theme.fontFamilyMono
                                                     color: Theme.textPrimary
                                                     horizontalAlignment: Text.AlignHCenter
                                                     Layout.preferredWidth: Math.round(52 * uiScale)
@@ -3108,17 +3786,18 @@ exit: PopupExitTransition { }
                                                     font.pixelSize: Math.round(14 * uiScale)
                                                     Layout.preferredWidth: Math.round(32 * uiScale)
                                                     baseColor: Theme.border
-                                                    pressedColor: Theme.accentBright
                                                     onClicked: root.controlTakeoffAltitude =
                                                                Math.min(100, root.controlTakeoffAltitude + 1)
                                                 }
-                                                CheckBox {
+                                                ThemeCheckBox {
                                                     id: controlConfirmCheck
                                                     // 会话级门禁（critique 效率项）：勾选在本
                                                     // 会话内保持（换机/断链自动重置），不再
-                                                    // 每条命令清一次——常驻警示条提供持续提醒
+                                                    // 每条命令清一次——常驻警示条提供持续提醒。
+                                                    // impeccable polish：原裸 CheckBox 走系统 palette，
+                                                    // 暗底黑字不可读；换 ThemeCheckBox 后字号也从
+                                                    // 10×uiScale 魔数升为 fontBody 令牌（安全文字要可读）
                                                     text: "我确认这是 SITL 仿真（本会话保持）"
-                                                    font.pixelSize: Math.round(10 * uiScale)
                                                     enabled: flightControl.enabled
                                                     Layout.fillWidth: true
                                                 }
@@ -3126,7 +3805,7 @@ exit: PopupExitTransition { }
 
                                             RowLayout {
                                                 Layout.fillWidth: true
-                                                spacing: 6
+                                                spacing: Theme.spacePill
                                                 ActionButton {
                                                     text: root.vehicle && root.vehicle.armed ? "上锁" : "解锁"
                                                     implicitHeight: root.touchMode ? 44 : 32
@@ -3195,7 +3874,7 @@ exit: PopupExitTransition { }
                                             // 不再让操作员回忆上一条命令是什么
                                             RowLayout {
                                                 Layout.fillWidth: true
-                                                spacing: 6
+                                                spacing: Theme.spacePill
 
                                                 Text {
                                                     Layout.fillWidth: true
@@ -3252,6 +3931,7 @@ exit: PopupExitTransition { }
                             }
 
                             // ---- 参数页：飞控参数的读取 / 过滤 / 写入 ----
+                            // 2026-10-22 恢复（P-distill 曾删，协议层闭环一直保留）。
                             // paramList() 是 Q_INVOKABLE，不能直接当绑定源：页面持一份
                             // paramModel，stateChanged / 过滤词变化时命令式刷新。
                             ColumnLayout {
@@ -3299,7 +3979,7 @@ exit: PopupExitTransition { }
                                         id: paramHeaderCol
                                         anchors { left: parent.left; right: parent.right; top: parent.top }
                                         anchors.margins: Theme.spaceSM
-                                        spacing: 6
+                                        spacing: Theme.spacePill
 
                                         RowLayout {
                                             Layout.fillWidth: true
@@ -3320,14 +4000,14 @@ exit: PopupExitTransition { }
 
                                         RowLayout {
                                             Layout.fillWidth: true
-                                            spacing: 6
+                                            spacing: Theme.spacePill
                                             ActionButton {
                                                 // bulkState: 0 Idle / 1 Reading / 2 Ok / 3 Fail
                                                 text: parameterControl.bulkState === 1
                                                       ? "读取中 " + parameterControl.progressReceived + " 项…"
                                                       : "读取全部参数"
                                                 implicitHeight: root.btnHeight
-                                                font.pixelSize: Math.round(14 * uiScale)
+                                                font.pixelSize: Theme.fontEmphasis
                                                 Layout.fillWidth: true
                                                 enabled: parameterControl.canControl
                                                 onClicked: parameterControl.requestAll()
@@ -3376,7 +4056,7 @@ exit: PopupExitTransition { }
                                         clip: true
                                         model: paramPage.paramModel
                                         boundsBehavior: Flickable.StopAtBounds
-                                        spacing: 2
+                                        spacing: Theme.spaceTight
                                         ScrollBar.vertical: ScrollBar { }
 
                                         Text {
@@ -3397,36 +4077,37 @@ exit: PopupExitTransition { }
 
                                         delegate: RowLayout {
                                             width: paramListView.width
-                                            spacing: 6
+                                            spacing: Theme.spacePill
 
                                             Text {
                                                 text: modelData.name
-                                                font.pixelSize: Math.round(12 * uiScale)
+                                                font.pixelSize: Theme.fontLabel
                                                 color: Theme.textPrimary
                                                 Layout.preferredWidth: paramListView.width * 0.38
                                                 elide: Text.ElideMiddle
                                             }
                                             Text {
                                                 text: paramPage.paramNameTypeLabel(modelData.type)
-                                                font.pixelSize: Math.round(10 * uiScale)
+                                                font.pixelSize: Theme.fontCaption
                                                 color: Theme.textSecondary
                                             }
                                             // ThemeField：统一表单词汇；行内编辑高度
-                                            // 随触摸档/界面缩放（组件默认 28×screenScale 不适用密集列表行）
+                                            // 用 szSmall 令牌（B-2 收编了写死的 24px 档，
+                                            // 组件默认 28×screenScale 不适用密集列表行）
                                             ThemeField {
                                                 id: paramValueField
                                                 Layout.fillWidth: true
-                                                implicitHeight: root.touchMode ? 44 : Math.round(24 * uiScale)
+                                                implicitHeight: root.touchMode ? 44 : root.szSmall
                                                 text: modelData.value
                                                 horizontalAlignment: Text.AlignRight
                                             }
                                             ActionButton {
                                                 text: "写入"
-                                                implicitHeight: root.touchMode ? 44 : Math.round(24 * uiScale)
-                                                // 2 汉字 + 16px 内边距：字号随档放大后 44 固定
-                                                // 宽度在 1.4 档（15.4px 字号）会截字
-                                                implicitWidth: Math.round(44 * uiScale)
-                                                font.pixelSize: Math.round(11 * uiScale)
+                                                implicitHeight: root.touchMode ? 44 : root.szSmall
+                                                // 2 汉字 + 16px 内边距：宽度复用 btnHeight
+                                                // 数值（44×uiScale），1.4 档（15.4px 字号）不截字
+                                                implicitWidth: root.btnHeight
+                                                font.pixelSize: Theme.fontCaption
                                                 enabled: parameterControl.canControl
                                                 onClicked: parameterControl.setParam(
                                                     modelData.name,
@@ -3468,7 +4149,7 @@ exit: PopupExitTransition { }
                         }
                         contentItem: ColumnLayout {
                             implicitWidth: 340
-                            spacing: 14
+                            spacing: Theme.spaceLG
                             Text {
                                 text: "确认" + root.controlActionLabel(root.pendingControlAction)
                                 font.pixelSize: Theme.fontHeading; font.bold: true
@@ -3489,7 +4170,7 @@ exit: PopupExitTransition { }
                             }
                             RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 10
+                                spacing: Theme.spaceMD
                                 Item { Layout.fillWidth: true }
                                 ActionButton {
                                     text: "取消"
@@ -3497,7 +4178,6 @@ exit: PopupExitTransition { }
                                     Layout.preferredWidth: 88
                                     font.pixelSize: Theme.fontBody
                                     baseColor: Theme.border
-                                    pressedColor: Theme.accentBright
                                     onClicked: {
                                         controlConfirmCheck.checked = false
                                         root.pendingControlAction = ""
@@ -3930,46 +4610,27 @@ exit: PopupExitTransition { }
                 radius: 17
                 color: "transparent"
                 border.width: 2
-                border.color: "#FFFFFFFF"
+                border.color: Theme.markerWhite
                 opacity: 0.9
             }
 
-            // Canvas 中的箭头默认朝正北，旋转后与飞控航向一致。
-            Canvas {
-                id: vehicleArrow
+            // 机标方向剪影（2026-10-21 去 Canvas）：矩形机身+双翼+尾杆拼装，
+            // 默认朝正北，旋转后与飞控航向一致。白描边用底层白块外扩 1px
+            // 叠加实现（压任意影像可辨）；识别色是 Rectangle color 绑定——
+            // 切机换色自动跟随（原 Canvas 需手动 Connections 重绘的坑消除）
+            Item {
                 anchors.centerIn: parent
-                width: 30
-                height: 38
+                width: 30; height: 38
                 rotation: root.vehicle ? root.vehicle.heading : 0
-                antialiasing: true
 
-                onPaint: {
-                    var ctx = getContext("2d")
-                    ctx.reset()
-                    ctx.beginPath()
-                    ctx.moveTo(width / 2, 2)
-                    ctx.lineTo(width - 4, height - 5)
-                    ctx.lineTo(width / 2, height - 12)
-                    ctx.lineTo(4, height - 5)
-                    ctx.closePath()
-                    ctx.fillStyle = root.activeDroneColor
-                    ctx.fill()
-                    ctx.lineWidth = 2
-                    ctx.strokeStyle = "#FFFFFFFF"
-                    ctx.stroke()
-                }
-
-                Connections {
-                    target: root.vehicle
-                    // 隐式语法（Qt 5.12；function 语法 5.15 才支持）
-                    onNavigationChanged: vehicleArrow.requestPaint()
-                }
-                // 切换飞机会改变识别色（activeDroneColor），Canvas 不因绘制用到的
-                // 外部属性变化而自动重绘 —— 不补这条，新机的箭头会沿用上一架的颜色。
-                Connections {
-                    target: root
-                    onActiveDroneColorChanged: vehicleArrow.requestPaint()
-                }
+                // 白描边底层（色块外扩 1px）
+                Rectangle { x: 13.5; y: 1;    width: 9;  height: 30; radius: 4; color: Theme.markerWhite }
+                Rectangle { x: 1;   y: 10;    width: 34; height: 8;  radius: 4; color: Theme.markerWhite }
+                Rectangle { x: 6;   y: 24;    width: 24; height: 7;  radius: 3.5; color: Theme.markerWhite }
+                // 识别色顶层
+                Rectangle { x: 15;  y: 2.5;   width: 6;  height: 27; radius: 3; color: root.activeDroneColor }
+                Rectangle { x: 2.5; y: 11.5;  width: 31; height: 5;  radius: 2.5; color: root.activeDroneColor }
+                Rectangle { x: 7.5; y: 25.5;  width: 21; height: 4;  radius: 2; color: root.activeDroneColor }
             }
 
             Rectangle {
@@ -3983,13 +4644,13 @@ exit: PopupExitTransition { }
                 // 固定暗玻璃——随主题翻成白玻璃会在浅色下白字不可读
                 color: Theme.overlayDark
                 border.width: 1
-                border.color: "#FFFFFFFF"
+                border.color: Theme.markerWhite
 
                 Text {
                     id: vehicleLabel
                     anchors.centerIn: parent
                     text: root.activeDroneLabel
-                    color: "#FFFFFFFF"
+                    color: Theme.markerWhite
                     font.pixelSize: Theme.fontCaption
                     font.bold: true
                 }
@@ -4012,7 +4673,7 @@ exit: PopupExitTransition { }
             Row {
                 id: mapInfoRow
                 anchors.centerIn: parent
-                spacing: 8
+                spacing: Theme.spaceSM
                 Text {
                     text: "航点 " + missionModel.count
                           + (missionModel.count > 1 ? " · " + root.fmtDistance(root.missionDistanceM) : "")
@@ -4058,7 +4719,7 @@ exit: PopupExitTransition { }
             border.width: 1; border.color: Theme.border
             Text { id: coordText; anchors.centerIn: parent
                 text: "Lat: " + cursorLat.toFixed(6) + "  Lon: " + cursorLon.toFixed(6) + "  Zoom: " + mapZoom
-                font.pixelSize: Theme.fontBody; font.family: "Consolas"; color: "white" }
+                font.pixelSize: Theme.fontBody; font.family: Theme.fontFamilyMono; color: "white" }
         }
 
         // ============ 地图工具（右上竖排）============
@@ -4068,7 +4729,7 @@ exit: PopupExitTransition { }
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.margins: Theme.spaceSM
-            spacing: 6
+            spacing: Theme.spacePill
 
             MapToolButton {
                 toolScale: root.touchMode ? Math.max(1.375, root.uiScale) : root.uiScale
@@ -4315,26 +4976,48 @@ exit: PopupExitTransition { }
             anchors.margins: Theme.spaceXS
             spacing: Theme.spaceXS
 
+            // 停靠右栏普通态由顶栏图传组承担（2026-10-21 迁入顶栏），
+            // 此处只服务悬浮/互换两态，避免同屏两份。
+            // 固定暗玻璃组（overlayDark/overlayBorder/overlayForeground/
+            // overlayText，不随主题翻转——AGENTS 视频叠层约定）：随主题的
+            // overlay 在浅色主题是白玻璃，压视频区浅灰底上白字直接消失。
+            // radius 与顶栏同语义 chip（videoTitleChip）对齐为 4。
             Rectangle {
                 id: videoHintBox
-                visible: !root.videoFullscreen && !videoStream.streaming
+                visible: (root.videoFloating || root.contentSwapped)
+                         && !root.videoFullscreen && !videoStream.streaming
                 width: videoHint.width + 12; height: videoHint.height + 6
-                radius: 8; color: Theme.overlay
-                border.width: 1; border.color: Theme.border
+                radius: 4; color: Theme.overlayDark
+                border.width: 1; border.color: Theme.overlayBorder
                 Text { id: videoHint; anchors.centerIn: parent
-                       text: "图传"; font.pixelSize: Theme.fontBody; color: Theme.textSoft }
+                       text: "图传"; font.pixelSize: Theme.fontBody; color: Theme.overlayForeground }
             }
             Rectangle {
                 id: videoStatusBox
-                visible: !root.videoFullscreen
+                visible: (root.videoFloating || root.contentSwapped)
+                         && !root.videoFullscreen
                 width: videoStatusText.width + 12; height: videoStatusText.height + 6
-                radius: 8; color: Theme.overlay
-                border.width: 1; border.color: Theme.border
+                radius: 4; color: Theme.overlayDark
+                // 状态双通道（文字 + 描边色）：字面"未连接/statusText" +
+                // 描边 success/中性。字色恒用固定浅色——随主题的
+                // textSecondary/success 在浅色主题视频区叠层上对比不足。
+                activeFocusOnTab: true
+                border.width: activeFocus ? 2 : 1
+                border.color: activeFocus ? Theme.accent
+                              : videoStream.streaming ? Theme.success
+                              : Theme.overlayBorder
+                Keys.onReturnPressed: videoStatusMouse.clicked()
+                Keys.onEnterPressed: videoStatusMouse.clicked()
+                Keys.onSpacePressed: videoStatusMouse.clicked()
+                Accessible.role: Accessible.Button
+                Accessible.name: "图传状态，点击修改图传地址"
+                Accessible.onPressAction: videoStatusMouse.clicked()
                 Text { id: videoStatusText; anchors.centerIn: parent
                        text: videoStream.statusText; font.pixelSize: Theme.fontLabel
-                       color: videoStream.streaming ? Theme.success : Theme.textSecondary }
+                       color: Theme.overlayText }
                 // 点状态改地址：一键直连模式下唯一改地址入口（换图传 IP 场景）
                 MouseArea {
+                    id: videoStatusMouse
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
                     onClicked: videoUrlDialog.open()
@@ -4344,15 +5027,18 @@ exit: PopupExitTransition { }
 
         // 图传连接/断开按钮：折叠态（32px 标题条）也可用——首次点击弹
         // 地址对话框（已配 PLANMAP_VIDEO_URL 时直连），已连接时一键断开。
+        // 停靠右栏普通态隐藏——连接入口在右栏标题行（toggleVideoConnection
+        // 共用），此处服务悬浮/互换/全屏态。
         Rectangle {
             id: videoConnectButton
+            visible: root.videoFloating || root.contentSwapped || root.videoFullscreen
             anchors.right: parent.right; anchors.top: parent.top; anchors.margins: Theme.spaceXS
             width: videoConnectText.width + 16; height: 24
-            radius: 4; color: Theme.overlay
+            radius: 4; color: Theme.overlayDark
             // 键盘可达（C2/WCAG 2.1.1 + 2.4.7）：连接/断开图传是唯一入口按钮
             activeFocusOnTab: true
             border.width: activeFocus ? 2 : 1
-            border.color: activeFocus ? Theme.accent : Theme.border
+            border.color: activeFocus ? Theme.accent : Theme.overlayBorder
             Keys.onReturnPressed: videoConnectMouse.clicked()
             Keys.onEnterPressed: videoConnectMouse.clicked()
             Keys.onSpacePressed: videoConnectMouse.clicked()
@@ -4361,25 +5047,12 @@ exit: PopupExitTransition { }
             Accessible.onPressAction: videoConnectMouse.clicked()
             Text { id: videoConnectText; anchors.centerIn: parent
                    text: videoStream.streaming ? "断开" : "连接图传"
-                   font.pixelSize: Theme.fontBody; color: "white" }
+                   font.pixelSize: Theme.fontBody; color: Theme.overlayForeground }
             MouseArea {
                 id: videoConnectMouse
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    if (videoStream.streaming) {
-                        videoStream.stop()
-                    } else if (appSettings.videoLastUrl !== "") {
-                        // 已有保存配置：一键重连（简化——不进对话框）。
-                        // 同址记到当前飞机名下（机群面板切机自动接入）
-                        videoStream.transport = appSettings.videoLastTransport
-                        videoStream.start(appSettings.videoLastUrl)
-                        root.saveFleetVideoUrl(root.activeDroneSysid,
-                                               appSettings.videoLastUrl)
-                    } else {
-                        videoUrlDialog.open()
-                    }
-                }
+                onClicked: root.toggleVideoConnection()
             }
         }
 
@@ -4387,6 +5060,8 @@ exit: PopupExitTransition { }
         // 折叠态高度 32px 放不下 —— 隐藏，由角标承担"这是视频区"的标识。
         // 颜色必须走 Theme.textSecondary（对 bgDeep 5.7:1）：原 #555 只有 ~2.2:1，
         // 连大字 3:1 都不到，而这段恰是新用户唯一的接入引导。
+        // 按钮两态都在右上角（停靠态=右栏标题行右端、悬浮/互换/全屏态=视频
+        // 区右上角），设计图文案"点击右上角"对全部布局态均成立。
         Text { anchors.centerIn: parent
                text: videoStream.decoderAvailable
                      ? "图传区域\n点击右上角「连接图传」接入"
@@ -4394,6 +5069,38 @@ exit: PopupExitTransition { }
                horizontalAlignment: Text.AlignHCenter
                font.pixelSize: Theme.fontHeading; color: Theme.textSecondary
                visible: videoImage.source == "" && !rightTopArea.videoCollapsed }
+
+        // 四角取景括号（2026-10-20 设计图定稿；2026-10-22 polish 合并去重）：
+        // 空态青色 L 形角标框出画面区。与占位文字同可见条件——有流即退
+        //（P-distill：有流后画面本身即身份；原 10-19 双态取景框与本组
+        // 无流态双框重叠，已删）。全屏态同样隐藏——独占观影不给画面
+        // 加框，左上角让位全屏安全条（P1-1，与角标排同逻辑）。
+        Item {
+            anchors.fill: parent
+            visible: videoImage.source == "" && !rightTopArea.videoCollapsed
+                     && !root.videoFullscreen
+            Repeater {
+                model: [
+                    { left: true,  top: true  },
+                    { left: false, top: true  },
+                    { left: true,  top: false },
+                    { left: false, top: false }
+                ]
+                Item {
+                    width: 16; height: 16
+                    x: modelData.left ? 4 : parent.width - width - 4
+                    y: modelData.top ? 4 : parent.height - height - 4
+                    Rectangle {
+                        width: 16; height: 2; color: Theme.accent
+                        y: modelData.top ? 0 : 14
+                    }
+                    Rectangle {
+                        width: 2; height: 16; color: Theme.accent
+                        x: modelData.left ? 0 : 14
+                    }
+                }
+            }
+        }
 
         // ============ 视频 HUD 叠加 ============
         // 行业主流做法：关键飞行参数半透明压在画面上，操作员盯图传时余光就能读到，
@@ -4426,7 +5133,7 @@ exit: PopupExitTransition { }
                     anchors.centerIn: parent
                     text: "HDG " + root.hudHeading
                     font.pixelSize: Theme.fontEmphasis; font.bold: true
-                    font.family: "Consolas"; color: Theme.overlayText
+                    font.family: Theme.fontFamilyMono; color: Theme.overlayText
                 }
             }
 
@@ -4440,7 +5147,7 @@ exit: PopupExitTransition { }
                     anchors.centerIn: parent
                     text: "ALT " + root.hudAltitude + " m"
                     font.pixelSize: Theme.fontEmphasis; font.bold: true
-                    font.family: "Consolas"; color: Theme.overlayText
+                    font.family: Theme.fontFamilyMono; color: Theme.overlayText
                 }
             }
 
@@ -4454,25 +5161,13 @@ exit: PopupExitTransition { }
                     anchors.centerIn: parent
                     text: "GS " + root.hudSpeed + " m/s"
                     font.pixelSize: Theme.fontEmphasis; font.bold: true
-                    font.family: "Consolas"; color: Theme.overlayText
+                    font.family: Theme.fontFamilyMono; color: Theme.overlayText
                 }
             }
 
-            // M1 垂直高度带：飞行中高度与升降方向余光可读，不切页签（roadmap M1）。
-            // 高度取相对值 altRel（与任务航点高度同基准）；valid 严格三元，
-            // vehicle 为 null 时必须是 false（不能把 null 短路值赋给 bool 属性）。
-            // 与右下地速角标同侧但不重叠：本组件垂直居中，角标贴底。
-            AltitudeTape {
-                anchors.right: parent.right
-                anchors.rightMargin: Theme.spaceSM
-                anchors.verticalCenter: parent.verticalCenter
-                width: 54
-                height: Math.min(260, Math.max(140, Math.round(parent.height * 0.6)))
-                valid: root.vehicle ? root.vehicle.positionValid : false
-                altitude: root.vehicle && root.vehicle.positionValid ? root.vehicle.altRel : 0
-                climbRate: root.vehicle && root.vehicle.navigationValid
-                           ? root.vehicle.climbRate : 0
-            }
+            // M1 垂直高度带已迁入右栏仪表簇（2026-10-16 常驻化）：普通态
+            // 即可余光读高度，不再依赖 HUD 态。本 HUD 叠层高度读数由左下
+            // ALT 角标（数字）承担，避免同源图形双显。
         }
 
         // 全屏按钮（仅在左侧时显示；连接按钮占了右上角，本按钮让位其左）
@@ -4491,7 +5186,7 @@ exit: PopupExitTransition { }
             Accessible.role: Accessible.Button
             Accessible.name: videoFullscreen ? "退出视频全屏" : "视频全屏"
             Accessible.onPressAction: videoFullMouse.clicked()
-            Text { anchors.centerIn: parent; text: videoFullscreen ? "⊟" : "⊞"; font.pixelSize: Theme.fontIcon; color: "white" }
+            Text { anchors.centerIn: parent; text: videoFullscreen ? "⊟" : "⊞"; font.pixelSize: Theme.fontIcon; color: Theme.overlayForeground }
             MouseArea { id: videoFullMouse; anchors.fill: parent; onClicked: videoFullscreen = !videoFullscreen; cursorShape: Qt.PointingHandCursor }
         }
     }
@@ -4531,7 +5226,7 @@ exit: PopupExitTransition { }
             anchors.left: parent.left
             anchors.leftMargin: Theme.spaceMD
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 10
+            spacing: Theme.spaceMD
 
             // 告警段：色点 + 首条告警文本 + 计数。致命告警未知悉时色点
             // 呼吸脉冲（与右栏告警条同源 fatalAlarmPulse）；点击 = 知悉 +
@@ -4546,7 +5241,7 @@ exit: PopupExitTransition { }
                 RowLayout {
                     id: fullscreenAlarmRow
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 8
+                    spacing: Theme.spaceSM
 
                     // 色点：致命未知悉时呼吸脉冲（局部脉冲，不盖解锁按钮）
                     Rectangle {
@@ -4652,7 +5347,7 @@ exit: PopupExitTransition { }
             }
 
             contentItem: ColumnLayout {
-                spacing: 8
+                spacing: Theme.spaceSM
 
                 Text {
                     text: "当前告警（" + alarmModel.count + "）"
@@ -4664,7 +5359,7 @@ exit: PopupExitTransition { }
                 ColumnLayout {
                     id: fullscreenAlarmList
                     Layout.fillWidth: true
-                    spacing: 6
+                    spacing: Theme.spacePill
 
                     Repeater {
                         model: alarmModel
@@ -4675,7 +5370,7 @@ exit: PopupExitTransition { }
                             // 先缓存在行级属性避免自引用绑定环
                             readonly property string entryText: text
                             readonly property string entryLevel: level
-                            spacing: 8
+                            spacing: Theme.spaceSM
                             Rectangle {
                                 width: 8; height: 8; radius: 4
                                 color: fullscreenAlarmEntry.entryLevel === "fatal" ? Theme.danger : Theme.warning
@@ -4732,6 +5427,7 @@ exit: PopupExitTransition { }
         anchors.fill: parent
         z: 60
         store: appSettings
+        currentVehicle: root.vehicle
         satelliteMode: root.satelliteMode
         uiScaleValue: root.uiScale
         // 图传预设：数据与落盘函数都归 main.qml（单一真相），设置页只做管理 UI
@@ -4770,65 +5466,32 @@ exit: PopupExitTransition { }
     // 航点编辑是高频动作，每次删除都去右键菜单会非常低效。
     Shortcut {
         sequences: [StandardKey.Delete, "Backspace"]
-        // 必须排除"对话框打开"的情况。QML 的 Shortcut 默认是 Qt.WindowShortcut：
-        // 只要窗口有焦点就生效，而且会在焦点项之前拦截按键 ——
+        // 必须排除"焦点不在航点操作面"的情况。QML 的 Shortcut 默认是
+        // Qt.WindowShortcut：只要窗口有焦点就生效，而且会在焦点项之前拦截按键 ——
         // 结果是在"航线文件"对话框里输入文件名时按退格，会删掉选中的航点而不是删字符。
         // 这类冲突只有真正往文本框里打字才会暴露，静态检查与"能启动"都发现不了。
-        enabled: root.selectedWaypoint > 0 && !missionFileDialog.visible
+        // 排除法曾经只枚举 missionFileDialog，后来设置页的文本框里按退格
+        // 又静默删航点 —— 枚举必然漏（弹层会持续增加），改为两层通用防线：
+        // 1) 全窗覆盖层（设置页）显式排除；2) 其余 Popup/Dialog（含各确认框、
+        // ComboBox 下拉等瞬态层）经 Overlay.overlay 统一探测，未来新增弹层不再漏。
+        enabled: root.selectedWaypoint > 0
+                 && !settingsPage.visible
+                 && !root.anyPopupOpen()
         onActivated: root.deleteSelectedWaypoint()
     }
 
     // ============ 遥测字段：按行业（QGC / Mission Planner / 适航文件）共识分组 ============
-    // 分两层：常驻关键项永远可见，详情项进标签页可滚动。
+    // 分两层：速览项（2026-10-16 上移到视频两侧数据列，直接属性绑定），
+    // 详情项进标签页可滚动。
     // 依据：电池不是一个数（电压/电流/容量/剩余%），GPS 也不是一个数（星数/fix/HDOP），
     // HDOP 与解锁状态是"能不能飞"的判据；告警是安全关键项。
-    // M3 接入 MAVLink 后只需更新 value，面板结构不用动。
+    // 原 keyTelemetryModel（关键遥测行）已随三段对称改造退役：高度/地速/
+    // 模式上移画面两侧，Home 距离从详情页速览位补入右列——速览层不再
+    // 需要独立 ListModel（直接绑定 VehicleState 属性，NOTIFY 自动刷新）。
 
-    // 常驻关键 6 项 —— "飞的时候必须盯着"
-    // 注意没有"航向"：航向已由罗盘承载。规范要求"最小化信息密度、避免重复数据"，
-    // 仪表与数值并存会让面板变成两套重复信息，扫视反而更慢。
-    // 也没有 GPS：定位质量（fix/星数/HDOP）已提升到顶部状态栏 GpsStatusBadge，
-    // 飞行中余光可读，无需再把视线移到右栏。加垂直高度带时同理，
-    // 届时应删掉"相对高度"这一行。
-    ListModel {
-        id: keyTelemetryModel
-        // O4 趋势微指示：trend ∈ {1 上升, -1 下降, 0 平/无数据}，由
-        // refreshTelemetryModels 写入（仅两项有现成趋势源——高度用
-        // climbRate，电压用压降速率；地速趋势需要新差分管线，按需再加）。
-        // 方向色与 AltitudeTape 同语义：▲ success / ▼ info；压降异常
-        // 的"告警性"由顶部 BatteryBadge 橙示警承担，此处只表方向。
-        ListElement { label: "相对高度"; value: "—"; unit: "m"; trend: 0 }     // GLOBAL_POSITION_INT.relative_alt
-        ListElement { label: "地速";     value: "—"; unit: "m/s"; trend: 0 }   // VFR_HUD.groundspeed
-        // D1（2026-10-11）：电压/剩余两行已删——顶部状态栏 BatteryBadge
-        // 提升时（信息量更大：电量格/压降/无数据态）漏了这里的去重，
-        // 同源同值同屏两处"表"。与 GPS 提升时的去重先例对齐。
-        // 2026-10-15：原"信号"行删除——顶栏已有链路状态文字（同源重复），
-        // 且该行实际写入的是 activeDroneLink 与 "%" 单位错位；信号强度
-        // 判读改由仪表行 RSSI 竖条（图形+数值）承载。
-        ListElement { label: "模式";     value: "—"; unit: ""; trend: 0 }      // HEARTBEAT.custom_mode
-    }
-
-    // 详情·导航（前 4 项走模型，随位置/导航消息高频刷新）。
-    // 任务与 Home 相关行已改为直绑 VehicleState（见详情页"导航"节）——
-    // 它们有独立的有效性标记（missionCurrentValid / navigationTargetValid /
-    // homeNavigationValid），放在模型里还得手动同步有效性，直绑更不易漂移。
-    ListModel {
-        id: navTelemetryModel
-        ListElement { label: "纬度";       value: "—"; unit: "°" }
-        ListElement { label: "经度";       value: "—"; unit: "°" }
-        ListElement { label: "海拔 MSL";   value: "—"; unit: "m" }
-        ListElement { label: "升降速度";   value: "—"; unit: "m/s" }
-    }
-
-    // 详情·状态（HDOP / 解锁状态走模型）。飞行时间、传感器健康、EKF、
-    // 链路详情有各自的独立有效性，已直绑 VehicleState，不再进模型。
-    // hint = 悬停内联解释（critique 帮助项 2 分）：黑话缩写不出站可懂
-    ListModel {
-        id: statusTelemetryModel
-        ListElement { label: "HDOP";     value: "—"; unit: ""
-                      hint: "水平定位精度衰减因子：<1 优，<2 良，>5 定位质量差" }
-        ListElement { label: "解锁状态"; value: "—"; unit: "" }
-    }
+    // 原 navTelemetryModel / statusTelemetryModel（详情·导航前 4 项与
+    // HDOP/解锁状态）已退役（2026-10-20 设计图定稿）：详情五卡全部直绑
+    // VehicleState 属性，NOTIFY 自动刷新，不再手动同步模型。
 
     // 告警：低压 / 丢星 / 链路断 / 传感器异常。空 = 无告警，告警条自动隐藏。
     ListModel { id: alarmModel }
@@ -4914,7 +5577,7 @@ exit: PopupExitTransition { }
 
         ColumnLayout {
             implicitWidth: Math.min(360, root.width - 100)
-            spacing: 10
+            spacing: Theme.spaceMD
 
             Text { text: "航线文件"; font.pixelSize: Theme.fontHeading; font.bold: true; color: Theme.textPrimary
                    Layout.fillWidth: true }
@@ -4923,7 +5586,7 @@ exit: PopupExitTransition { }
             // 就会把 A 机的航线规划到 B 机上 —— 这是安全相关的信息，必须显著。
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 6
+                spacing: Theme.spacePill
                 Rectangle {
                     width: 10; height: 10; radius: 2
                     color: root.activeDroneColor
@@ -4965,7 +5628,7 @@ exit: PopupExitTransition { }
                     text: "载入"
                     implicitHeight: root.touchMode ? 44 : 28; font.pixelSize: Math.round(12 * uiScale)
                     Layout.fillWidth: true
-                    baseColor: Theme.border; pressedColor: Theme.accentBright
+                    baseColor: Theme.border
                     onClicked: root.doLoadMission(missionNameField.text)
                 }
             }
@@ -4982,7 +5645,7 @@ exit: PopupExitTransition { }
                     anchors.fill: parent
                     clip: true
                     model: missionListModel
-                    spacing: 2
+                    spacing: Theme.spaceTight
                     delegate: Rectangle {
                         width: missionListView.width
                         // 触摸档行高 44px 热区（与航点表同规），鼠标档 22px
@@ -5147,7 +5810,7 @@ exit: PopupExitTransition { }
         }
         contentItem: ColumnLayout {
             implicitWidth: 380
-            spacing: 10
+            spacing: Theme.spaceMD
             Text {
                 text: "连接图传（RTSP / SRT）"
                 font.pixelSize: Theme.fontHeading; font.bold: true
@@ -5225,7 +5888,7 @@ exit: PopupExitTransition { }
             }
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 10
+                spacing: Theme.spaceMD
                 Item { Layout.fillWidth: true }
                 ActionButton {
                     text: "取消"
@@ -5233,7 +5896,6 @@ exit: PopupExitTransition { }
                     Layout.preferredWidth: 88
                     font.pixelSize: Theme.fontBody
                     baseColor: Theme.border
-                    pressedColor: Theme.accentBright
                     onClicked: videoUrlDialog.close()
                 }
                 ActionButton {
@@ -5291,7 +5953,7 @@ exit: PopupExitTransition { }
 
         ColumnLayout {
             implicitWidth: 360
-            spacing: 10
+            spacing: Theme.spaceMD
 
             Text { text: "离线地图包"
                    font.pixelSize: Theme.fontHeading; font.bold: true; color: Theme.textPrimary
@@ -5318,7 +5980,7 @@ exit: PopupExitTransition { }
                 }
                 Text {
                     text: root.offlinePackRadiusKm + " km"
-                    font.pixelSize: Math.round(12 * uiScale); font.family: "Consolas"
+                    font.pixelSize: Math.round(12 * uiScale); font.family: Theme.fontFamilyMono
                     color: Theme.textPrimary
                     Layout.preferredWidth: root.touchMode ? 76 : Math.round(56 * uiScale)
                     horizontalAlignment: Text.AlignHCenter
@@ -5347,7 +6009,7 @@ exit: PopupExitTransition { }
                 }
                 Text {
                     text: "z " + root.offlinePackZoomMin + " – " + root.offlinePackZoomMax
-                    font.pixelSize: Math.round(12 * uiScale); font.family: "Consolas"
+                    font.pixelSize: Math.round(12 * uiScale); font.family: Theme.fontFamilyMono
                     color: Theme.textPrimary
                     // "z 12 – 18" 9 字符 Consolas 在 1.4 档字号下需 ~90px
                     Layout.preferredWidth: Math.round(70 * uiScale)
@@ -5366,30 +6028,18 @@ exit: PopupExitTransition { }
             // 图层选择
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 16
-                CheckBox {
+                spacing: Theme.spaceLG
+                ThemeCheckBox {
                     text: "普通地图"
                     checked: root.offlinePackRoadmap
                     enabled: !tileDownloader.downloading
                     onToggled: root.offlinePackRoadmap = checked
-                    contentItem: Text {
-                        text: parent.text
-                        font.pixelSize: Theme.fontBody; color: Theme.textPrimary
-                        leftPadding: parent.indicator.width + parent.spacing
-                        verticalAlignment: Text.AlignVCenter
-                    }
                 }
-                CheckBox {
+                ThemeCheckBox {
                     text: "卫星影像"
                     checked: root.offlinePackSatellite
                     enabled: !tileDownloader.downloading
                     onToggled: root.offlinePackSatellite = checked
-                    contentItem: Text {
-                        text: parent.text
-                        font.pixelSize: Theme.fontBody; color: Theme.textPrimary
-                        leftPadding: parent.indicator.width + parent.spacing
-                        verticalAlignment: Text.AlignVCenter
-                    }
                 }
                 Item { Layout.fillWidth: true }
             }
@@ -5426,7 +6076,7 @@ exit: PopupExitTransition { }
                     text: tileDownloader.done + " / " + tileDownloader.total
                           + (tileDownloader.failed > 0
                              ? "（失败 " + tileDownloader.failed + "）" : "")
-                    font.pixelSize: Theme.fontLabel; font.family: "Consolas"
+                    font.pixelSize: Theme.fontLabel; font.family: Theme.fontFamilyMono
                     color: Theme.textPrimary
                 }
                 Text {
@@ -5442,7 +6092,7 @@ exit: PopupExitTransition { }
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 10
+                spacing: Theme.spaceMD
                 Item { Layout.fillWidth: true }
                 ActionButton {
                     text: tileDownloader.downloading ? "取消" : "关闭"
@@ -5450,7 +6100,6 @@ exit: PopupExitTransition { }
                     Layout.preferredWidth: 88
                     font.pixelSize: Theme.fontBody
                     baseColor: Theme.border
-                    pressedColor: Theme.accentBright
                     onClicked: {
                         if (tileDownloader.downloading) tileDownloader.cancel()
                         offlinePackDialog.close()
@@ -5534,7 +6183,7 @@ exit: PopupExitTransition { }
         }
         contentItem: ColumnLayout {
             implicitWidth: 320
-            spacing: 14
+            spacing: Theme.spaceLG
             Text {
                 text: "确认退出程序？"
                 font.pixelSize: Theme.fontHeading; font.bold: true
@@ -5550,7 +6199,7 @@ exit: PopupExitTransition { }
             }
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 10
+                spacing: Theme.spaceMD
                 Item { Layout.fillWidth: true }
                 ActionButton {
                     id: exitCancelButton
@@ -5559,7 +6208,6 @@ exit: PopupExitTransition { }
                     Layout.preferredWidth: 88
                     font.pixelSize: Math.round(12 * uiScale)
                     baseColor: Theme.border
-                    pressedColor: Theme.accentBright
                     onClicked: exitConfirmDialog.close()
                 }
                 // 危险侧主按钮用暗红系（与清除任务/删除航点同级惯例）。
@@ -5605,14 +6253,16 @@ exit: PopupExitTransition { }
         function defsOf(group) {
             return group === "alt" ? root.chartAltFields
                  : group === "volt" ? root.chartVoltFields
-                 : root.chartLinkFields
+                 : group === "link" ? root.chartLinkFields
+                 : root.chartVibFields
         }
 
         function reassign(group, defs) {
             var copy = defs.slice()
             if (group === "alt") root.chartAltFields = copy
             else if (group === "volt") root.chartVoltFields = copy
-            else root.chartLinkFields = copy
+            else if (group === "link") root.chartLinkFields = copy
+            else root.chartVibFields = copy
             root.saveChartConfig()
         }
 
@@ -5629,7 +6279,7 @@ exit: PopupExitTransition { }
 
         contentItem: ColumnLayout {
             implicitWidth: 400
-            spacing: 10
+            spacing: Theme.spaceMD
 
             Text { text: "曲线序列配置"
                    font.pixelSize: Theme.fontHeading; font.bold: true; color: Theme.textPrimary
@@ -5645,14 +6295,15 @@ exit: PopupExitTransition { }
                 model: [
                     { key: "alt",  title: "相对高度 / 地速" },
                     { key: "volt", title: "电池电压 / 剩余" },
-                    { key: "link", title: "链路 RSSI" }
+                    { key: "link", title: "链路 RSSI" },
+                    { key: "vib",  title: "机体振动" }
                 ]
                 delegate: ColumnLayout {
                     id: cfgGroup
                     readonly property string groupKey: modelData.key
                     readonly property string groupTitle: modelData.title
                     Layout.fillWidth: true
-                    spacing: 4
+                    spacing: Theme.spaceXS
 
                     Text { text: cfgGroup.groupTitle
                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary }
@@ -5668,7 +6319,7 @@ exit: PopupExitTransition { }
                             readonly property bool onL: !off && def.axis === "l"
                             readonly property bool onR: !off && def.axis === "r"
                             Layout.fillWidth: true
-                            spacing: 6
+                            spacing: Theme.spacePill
 
                             Rectangle {
                                 width: 9; height: 9; radius: 2
@@ -5720,7 +6371,7 @@ exit: PopupExitTransition { }
                 implicitHeight: root.touchMode ? 44 : 28
                 Layout.fillWidth: true
                 font.pixelSize: Math.round(12 * uiScale)
-                baseColor: Theme.border; pressedColor: Theme.accentBright
+                baseColor: Theme.border
                 onClicked: chartFieldConfigPopup.close()
             }
         }
@@ -5751,7 +6402,7 @@ exit: PopupExitTransition { }
 
         contentItem: ColumnLayout {
             implicitWidth: 420
-            spacing: 10
+            spacing: Theme.spaceMD
 
             Text { text: "曲线方案存档"
                    font.pixelSize: Theme.fontHeading; font.bold: true; color: Theme.textPrimary
@@ -5765,7 +6416,7 @@ exit: PopupExitTransition { }
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 6
+                spacing: Theme.spacePill
                 // ThemeField：统一表单词汇（含悬停边框态）
                 ThemeField {
                     id: profileNameField
@@ -5792,14 +6443,14 @@ exit: PopupExitTransition { }
                 Layout.preferredHeight: Math.min(220,
                     Math.max(1, chartProfilePopup.profiles.length) * 34 + 6)
                 clip: true
-                spacing: 4
+                spacing: Theme.spaceXS
                 model: chartProfilePopup.profiles
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar { }
 
                 delegate: RowLayout {
                     width: profileList.width
-                    spacing: 6
+                    spacing: Theme.spacePill
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 0
@@ -5861,7 +6512,7 @@ exit: PopupExitTransition { }
                 implicitHeight: root.touchMode ? 44 : 28
                 Layout.fillWidth: true
                 font.pixelSize: Math.round(12 * uiScale)
-                baseColor: Theme.border; pressedColor: Theme.accentBright
+                baseColor: Theme.border
                 onClicked: chartProfilePopup.close()
             }
         }

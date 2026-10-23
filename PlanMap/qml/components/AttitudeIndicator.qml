@@ -1,250 +1,308 @@
 import QtQuick 2.12
 
-// 姿态仪（航空电子 PFD 风格，圆形仪表）。
+// 姿态仪（ADI，2026-10-21 纯色换版 + 滚转弧去 Canvas）。
 //
-// 2026-10 由 QML-Examples-Collection 风格组件完整替换旧实现：
-// 天地姿态球随横滚旋转、军标俯仰刻度梯（正俯仰实线/负俯仰虚线端帽）、
-// ±30° 俯仰限位告警橙、固定横滚弧 + 随 roll 滑动指针（超限转橙）、
-// 金色 W 形机身符号固定中心。纯 Canvas 绘制，无图片素材。
+// 形态（用户参考图定稿，QGC 风格纯色人工地平线）：天蓝 #42B9FF / 橙地
+// #F95706 纯色平涂 + 绿色地平线带 #27D14A（弃天地渐变——对齐"禁止渐变"
+// 硬约束）；±10/±20 对称俯仰刻度梯（随姿态旋转平移）；顶部滚转刻度组
+// （-30~30 每 10° 一根，声明式 Repeater+旋转，零 Canvas）+ 深蓝滚转指针
+// （亮蓝天空上的锚点，旧青色在亮底糊掉）；中央琥珀色机身准星（固定）、
+// 底部 PITCH 数值胶囊（固定，无效时显示"等待姿态"——不伪装读数，与
+// Accessible 语义同源）。
 //
-// 去装饰化（P3）：初版带"玻璃拟态"装饰——径向渐变底盘、每个刻度的
-// 2px 发光、全盘高光/暗角叠加、霓虹青主色。这些是装饰堆料而非判读
-// 信息，参考真实 PFD（波音/空客）回归朴素：纯色近黑盘面、白/灰刻度、
-// 零发光、1-2px 清晰线条。发光与渐变在强光野外的可读性反而更差。
+// 实现选型：全程声明式 Item 变换（rotation + y + Translate）——天地是
+// Rectangle 纯色、刻度是 Repeater 委托、指针是旋转 Item，遥测 100+ 包/秒
+// 只改变换属性，GPU 合成零重绘（本组件已无 Canvas，主题切换也无需重绘）。
+// 显示值仍走 120ms InOutQuad 平滑（与竖条仪表同一惯例，rotation/y 是变换
+// 属性不进布局，无绑定环）。
 //
-// 契约（与 main.qml 绑定、tst_mapqml 锚定一致）：
-//   valid=false 不是"水平飞行"，必须显示"等待姿态"遮罩（不得伪装读数）。
-//   pitch/roll 单位度；heading >= 0 时底部显示航向数字窗（图传区 PFD 复用）。
-Item {
+// 颜色全部走 Theme HUD 固定令牌（仪表盘不随 UI 主题——暗玻璃军标惯例，
+// 天地色是信息编码而非装饰）。
+//
+// 圆角实现（2026-10-21 用户要求"做成圆角"）：Qt 5.12 的 Item.clip 是
+// **矩形裁剪**，直接调大 radius 会出现"天地直角溢出盖住圆弧"的脏角
+// （天蓝色四角突出到弧外）。三段式方案（零模块依赖，不引
+// QtGraphicalEffects/OpacityMask）：
+//   1. root 不再 clip（maskRing 需要外扩超界），radius 提到 16；
+//   2. attitudeLayer 自身 clip: true——矩形裁剪天地运动层到盘面方形
+//     （与原 root clip 行为一致），四角因此被天地色填满；
+//   3. maskRing 外扩 7px 的"回"形环（border 即遮罩带）沿弧内缘
+//      精确盖掉角部月牙溢出区——环内缘弧与盘面圆弧同心同半径，
+//      不遮任何盘面内容；maskColor 默认 Theme.bgDeep（唯一消费方
+//      controlPanel 的底色令牌），宿主底色不同时经属性覆盖。
+//   4. bezelRing 重描 1px 弧形边框——原 root.border 被天地子项盖住
+//      形同虚设，描边移到最上层才真正可见。
+// 环外扩 7px < GridLayout 间距 12 / panelGap 10，不触碰邻件。
+//
+// 契约（与 main.qml 绑定、tst_mapqml 锚定一致，重写不得破坏）：
+//   property bool valid / real pitch / real roll（度，抬头/右滚为正）。
+//   valid=false 必须显示"等待姿态"（不得伪装读数）。
+//   Accessible 语义层报告姿态值或"等待姿态数据"。
+Rectangle {
     id: root
 
     property real pitch: 0
     property real roll: 0
-    property real heading: -1
     property bool valid: true
+    // 角部遮罩色 = 宿主背景。当前唯一宿主 controlPanel 底色为
+    // Theme.bgDeep（三主题同令牌跟随）；换宿主时消费方覆盖此属性
+    property color maskColor: Theme.bgDeep
+
+    // 俯仰灵敏度（px/°）：±20° 刻度梯约占盘面 60% 高，比例随盘高换算
+    readonly property real pitchSensitivity: height / 66
+    // 圆角半径与遮罩环外扩量：环外扩须 ≥ 角溢出对角距 0.414×radius
+    readonly property int cornerRadius: 16
+    readonly property int maskOutset: 7
 
     implicitWidth: 106
     implicitHeight: 106
+    radius: cornerRadius
+    color: Theme.hudPanel
+    clip: false
 
-    // 色板统一走 Theme 单例（视觉体系单一真相）
-    readonly property color cPrimary:   Theme.hudPrimary
-    readonly property color cGold:      Theme.hudGold
-    readonly property color cWarning:   Theme.hudWarning
-    readonly property color cMinorTick: Theme.hudMinor
-    readonly property color cSky:       Theme.hudSky
-    readonly property color cGround:    Theme.hudGround
-    readonly property string monoFamily:
-        Qt.platform.os === "windows" ? "Consolas"
-      : Qt.platform.os === "osx"    ? "Menlo"
-      : "DejaVu Sans Mono"
-
-    // 显示值经 Behavior 平滑（遥测 100+ 包/秒，直绘会抖）。roll 无需解缠：
-    // ±180 过顶跳变即物理真实；pitch 本身有界。
+    // 显示值平滑（120ms InOutQuad；roll ±180 过顶跳变即物理真实，不解缠）
     property real _dispPitch: valid ? pitch : 0
     property real _dispRoll: valid ? roll : 0
     Behavior on _dispPitch { NumberAnimation { duration: 120; easing.type: Easing.InOutQuad } }
     Behavior on _dispRoll { NumberAnimation { duration: 120; easing.type: Easing.InOutQuad } }
 
-    // 读屏可达（P1 评审修复）：Canvas 是哑元素，读屏用户原本完全感知不到
-    // 仪表状态——包括 invalid 遮罩（"等待姿态"）。状态经 Accessible 语义层
-    // 报告，读数与遮罩互斥（与绘制契约一致：无效绝不伪装成读数）。
+    // 读屏可达：状态经 Accessible 语义层报告，读数与"等待姿态"互斥
     Accessible.role: Accessible.Graphic
     Accessible.name: valid
         ? "姿态指示器：俯仰 " + Math.round(pitch) + " 度，横滚 " + Math.round(roll) + " 度"
         : "姿态指示器：等待姿态数据"
 
-    // 合并重绘：Behavior 动画期间每帧都会触发，33ms 单次定时器把重绘
-    // 封顶到约 30fps（与 main.qml lineRepaintTimer 同一模式）。
-    Timer {
-        id: repaintTimer
-        interval: 33
-        onTriggered: canvas.requestPaint()
-    }
-    on_DispPitchChanged: repaintTimer.restart()
-    on_DispRollChanged: repaintTimer.restart()
-    onHeadingChanged: if (heading >= 0) repaintTimer.restart()
-    onValidChanged: canvas.requestPaint()
-
-    // 静态刻度表（预生成缓存）：±5° 步进，|deg|%10==0 为主刻度，±30 为限位
-    readonly property var pitchMarks: {
-        var a = []
-        for (var d = -30; d <= 30; d += 5) if (d !== 0) a.push(d)
-        return a
-    }
-    // 横滚环：-90°~+90° 每 10°，30° 倍数为主刻度
-    readonly property var rollMarks: {
-        var a = []
-        for (var d = -90; d <= 90; d += 10) a.push(d)
-        return a
-    }
-
-    Canvas {
-        id: canvas
+    // ================= 1. 姿态运动层（纯色天地 + 地平线带 + 俯仰刻度） =================
+    // clip 与 rotation 必须分层（2026-10-23 仿真测试修复，DronePFD 同步）：
+    // QML 的 clip 在 Item 自身坐标系裁剪后再随 Item 整体旋转，clip+rotation
+    // 同体会让矩形裁剪框跟着滚转转出盘面——大滚转角时天地色溢出圆弧外
+    // （45° 滚转下边缘中点外溢可达 ~0.2×盘宽，固定遮罩环盖不住）。
+    // 现 attitudeLayer 只裁剪不旋转，滚转+俯仰变换移入内层 attitudeMover。
+    Item {
+        id: attitudeLayer
         anchors.fill: parent
-        antialiasing: true            // 地平线/刻度边界抗锯齿
-        onAvailableChanged: requestPaint()
+        // 矩形裁剪天地运动层到盘面方形（原 root.clip 行为移到这里——
+        // root.clip 已放开给 maskRing 外扩让路）。四角月牙溢出区由
+        // 末端 maskRing 沿弧遮盖（见文件头"圆角实现"）。
+        clip: true
 
-        onPaint: {
-            var ctx = getContext("2d")
-            var w = width, h = height
-            var cx = w / 2, cy = h / 2
-            var R = Math.min(cx, cy) - 2
-            var ink = cPrimary.toString()   // 刻度/地平线主色（亮灰白）
-            var dim = cMinorTick.toString()
-            // 视场 ±34°：必须盖过 ±30° 限位刻度（ppd=R/25 时 30° 落在 1.2R
-            // 被圆形裁剪切掉，限位告警从未显示过），也符合真实地平仪
-            // ±30~40° 的视场惯例
-            var ppd = R / 34
-            ctx.clearRect(0, 0, w, h)
+        // 核心变换：滚转旋转（旋转中心=盘几何中心）+ 俯仰平移（抬头地平线下移）。
+        // 平移走 Translate——anchors.fill 钉住 x/y，直接赋 y 与锚定冲突
+        //（Qt 5.12 锚定项几何不可写）
+        Item {
+            id: attitudeMover
+            anchors.fill: parent
+            rotation: -root._dispRoll
+            transform: Translate { y: root._dispPitch * root.pitchSensitivity }
 
-            // ---- 盘面（纯色近黑，真实 PFD 惯例；替代旧径向渐变玻璃底）----
-            ctx.fillStyle = Theme.hudPanel.toString()
-            ctx.beginPath(); ctx.arc(cx, cy, R, 0, 2 * Math.PI); ctx.fill()
-
-            ctx.save()
-            // 圆形裁剪：姿态球不出界
-            ctx.beginPath()
-            ctx.arc(cx, cy, R, 0, 2 * Math.PI)
-            ctx.clip()
-            ctx.fillStyle = cSky.toString()
-            ctx.fillRect(0, 0, w, h)
-
-            // ---- 姿态球：随横滚旋转、随俯仰平移 ----
-            // 注意：translate 后原点即圆心，本坐标系内一律相对坐标
-            // （叠加 cx/cy 会双重平移，把地平线画出画布——罗盘曾踩此坑）。
-            ctx.translate(cx, cy)
-            ctx.rotate(-_dispRoll * Math.PI / 180)
-            var pitchOffset = _dispPitch * ppd
-            ctx.fillStyle = cGround.toString()
-            ctx.fillRect(-w, pitchOffset, 2 * w, 3 * R)   // 地（旋转任意角盖满）
-            // 地平线
-            ctx.strokeStyle = ink
-            ctx.lineWidth = 2
-            ctx.beginPath()
-            ctx.moveTo(-w, pitchOffset)
-            ctx.lineTo(w, pitchOffset)
-            ctx.stroke()
-            // 俯仰刻度梯（HUD 军标：上实线下虚线，端帽方向区分天地）。
-            // 零发光：发光让刻度边界发糊，强光野外可读性更差（P3 去装饰）。
-            ctx.lineWidth = 1.5
-            ctx.font = Math.max(12, h * 0.075) + "px " + monoFamily
-            ctx.textBaseline = "middle"
-            for (var i = 0; i < pitchMarks.length; i++) {
-                var deg = pitchMarks[i]
-                var y = pitchOffset - deg * ppd
-                var major = Math.abs(deg) % 10 === 0
-                var limit = Math.abs(deg) === 30
-                var halfW = major ? R * 0.30 : R * 0.18
-                ctx.strokeStyle = limit ? cWarning.toString()
-                             : major ? ink : dim
-                var cap = R * 0.045
-                ctx.beginPath()
-                ctx.moveTo(-halfW, y); ctx.lineTo(halfW, y); ctx.stroke()
-                ctx.beginPath()
-                ctx.moveTo(-halfW, y); ctx.lineTo(-halfW, y + (deg > 0 ? cap : -cap)); ctx.stroke()
-                ctx.beginPath()
-                ctx.moveTo(halfW, y);  ctx.lineTo(halfW, y + (deg > 0 ? cap : -cap)); ctx.stroke()
-                if (major) {
-                    ctx.fillStyle = limit ? cWarning.toString() : ink
-                    ctx.textAlign = "right"
-                    ctx.fillText(Math.abs(deg), -halfW - h * 0.02, y)
-                    ctx.textAlign = "left"
-                    ctx.fillText(Math.abs(deg), halfW + h * 0.02, y)
+            // 天（纯色平涂，宽 2.4 倍、高 6 倍——高须覆盖旋转后方形裁剪窗
+            // 角距（0.707×盘宽）加俯仰平移（±90° ≈1.36×盘高），原 3 倍
+            // 在大俯仰角下露底色，6 倍覆盖到 ±150° 俯仰）
+            Rectangle {
+                anchors.centerIn: parent
+                width: parent.width * 2.4
+                height: parent.height * 6
+                color: Theme.hudSky
+                // 地：下半区同尺寸纯色矩形（贴天地上线）
+                Rectangle {
+                    anchors { top: parent.verticalCenter; left: parent.left; right: parent.right }
+                    height: parent.height / 2
+                    color: Theme.hudGround
+                }
+                // 地平线绿带（4px，取代旧白色细线——参考图定稿）
+                Rectangle {
+                    anchors { top: parent.verticalCenter; topMargin: -2; left: parent.left; right: parent.right }
+                    height: 4
+                    color: Theme.hudHorizonGreen
                 }
             }
-            ctx.restore()
 
-            // ---- 固定层：横滚弧刻度 + 标签（顶部 ±60°）----
-            ctx.strokeStyle = dim
-            ctx.lineWidth = 1
-            ctx.font = Math.max(12, h * 0.062) + "px " + monoFamily
-            ctx.textAlign = "center"; ctx.textBaseline = "middle"
-            for (var a = -60; a <= 60; a += 30) {
-                var rad = (-90 + a) * Math.PI / 180
-                var cosr = Math.cos(rad), sinr = Math.sin(rad)
-                var r0 = (a === 0) ? R * 0.86 : R * 0.90
-                ctx.beginPath()
-                ctx.moveTo(cx + cosr * r0, cy + sinr * r0)
-                ctx.lineTo(cx + cosr * R * 0.96, cy + sinr * R * 0.96)
-                ctx.stroke()
-                if (a !== 0) {
-                    ctx.fillStyle = dim
-                    ctx.fillText(Math.abs(a), cx + cosr * R * 0.68, cy + sinr * R * 0.68)
+            // 俯仰刻度梯（2026-10-22 参考件加密）：每 5° 一格，逢 10° 长线并
+            // 左右两侧标数（数字-横线-数字，参考件双侧标数）；精确落在
+            // deg × pitchSensitivity 偏移位。±40 覆盖盘面可视范围（198 高、
+            // 3px/° ≈ ±33°，留滚转余量），越界项由 attitudeLayer.clip 裁掉。
+            Repeater {
+                model: 17
+                // 显式 x/y 定位（Qt 5.12 坑：anchors.centerOffset 是 QPointF
+                // 值类型，其 .y 子属性不可写——实测加载失败；锚定项直接赋 y
+                // 同样冲突，故用几何中心 + 偏移算式）
+                Row {
+                    readonly property int p: (index - 8) * 5
+                    readonly property bool major: p % 10 === 0
+                    // 0° 由地平线绿带表达，刻度梯不重复画
+                    visible: p !== 0
+                    x: (attitudeMover.width - width) / 2
+                    y: attitudeMover.height / 2 - height / 2 - p * root.pitchSensitivity
+                    spacing: Theme.spaceXS
+                    Text {
+                        visible: parent.major
+                        text: Math.abs(parent.p)
+                        font.pixelSize: Theme.fontGaugeTick
+                        font.family: Theme.fontFamilyMono
+                        color: Theme.hudPrimary
+                    }
+                    Rectangle {
+                        width: parent.major ? Math.round(root.width * 0.17)
+                                            : Math.round(root.width * 0.07)
+                        height: parent.major ? 2 : 1
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: Theme.hudPrimary
+                        opacity: parent.major ? 1.0 : 0.55
+                    }
+                    Text {
+                        visible: parent.major
+                        text: Math.abs(parent.p)
+                        font.pixelSize: Theme.fontGaugeTick
+                        font.family: Theme.fontFamilyMono
+                        color: Theme.hudPrimary
+                    }
                 }
-            }
-            // 横滚指针：随 roll 旋转的小三角，沿顶部弧滑动；|roll|>60° 超限转橙。
-            // 方向约定：右滚（roll+）指针必须移向右侧 +刻度 —— 与地平线的
-            // rotate(-roll)（世界相对飞机逆向旋转）符号相反，两者不能共用：
-            // 共用会让指针读数与地平线倾斜方向互相矛盾（曾因此报"异常倾斜"）。
-            var over = Math.abs(_dispRoll) > 60
-            ctx.fillStyle = over ? cWarning.toString() : ink
-            ctx.save()
-            ctx.translate(cx, cy)
-            ctx.rotate(_dispRoll * Math.PI / 180)
-            ctx.beginPath()
-            ctx.moveTo(0, -R * 0.84)
-            ctx.lineTo(-R * 0.05, -R * 0.94)
-            ctx.lineTo(R * 0.05, -R * 0.94)
-            ctx.closePath()
-            ctx.fill()
-            ctx.restore()
-
-            // ---- W 形机身参考符号（固定中央，琥珀黄——军标惯例色）----
-            ctx.strokeStyle = cGold.toString()
-            ctx.lineWidth = 2.5
-            ctx.lineCap = "round"
-            var s = R * 0.16
-            ctx.beginPath()
-            ctx.moveTo(cx - s * 1.6, cy); ctx.lineTo(cx - s * 0.6, cy)
-            ctx.moveTo(cx + s * 0.6, cy); ctx.lineTo(cx + s * 1.6, cy)
-            ctx.stroke()
-            ctx.beginPath()
-            ctx.moveTo(cx - s * 0.6, cy); ctx.lineTo(cx - s * 0.6, cy + s * 0.6)
-            ctx.lineTo(cx, cy);           ctx.lineTo(cx + s * 0.6, cy + s * 0.6)
-            ctx.lineTo(cx + s * 0.6, cy)
-            ctx.stroke()
-            ctx.lineCap = "butt"
-
-            // ---- 航向数字窗（底部，heading>=0 时显示，图传区 PFD 复用）----
-            // 纯黑底 + 中性描边 + 白字（真实 PFD 读数窗惯例，无发光无玻璃）。
-            if (heading >= 0) {
-                var hdgStr = Math.round(((heading % 360) + 360) % 360).toString().padStart(3, "0")
-                var bw = R * 0.5, bh = h * 0.12
-                ctx.fillStyle = Theme.hudPanel.toString()
-                ctx.fillRect(cx - bw / 2, h - bh * 1.4, bw, bh)
-                ctx.strokeStyle = Theme.hudBezel.toString()
-                ctx.lineWidth = 1
-                ctx.strokeRect(cx - bw / 2, h - bh * 1.4, bw, bh)
-                ctx.fillStyle = ink
-                ctx.font = "bold " + Math.max(12, h * 0.09) + "px " + monoFamily
-                ctx.textAlign = "center"
-                ctx.textBaseline = "middle"
-                ctx.fillText(hdgStr + "\u00B0", cx, h - bh * 0.9)
             }
         }
     }
 
-    // 外环（中性深灰 bezel，替代旧青色玻璃描边）+ 无效遮罩：固定层。
-    // 遮罩用 hudMask/hudMaskText 固定暗色（仪表球不随 UI 主题，
-    // 遮罩跟着翻会造成暗盘白罩的混搭）。
+    // ================= 2. 固定指示层 =================
+
+    // 2.0 滚转弧轨（2026-10-22 参考件）：±45° 连续弧线，用 24 段短线段
+    //     沿刻度圆拼接（每段 3.75°，段长略大于弧长形成重叠，视觉连续）。
+    //     与刻度同一"容器底边钉盘心 + 绕底边中点旋转"手法，零新模块。
+    Repeater {
+        model: 24
+        Item {
+            width: 2
+            height: root.height / 2 - 4
+            x: root.width / 2 - width / 2
+            y: 4
+            transformOrigin: Item.Bottom
+            // 段中心角：-45 + (index+0.5) × 3.75
+            rotation: -45 + (index + 0.5) * 3.75
+            Rectangle {
+                anchors { top: parent.top; horizontalCenter: parent.horizontalCenter }
+                width: 1.5
+                height: Math.max(4, Math.round(root.height / 2 * 0.075))
+                color: Theme.hudBezel
+            }
+        }
+    }
+
+    // 2.1 顶部滚转刻度组（±45° 每 15° 一根，声明式旋转委托，零 Canvas）
+    //     手法：容器 Item 底边钉盘心、高=半径，rotation 绕底边中点 → 顶端的
+    //     短刻度精确落在刻度圆上（transformOrigin Item.Bottom 是 5.12 合法值）
+    Repeater {
+        model: [-45, -30, -15, 0, 15, 30, 45]
+        Item {
+            id: rollTick
+            width: 2
+            height: root.height / 2 - 4
+            x: root.width / 2 - width / 2
+            y: 4
+            transformOrigin: Item.Bottom
+            rotation: modelData
+            Rectangle {
+                anchors { top: parent.top; horizontalCenter: parent.horizontalCenter }
+                width: rollTick.modelData === 0 ? 2 : 1.5
+                height: rollTick.modelData === 0 ? 10 : 7
+                radius: 1
+                color: rollTick.modelData === 0 ? Theme.hudPrimary : Theme.hudMinor
+            }
+        }
+    }
+
+    // 2.2 滚转指针（三角，随 _dispRoll 旋转；深蓝在亮蓝天空上的视线锚点）
+    Item {
+        width: 14
+        height: root.height / 2 - 4
+        x: root.width / 2 - width / 2
+        y: 4
+        transformOrigin: Item.Bottom
+        rotation: -root._dispRoll
+        visible: root.valid
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: 0
+            text: "▲"
+            font.pixelSize: Math.max(Theme.fontGaugeTick, Math.round(root.width * 0.08))
+            font.family: Theme.fontFamilyMono
+            color: Theme.hudPointerDark
+        }
+    }
+
+    // 2.3 机身参考准星（固定中心，琥珀色双翼 + 中心环——最不能丢的元素）
+    Item {
+        anchors.centerIn: parent
+        width: Math.round(root.width * 0.47)
+        height: 10
+        Rectangle {
+            anchors { left: parent.left; verticalCenter: parent.verticalCenter }
+            width: Math.round(parent.width * 0.32); height: 3
+            radius: 1.5
+            color: Theme.hudGold
+        }
+        Rectangle {
+            anchors.centerIn: parent
+            width: 8; height: 8; radius: 4
+            color: "transparent"
+            border.color: Theme.hudGold
+            border.width: 2
+        }
+        Rectangle {
+            anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+            width: Math.round(parent.width * 0.32); height: 3
+            radius: 1.5
+            color: Theme.hudGold
+        }
+    }
+
+    // 2.4 底部俯仰数值胶囊（有效=PITCH 读数 + 青色锚点描边；
+    // 无效="等待姿态" + 中性描边——同位互斥，不伪装读数）
+    Rectangle {
+        anchors {
+            bottom: parent.bottom; bottomMargin: 6
+            horizontalCenter: parent.horizontalCenter
+        }
+        width: pitchReadout.implicitWidth + 16
+        height: 22
+        radius: 4
+        color: Theme.hudMask
+        border.width: 1
+        border.color: root.valid ? Theme.hudCyan : Theme.hudBezel
+        Text {
+            id: pitchReadout
+            anchors.centerIn: parent
+            text: root.valid
+                  ? "PITCH " + (root.pitch >= 0 ? "+" : "") + root.pitch.toFixed(1) + "°"
+                  : "等待姿态"
+            font.pixelSize: Theme.fontGaugeReadout
+            font.bold: true
+            font.family: Theme.fontFamilyMono
+            color: Theme.hudPrimary
+        }
+    }
+
+    // ================= 3. 圆角遮罩与描边（见文件头"圆角实现"） =================
+
+    // 回形遮罩环：border 带即遮罩——外扩 maskOutset、radius 同步加大，
+    // border 向内涂 maskOutset 后内缘 = 尺寸 root、radius cornerRadius
+    // 的圆角矩形（与盘面弧同心同半径），恰好只盖住四角月牙溢出区，
+    // 不遮任何盘面内容。放在固定指示层之后（环体不与盘内元素重叠）。
+    Rectangle {
+        x: -root.maskOutset
+        y: -root.maskOutset
+        width: root.width + root.maskOutset * 2
+        height: root.height + root.maskOutset * 2
+        radius: root.cornerRadius + root.maskOutset
+        color: "transparent"
+        border.width: root.maskOutset
+        border.color: root.maskColor
+    }
+
+    // 弧形描边环：root.border 会被天地子项盖住（子项恒画在父 paint 之上），
+    // 描边移到最上层才真正可见——直段与弧段全周 1px hudBezel。
     Rectangle {
         anchors.fill: parent
-        radius: width / 2
+        radius: root.cornerRadius
         color: "transparent"
         border.width: 1
         border.color: Theme.hudBezel
-    }
-    Rectangle {
-        anchors.fill: parent
-        radius: width / 2
-        color: Theme.hudMask
-        visible: !root.valid
-        Text {
-            anchors.centerIn: parent
-            text: "等待姿态"
-            font.pixelSize: 11
-            font.bold: true
-            color: Theme.hudMaskText
-        }
     }
 }

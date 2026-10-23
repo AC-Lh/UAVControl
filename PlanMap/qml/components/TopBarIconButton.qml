@@ -37,41 +37,18 @@ Rectangle {
     Accessible.onPressAction: root.clicked()
     Behavior on color { ColorAnimation { duration: 90 } }
 
-    Canvas {
+    // 图标（2026-10-21 二次换版）：Segoe MDL2 Assets 系统图标字体字形
+    //（E713 设置齿轮 / E7E8 电源）——Windows 10+ 系统必带（本应用仅部署
+    // Windows），字体栅格化的专业矢量图标，观感优于此前 Rectangle 拼装
+    //（方齿齿轮）与更早的 Canvas 手绘；颜色绑定悬停态自动跟随
+    Text {
         id: icon
-        anchors.fill: parent
-        // 常态用次级文字色融入顶栏，悬停/按下升为正文色（反馈随交互升级）
-        readonly property color iconColor:
-            hover.pressed || hover.containsMouse ? Theme.textPrimary : Theme.textSecondary
-        onIconColorChanged: requestPaint()
-        onPaint: {
-            var ctx = getContext("2d")
-            ctx.reset()
-            ctx.strokeStyle = icon.iconColor
-            ctx.fillStyle = icon.iconColor
-            ctx.lineWidth = 1.8
-            ctx.lineCap = "round"
-            var cx = width / 2, cy = height / 2
-            if (root.iconType === "gear") {
-                // 齿轮：8 个齿 + 外环 + 中心孔
-                for (var i = 0; i < 8; i++) {
-                    ctx.save()
-                    ctx.translate(cx, cy)
-                    ctx.rotate(i * Math.PI / 4)
-                    ctx.fillRect(-1.6, -7.4, 3.2, 3.2)
-                    ctx.restore()
-                }
-                ctx.beginPath(); ctx.arc(cx, cy, 5.2, 0, 2 * Math.PI); ctx.stroke()
-                ctx.beginPath(); ctx.arc(cx, cy, 2.0, 0, 2 * Math.PI); ctx.stroke()
-            } else {   // power：顶部缺口圆环 + 竖线
-                ctx.beginPath()
-                ctx.arc(cx, cy + 0.5, 5.5, -Math.PI * 0.28, Math.PI * 1.28)
-                ctx.stroke()
-                ctx.beginPath()
-                ctx.moveTo(cx, cy - 6.5); ctx.lineTo(cx, cy - 0.5)
-                ctx.stroke()
-            }
-        }
+        anchors.centerIn: parent
+        font.family: "Segoe MDL2 Assets"
+        font.pixelSize: Math.round(14 * Theme.screenScale)
+        text: root.iconType === "gear" ? "\uE713" : "\uE7E8"
+        color: hover.pressed || hover.containsMouse ? Theme.textPrimary : Theme.textSecondary
+        Behavior on color { ColorAnimation { duration: 90 } }
     }
 
     ToolTip.visible: root.toolTip !== "" && hover.containsMouse

@@ -1,15 +1,23 @@
 singleton Theme 1.0 Theme.qml
 ActionButton 1.0 ActionButton.qml
 AltitudeTape 1.0 AltitudeTape.qml
+SpeedTape 1.0 SpeedTape.qml
+DronePFD 1.0 DronePFD.qml
 AttitudeIndicator 1.0 AttitudeIndicator.qml
+RingGauge 1.0 RingGauge.qml
+ZoneBarGauge 1.0 ZoneBarGauge.qml
 VerticalBarGauge 1.0 VerticalBarGauge.qml
 CompassGauge 1.0 CompassGauge.qml
+MotorPanel 1.0 MotorPanel.qml
+LinkPanel 1.0 LinkPanel.qml
 GpsStatusBadge 1.0 GpsStatusBadge.qml
 BatteryBadge 1.0 BatteryBadge.qml
+DroneBattery 1.0 DroneBattery.qml
 HealthMatrix 1.0 HealthMatrix.qml
 MapToolButton 1.0 MapToolButton.qml
 TopBarIconButton 1.0 TopBarIconButton.qml
 TelemetryRow 1.0 TelemetryRow.qml
+TelemetryCard 1.0 TelemetryCard.qml
 TelemetryChart 1.0 TelemetryChart.qml
 PieChart 1.0 PieChart.qml
 BarChart 1.0 BarChart.qml
@@ -18,6 +26,7 @@ DetailTabButton 1.0 DetailTabButton.qml
 DetailSection 1.0 DetailSection.qml
 ThemeField 1.0 ThemeField.qml
 ThemeComboBox 1.0 ThemeComboBox.qml
+ThemeCheckBox 1.0 ThemeCheckBox.qml
 FleetPanel 1.0 FleetPanel.qml
 PopupEnterTransition 1.0 PopupEnterTransition.qml
 PopupExitTransition 1.0 PopupExitTransition.qml

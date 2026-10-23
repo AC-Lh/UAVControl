@@ -56,32 +56,89 @@ void inject(MavlinkLink &link, QUdpSocket &peer,
                         peer.localPort());
 }
 
+// 2026-10-22 后 GCS 首条飞控心跳会主动请求遥测流（REQUEST_DATA_STREAM
+// 与 SET_MESSAGE_INTERVAL 先于参数协议报文到达对端）——helper 循环读并
+// 跳过这两类噪声，只把真实被测报文（PARAM_* 请求）返回给断言
 bool receiveMessage(QUdpSocket &peer, mavlink_message_t *message)
 {
     QElapsedTimer timer;
     timer.start();
-    while (!peer.hasPendingDatagrams() && timer.elapsed() < 500) {
-        QTest::qWait(5);
-    }
-    if (!peer.hasPendingDatagrams()) {
-        return false;
-    }
-    QByteArray datagram;
-    datagram.resize(static_cast<int>(peer.pendingDatagramSize()));
-    peer.readDatagram(datagram.data(), datagram.size());
-
-    *message = {};
-    mavlink_status_t status{};
-    bool parsed = false;
-    for (const char byte : datagram) {
-        if (mavlink_parse_char(MAVLINK_COMM_2,
-                               static_cast<uint8_t>(byte),
-                               message, &status)) {
-            parsed = true;
-            break;
+    while (true) {
+        while (!peer.hasPendingDatagrams() && timer.elapsed() < 500) {
+            QTest::qWait(5);
         }
+        if (!peer.hasPendingDatagrams()) {
+            return false;   // 500ms 无数据，超时
+        }
+        QByteArray datagram;
+        datagram.resize(static_cast<int>(peer.pendingDatagramSize()));
+        peer.readDatagram(datagram.data(), datagram.size());
+
+        mavlink_message_t candidate{};
+        mavlink_status_t status{};
+        bool parsed = false;
+        for (const char byte : datagram) {
+            if (mavlink_parse_char(MAVLINK_COMM_2,
+                                   static_cast<uint8_t>(byte),
+                                   &candidate, &status)) {
+                parsed = true;
+                break;
+            }
+        }
+        if (!parsed) {
+            continue;
+        }
+        if (candidate.msgid == MAVLINK_MSG_ID_REQUEST_DATA_STREAM) {
+            continue;   // 遥测流请求噪声
+        }
+        if (candidate.msgid == MAVLINK_MSG_ID_COMMAND_LONG) {
+            mavlink_command_long_t c;
+            mavlink_msg_command_long_decode(&candidate, &c);
+            if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL) {
+                continue;   // 遥测流请求噪声（COMMAND_LONG 载体）
+            }
+        }
+        *message = candidate;
+        return true;
     }
-    return parsed;
+}
+
+// 拒绝路径断言"对端无报文"前调用：清空首条心跳后 GCS 发出的遥测流
+// 请求噪声（REQUEST_DATA_STREAM / SET_MESSAGE_INTERVAL）；若读到任何
+// 非遥测流请求报文返回 false——说明被测路径非法发送了报文
+bool noUnexpectedMessages(QUdpSocket &peer)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (peer.hasPendingDatagrams() || timer.elapsed() < 80) {
+        while (peer.hasPendingDatagrams()) {
+            QByteArray datagram;
+            datagram.resize(static_cast<int>(peer.pendingDatagramSize()));
+            peer.readDatagram(datagram.data(), datagram.size());
+            mavlink_message_t message{};
+            mavlink_status_t status{};
+            for (const char byte : datagram) {
+                if (mavlink_parse_char(MAVLINK_COMM_2,
+                                       static_cast<uint8_t>(byte),
+                                       &message, &status) != MAVLINK_FRAMING_OK) {
+                    continue;
+                }
+                if (message.msgid == MAVLINK_MSG_ID_REQUEST_DATA_STREAM) {
+                    continue;   // 遥测流请求噪声
+                }
+                if (message.msgid == MAVLINK_MSG_ID_COMMAND_LONG) {
+                    mavlink_command_long_t c;
+                    mavlink_msg_command_long_decode(&message, &c);
+                    if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL) {
+                        continue;   // 遥测流请求噪声
+                    }
+                }
+                return false;   // 非遥测流报文 = 被测路径非法发送
+            }
+        }
+        QTest::qWait(10);
+    }
+    return true;
 }
 
 struct Harness
@@ -120,7 +177,7 @@ void TestParameterControl::rejectsWithoutConnectedVehicle()
     QCOMPARE(harness.params.bulkState(),
              static_cast<int>(ParameterControl::BulkFailed));
     QVERIFY(!harness.params.statusText().isEmpty());
-    QVERIFY(!harness.peer.hasPendingDatagrams());
+    QVERIFY(noUnexpectedMessages(harness.peer));
 }
 
 // 超长名（16 字符）：线上截断为前 15 字符继续流程，不再整条拒绝。
@@ -478,7 +535,7 @@ void TestParameterControl::setParamRejectsNonFiniteValue()
     QCOMPARE(harness.params.singleState(),
              static_cast<int>(ParameterControl::SingleFailed));
     QVERIFY(!harness.params.busy());
-    QVERIFY(!harness.peer.hasPendingDatagrams());   // 一个包都没发出去
+    QVERIFY(noUnexpectedMessages(harness.peer));   // 一个包都没发出去
 }
 
 // ===== 链路 =====

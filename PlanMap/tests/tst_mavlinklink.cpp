@@ -20,6 +20,42 @@ QByteArray makeVehicleHeartbeat()
     return QByteArray(reinterpret_cast<const char *>(buf), n);
 }
 
+// 从 UDP receiver 连续读数据报、逐字节解析，直到找到 HEARTBEAT。
+// 2026-10-22 后 GCS 收到首条飞控心跳会立即主动请求遥测流（流请求
+// 报文先于 GCS 心跳发出），首个 datagram 不再保证是心跳——此 helper
+// 把两个旧用例从"读一个即断言"迁移为"循环读到目标报文"。
+bool readUntilHeartbeat(QUdpSocket &receiver, mavlink_message_t &out)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 2000) {
+        // 手动驱动事件循环：GCS 心跳由 MavlinkLink 内部 QTimer 发送，
+        // 阻塞式 waitForReadyRead 会让定时器永不触发（2026-10-22 实测
+        // sendsGcsHeartbeatToLearnedPeer 因此 2s 读不到心跳）
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        while (receiver.hasPendingDatagrams()) {
+            QByteArray datagram;
+            datagram.resize(static_cast<int>(receiver.pendingDatagramSize()));
+            receiver.readDatagram(datagram.data(), datagram.size());
+            mavlink_message_t message{};
+            mavlink_status_t status{};
+            for (const char byte : datagram) {
+                if (mavlink_parse_char(MAVLINK_COMM_1,
+                                       static_cast<uint8_t>(byte),
+                                       &message, &status) == MAVLINK_FRAMING_OK
+                    && message.msgid == MAVLINK_MSG_ID_HEARTBEAT) {
+                    out = message;
+                    return true;
+                }
+            }
+        }
+        if (!receiver.hasPendingDatagrams()) {
+            QThread::msleep(10);
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 void TestMavlinkLink::parsesSingleHeartbeat()
@@ -126,24 +162,9 @@ void TestMavlinkLink::sendsGcsHeartbeatToLearnedPeer()
     link.handleDatagram(makeVehicleHeartbeat(), QHostAddress::LocalHost,
                         receiver.localPort());
 
-    QTRY_VERIFY_WITH_TIMEOUT(receiver.hasPendingDatagrams(), 500);
-    QByteArray datagram;
-    datagram.resize(static_cast<int>(receiver.pendingDatagramSize()));
-    receiver.readDatagram(datagram.data(), datagram.size());
-
+    // 首个 datagram 可能是流请求报文，循环读到 GCS 心跳（见 helper 注释）
     mavlink_message_t message{};
-    mavlink_status_t status{};
-    bool parsed = false;
-    for (const char byte : datagram) {
-        if (mavlink_parse_char(MAVLINK_COMM_1,
-                               static_cast<uint8_t>(byte),
-                               &message,
-                               &status)) {
-            parsed = true;
-            break;
-        }
-    }
-    QVERIFY(parsed);
+    QVERIFY(readUntilHeartbeat(receiver, message));
     QCOMPARE(static_cast<int>(message.msgid),
              static_cast<int>(MAVLINK_MSG_ID_HEARTBEAT));
     QCOMPARE(static_cast<int>(message.sysid), 255);
@@ -168,25 +189,9 @@ void TestMavlinkLink::sendsMessageToLearnedPeer()
                                0, 0, 0);
     QVERIFY(link.sendMessage(outbound));
 
-    QVERIFY(receiver.waitForReadyRead(500));
-    QByteArray datagram;
-    datagram.resize(static_cast<int>(receiver.pendingDatagramSize()));
-    receiver.readDatagram(datagram.data(), datagram.size());
-    QVERIFY(!datagram.isEmpty());
-
+    // 心跳后已有流请求报文在途，循环读到我们刚发的 outbound 心跳
     mavlink_message_t received{};
-    mavlink_status_t status{};
-    bool parsed = false;
-    for (const char byte : datagram) {
-        if (mavlink_parse_char(MAVLINK_COMM_1,
-                               static_cast<uint8_t>(byte),
-                               &received,
-                               &status)) {
-            parsed = true;
-            break;
-        }
-    }
-    QVERIFY(parsed);
+    QVERIFY(readUntilHeartbeat(receiver, received));
     QCOMPARE(static_cast<int>(received.msgid),
              static_cast<int>(MAVLINK_MSG_ID_HEARTBEAT));
     link.stop();
@@ -289,5 +294,154 @@ void TestMavlinkLink::mavlinkPeerEnvVarLocksPeer()
                         QHostAddress::LocalHost, 45999);
     QCOMPARE(spy.count(), 1);
     QCOMPARE(link.packetsRejected(), 1ULL);
+    link.stop();
+}
+
+// 串口路径的字节流解析（feedBytes 复用层）：readAll 到手的段不保证
+// 帧完整——半帧喂入后续帧接上，解析器必须跨段拼回（不开真实 COM 口，
+// 与 handleDatagram 逐字节用例同一手法的字节流面）
+void TestMavlinkLink::serialByteStreamFeedsParser()
+{
+    MavlinkLink link;
+    QSignalSpy spy(&link, &MavlinkLink::messageReceived);
+    QCOMPARE(link.transport(), MavlinkLink::Udp);
+
+    const QByteArray frame = makeVehicleHeartbeat();
+    // 模拟串口分批到达：前半帧 + 后半帧 + 下一帧粘尾
+    link.feedBytes(frame.left(frame.size() / 2));
+    QCOMPARE(spy.count(), 0);
+    link.feedBytes(frame.mid(frame.size() / 2) + frame);
+    QCOMPARE(spy.count(), 2);
+
+    const auto msg = spy.at(0).at(0).value<mavlink_message_t>();
+    QCOMPARE(static_cast<int>(msg.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_HEARTBEAT));
+    // 心跳判定与状态机同 UDP：未 start 也能由 feedBytes 直达 Connected
+    QCOMPARE(link.linkState(), MavlinkLink::Connected);
+    QCOMPARE(link.packetsReceived(), 2ULL);
+}
+
+// 字节流路径的坏 CRC 计数与 UDP 路径同口径（通道状态 parse_error）
+void TestMavlinkLink::serialByteStreamBadCrcCountsDropped()
+{
+    MavlinkLink link;
+    QSignalSpy spy(&link, &MavlinkLink::messageReceived);
+
+    QByteArray frame = makeVehicleHeartbeat();
+    frame[frame.size() - 1] = static_cast<char>(frame.at(frame.size() - 1) ^ 0xFF);
+    // 坏帧逐字节喂（最苛刻的碎段形态）
+    for (int i = 0; i < frame.size(); ++i) {
+        link.feedBytes(frame.mid(i, 1));
+    }
+
+    QCOMPARE(spy.count(), 0);
+    QCOMPARE(link.packetsDropped(), 1ULL);
+    QCOMPARE(link.packetsReceived(), 0ULL);
+}
+
+// 未编译串口支持（tests.pro 故意不链 serialport）：startSerial 必须优雅
+// 返回 false 而非崩溃，QML 侧据此提示"串口打开失败"
+void TestMavlinkLink::startSerialWithoutSerialPortBuildFails()
+{
+    MavlinkLink link;
+    if (link.serialAvailable()) {
+        // 编译形态含串口时本用例不适用（真开 COM 口无法在 CI 断言），
+        // 枚举接口不崩即可
+        link.availableSerialPorts();
+        QSKIP("built with QtSerialPort; graceful-degrade path not compiled");
+    }
+    QVERIFY(!link.startSerial(QStringLiteral("COM9"), 57600));
+    QCOMPARE(link.linkState(), MavlinkLink::Disconnected);
+    QVERIFY(link.availableSerialPorts().isEmpty());
+}
+
+// 自动识别开关：默认关闭；开关写入往返（探测行为需要真实串口，
+// CI 不覆盖——C++ 侧门条件与确认逻辑由真机接入验证）
+void TestMavlinkLink::autoConnectFlagRoundTrip()
+{
+    MavlinkLink link;
+    QVERIFY(!link.autoConnectEnabled());
+
+    link.setAutoConnectEnabled(true);
+    QVERIFY(link.autoConnectEnabled());
+    link.setAutoConnectEnabled(false);
+    QVERIFY(!link.autoConnectEnabled());
+
+    // 关闭态下开关往返不破坏链路状态（UDP 仍可正常 start）
+    QVERIFY(link.start(0));
+    QCOMPARE(link.linkState(), MavlinkLink::Bound);
+    link.stop();
+}
+
+// 首次收到飞控心跳后，GCS 主动请求遥测流（QGC/MP 同款行为，
+// 2026-10-22 实机确认 SRx_*=0 只回心跳后落地）：应发出
+// REQUEST_DATA_STREAM(ALL, 4Hz, start) 与 SET_MESSAGE_INTERVAL 组。
+// 双保险各自验证关键字段。
+void TestMavlinkLink::requestsTelemetryStreamsAfterFirstHeartbeat()
+{
+    QUdpSocket receiver;
+    QVERIFY(receiver.bind(QHostAddress(QHostAddress::LocalHost),
+                          static_cast<quint16>(0)));
+
+    MavlinkLink link;
+    link.setHeartbeatIntervalMs(10000);   // 关 GCS 心跳干扰
+    QVERIFY(link.start(0));
+    link.handleDatagram(makeVehicleHeartbeat(), QHostAddress::LocalHost,
+                        receiver.localPort());
+
+    bool sawRequestStream = false;
+    bool sawSetInterval = false;
+    // L3 振动流请求：VIBRATION 不在飞控默认流里，不主动请求则机体振动
+    // 全程盲区——与 ATTITUDE 档同判据（msgid + 间隔值）
+    bool sawVibInterval = false;
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 2000
+           && !(sawRequestStream && sawSetInterval && sawVibInterval)) {
+        if (!receiver.waitForReadyRead(200) && !receiver.hasPendingDatagrams()) {
+            continue;
+        }
+        while (receiver.hasPendingDatagrams()) {
+            QByteArray datagram;
+            datagram.resize(static_cast<int>(receiver.pendingDatagramSize()));
+            receiver.readDatagram(datagram.data(), datagram.size());
+            mavlink_message_t message{};
+            mavlink_status_t status{};
+            for (const char byte : datagram) {
+                if (mavlink_parse_char(MAVLINK_COMM_1,
+                                       static_cast<uint8_t>(byte),
+                                       &message, &status) != MAVLINK_FRAMING_OK) {
+                    continue;
+                }
+                if (message.msgid == MAVLINK_MSG_ID_REQUEST_DATA_STREAM) {
+                    mavlink_request_data_stream_t r;
+                    mavlink_msg_request_data_stream_decode(&message, &r);
+                    QCOMPARE(static_cast<int>(r.req_stream_id),
+                             static_cast<int>(MAV_DATA_STREAM_ALL));
+                    QCOMPARE(static_cast<int>(r.req_message_rate), 4);
+                    QCOMPARE(static_cast<int>(r.start_stop), 1);
+                    sawRequestStream = true;
+                } else if (message.msgid == MAVLINK_MSG_ID_COMMAND_LONG) {
+                    mavlink_command_long_t c;
+                    mavlink_msg_command_long_decode(&message, &c);
+                    if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL
+                        && static_cast<int>(c.param1)
+                           == static_cast<int>(MAVLINK_MSG_ID_ATTITUDE)) {
+                        QCOMPARE(static_cast<int>(c.param2), 100000);
+                        sawSetInterval = true;
+                    }
+                    if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL
+                        && static_cast<int>(c.param1)
+                           == static_cast<int>(MAVLINK_MSG_ID_VIBRATION)) {
+                        QCOMPARE(static_cast<int>(c.param2), 1000000);
+                        sawVibInterval = true;
+                    }
+                }
+            }
+        }
+    }
+    QVERIFY2(sawRequestStream, "REQUEST_DATA_STREAM not sent");
+    QVERIFY2(sawSetInterval, "SET_MESSAGE_INTERVAL not sent");
+    QVERIFY2(sawVibInterval, "VIBRATION SET_MESSAGE_INTERVAL not sent");
     link.stop();
 }

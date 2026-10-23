@@ -32,7 +32,7 @@ ComboBox {
         color: Theme.textPrimary
         font: control.font
         verticalAlignment: Text.AlignVCenter
-        leftPadding: 8
+        leftPadding: Theme.spaceSM
         rightPadding: 22
         elide: Text.ElideRight
     }
@@ -42,7 +42,7 @@ ComboBox {
         anchors {
             verticalCenter: parent.verticalCenter
             right: parent.right
-            rightMargin: 8
+            rightMargin: Theme.spaceSM
         }
         color: Theme.textSecondary
         font.pixelSize: Theme.fontLabel
@@ -95,7 +95,7 @@ ComboBox {
                                      6 * Math.round(30 * Theme.screenScale))
             model: control.delegateModel
             currentIndex: control.highlightedIndex
-            spacing: 2
+            spacing: Theme.spaceTight
             boundsBehavior: Flickable.StopAtBounds
             ScrollIndicator.vertical: ScrollIndicator { }
         }

@@ -35,6 +35,8 @@ private slots:
     void radioStatusExposesReportedMetrics();
     void radioStatusBecomesStale();
     void systemSensorsDistinguishHealthStates();
+    // 空速有效性 = SYS_STATUS 差压位三有（无传感器时 VFR_HUD 恒报 0 不可信）
+    void airspeedValidFollowsDifferentialPressureBits();
     void sysStatusBecomesStaleMarksSensorsUnknown();
     void ekfFlagsBecomeStale();
     void flightInformationUsesTakeoffTime();
@@ -44,4 +46,13 @@ private slots:
     void sysStatusIsSingleBatteryFallback();
     void batteryCurrentUsesCentiampUnits();
     void gpsHdopSentinelIsUnavailable();
+    void autopilotVersionDecodesFirmwareIdentity();
+    // 动力遥测（2026-10-22 动力页签）：SERVO_OUTPUT_RAW + ESC_TELEMETRY_1_TO_4
+    void servoAndEscTelemetryFeedMotors();
+    void auxPortServoOutputIsIgnored();
+    void motorTelemetryBecomesStale();
+    // 机体振动（2026-10-23 L3：VIBRATION 消费）：原值直读 + stale + 畸形包防御
+    void vibrationExposesAxesAndClipping();
+    void vibrationBecomesStale();
+    void nonFiniteVibrationPacketIsRejected();
 };

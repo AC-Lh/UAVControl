@@ -60,7 +60,9 @@ docs\            设计规格与可视化指南
 **主题与视觉类**
 - 所有颜色收敛到 Theme 令牌（qml\components\Theme.qml），**禁止散落硬编码色值**；深/浅/柔雾三主题下都可读；地图/视频叠层用固定暗玻璃组（overlayDark 系），不随主题翻转。
 - 字号一律走 Theme.font* 五档令牌 + screenScale/dataScale 双输入缩放，禁止魔数。
-- 动效预算：只传达状态（层切换/模态开合/选中反馈/告警色变），全部 ≤240ms OutCubic；遥测数值/告警脉冲/仪表平滑/地图/ComboBox popup 不动。**禁止花哨动画/发光/渐变**。
+- 动效预算：只传达状态（层切换/模态开合/选中反馈/告警色变），全部 ≤240ms OutCubic；遥测数值/告警脉冲/仪表平滑/地图/ComboBox popup 不动，**禁止花哨动画**。
+- 渐变/发光/投影**不设禁令**（2026-10-22 用户决策解禁，原"禁止发光/渐变"废止；DronePFD 等既有纯色实现不变，是否引入新效果按需个案决定）。底线仍是两条：颜色收敛 Theme 令牌（半透明叠层可用 #AARRGGBB 或新增令牌档）+ 深/浅/柔雾三主题逐一验证可读。刻度线/告警色等细线与小字号元素上叠加发光会直接降低辨识度，引入前自查对比度。
+- **渐变限档与四层约定（G-layer 2026-10-23）**：全库唯一允许的渐变是 chrome 头部条微渐变（`chromeGradTop`→`chromeGradBottom`，明度差 ~1.1:1 近乎不可察，仅顶栏/设置页头部）；主按钮/药丸/卡片/语义色一律平色，按压反馈走 surfacePressed 色变。层次感靠"层+线"而非光效：四层色阶越抬越亮（bgDeep→surface→surfaceRaised，fieldBg 反向下陷=输入框），结构用 1px border（常规）/borderStrong（激活/浮层）表达，禁止用渐变/发光造层次（AI 模板脸的来源）。
 - 同锚点多 chip 必须收进 Row/RowLayout（不可见项自动跳位），禁止条件 margin 或互相锚定。
 - 窗口恒无边框（WM_NCCALCSIZE + DWMWA_BORDER_COLOR），仅保留 DWM 阴影与 Win11 圆角。
 
@@ -72,7 +74,9 @@ docs\            设计规格与可视化指南
 - **qrc 内嵌 QML 改动后必须重建测试二进制**再跑测试，否则跑的是旧嵌入版本（假绿）。run-tests.ps1 默认全新构建即为此；全新构建会清掉手动拷入的 ffmpeg DLL，需从 `PlanMap\third_party\ffmpeg\bin` 重拷 7 个 DLL 到 `build-tests\release`。
 - 数据模型：ListModel 遍历 get(i) 不建立绑定依赖——"同数异文"刷新靠显式维护的键集合/计数器（参考 fatalAlarmKeys、missionRevision 模式）。
 - 高频刷新列表用**指纹 diff 守卫**（_lastFleetKey 模式）防止 model 重置重建 delegate。
-- 表单控件一律用 ThemeField / ThemeComboBox（全库裸 TextField/ComboBox 已清零）；checkable 状态开关用只读 checked 绑定 + onToggled 写 store（BND-2 坑，见下）。
+- 表单控件一律用 ThemeField / ThemeComboBox / ThemeCheckBox（全库裸 TextField/ComboBox/CheckBox 已清零；裸 CheckBox 走系统 palette，暗底文字实测不可读——impeccable polish 2026-10-20 补第三员）；checkable 状态开关用只读 checked 绑定 + onToggled 写 store（BND-2 坑，见下）。
+- 中性底（`baseColor: Theme.border`）按钮的按压色一律走 ActionButton 默认 `surfacePressed`（蓝灰，G-color 2026-10-17），禁止显式传 `accentBright`——灰底突跳高饱和蓝是"亮蓝闪跳"；选中态（accent 底）按压才用 accentBright，主操作/危险按钮各用 accent、dangerDeepPressed 语义对。
+- 字体家族同样收敛 Theme 单一真相（G-typeset，2026-10-16）：界面 sans 用 `Theme.fontFamilyUi`，遥测数值/时间戳/航点表等数据载体一律 `Theme.fontFamilyMono`（等宽，平台感知）——禁止再写 `"Consolas"` / `"Segoe UI"` 字面量（含仪表 Canvas 的 `ctx.font` 拼串与组件本地平台分支副本）。顶栏/设置页头部属 chrome 层：`bgDeep` + `borderStrong` 分隔线，与工作区 `surface` 分层；顶栏高度改 32 须与 main.cpp `setTitleBarHeight(32)` 同步。
 - 控制类（FlightControl/MissionControl）同构：SITL 门禁 → 255-190 发送 → 2 秒×3 超时重发；新增控制类沿用同一结构。
 
 ## 6. Qt 5.12 / QML 高频坑（README 未覆盖的语言级）
@@ -87,6 +91,8 @@ docs\            设计规格与可视化指南
 - **QDirIterator 循环先 next() 再取 fileInfo()**，只判 hasNext() 会无限循环卡死主线程；耗时同步 IO 不能绑属性，只能动作后手动刷新。
 - **测试进程必须 QGuiApplication**（默认 offscreen）：QML 探针实例化 QQuickControl 读 QStyleHints，QCoreApplication 下 0xC0000005；QML stub 必须用 setContextProperty 注册（组件内非限定名只走上下文链），stub 的 Q_INVOKABLE 用 property var 函数模拟。
 - **同步读动画中间值会拿到过渡态颜色**，断言前等动画完成。
+- **Positioner（Column/Row）的 implicitWidth 按子项当前 width 计算**——子项 width 绑父 implicitWidth 是真绑定环，实测布局随机错乱（标签与值挤同行，qmllint 查不出）。子项块内右/中对齐用"父级显式固定宽 + 子项 width: parent.width + horizontalAlignment"，不绑 implicitWidth（视频右数据列即此写法）。
+- **clip 与 rotation 禁止同一 Item**（2026-10-23 姿态仪仿真溢出首例）：clip 在 Item 自身坐标系裁剪后才随 Item 整体旋转，rotation 一转裁剪框跟着转出目标区域——矩形窗旋转 45° 时边缘中点外溢可达 ~0.2×边长，固定遮罩环盖不住。须拆两层：外层只 clip 不旋转，内层只做旋转/平移变换（AttitudeIndicator 与 DronePFD 姿态层即此结构）。
 
 ## 7. 环境与进程坑（Windows）
 
@@ -96,7 +102,10 @@ docs\            设计规格与可视化指南
 - 真机接入：`MAVLINK_PEER=192.168.1.20` 锁定仅接受树莓派数据包（环境变量锁了 IP 时 127.0.0.1 全 drop，症状 rx=0 drop=N）。
 - Windows 自动化点击验证两件利器：NCHITTEST SendMessage 直查窗口命中；临时挂 contentItem 级 TapHandler 打印命中链。**截图点击坐标先放大裁剪定位**，凭缩略图目测 y 轴普遍偏低 15-30px。
 - FramelessHelper 的 HTCAPTION 拖动区是纯几何判定：全窗覆盖层的顶部交互按钮会被吞，须检查 setCaptionExcludeLeft/Right 豁免带。
-- 树莓派远端（图传/数传调试）：plink/pscp + 固定 hostkey 指纹，`-batch` 必须配 `-hostkey`；sudo 密码禁止内嵌命令，root 操作写脚本让用户自跑。
+- **QML 新引入 import 模块后必须重跑 deploy.ps1**（2026-10-22 罗盘换 Shapes 首例）：qrc 内嵌 qml 不经 windeployqt 扫描源目录就不会部署对应 QML 插件（如 QtQuick\Shapes），qmllint/契约测试全查不出（测试 offscreen 加载走 Qt 安装目录），只有真实启动报"模块未安装"才裁决——新增 import 后冒烟前先 deploy。
+- 树莓派远端（图传/数传调试）：plink/pscp + 固定 hostkey 指纹，`-batch` 必须配 `-hostkey`；sudo 密码禁止内嵌命令，root 操作写脚本让用户自跑。SSH 免密走 `ssh pi137`（~/.ssh/config 绑定专用免口令密钥 `id_ed25519_pi137`，直接 `ssh zf@192.168.137.91` 会失败——主密钥有口令保护）。
+- 树莓派数传链路（2026-10-22 搭建）：飞控 USB（ArduPilot fmuv3，`/dev/serial/by-id/usb-ArduPilot_fmuv3_*`，115200）→ 树莓派 mavlink-router（源码 `~/mavlink-router`，meson 编译需加 `-Dsystemdsystemunitdir=/lib/systemd/system` 绕过缺 libsystemd-dev）→ UDP 双出口：电台网 192.168.1.100:14550（主，实测遥测流 ~3KB/s）+ 热点网 192.168.137.1:14550（冗余）。systemd 服务 `mavlink-router.service` 开机自启；重装/改配置重跑 `~/mavlink-router/install-mavlink-router.sh`（root，用户自跑）。GCS 侧 PlanMap 默认监听 14550，真机接入配 `MAVLINK_PEER=192.168.1.20`。
+- **GCS 数传双后端（2026-10-23 串口直连落地）**：UDP 监听或串口直连二选一（8N1 无流控固定，设置页数传链路节配置，键 `mavlinkTransport`/`mavlinkSerialName`/`mavlinkBaud`/`mavlinkAutoConnect`）。自动识别走独立 worker 线程试探 115200/57600（串口枚举绝不能进主线程——USB CDC 驱动会挂死 GUI）；串口恢复失败自动回退 UDP 且**不改写设置**（下次启动仍按串口恢复）；首次连上主动请求遥测流（旧 `REQUEST_DATA_STREAM` + 新 `SET_MESSAGE_INTERVAL` 双路径）。配置语义与回退规则详见 README 5a，勿在本文件重复展开。测试工程 tests.pro 故意不链 serialport，`serialAvailable=false` 覆盖 QML 串口档隐藏分支——串口 C++ 新逻辑要保证无串口形态可编过。
 
 ## 8. 改动自检清单（提交前）
 

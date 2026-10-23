@@ -52,36 +52,35 @@ Rectangle {
     RowLayout {
         id: contentRow
         anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
-        anchors.leftMargin: 8; anchors.rightMargin: 8
-        spacing: 6
+        anchors.leftMargin: Theme.spaceSM; anchors.rightMargin: Theme.spaceSM
+        spacing: Theme.spacePill
 
-        // 电池图标：外壳 + 电量格，格数按剩余 25% 一格；无剩余读数只画外壳
-        Canvas {
-            id: iconCanvas
+        // 电池图标（2026-10-21 去 Canvas）：外壳 + 极头 + 电量格全 Rectangle，
+        // 颜色/格数都是属性绑定——levelColor/remaining 变化自动跟随
+        Item {
             width: 16; height: 14
             Layout.alignment: Qt.AlignVCenter
 
-            Connections {
-                target: root
-                onLevelColorChanged: iconCanvas.requestPaint()
-                onRemainingChanged: iconCanvas.requestPaint()
+            Rectangle {
+                x: 0.75; y: 2.75; width: 12; height: 8.5
+                color: "transparent"
+                border.width: 1.5
+                border.color: root.levelColor
             }
-            onPaint: {
-                var ctx = getContext("2d")
-                ctx.clearRect(0, 0, width, height)
-                ctx.strokeStyle = root.levelColor
-                ctx.fillStyle = root.levelColor
-                ctx.lineWidth = 1.5
-                // 外壳（圆角矩形省略，直角即可辨识）
-                ctx.strokeRect(0.75, 2.75, 12, 8.5)
-                // 极头
-                ctx.fillRect(13.2, 5, 2, 4)
-                // 电量格：满 4 格 = 100%，25% 一格；<20% 时只亮 1 格以内的实际宽度
-                if (root.remainingKnown) {
-                    var cells = Math.min(4, Math.ceil(root.remaining / 25))
-                    for (var i = 0; i < cells; ++i) {
-                        ctx.fillRect(2.5 + i * 2.8, 4.5, 1.8, 5)
-                    }
+            Rectangle {
+                x: 13.2; y: 5; width: 2; height: 4
+                radius: 1
+                color: root.levelColor
+            }
+            // 电量格：满 4 格 = 100%，25% 一格
+            Repeater {
+                model: 4
+                Rectangle {
+                    x: 2.5 + index * 2.8; y: 4.5
+                    width: 1.8; height: 5
+                    color: root.levelColor
+                    visible: root.remainingKnown
+                             && index < Math.min(4, Math.ceil(root.remaining / 25))
                 }
             }
         }
@@ -97,7 +96,7 @@ Rectangle {
         Text {
             text: root.voltageKnown ? root.voltage.toFixed(1) + " V" : "— V"
             font.pixelSize: Theme.fontLabel
-            font.family: "Consolas"
+            font.family: Theme.fontFamilyMono
             color: Theme.textPrimary
         }
 
@@ -106,7 +105,7 @@ Rectangle {
             visible: root.remainingKnown
             text: root.remaining + " %"
             font.pixelSize: Theme.fontLabel
-            font.family: "Consolas"
+            font.family: Theme.fontFamilyMono
             color: root.levelColor
         }
 
@@ -115,7 +114,7 @@ Rectangle {
             visible: root.drainAlarming
             text: "▼" + Math.abs(root.drainRate).toFixed(2) + "/min"
             font.pixelSize: Theme.fontCaption
-            font.family: "Consolas"
+            font.family: Theme.fontFamilyMono
             color: Theme.warning
         }
 

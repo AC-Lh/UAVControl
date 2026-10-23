@@ -53,4 +53,26 @@ private slots:
     // （层切换淡入 / 模态开合 / 选中反馈 / 告警色变），全部 ≤240ms
     // OutCubic，无装饰动画（PRODUCT.md 反参照）。
     void motionContractIsPresent();
+    // 令牌漂移契约（impeccable polish 2026-10-20）：色值/间距/字号字面量
+    // 与裸表单控件清零回归守护——机标白环、执行航点底、地图按钮暗玻璃、
+    // 健康矩阵三档底全部走 Theme 令牌；spacing:6 惯例收进 spacePill；
+    // 表单词汇 ThemeField/ThemeComboBox/ThemeCheckBox 三员齐备，UI 空态占位统一 "—"。
+    void tokenDriftContractIsPresent();
+    // 动力页签契约（2026-10-22 参考件 DroneMotorPanel 移植）：页签接线 +
+    // MotorPanel 数据绑定（真实状态优先：分字段 valid，缺失显示 "—"）
+    // + revision 显式刷新模式（QVariantList 不建绑定依赖）。
+    void motorPanelContractIsPresent();
+    // 链路页签契约（2026-10-22 参考件 DroneLink 移植）：页签接线 +
+    // LinkPanel 数据绑定（RADIO_STATUS 组）+ 不伪装 dBm/延迟/带宽 +
+    // 罗盘融合 PFD 行（航向与姿态同一视线，窄栏 560 断点）。
+    void linkPanelContractIsPresent();
+    // 电池图形组件契约（2026-10-22 参考件 DroneBattery 移植）：详情动力卡
+    // 节首图形化电量——分档阈值与 BatteryBadge/低电告警同源（50/20）、
+    // 合规改造守护（Window 演示件/模拟驱动/游离色不回流）、valid 遮罩
+    // 不伪装读数、读屏语义、main.qml 节首实例接线。
+    void droneBatteryContractIsPresent();
+    // 机体振动契约（2026-10-23 L3：VIBRATION 消费）：曲线第四图实例与
+    // 采样字段（无效存 null 断线）、图选择行第四钮、详情行接线、
+    // CSV 导出列、配置弹窗分组——数据链路不静默丢失。
+    void vibrationTelemetryContractIsPresent();
 };

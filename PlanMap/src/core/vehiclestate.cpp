@@ -17,7 +17,7 @@ struct SensorHealthBit {
 };
 
 const SensorHealthBit kSensorHealthBits[] = {
-    {MAV_SYS_STATUS_SENSOR_3D_GYRO, "陀螺仪"},
+    {MAV_SYS_STATUS_SENSOR_3D_GYRO, "主陀螺仪"},
     {MAV_SYS_STATUS_SENSOR_3D_ACCEL, "加速度计"},
     {MAV_SYS_STATUS_SENSOR_3D_MAG, "罗盘"},
     {MAV_SYS_STATUS_SENSOR_ABSOLUTE_PRESSURE, "气压计"},
@@ -170,6 +170,8 @@ void VehicleState::handleMessage(const mavlink_message_t &msg)
         m_roll = radiansToDegrees(attitude.roll);
         m_pitch = radiansToDegrees(attitude.pitch);
         m_yaw = normalizedHeading(radiansToDegrees(attitude.yaw));
+        // 偏航角速度同包直取（rad/s → 度/秒），设计稿 ATT 卡"偏航速率"消费
+        m_yawSpeed = radiansToDegrees(attitude.yawspeed);
         m_attitudeReceived = true;
         m_attitudeAge.start();
         if (!m_attitudeValid) {
@@ -192,6 +194,9 @@ void VehicleState::handleMessage(const mavlink_message_t &msg)
         }
         m_heading = normalizedHeading(hud.heading);
         m_groundSpeed = hud.groundspeed;
+        // 空速：固定翼/带空速计的机型上报，多旋翼常为 0——如实透传，
+        // 有效性由 navigationValid 统一门控（设计稿 ASPD 卡/竖条消费）
+        m_airspeed = hud.airspeed;
         m_throttle = hud.throttle;
         m_altitude = hud.alt;
         m_climbRate = hud.climb;
@@ -425,6 +430,68 @@ void VehicleState::handleMessage(const mavlink_message_t &msg)
         emit navigationTargetChanged();
         break;
     }
+    case MAVLINK_MSG_ID_SERVO_OUTPUT_RAW: {
+        // 输出通道 PWM（μs）。只收 port=0（MAIN out）——四旋翼电机在主
+        // 输出 1-4；AUX（port=1）是云台/灯光等外设，混入会顶掉电机读数。
+        // 未配置通道报 0 → pwmValid=false，UI 显示 "—" 不伪装。
+        mavlink_servo_output_raw_t servo{};
+        mavlink_msg_servo_output_raw_decode(&msg, &servo);
+        if (servo.port == 0) {
+            const quint16 raws[kMotorCount] = {
+                servo.servo1_raw, servo.servo2_raw,
+                servo.servo3_raw, servo.servo4_raw
+            };
+            for (int i = 0; i < kMotorCount; ++i) {
+                m_motors[i].pwmUs = raws[i];
+                m_motors[i].pwmValid = raws[i] > 0;
+            }
+            m_pwmSeen = true;
+            m_pwmAge.start();
+            updateMotors();
+        }
+        break;
+    }
+    case MAVLINK_MSG_ID_ESC_TELEMETRY_1_TO_4: {
+        // 电调遥测：一条消息覆盖 ESC 1-4（rpm 为 eRPM，0 = 停转合法读数；
+        // 温度 uint8 摄氏、0 = 无传感器/未上报不伪装；电流 cA → A 与电池
+        // 同惯例）。只有 ESC 1-4 窗口；5-8 变体（多机架）当前机型用不到。
+        mavlink_esc_telemetry_1_to_4_t esc{};
+        mavlink_msg_esc_telemetry_1_to_4_decode(&msg, &esc);
+        for (int i = 0; i < kMotorCount; ++i) {
+            m_motors[i].rpm = esc.rpm[i];
+            m_motors[i].rpmValid = true;
+            m_motors[i].tempC = esc.temperature[i];
+            m_motors[i].tempValid = esc.temperature[i] > 0;
+            m_motors[i].currentA = esc.current[i] / 100.0;
+            m_motors[i].currentValid = true;
+        }
+        m_escSeen = true;
+        m_escAge.start();
+        updateMotors();
+        break;
+    }
+    case MAVLINK_MSG_ID_VIBRATION: {
+        // 机体振动（L3）：三轴水平（m/s²）+ 三轴加速度计削波累计。float
+        // 原值非有限（NaN/Inf）整包拒绝——与姿态/HUD 防御同规；削波计数
+        // 是累计值（单调不减），UI 直读原值不做差分估算（真实状态优先）。
+        mavlink_vibration_t vibration{};
+        mavlink_msg_vibration_decode(&msg, &vibration);
+        if (!qIsFinite(vibration.vibration_x)
+            || !qIsFinite(vibration.vibration_y)
+            || !qIsFinite(vibration.vibration_z)) {
+            break;
+        }
+        m_vibrationX = vibration.vibration_x;
+        m_vibrationY = vibration.vibration_y;
+        m_vibrationZ = vibration.vibration_z;
+        m_vibrationClip0 = vibration.clipping_0;
+        m_vibrationClip1 = vibration.clipping_1;
+        m_vibrationClip2 = vibration.clipping_2;
+        m_vibrationAge.start();
+        m_vibrationValid = true;
+        emit vibrationChanged();
+        break;
+    }
     case MAVLINK_MSG_ID_HOME_POSITION: {
         mavlink_home_position_t home{};
         mavlink_msg_home_position_decode(&msg, &home);
@@ -453,6 +520,50 @@ void VehicleState::handleMessage(const mavlink_message_t &msg)
         m_lastStatustext = QString::fromUtf8(buffer).trimmed();
         m_statustextSeverity = statusText.severity;
         emit statustextChanged();
+        break;
+    }
+    case MAVLINK_MSG_ID_AUTOPILOT_VERSION: {
+        // 固件识别（详情页"飞控核心"卡数据源）。
+        // flight_sw_version 是 v2 编码 major<<24|minor<<16|patch<<8|type：
+        // ArduPilot 实发即此序（GCS_MAVLINK send_autopilot_version）；
+        // type 为发布档（0=dev 1=alpha 2=beta 3=rc 4=official），official
+        // 不加后缀，其余以 -dev/-alpha/-beta/-rc 附在版本号后。
+        mavlink_autopilot_version_t av{};
+        mavlink_msg_autopilot_version_decode(&msg, &av);
+        const int major = static_cast<int>((av.flight_sw_version >> 24) & 0xFF);
+        const int minor = static_cast<int>((av.flight_sw_version >> 16) & 0xFF);
+        const int patch = static_cast<int>((av.flight_sw_version >> 8) & 0xFF);
+        const int type = static_cast<int>(av.flight_sw_version & 0xFF);
+        static const char *kTypeSuffix[] = { "-dev", "-alpha", "-beta", "-rc" };
+        m_firmwareVersion = QStringLiteral("%1.%2.%3")
+                                .arg(major).arg(minor).arg(patch);
+        if (type >= 0 && type < 4) {
+            m_firmwareVersion += QLatin1String(kTypeSuffix[type]);
+        }
+        // git hash：8 字节按 ASCII 字符串显示（QGC/Mission Planner 同款
+        // 约定）。飞控不发 ASCII 而发原始字节时会出现不可打印字符——
+        // 回退 hex 串，保证任何实现对人都可读。
+        QString hash = QString::fromLatin1(
+            reinterpret_cast<const char *>(av.flight_custom_version), 8);
+        bool printable = !hash.isEmpty();
+        for (const QChar ch : hash) {
+            if (ch.unicode() < 0x20 || ch.unicode() > 0x7E) {
+                printable = false;
+                break;
+            }
+        }
+        if (!printable) {
+            hash = QString();
+            for (const uint8_t byte : av.flight_custom_version) {
+                hash += QStringLiteral("%1").arg(byte, 2, 16, QLatin1Char('0'));
+            }
+        }
+        m_firmwareGitHash = hash;
+        m_boardVersion = static_cast<int>(av.board_version);
+        if (!m_firmwareValid) {
+            m_firmwareValid = true;
+        }
+        emit firmwareChanged();
         break;
     }
     default:
@@ -600,10 +711,16 @@ void VehicleState::updateSensorHealth(quint32 present, quint32 enabled, quint32 
         entry.insert(QStringLiteral("status"), status);
         m_sensorHealth.append(entry);
     }
+    // 空速有效性 = 差压传感器安装+启用+健康。位不进 kSensorHealthBits
+    //（不参与健康矩阵渲染），只贡献布尔门控值。
+    const quint32 dp = MAV_SYS_STATUS_SENSOR_DIFFERENTIAL_PRESSURE;
+    m_airspeedValid = (present & dp) && (enabled & dp) && (health & dp);
 }
 
 void VehicleState::markSensorsUnknown()
 {
+    // SYS_STATUS 过期：传感器位不可信，空速有效性一并落回"未知"
+    m_airspeedValid = false;
     for (int i = 0; i < m_sensorHealth.size(); ++i) {
         QVariantMap entry = m_sensorHealth.at(i).toMap();
         entry.insert(QStringLiteral("status"), QStringLiteral("未知"));
@@ -749,4 +866,50 @@ void VehicleState::expireStaleData()
         m_landedStateValid = false;
         emit landedStateChanged();
     }
+    // 动力遥测：源过期后重算汇总有效性（updateMotors 内比较缓存，
+    // 无实际变化时静默，不空转发）
+    if (m_motorsValid) {
+        updateMotors();
+    }
+    if (m_vibrationValid && m_vibrationAge.isValid()
+        && m_vibrationAge.elapsed() > m_staleTimeoutMs) {
+        m_vibrationValid = false;
+        emit vibrationChanged();
+    }
+}
+
+void VehicleState::updateMotors()
+{
+    // 两层有效性：记录层（最近包内容）与新鲜度层（stale 窗口）在重建时汇合
+    const bool pwmFresh = m_pwmSeen && m_pwmAge.isValid()
+        && m_pwmAge.elapsed() <= m_staleTimeoutMs;
+    const bool escFresh = m_escSeen && m_escAge.isValid()
+        && m_escAge.elapsed() <= m_staleTimeoutMs;
+    const bool nowValid = pwmFresh || escFresh;
+
+    QVariantList list;
+    for (int i = 0; i < kMotorCount; ++i) {
+        const MotorRecord &rec = m_motors[i];
+        QVariantMap entry;
+        entry.insert(QStringLiteral("index"), i + 1);
+        entry.insert(QStringLiteral("pwmUs"), rec.pwmUs);
+        entry.insert(QStringLiteral("pwmValid"), rec.pwmValid && pwmFresh);
+        entry.insert(QStringLiteral("rpm"), rec.rpm);
+        entry.insert(QStringLiteral("rpmValid"), rec.rpmValid && escFresh);
+        entry.insert(QStringLiteral("tempC"), rec.tempC);
+        entry.insert(QStringLiteral("tempValid"), rec.tempValid && escFresh);
+        entry.insert(QStringLiteral("currentA"), rec.currentA);
+        entry.insert(QStringLiteral("currentValid"), rec.currentValid && escFresh);
+        list.append(entry);
+    }
+
+    // 数据与汇总有效性都无变化时静默（expireStaleData 周期调用防空转发）
+    if (nowValid == m_motorsValid && list == m_motorsCache) {
+        return;
+    }
+    m_motorsValid = nowValid;
+    m_motorsCache = list;
+    m_motorsRevision++;
+    emit motorsChanged();
+    emit motorsRevisionChanged();
 }

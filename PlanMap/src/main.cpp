@@ -13,11 +13,13 @@
 #include <QFont>
 #include <QTimer>
 #include <QSslSocket>
+#include <QSurfaceFormat>
 #include <QWindow>
 
 #include "control/flightcontrol.h"
 #include "control/missioncontrol.h"
 #include "control/parametercontrol.h"
+#include "control/compasscalibration.h"
 #include "core/chartexporter.h"
 #include "core/framelesshelper.h"
 #include "core/systemtheme.h"
@@ -202,6 +204,18 @@ int main(int argc, char *argv[])
     QGuiApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QGuiApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
 
+    // 抗锯齿（2026-10-23 组件锯齿修复）：Qt Quick 场景窗口默认 0 samples、
+    // 无 MSAA，而 Qt 5 的两处绘制全依赖帧缓冲多重采样做边缘 AA——
+    //   · QtQuick.Shapes（GeometryRenderer）：Qt 5 自身不做边缘 AA，罗盘
+    //     指针（CompassGauge）的 PathSvg 全靠它；
+    //   · 所有旋转图元：姿态仪天地/地平线/刻度梯（DronePFD）是滚转旋转
+    //     的矩形，非轴向直边在 0 sample 下硬边锯齿 + 滚转时闪烁爬行。
+    // 8x MSAA 在桌面 GPU 上开销可忽略（整窗一块多重采样 FBO，非逐元素）。
+    // 必须在 QGuiApplication 构造前设置默认格式才生效。
+    QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
+    fmt.setSamples(8);
+    QSurfaceFormat::setDefaultFormat(fmt);
+
     // QSettings（Qt.labs.settings 持久化）的标识：不设这两个值，
     // QSettings 初始化失败，全部配置保存静默失效（启动日志有
     // "Failed to initialize QSettings" 警告）
@@ -257,6 +271,9 @@ int main(int argc, char *argv[])
     //（Qt 5.12 无 startSystemMove，QML 手写不可行——见类注释）。
     FramelessHelper framelessHelper;
     app.installNativeEventFilter(&framelessHelper);
+    // 暴露给 QML：告警条迁入顶栏后按告警状态动态调右端豁免带
+    //（setCaptionExcludeRight，见 framelesshelper.h 注释）
+    engine.rootContext()->setContextProperty("framelessHelper", &framelessHelper);
 
     // addImageProvider 接管 provider 所有权（heap 构造，勿用栈对象）
     engine.addImageProvider(QStringLiteral("video"),
@@ -283,6 +300,8 @@ int main(int argc, char *argv[])
     VehicleRegistry vehicleRegistry(&app);
     QObject::connect(&mavlinkLink, &MavlinkLink::messageReceived,
                      &vehicleRegistry, &VehicleRegistry::handleMessage);
+    // 注册沿索取 AUTOPILOT_VERSION（详情页固件识别数据源）
+    vehicleRegistry.setLink(&mavlinkLink);
 
     const bool sitlControlsEnabled =
         qEnvironmentVariable("PLANMAP_SITL_CONTROLS") == QStringLiteral("1");
@@ -292,6 +311,8 @@ int main(int argc, char *argv[])
                                   sitlControlsEnabled, &app);
     ParameterControl parameterControl(&mavlinkLink, &vehicleRegistry,
                                       sitlControlsEnabled, &app);
+    CompassCalibration compassCal(&mavlinkLink, &vehicleRegistry,
+                                  sitlControlsEnabled, &app);
 
     engine.rootContext()->setContextProperty("mavlinkLink", &mavlinkLink);
     engine.rootContext()->setContextProperty("vehicleRegistry", &vehicleRegistry);
@@ -299,6 +320,7 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("missionControl", &missionControl);
     engine.rootContext()->setContextProperty("parameterControl",
                                              &parameterControl);
+    engine.rootContext()->setContextProperty("compassCal", &compassCal);
     engine.rootContext()->setContextProperty("currentVehicle",
                                              vehicleRegistry.currentObject());
     qInfo() << "[Control] SITL controls enabled =" << sitlControlsEnabled;
@@ -354,18 +376,20 @@ int main(int argc, char *argv[])
     }
 
     // 无边框参数绑定（load 后主窗口才存在）：
-    //   标题栏 30 = 顶部状态栏高度（整条 HTCAPTION 可拖动，双击最大化、
+    //   标题栏 32 = 顶部状态栏高度（与 main.qml 顶栏 implicitHeight 同步，
+    //   2026-10-16 G-chrome 优化 30→32，对齐市面 GCS 顶栏下限；整条
+    //   HTCAPTION 可拖动，双击最大化、
     //   贴边分屏、最大化后拖拽还原均为系统原生行为）；窗口三钮已于
     //   2026-10-11 移除，退出走顶栏"退出"图标按钮（带确认框，2026-10-16
     //   从右栏标题行迁入顶栏右端）或 Alt+F4 / Alt+Space 系统菜单（原生
     //   保留）；左端豁免
     //   96 逻辑像素 = 设置页"‹ 返回"按钮（12+68+边距，Theme.spaceMD 起）
-    //   ——设置页 headerBar 在窗口顶部 y<30 内，不豁免点击会被拖动区
+    //   ——设置页 headerBar 在窗口顶部 y<32 内，不豁免点击会被拖动区
     //   消费（返回按钮点不动的根因）；主界面顶栏左端同区域为 logo/
     //   标题（非交互），拖动区损失可忽略；边缘命中带 6 逻辑像素。
     if (QWindow *mainWindow = qobject_cast<QWindow *>(engine.rootObjects().first())) {
         framelessHelper.setWindow(mainWindow);
-        framelessHelper.setTitleBarHeight(30);
+        framelessHelper.setTitleBarHeight(32);
         // 顶栏右端豁免 76 逻辑像素 = 顶栏系统按钮组（设置/退出图标按钮，
         // 2026-10-16 从右栏标题行迁入：右边距 12 + 28 + 4 + 28 留 4 缓冲）。
         // 豁免区内不返回 HTCAPTION，QML 按钮才能收到点击；其余顶栏仍整条可拖动。

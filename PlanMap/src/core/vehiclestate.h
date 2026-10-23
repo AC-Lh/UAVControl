@@ -25,11 +25,21 @@ class VehicleState : public QObject
     Q_PROPERTY(double roll READ roll NOTIFY attitudeChanged)
     Q_PROPERTY(double pitch READ pitch NOTIFY attitudeChanged)
     Q_PROPERTY(double yaw READ yaw NOTIFY attitudeChanged)
+    // 偏航角速度（ATTITUDE.yawspeed，rad/s → 度/秒）：设计稿 ATT 卡"偏航速率"行
+    Q_PROPERTY(double yawSpeed READ yawSpeed NOTIFY attitudeChanged)
     Q_PROPERTY(bool attitudeReceived READ attitudeReceived NOTIFY attitudeChanged)
     Q_PROPERTY(bool attitudeValid READ attitudeValid NOTIFY attitudeValidChanged)
 
     Q_PROPERTY(double heading READ heading NOTIFY navigationChanged)
     Q_PROPERTY(double groundSpeed READ groundSpeed NOTIFY navigationChanged)
+    // 空速（VFR_HUD.airspeed，m/s）：设计稿 ASPD 卡/竖条消费；未上报时由
+    // navigationValid 门控显示无效态，不伪装 0
+    Q_PROPERTY(double airspeed READ airspeed NOTIFY navigationChanged)
+    // 空速数据有效性（impeccable critique 2026-10-20）：SYS_STATUS 传感器位图
+    // 差压位 present+enabled+health 三有才算数。ArduPilot 未装空速传感器时
+    // VFR_HUD.airspeed 恒报 0，navigationValid 区分不了"无传感器"与"读数 0"——
+    // 空速卡按本位门控显示 "—"，不把无数据伪装成 0 m/s（真实状态优先）。
+    Q_PROPERTY(bool airspeedValid READ airspeedValid NOTIFY sysStatusChanged)
     Q_PROPERTY(double throttle READ throttle NOTIFY navigationChanged)
     Q_PROPERTY(double climbRate READ climbRate NOTIFY navigationChanged)
     Q_PROPERTY(double altitude READ altitude NOTIFY navigationChanged)
@@ -93,6 +103,40 @@ class VehicleState : public QObject
     Q_PROPERTY(QString lastStatustext READ lastStatustext NOTIFY statustextChanged)
     Q_PROPERTY(int statustextSeverity READ statustextSeverity NOTIFY statustextChanged)
 
+    // 固件识别（AUTOPILOT_VERSION，注册沿主动索取）。静态事实语义：
+    // 不随 stale 计时失效（同 autopilotType），车辆对象回收重连后
+    // 由注册沿重新索取刷新。无源时 firmwareValid=false，UI 显示 "—"。
+    Q_PROPERTY(bool firmwareValid READ firmwareValid NOTIFY firmwareChanged)
+    Q_PROPERTY(QString firmwareVersion READ firmwareVersion NOTIFY firmwareChanged)
+    Q_PROPERTY(QString firmwareGitHash READ firmwareGitHash NOTIFY firmwareChanged)
+    Q_PROPERTY(int boardVersion READ boardVersion NOTIFY firmwareChanged)
+
+    // 动力遥测（2026-10-22 动力页签新增）：SERVO_OUTPUT_RAW（MAIN 1-4 输出
+    // PWM）+ ESC_TELEMETRY_1_TO_4（转速/温度/电流）。每项分字段带 valid 位——
+    // 电调不发遥测时对应项 false，UI 显示 "—"（真实状态优先，不伪装读数）。
+    // 元素固定 4 个（{index, pwmUs, pwmValid, rpm, rpmValid, tempC,
+    // tempValid, currentA, currentValid}），UI 卡片骨架不随包重建。
+    Q_PROPERTY(QVariantList motors READ motors NOTIFY motorsChanged)
+    // 每次电机数据实际变化自增：QVariantList 读取不建立绑定依赖，QML
+    // 侧由 revision 驱动显式刷新（missionRevision 同款模式，防 10Hz 包
+    // 整卡重建 delegate）
+    Q_PROPERTY(int motorsRevision READ motorsRevision NOTIFY motorsRevisionChanged)
+    // 动力遥测新鲜度汇总：PWM 或 ESC 任一源在 stale 窗口期内（NOTIFY 复用
+    // motorsChanged）
+    Q_PROPERTY(bool motorsValid READ motorsValid NOTIFY motorsChanged)
+
+    // 机体振动（2026-10-23 L3：VIBRATION 消息消费）：三轴振动水平（m/s²，
+    // ArduPilot 报文原值）与三轴加速度计削波累计计数。该流默认不常发，
+    // 链路层首连时经 SET_MESSAGE_INTERVAL 请求 1Hz。无效/过期
+    // vibrationValid=false，UI 显示 "—" 不伪装 0（真实状态优先）。
+    Q_PROPERTY(bool vibrationValid READ vibrationValid NOTIFY vibrationChanged)
+    Q_PROPERTY(double vibrationX READ vibrationX NOTIFY vibrationChanged)
+    Q_PROPERTY(double vibrationY READ vibrationY NOTIFY vibrationChanged)
+    Q_PROPERTY(double vibrationZ READ vibrationZ NOTIFY vibrationChanged)
+    Q_PROPERTY(quint32 vibrationClip0 READ vibrationClip0 NOTIFY vibrationChanged)
+    Q_PROPERTY(quint32 vibrationClip1 READ vibrationClip1 NOTIFY vibrationChanged)
+    Q_PROPERTY(quint32 vibrationClip2 READ vibrationClip2 NOTIFY vibrationChanged)
+
 public:
     explicit VehicleState(QObject *parent = nullptr);
     explicit VehicleState(quint8 sysid, QObject *parent);
@@ -124,11 +168,14 @@ public:
     double roll() const { return m_roll; }
     double pitch() const { return m_pitch; }
     double yaw() const { return m_yaw; }
+    double yawSpeed() const { return m_yawSpeed; }
     bool attitudeReceived() const { return m_attitudeReceived; }
     bool attitudeValid() const { return m_attitudeValid; }
 
     double heading() const { return m_heading; }
     double groundSpeed() const { return m_groundSpeed; }
+    double airspeed() const { return m_airspeed; }
+    bool airspeedValid() const { return m_airspeedValid; }
     double throttle() const { return m_throttle; }
     double climbRate() const { return m_climbRate; }
     double altitude() const { return m_altitude; }
@@ -193,6 +240,23 @@ public:
     QString lastStatustext() const { return m_lastStatustext; }
     int statustextSeverity() const { return m_statustextSeverity; }
 
+    bool firmwareValid() const { return m_firmwareValid; }
+    QString firmwareVersion() const { return m_firmwareVersion; }
+    QString firmwareGitHash() const { return m_firmwareGitHash; }
+    int boardVersion() const { return m_boardVersion; }
+
+    QVariantList motors() const { return m_motorsCache; }
+    int motorsRevision() const { return m_motorsRevision; }
+    bool motorsValid() const { return m_motorsValid; }
+
+    bool vibrationValid() const { return m_vibrationValid; }
+    double vibrationX() const { return m_vibrationX; }
+    double vibrationY() const { return m_vibrationY; }
+    double vibrationZ() const { return m_vibrationZ; }
+    quint32 vibrationClip0() const { return m_vibrationClip0; }
+    quint32 vibrationClip1() const { return m_vibrationClip1; }
+    quint32 vibrationClip2() const { return m_vibrationClip2; }
+
 signals:
     void identityChanged();
     void heartbeatChanged();
@@ -219,8 +283,25 @@ signals:
     void homeChanged();
     void landedStateChanged();
     void statustextChanged();
+    void firmwareChanged();
+    void motorsChanged();
+    void motorsRevisionChanged();
+    void vibrationChanged();
 
 private:
+    // 动力遥测单电机记录：两层有效性——记录层（最近包里该通道是否上报）
+    // 与新鲜度层（updateMotors 汇总时叠加 stale 窗口判定）
+    struct MotorRecord {
+        quint16 pwmUs = 0;          // SERVO_OUTPUT_RAW servo1..4_raw（μs）
+        bool pwmValid = false;      // 最近包中该通道 > 0（未配置通道报 0）
+        quint16 rpm = 0;            // ESC_TELEMETRY eRPM（0 = 停转，合法读数）
+        bool rpmValid = false;
+        quint8 tempC = 0;           // ESC 温度（摄氏，uint8；0 = 无传感器哨兵）
+        bool tempValid = false;
+        double currentA = 0.0;      // ESC 电流（消息 cA → A，与电池同惯例）
+        bool currentValid = false;
+    };
+
     struct BatteryRecord {
         int id = 0;
         double voltage = 0.0;
@@ -245,6 +326,9 @@ private:
     void markPositionStale();
     void markHeartbeatStale();
     void appendTrailPoint(double lat, double lon);
+    // 重建 motors 缓存并按需广播（数据与缓存全等时静默，防过期检查周期
+    // 空转发信号；stale 窗口判定在重建时叠加）
+    void updateMotors();
 
     int m_sysid = 0;
     int m_componentId = 0;
@@ -260,12 +344,15 @@ private:
     double m_roll = 0.0;
     double m_pitch = 0.0;
     double m_yaw = 0.0;
+    double m_yawSpeed = 0.0;
     bool m_attitudeReceived = false;
     bool m_attitudeValid = false;
     QElapsedTimer m_attitudeAge;
 
     double m_heading = 0.0;
     double m_groundSpeed = 0.0;
+    double m_airspeed = 0.0;
+    bool m_airspeedValid = false;
     double m_throttle = 0.0;
     double m_climbRate = 0.0;
     double m_altitude = 0.0;
@@ -357,6 +444,32 @@ private:
 
     QString m_lastStatustext;
     int m_statustextSeverity = 0;
+
+    bool m_firmwareValid = false;
+    QString m_firmwareVersion;
+    QString m_firmwareGitHash;
+    int m_boardVersion = 0;
+
+    // 动力遥测（固定 4 电机：四旋翼 MAIN 1-4）
+    static constexpr int kMotorCount = 4;
+    MotorRecord m_motors[kMotorCount];
+    QElapsedTimer m_pwmAge;
+    QElapsedTimer m_escAge;
+    bool m_pwmSeen = false;
+    bool m_escSeen = false;
+    bool m_motorsValid = false;
+    int m_motorsRevision = 0;
+    QVariantList m_motorsCache;
+
+    // 机体振动：VIBRATION 原值直读，stale 窗口与其他遥测同规
+    double m_vibrationX = 0.0;
+    double m_vibrationY = 0.0;
+    double m_vibrationZ = 0.0;
+    quint32 m_vibrationClip0 = 0;
+    quint32 m_vibrationClip1 = 0;
+    quint32 m_vibrationClip2 = 0;
+    bool m_vibrationValid = false;
+    QElapsedTimer m_vibrationAge;
 
     int m_staleTimeoutMs = 3000;
 };

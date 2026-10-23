@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PlanMap 配色对照预览 · 现状 vs Auterion 系候选</title>
+<style>
+  /* 预览页自身:浅色工程底,与三主题内容卡无关 */
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Segoe UI", system-ui, sans-serif;
+    background: #ECEDee;
+    color: #1a1d20;
+    padding: 32px 40px 64px;
+  }
+  .page-head { max-width: 1240px; margin: 0 auto 28px; }
+  h1 { font-size: 22px; font-weight: 600; margin-bottom: 8px; }
+  .lede { font-size: 14px; color: #4b5259; line-height: 1.6; max-width: 860px; }
+  .lede b { color: #1a1d20; }
+  .mono { font-family: Consolas, "Cascadia Mono", monospace; }
+
+  .theme-block { max-width: 1240px; margin: 0 auto 40px; }
+  .theme-title {
+    display: flex; align-items: baseline; gap: 12px;
+    margin-bottom: 12px; padding-bottom: 8px;
+    border-bottom: 2px solid #c9cdd1;
+  }
+  .theme-title h2 { font-size: 17px; font-weight: 600; }
+  .theme-title span { font-size: 12.5px; color: #6b7278; }
+
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .col-label {
+    font-size: 12px; font-weight: 600; letter-spacing: 0.5px;
+    text-transform: uppercase; color: #6b7278; margin-bottom: 6px;
+  }
+  .col-label.cand { color: #1F7A43; }
+
+  /* ---- 模拟窗口(按主题变量渲染) ---- */
+  .win { border-radius: 8px; overflow: hidden; border: 1px solid #b7bcc1; }
+  .topbar {
+    height: 34px; display: flex; align-items: center; gap: 12px;
+    padding: 0 12px; background: var(--bgDeep);
+    border-bottom: 1px solid var(--borderStrong);
+  }
+  .dot { width: 10px; height: 10px; border-radius: 3px; background: var(--marker); border: 1px solid #101010; }
+  .topbar .t1 { font-size: 12.5px; font-weight: 700; color: var(--textPrimary); }
+  .topbar .t2 { font-size: 12px; color: var(--success); }
+  .topbar .sysbtns { margin-left: auto; display: flex; gap: 6px; }
+  .sysbtn { width: 24px; height: 20px; border-radius: 4px; background: var(--surfaceRaised); }
+
+  .body-row { display: flex; background: var(--bgDeep); }
+  .map-area {
+    flex: 1; min-height: 208px; background: var(--mapbg);
+    display: flex; align-items: center; justify-content: center;
+    color: var(--maptext); font-size: 12px;
+  }
+  .panel {
+    width: 218px; background: var(--surface);
+    border-left: 1px solid var(--border);
+    padding: 10px 10px 12px; display: flex; flex-direction: column; gap: 8px;
+  }
+
+  /* 遥测行 */
+  .trow { display: flex; align-items: baseline; gap: 8px; line-height: 1.25; }
+  .trow .k { width: 56px; font-size: 10.5px; color: var(--textSecondary); flex: none; }
+  .trow .v { font-size: 13px; color: var(--textPrimary); font-family: Consolas, monospace; }
+  .trow .u { font-size: 10.5px; color: var(--textSecondary); }
+  .trow.warn .v { color: var(--warning); font-weight: 700; }
+  .trow.bad  .v { color: var(--danger); font-weight: 700; }
+
+  /* 徽章行 */
+  .badges { display: flex; gap: 6px; flex-wrap: wrap; }
+  .bdg {
+    font-size: 10.5px; padding: 2px 8px; border-radius: 9px;
+    border: 1px solid var(--border);
+  }
+  .bdg.ok   { background: var(--successSurface); color: var(--success); border-color: transparent; }
+  .bdg.warn { background: var(--alarmSurface); color: var(--warning); border-color: var(--alarmBorder); }
+  .bdg.bad  { background: var(--alarmSurface); color: var(--alarmText); border-color: var(--alarmBorder); }
+  .bdg.info { background: var(--fieldBg); color: var(--info); border-color: transparent; }
+
+  /* 按钮行 */
+  .btns { display: flex; gap: 6px; }
+  .btn {
+    flex: 1; text-align: center; font-size: 11.5px; padding: 6px 0;
+    border-radius: 6px; color: #fff; font-weight: 600;
+  }
+  .btn.acc  { background: var(--accentDeep); }
+  .btn.grn  { background: var(--successDeep); }
+  .btn.amb  { background: var(--cautionDeep); }
+  .btn.red  { background: var(--dangerDeep); }
+  .btn sel2 { outline: none; }
+
+  /* 选中态演示 */
+  .selrow {
+    display: flex; gap: 6px; font-size: 10.5px;
+  }
+  .selrow .pill {
+    padding: 3px 10px; border-radius: 8px; color: var(--textSecondary);
+    background: var(--surfaceRaised);
+  }
+  .selrow .pill.on {
+    background: var(--selection); color: var(--textPrimary);
+    border: 1px solid var(--accent);
+  }
+
+  /* 色阶条 */
+  .swatches { display: flex; height: 26px; border-radius: 4px; overflow: hidden; border: 1px solid #9aa0a6; }
+  .sw { flex: 1; position: relative; }
+  .sw i {
+    position: absolute; left: 0; right: 0; bottom: 1px;
+    font-size: 7.5px; text-align: center; font-style: normal; color: rgba(255,255,255,.85);
+    font-family: Consolas, monospace;
+  }
+  .swatches + .swatches { margin-top: 5px; }
+
+  /* 语义色块 */
+  .sem-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+  .sem {
+    border-radius: 4px; padding: 5px 4px 4px; height: 44px;
+    display: flex; flex-direction: column; justify-content: space-between;
+    font-size: 9px; font-family: Consolas, monospace;
+  }
+  .sem b { font-size: 10px; font-weight: 600; font-family: "Segoe UI", sans-serif; }
+
+  .note {
+    font-size: 11.5px; color: #5a6167; line-height: 1.55; margin-top: 10px;
+    padding: 8px 10px; background: #fff; border: 1px solid #d6dade; border-radius: 6px;
+  }
+
+  /* ---- diff 表 ---- */
+  table { border-collapse: collapse; width: 100%; font-size: 12px; background: #fff; }
+  th, td { border: 1px solid #d6dade; padding: 5px 9px; text-align: left; }
+  th { background: #F2F3F4; font-weight: 600; }
+  td.c { font-family: Consolas, monospace; }
+  .chip { display: inline-block; width: 30px; height: 14px; border-radius: 3px; vertical-align: -2px; margin-right: 5px; border: 1px solid rgba(0,0,0,.15); }
+  .why { color: #6b7278; font-size: 11.5px; }
+</style>
+</head>
+<body>
+
+<div class="page-head">
+  <h1>PlanMap 配色对照预览</h1>
+  <p class="lede">
+    基准 <b>Auterion Mission Control</b>:降饱和语义色、中性灰底、稳重主蓝。
+    候选保留现有<b>蓝主色族</b>与全部 token 键(不改架构,只换值),落地即改
+    <span class="mono">Theme.qml</span> 三板逐键替换。固定组(HUD 仪表/地图叠层暗玻璃)不在本次范围。
+  </p>
+</div>
+
+<!-- ============ 深色 ============ -->
+<div class="theme-block">
+  <div class="theme-title"><h2>深色主题</h2><span>改动最大:底色中性化 + 语义色降饱和</span></div>
+  <div class="pair">
+
+    <!-- 现状 -->
+    <div>
+      <div class="col-label">现状(slate + M3 dark 400 档)</div>
+      <div class="win" style="--bgDeep:#111827;--surface:#1F2937;--surfaceRaised:#2B3A52;--selection:#1E3A5F;--border:#374151;--borderStrong:#475569;--textPrimary:#F1F5F9;--textSecondary:#94A3B8;--success:#34D399;--warning:#FBBF24;--danger:#F87171;--info:#0EA5E9;--alarmSurface:#5C1F1F;--alarmBorder:#8C3B3B;--alarmText:#FCA5A5;--successSurface:#1F2B22;--accent:#38BDF8;--accentDeep:#0369A1;--successDeep:#2E7D32;--cautionDeep:#7A4A1D;--dangerDeep:#5C2B2B;--fieldBg:#1F2433;--marker:#38BDF8;--mapbg:#2A3140;--maptext:#8fa0ae;">
+        <div class="topbar">
+          <span class="dot"></span><span class="t1">当前飞机  UAV-01</span><span class="t2">● 已连接</span>
+          <span class="sysbtns"><span class="sysbtn"></span><span class="sysbtn"></span></span>
+        </div>
+        <div class="body-row">
+          <div class="map-area">地图区(底图影像)</div>
+          <div class="panel">
+            <div class="trow"><span class="k">高度</span><span class="v">124.5</span><span class="u">m</span></div>
+            <div class="trow"><span class="k">速度</span><span class="v">13.2</span><span class="u">m/s</span></div>
+            <div class="trow warn"><span class="k">电压</span><span class="v">21.4</span><span class="u">V</span></div>
+            <div class="trow bad"><span class="k">链路</span><span class="v">-94</span><span class="u">dBm</span></div>
+            <div class="badges">
+              <span class="bdg ok">系统正常</span><span class="bdg warn">压降</span>
+              <span class="bdg bad">GPS 不可飞</span><span class="bdg info">RTK</span>
+            </div>
+            <div class="btns">
+              <span class="btn acc">起飞</span><span class="btn grn">降落</span>
+              <span class="btn amb">返航</span><span class="btn red">解锁</span>
+            </div>
+            <div class="selrow"><span class="pill on">详情</span><span class="pill">曲线</span><span class="pill">航线</span></div>
+            <div>
+              <div class="swatches">
+                <span class="sw" style="background:#111827"><i>bgDeep</i></span>
+                <span class="sw" style="background:#1F2937"><i>surface</i></span>
+                <span class="sw" style="background:#2B3A52"><i>raised</i></span>
+                <span class="sw" style="background:#1F2433"><i>field</i></span>
+                <span class="sw" style="background:#374151"><i>border</i></span>
+              </div>
+              <div class="swatches">
+                <div class="sem-grid" style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;width:100%">
+                  <span class="sem" style="background:#34D399;color:#0b2416"><b>success</b>#34D399</span>
+                  <span class="sem" style="background:#FBBF24;color:#3d2c00"><b>warning</b>#FBBF24</span>
+                  <span class="sem" style="background:#F87171;color:#3d0f0f"><b>danger</b>#F87171</span>
+                  <span class="sem" style="background:#0EA5E9;color:#04222f"><b>info</b>#0EA5E9</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="note">观察:绿黄红为 Tailwind 400 档,深底上饱和刺眼;<span class="mono">#2B3A52 / #1F2433</span> 偏蓝紫,与 slate 灰阶脱调。</div>
+    </div>
+
+    <!-- 候选 -->
+    <div>
+      <div class="col-label cand">候选(中性灰底 + Auterion 系语义色)</div>
+      <div class="win" style="--bgDeep:#131518;--surface:#1C1F22;--surfaceRaised:#282D33;--selection:#1E3140;--border:#34393F;--borderStrong:#495057;--textPrimary:#F2F4F5;--textSecondary:#8D949B;--success:#2DAB62;--warning:#E0A800;--danger:#EE5D52;--info:#2E86C8;--alarmSurface:#3A2224;--alarmBorder:#7C3D40;--alarmText:#E89491;--successSurface:#1E2A21;--accent:#2E9BD6;--accentDeep:#0F6FA3;--successDeep:#2D7D4A;--cautionDeep:#7E4A16;--dangerDeep:#48282B;--fieldBg:#22262A;--marker:#2E9BD6;--mapbg:#23272B;--maptext:#8f959c;">
+        <div class="topbar">
+          <span class="dot"></span><span class="t1">当前飞机  UAV-01</span><span class="t2">● 已连接</span>
+          <span class="sysbtns"><span class="sysbtn"></span><span class="sysbtn"></span></span>
+        </div>
+        <div class="body-row">
+          <div class="map-area">地图区(底图影像)</div>
+          <div class="panel">
+            <div class="trow"><span class="k">高度</span><span class="v">124.5</span><span class="u">m</span></div>
+            <div class="trow"><span class="k">速度</span><span class="v">13.2</span><span class="u">m/s</span></div>
+            <div class="trow warn"><span class="k">电压</span><span class="v">21.4</span><span class="u">V</span></div>
+            <div class="trow bad"><span class="k">链路</span><span class="v">-94</span><span class="u">dBm</span></div>
+            <div class="badges">
+              <span class="bdg ok">系统正常</span><span class="bdg warn">压降</span>
+              <span class="bdg bad">GPS 不可飞</span><span class="bdg info">RTK</span>
+            </div>
+            <div class="btns">
+              <span class="btn acc">起飞</span><span class="btn grn">降落</span>
+              <span class="btn amb">返航</span><span class="btn red">解锁</span>
+            </div>
+            <div class="selrow"><span class="pill on">详情</span><span class="pill">曲线</span><span class="pill">航线</span></div>
+            <div>
+              <div class="swatches">
+                <span class="sw" style="background:#131518"><i>bgDeep</i></span>
+                <span class="sw" style="background:#1C1F22"><i>surface</i></span>
+                <span class="sw" style="background:#282D33"><i>raised</i></span>
+                <span class="sw" style="background:#22262A"><i>field</i></span>
+                <span class="sw" style="background:#34393F"><i>border</i></span>
+              </div>
+              <div class="swatches">
+                <div class="sem-grid" style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;width:100%">
+                  <span class="sem" style="background:#2DAB62;color:#07230f"><b>success</b>#2DAB62</span>
+                  <span class="sem" style="background:#E0A800;color:#332500"><b>warning</b>#E0A800</span>
+                  <span class="sem" style="background:#EE5D52;color:#3a0c09"><b>danger</b>#EE5D52</span>
+                  <span class="sem" style="background:#2E86C8;color:#062233"><b>info</b>#2E86C8</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="note">
+        底色去蓝紫转中性(slate→近中性微冷),语义色对 <span class="mono">#1C1F22</span> 对比粗算:
+        success ≈5.6:1 · warning ≈7.5:1 · danger ≈4.7:1 · accent ≈5.3:1,全部 ≥4.5 小字标准。
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- ============ 浅色 ============ -->
+<div class="theme-block">
+  <div class="theme-title"><h2>浅色主题</h2><span>小调:底色中性化 + 语义色对齐 Auterion 档位(现状已达标八成)</span></div>
+  <div class="pair">
+    <div>
+      <div class="col-label">现状(slate 浅灰 + M3 light)</div>
+      <div class="win" style="--bgDeep:#F1F5F9;--surface:#FFFFFF;--surfaceRaised:#E2E8F0;--selection:#DBEAFE;--border:#CBD5E1;--borderStrong:#94A3B8;--textPrimary:#0F172A;--textSecondary:#475569;--success:#059669;--warning:#B45309;--danger:#DC2626;--info:#0369A1;--alarmSurface:#FEE2E2;--alarmBorder:#FCA5A5;--alarmText:#B91C1C;--successSurface:#DCFCE7;--accent:#0284C7;--accentDeep:#0369A1;--successDeep:#16A34A;--cautionDeep:#C2410C;--dangerDeep:#DC2626;--fieldBg:#F8FAFC;--marker:#0284C7;--mapbg:#E5E7EA;--maptext:#64748B;">
+        <div class="topbar">
+          <span class="dot"></span><span class="t1">当前飞机  UAV-01</span><span class="t2">● 已连接</span>
+          <span class="sysbtns"><span class="sysbtn"></span><span class="sysbtn"></span></span>
+        </div>
+        <div class="body-row">
+          <div class="map-area">地图区(底图影像)</div>
+          <div class="panel">
+            <div class="trow"><span class="k">高度</span><span class="v">124.5</span><span class="u">m</span></div>
+            <div class="trow"><span class="k">速度</span><span class="v">13.2</span><span class="u">m/s</span></div>
+            <div class="trow warn"><span class="k">电压</span><span class="v">21.4</span><span class="u">V</span></div>
+            <div class="trow bad"><span class="k">链路</span><span class="v">-94</span><span class="u">dBm</span></div>
+            <div class="badges">
+              <span class="bdg ok">系统正常</span><span class="bdg warn">压降</span>
+              <span class="bdg bad">GPS 不可飞</span><span class="bdg info">RTK</span>
+            </div>
+            <div class="btns">
+              <span class="btn acc">起飞</span><span class="btn grn">降落</span>
+              <span class="btn amb">返航</span><span class="btn red">解锁</span>
+            </div>
+            <div class="selrow"><span class="pill on">详情</span><span class="pill">曲线</span><span class="pill">航线</span></div>
+            <div>
+              <div class="swatches">
+                <span class="sw" style="background:#F1F5F9"><i>bgDeep</i></span>
+                <span class="sw" style="background:#FFFFFF"><i>surface</i></span>
+                <span class="sw" style="background:#E2E8F0"><i>raised</i></span>
+                <span class="sw" style="background:#F8FAFC"><i>field</i></span>
+                <span class="sw" style="background:#CBD5E1"><i>border</i></span>
+              </div>
+              <div class="swatches">
+                <div class="sem-grid" style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;width:100%">
+                  <span class="sem" style="background:#059669;color:#fff"><b>success</b>#059669</span>
+                  <span class="sem" style="background:#B45309;color:#fff"><b>warning</b>#B45309</span>
+                  <span class="sem" style="background:#DC2626;color:#fff"><b>danger</b>#DC2626</span>
+                  <span class="sem" style="background:#0369A1;color:#fff"><b>info</b>#0369A1</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="note">问题集中在冷蓝灰底(F1F5F9 偏蓝)与 warning 橙棕感;绿红档位已工程化。</div>
+    </div>
+    <div>
+      <div class="col-label cand">候选(中性浅灰 + 同族降饱和)</div>
+      <div class="win" style="--bgDeep:#F2F3F4;--surface:#FFFFFF;--surfaceRaised:#E9EBEC;--selection:#DDE9F2;--border:#D3D7DA;--borderStrong:#9BA3A9;--textPrimary:#16181A;--textSecondary:#555C62;--success:#1F7A43;--warning:#9A6B00;--danger:#C73E3E;--info:#0E72A8;--alarmSurface:#F8E3E3;--alarmBorder:#E0A9A9;--alarmText:#A83232;--successSurface:#E2F2E6;--accent:#0E72A8;--accentDeep:#0F6FA3;--successDeep:#1F7A43;--cautionDeep:#B05A17;--dangerDeep:#C73E3E;--fieldBg:#F6F7F8;--marker:#0E72A8;--mapbg:#E7E8E9;--maptext:#555C62;">
+        <div class="topbar">
+          <span class="dot"></span><span class="t1">当前飞机  UAV-01</span><span class="t2">● 已连接</span>
+          <span class="sysbtns"><span class="sysbtn"></span><span class="sysbtn"></span></span>
+        </div>
+        <div class="body-row">
+          <div class="map-area">地图区(底图影像)</div>
+          <div class="panel">
+            <div class="trow"><span class="k">高度</span><span class="v">124.5</span><span class="u">m</span></div>
+            <div class="trow"><span class="k">速度</span><span class="v">13.2</span><span class="u">m/s</span></div>
+            <div class="trow warn"><span class="k">电压</span><span class="v">21.4</span><span class="u">V</span></div>
+            <div class="trow bad"><span class="k">链路</span><span class="v">-94</span><span class="u">dBm</span></div>
+            <div class="badges">
+              <span class="bdg ok">系统正常</span><span class="bdg warn">压降</span>
+              <span class="bdg bad">GPS 不可飞</span><span class="bdg info">RTK</span>
+            </div>
+            <div class="btns">
+              <span class="btn acc">起飞</span><span class="btn grn">降落</span>
+              <span class="btn amb">返航</span><span class="btn red">解锁</span>
+            </div>
+            <div class="selrow"><span class="pill on">详情</span><span class="pill">曲线</span><span class="pill">航线</span></div>
+            <div>
+              <div class="swatches">
+                <span class="sw" style="background:#F2F3F4"><i>bgDeep</i></span>
+                <span class="sw" style="background:#FFFFFF"><i>surface</i></span>
+                <span class="sw" style="background:#E9EBEC"><i>raised</i></span>
+                <span class="sw" style="background:#F6F7F8"><i>field</i></span>
+                <span class="sw" style="background:#D3D7DA"><i>border</i></span>
+              </div>
+              <div class="swatches">
+                <div class="sem-grid" style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;width:100%">
+                  <span class="sem" style="background:#1F7A43;color:#fff"><b>success</b>#1F7A43</span>
+                  <span class="sem" style="background:#9A6B00;color:#fff"><b>warning</b>#9A6B00</span>
+                  <span class="sem" style="background:#C73E3E;color:#fff"><b>danger</b>#C73E3E</span>
+                  <span class="sem" style="background:#0E72A8;color:#fff"><b>info</b>#0E72A8</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="note">语义色与深色板同族(Auterion 深浅各一档),白底对比均 ≥5:1;冷蓝感消除。</div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 柔雾 ============ -->
+<div class="theme-block">
+  <div class="theme-title"><h2>柔雾主题</h2><span>既定 Catppuccin Frappé,本次不调整(低饱和蓝紫调为刻意选择,WCAG 已修)</span></div>
+  <div class="pair">
+    <div>
+      <div class="col-label">现状(= 候选,保持)</div>
+      <div class="win" style="--bgDeep:#292C3C;--surface:#303446;--surfaceRaised:#414559;--selection:#3B4262;--border:#51576D;--borderStrong:#626880;--textPrimary:#C6D0F5;--textSecondary:#ABB2D1;--success:#A6D189;--warning:#E5C890;--danger:#F2A5AB;--info:#85C1DC;--alarmSurface:#4E2A34;--alarmBorder:#8F4A52;--alarmText:#F2A5AB;--successSurface:#2A3630;--accent:#8CAAEE;--accentDeep:#4C6EBF;--successDeep:#4E7A40;--cautionDeep:#96591F;--dangerDeep:#A64350;--fieldBg:#2A2E3E;--marker:#8CAAEE;--mapbg:#383B4C;--maptext:#9FA6C4;">
+        <div class="topbar">
+          <span class="dot"></span><span class="t1">当前飞机  UAV-01</span><span class="t2">● 已连接</span>
+          <span class="sysbtns"><span class="sysbtn"></span><span class="sysbtn"></span></span>
+        </div>
+        <div class="body-row">
+          <div class="map-area">地图区(底图影像)</div>
+          <div class="panel">
+            <div class="trow"><span class="k">高度</span><span class="v">124.5</span><span class="u">m</span></div>
+            <div class="trow"><span class="k">速度</span><span class="v">13.2</span><span class="u">m/s</span></div>
+            <div class="trow warn"><span class="k">电压</span><span class="v">21.4</span><span class="u">V</span></div>
+            <div class="trow bad"><span class="k">链路</span><span class="v">-94</span><span class="u">dBm</span></div>
+            <div class="badges">
+              <span class="bdg ok">系统正常</span><span class="bdg warn">压降</span>
+              <span class="bdg bad">GPS 不可飞</span><span class="bdg info">RTK</span>
+            </div>
+            <div class="btns">
+              <span class="btn acc">起飞</span><span class="btn grn">降落</span>
+              <span class="btn amb">返航</span><span class="btn red">解锁</span>
+            </div>
+            <div class="selrow"><span class="pill on">详情</span><span class="pill">曲线</span><span class="pill">航线</span></div>
+            <div>
+              <div class="swatches">
+                <span class="sw" style="background:#292C3C"><i>bgDeep</i></span>
+                <span class="sw" style="background:#303446"><i>surface</i></span>
+                <span class="sw" style="background:#414559"><i>raised</i></span>
+                <span class="sw" style="background:#2A2E3E"><i>field</i></span>
+                <span class="sw" style="background:#51576D"><i>border</i></span>
+              </div>
+              <div class="swatches">
+                <div class="sem-grid" style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;width:100%">
+                  <span class="sem" style="background:#A6D189;color:#23301b"><b>success</b>#A6D189</span>
+                  <span class="sem" style="background:#E5C890;color:#332a15"><b>warning</b>#E5C890</span>
+                  <span class="sem" style="background:#F2A5AB;color:#3a1216"><b>danger</b>#F2A5AB</span>
+                  <span class="sem" style="background:#85C1DC;color:#0e2836"><b>info</b>#85C1DC</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="note">如后续想三主题全同源(Frappé→中性灰),需单独一轮设计,涉及 Frappé WCAG 修正注释的回写。</div>
+    </div>
+    <div>
+      <div class="col-label cand">说明</div>
+      <div class="note" style="margin-top:0">
+        <b>为什么柔雾不动:</b>它是为低刺激环境引入的第三主题(注释记录过逐档 WCAG 修正),
+        与"工程感"是两个方向的目标;强行同源会失去它存在的意义。
+        深色与浅色候选已互为同族(同一组语义色各取深浅一档),切换断裂感主要来自深/浅两板,优先修它们。
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ diff ============ -->
+<div class="theme-block">
+  <div class="theme-title"><h2>深色板逐键 diff</h2><span>候选落地 = Theme.qml 深色板逐键换值,浅色板小调,其余键不动</span></div>
+  <table>
+    <tr><th>token</th><th>现状</th><th>候选</th><th>理由</th></tr>
+    <tr><td>bgDeep</td><td class="c"><span class="chip" style="background:#111827"></span>#111827</td><td class="c"><span class="chip" style="background:#131518"></span>#131518</td><td class="why">slate-900 的蓝底 → 近中性微冷(Auterion 深灰底)</td></tr>
+    <tr><td>surface</td><td class="c"><span class="chip" style="background:#1F2937"></span>#1F2937</td><td class="c"><span class="chip" style="background:#1C1F22"></span>#1C1F22</td><td class="why">同上,中性化;全部文字对比重算后仍 ≥4.5</td></tr>
+    <tr><td>surfaceRaised</td><td class="c"><span class="chip" style="background:#2B3A52"></span>#2B3A52</td><td class="c"><span class="chip" style="background:#282D33"></span>#282D33</td><td class="why">去蓝紫最明显的一档;仍比 surface 高一级</td></tr>
+    <tr><td>fieldBg</td><td class="c"><span class="chip" style="background:#1F2433"></span>#1F2433</td><td class="c"><span class="chip" style="background:#22262A"></span>#22262A</td><td class="why">嵌套控件底去紫调</td></tr>
+    <tr><td>border / strong</td><td class="c">#374151 / #475569</td><td class="c">#34393F / #495057</td><td class="why">跟随底色去蓝</td></tr>
+    <tr><td>accent</td><td class="c"><span class="chip" style="background:#38BDF8"></span>#38BDF8</td><td class="c"><span class="chip" style="background:#2E9BD6"></span>#2E9BD6</td><td class="why">sky-400 亮青 → 降亮稳重中蓝(蓝族不换系)</td></tr>
+    <tr><td>accentBright / info</td><td class="c">#7DD3FC / #0EA5E9</td><td class="c">#62BCE8 / #2E86C8</td><td class="why">跟随主蓝降档;info 保持同族</td></tr>
+    <tr><td>success</td><td class="c"><span class="chip" style="background:#34D399"></span>#34D399</td><td class="c"><span class="chip" style="background:#2DAB62"></span>#2DAB62</td><td class="why">emerald-400 糖果 → Auterion 工程绿,≈5.6:1</td></tr>
+    <tr><td>warning</td><td class="c"><span class="chip" style="background:#FBBF24"></span>#FBBF24</td><td class="c"><span class="chip" style="background:#E0A800"></span>#E0A800</td><td class="why">amber-400 → Auterion 黄,≈7.5:1</td></tr>
+    <tr><td>danger</td><td class="c"><span class="chip" style="background:#F87171"></span>#F87171</td><td class="c"><span class="chip" style="background:#EE5D52"></span>#EE5D52</td><td class="why">red-400 → Radix 红,降饱和同时守住 ≈4.7:1</td></tr>
+    <tr><td>alarmSurface / Text</td><td class="c">#5C1F1F / #FCA5A5</td><td class="c">#3A2224 / #E89491</td><td class="why">告警条底/字同步降饱和,对 ≈5.8:1(现状 4.5)</td></tr>
+    <tr><td>successDeep / cautionDeep 等</td><td class="c">#2E7D32 / #7A4A1D …</td><td class="c">#2D7D4A / #7E4A16 …</td><td class="why">控制按钮深变体逐键跟随语义色微调</td></tr>
+    <tr><td>textPrimary / Soft / Secondary</td><td class="c">#F1F5F9 / #CBD5E1 / #94A3B8</td><td class="c">#F2F4F5 / #C8CCCF / #8D949B</td><td class="why">slate 文字灰 → 中性灰;Secondary 对 surface ≈5.5:1</td></tr>
+    <tr><td>地图/仪表固定组</td><td colspan="3" class="why">overlayDark、hud*、markerBlue、trackOrange、overlayText 等固定 token 全部不动(压影像/暗盘,与 UI 主题无关)</td></tr>
+  </table>
+  <div class="note" style="margin-top:12px">
+    <b>落地路径(选定后):</b>Theme.qml 深色板逐键替换 → 浅色板 8 键微调 → 注释里的对比度备忘逐项更新 →
+    契约测试 <span class="mono">themeSingletonLoadsAndSwitches</span> 的 bgDeep 三值断言同步(#111827→#131518 等)→ qmllint / 构建 / 全量测试 / 冒烟。
+    候选值落定前可先只改语义色 3 键做小步验证。
+  </div>
+</div>
+
+</body>
+</html>

@@ -24,8 +24,8 @@ Rectangle {
     // 全不透明又会打断地图的沉浸感 —— 角标类元素统一用 Theme.overlayDark。
     // 固定暗玻璃组（不随 UI 主题翻转）：按钮压在任意亮暗的地图影像上，
     // 浅色主题下翻成白玻璃会在亮影像上消失 —— 地图叠层跟随影像而非 UI。
-    color: hover.pressed ? "#E60B1220"
-         : hover.containsMouse ? "#E62B3A52"
+    color: hover.pressed ? Theme.overlayBtnPressed
+         : hover.containsMouse ? Theme.overlayBtnHover
          : Theme.overlayDark
     // 键盘可达（C2/WCAG 2.1.1 + 2.4.7）：glyph（"⌖""⤓"）对键盘/读屏用户
     // 不自明 —— Tab 进入 + 回车/空格触发 + 焦点环，Accessible.name 用 toolTip 中文说明。

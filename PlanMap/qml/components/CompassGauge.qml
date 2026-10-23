@@ -1,280 +1,217 @@
 import QtQuick 2.12
+import QtQuick.Shapes 1.12
 
-// 航向罗盘（航空电子 HSI 风格）。
+// 航向罗盘（极简导航风 · 黑盘白字红箭头，2026-10-22 参考件 DroneCompass.qml
+// 换版，替换原 HSI 细针形态）。
 //
-// 2026-10 完整替换为"表盘固定 + 中心指针独立旋转"形态（双层 Canvas）：
-//   · 静态层 dialCanvas：纯色盘面、固定刻度盘（10° 次/30° 主 + N/E/S/W、
-//     航空十位数标签）、北向三角、中性外环——仅尺寸变化时重绘一次
-//   · 动态层 needleCanvas：中心航向指针随 heading 旋转（300ms OutCubic、
-//     最短角差解缠）、返航/航点方位标记、金色机头基准箭头、读数窗
+// 形态（north-up 北向朝上）：刻度盘与 N/E/S/W 方位标识固定不动，中央红色
+// 双瓣导航箭头绕盘心旋转、箭尖指向当前航向，航向读数在盘外底部。全部
+// 矢量图元（Rectangle/Text/Shape）：刻度与字母加载一次零重绘，遥测只改
+// 变箭头 rotation——GPU 合成，零 Canvas 位图。
 //
-// 去装饰化（P3）：初版的径向渐变底盘、每刻度 2px 发光、全盘玻璃高光/
-// 暗角、霓虹青主色均为装饰堆料，参考真实 HSI/PFD 回归朴素——纯色近黑
-// 盘面、白/灰刻度、零发光。发光在强光野外的可读性反而更差。
+// 对参考件的合规改造（P3 去装饰化沿革）：
+//   · 参考件的窗口渐变底 / 中央柔光 RadialGradient / 盘面与箭头 DropShadow
+//     投影一律不引入——发光投影在强光野外降低可读性，且组件压在右栏深底上；
+//   · 盘面/描边回归仪表族令牌 hudPanel/hudBezel（参考件纯黑 #080a0d 贴近
+//     黑背景糊成一团，与 2026-10-16 盘面提亮结论一致）；
+//   · 红色箭头三色收编为仪表令牌（hudNeedle/hudNeedleDeep/hudNeedleRidge），
+//     是"当前航向所指"的信息编码固定色（与 hudSky/hudGround 同性质）；
+//   · 字体家族走 Theme 单一真相（字母 sans / 读数等宽），字号走仪表族
+//     令牌钳制下限——106 槽位按参考件 500 盘等比换算后刻度/字母过细。
 //
 // 业务契约（与 main.qml 绑定、tst_mapqml 锚定一致）：
 //   valid=false 不是"航向未知读数"，必须显示"无航向数据"遮罩。
-//   homeBearing（返航方位）/ waypointBearing（航点方位）用绝对方位角，
-//   -1 = 无数据（对应标记隐藏）——这两个"该往哪转"的标记必须保留。
+//   homeBearing（返航方位）用绝对方位角，-1 = 无数据——盘面白环已按
+//   用户要求退役（2026-10-23），数值仍经 Accessible 语义层报告。
+//   航点方位标记已按用户要求退役（2026-10-22），"该往哪飞"由地图
+//   航线与任务进度竖条承担。
 Item {
     id: root
 
     property real heading: 0
     property real homeBearing: -1
-    property real waypointBearing: -1
     property bool valid: true
 
     implicitWidth: 106
     implicitHeight: 106
 
     // 色板统一走 Theme 单例（视觉体系单一真相）
-    readonly property color cPrimary:   Theme.hudPrimary
-    readonly property color cGold:      Theme.hudGold
-    readonly property color cMinorTick: Theme.hudMinor
-    readonly property string monoFamily:
-        Qt.platform.os === "windows" ? "Consolas"
-      : Qt.platform.os === "osx"    ? "Menlo"
-      : "DejaVu Sans Mono"
+    readonly property color cTick:       Theme.hudPrimary      // 刻度/方位字母/箭头白描边
+    readonly property color cNeedle:     Theme.hudNeedle       // 箭头受光瓣（亮红）
+    readonly property color cNeedleDeep: Theme.hudNeedleDeep   // 箭头背光瓣（暗红）
+    readonly property color cRidge:      Theme.hudNeedleRidge  // 箭头中央脊线高光
 
-    // 解缠显示值：359°↔0° 交界取最短角差，指针不反向扫大半圈；
-    // 300ms OutCubic（规范 300~500ms，起步即满速、低滞后）。
+    // ---- 几何：盘面占上部，读数行贴底（参考件"盘外底部读数"布局）----
+    readonly property real _readoutH: Math.max(Theme.fontGaugeTick, Math.round(height * 0.11))
+    readonly property real _R: Math.min(width, height - _readoutH - 2) / 2
+    readonly property real _cx: width / 2
+    readonly property real _cy: _R + 1
+    // 参考件按 500 见方（盘半径 238）设计，细元素等比换算 + 可读下限钳制
+    readonly property real _k: _R / 238
+
+    // 航向三位数格式（读数行）
+    function pad3(v) {
+        var n = Math.round(((v % 360) + 360) % 360) % 360
+        return ("00" + n).slice(-3)
+    }
+    // 箭头折线路径：参考件固定点集 × 缩放因子 _k（closed=false 为开放折线，
+    // 用于中央脊线）
+    function arrowPath(pts, closed) {
+        var d = "M " + (pts[0][0] * _k).toFixed(2) + " " + (pts[0][1] * _k).toFixed(2)
+        for (var i = 1; i < pts.length; i++)
+            d += " L " + (pts[i][0] * _k).toFixed(2) + " " + (pts[i][1] * _k).toFixed(2)
+        return closed ? d + " Z" : d
+    }
+    // 参考件箭头点集（本地坐标 150×240，中轴 x=75，箭尖朝上；pivot 在盘心，
+    // 形状整体前伸——箭尖距盘心 123、尾角 64，恒在方位标记环 0.62R 内侧）
+    readonly property var _ptsOutline: [[75, 2], [140, 189], [75, 152], [10, 189]]
+    readonly property var _ptsLeft:    [[75, 2], [10, 189], [75, 152]]
+    readonly property var _ptsRight:   [[75, 2], [140, 189], [75, 152]]
+    readonly property var _ptsRidge:   [[75, 6], [75, 150]]
+
+    // 解缠显示值：359°↔0° 交界取最短角差，箭头不反向扫大半圈；
+    // 300ms OutCubic（规范 300~500ms，起步即满速、低滞后；仪表平滑，
+    // 不在 ≤240ms 动效预算约束内）。
     property real _dispHeading: 0
     Behavior on _dispHeading { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
 
-    // 读屏可达（P1 评审修复）：Canvas 是哑元素，读屏用户原本感知不到航向
-    // 与两个"该往哪转"的方位标记，invalid 遮罩（"无航向数据"）同样不可达。
-    // 返航/航点方位是罗盘独有的判读信息，一并进入语义层。
+    // 读屏可达（P1 评审修复）：返航方位是罗盘独有的判读信息，
+    // invalid 遮罩（"无航向数据"）同样不可达，一并进入语义层。
     Accessible.role: Accessible.Graphic
     Accessible.name: valid
         ? "航向罗盘：航向 " + Math.round(heading) + " 度"
           + (homeBearing >= 0 ? "，返航方位 " + Math.round(homeBearing) + " 度" : "")
-          + (waypointBearing >= 0 ? "，航点方位 " + Math.round(waypointBearing) + " 度" : "")
         : "航向罗盘：无航向数据"
-    // 初始化：onCompleted 直接同步调用 _rebuild() 建立几何缓存。
-    // ⚠ 不能只依赖 onWidthChanged → Qt.callLater：加载期排队的 callLater
-    // 回调存在丢失风险（实测 106px 实例 geo 建立失败、Canvas 整体不渲染，
-    // 表现即"罗盘不显示"）——同步初始化是唯一可靠路径。
-    Component.onCompleted: {
-        _dispHeading = heading
-        _rebuild()
-    }
+
+    Component.onCompleted: _dispHeading = heading
     onHeadingChanged: {
         if (!valid) return
         var d = ((heading - _dispHeading + 540) % 360) - 180
         _dispHeading = ((_dispHeading + d) % 360 + 360) % 360
     }
-    onValidChanged: {
-        if (valid) _dispHeading = heading
-        dialCanvas.requestPaint()
-        needleCanvas.requestPaint()
+    onValidChanged: if (valid) _dispHeading = heading
+
+    // 盘面（仪表族纯色近黑圆 + 描边）。invalid 态同样画完整盘面
+    //（刻度/字母），由上层遮罩表达状态——箭头与读数按 valid 隐藏，
+    // 不伪装读数。
+    Rectangle {
+        x: root._cx - width / 2
+        y: root._cy - height / 2
+        width: root._R * 2 + 2
+        height: width
+        radius: width / 2
+        color: Theme.hudPanel
+        border.width: 2
+        border.color: Theme.hudBezel
     }
 
-    Timer {
-        id: repaintTimer
-        interval: 33
-        onTriggered: needleCanvas.requestPaint()
-    }
-    on_DispHeadingChanged: repaintTimer.restart()
-    onHomeBearingChanged: needleCanvas.requestPaint()
-    onWaypointBearingChanged: needleCanvas.requestPaint()
-    // 主题过渡（P2 双主题）：外环 gaugeRing 随 UI 主题（罗盘内盘是暗玻璃
-    // 军标风格固定），Canvas 不追踪绑定——挂 themeProgress 触发静态层重绘。
-    Connections {
-        target: Theme
-        onThemeProgressChanged: dialCanvas.requestPaint()
-    }
-
-    // 静态刻度表（预生成缓存）：每 10° 一刻度，30° 倍数为主刻度带标签
-    readonly property var cardMarks: {
-        var a = []
-        var cardinal = { 0: "N", 90: "E", 180: "S", 270: "W" }
-        for (var d = 0; d < 360; d += 10) {
-            var isMajor = d % 30 === 0
-            a.push({
-                deg: d, major: isMajor,
-                label: isMajor ? (cardinal[d] !== undefined ? cardinal[d] : String(d / 10)) : ""
-            })
+    // ---- 固定刻度盘（north-up，不随 heading 旋转，零动画零重绘）----
+    // 每 30° 一条白色短刻度（共 12 条，参考件极简刻度）：中心落在极坐标
+    // 0.91R 上，自身旋转 a 保持径向朝向
+    Repeater {
+        model: 12
+        delegate: Rectangle {
+            property real a: index * 30
+            width: Math.max(1.5, 4.5 * root._k)
+            height: Math.max(root._R * 0.09, 20 * root._k)
+            radius: width / 2
+            color: root.cTick
+            x: root._cx + root._R * 0.91 * Math.sin(a * Math.PI / 180) - width / 2
+            y: root._cy - root._R * 0.91 * Math.cos(a * Math.PI / 180) - height / 2
+            rotation: a
         }
-        return a
     }
 
-    // ===== 几何缓存（root 级单一来源，两层 Canvas 共用）=====
-    // 指针旋转围绕与盘面同一 (cx, cy) → 旋转中心严格对齐。
-    property var geo: null
-    onWidthChanged:  Qt.callLater(_rebuild)
-    onHeightChanged: Qt.callLater(_rebuild)
-    function _rebuild() {
-        if (width < 8 || height < 8) return
-        var R = Math.min(width, height) / 2 - 2
-        geo = {
-            cx: width / 2, cy: height / 2, R: R,
-            tickFont:     Math.max(12, Math.round(R * 0.085)),
-            cardinalFont: Math.max(12, Math.round(R * 0.105)),
-            readoutFont:  Math.max(12, Math.round(R * 0.14)),
-            hdgTagFont:   Math.max(12, Math.round(R * 0.062))
+    // 主方位字母 N/E/S/W（固定水平不旋转——标签进旋转子树会被双重变换
+    // 到 2×deg 方向且文字倒置，前版实证的坑，标签必须留在极坐标定位层）
+    Repeater {
+        model: [
+            { a: 0,   t: "N" },
+            { a: 90,  t: "E" },
+            { a: 180, t: "S" },
+            { a: 270, t: "W" }
+        ]
+        delegate: Text {
+            property real a: modelData.a
+            text: modelData.t
+            color: root.cTick
+            font.pixelSize: Math.max(Theme.fontGaugeTick, Math.round(root._R * 0.155))
+            font.bold: true
+            font.family: Theme.fontFamilyUi
+            width: font.pixelSize * 1.8
+            horizontalAlignment: Text.AlignHCenter
+            x: root._cx + root._R * 0.72 * Math.sin(a * Math.PI / 180) - width / 2
+            y: root._cy - root._R * 0.72 * Math.cos(a * Math.PI / 180) - height / 2
         }
-        dialCanvas.requestPaint()
-        needleCanvas.requestPaint()
     }
 
-    // ==================== 静态层：盘面（固定不旋转）=======================
-    Canvas {
-        id: dialCanvas
-        anchors.fill: parent
-        antialiasing: true
-        onAvailableChanged: requestPaint()
+    // ---- 中央红色导航箭头：绕盘心旋转的独立层，箭尖指向当前航向 ----
+    // Shape 的 PathSvg 点集经 arrowPath() 按 _k 等比生成，整个罗盘随
+    // 槽位尺寸缩放（参考件 500 盘的矢量形态在任意尺寸下保持比例）。
+    Item {
+        id: arrowPivot
+        x: root._cx
+        y: root._cy
+        width: 0; height: 0
+        rotation: root._dispHeading   // 0°→指上(N)，顺时针增大
+        visible: root.valid
 
-        onPaint: {
-            if (!root.geo) return
-            var ctx = getContext("2d")
-            var cx = root.geo.cx, cy = root.geo.cy, R = root.geo.R
-            ctx.clearRect(0, 0, width, height)
+        Shape {
+            id: navArrow
+            x: -75 * root._k
+            y: -125 * root._k
+            width: 150 * root._k
+            height: 240 * root._k
 
-            // ---- 盘面（纯色近黑，真实 HSI 惯例；替代旧径向渐变玻璃底）----
-            ctx.fillStyle = Theme.hudPanel.toString()
-            ctx.beginPath(); ctx.arc(cx, cy, R, 0, 2 * Math.PI); ctx.fill()
-
-            // ---- 外环 ----
-            // invalid 态同样画完整盘面（刻度/标签/北三角），由上层半透明
-            // 遮罩 + "无航向数据"文字表达状态——此前 invalid 只画暗灰轮廓，
-            // 与面板同色系导致整个组件视觉上近乎隐形（"罗盘不显示"根因）。
-            // 指针与读数窗仍在动态层按 valid 早退，不伪装读数。
-            ctx.strokeStyle = Theme.gaugeRing.toString()
-            ctx.lineWidth = 2
-            ctx.beginPath(); ctx.arc(cx, cy, R, 0, 2 * Math.PI); ctx.stroke()
-
-            // ---- 固定刻度盘（不随 heading 旋转，无任何动画/位移）。零发光。----
-            ctx.save()
-            ctx.beginPath(); ctx.arc(cx, cy, R - 1, 0, 2 * Math.PI); ctx.clip()
-            ctx.textAlign = "center"; ctx.textBaseline = "middle"
-            for (var i = 0; i < cardMarks.length; i++) {
-                var m = cardMarks[i]
-                var rad = (m.deg - 90) * Math.PI / 180    // 0° 在正上方（航空约定）
-                var cosr = Math.cos(rad), sinr = Math.sin(rad)
-                var len = m.major ? R * 0.13 : R * 0.06
-                ctx.strokeStyle = m.major ? cPrimary.toString() : cMinorTick.toString()
-                ctx.lineWidth = m.major ? 1.5 : 1         // 1px 细线刻度风格
-                ctx.beginPath()
-                ctx.moveTo(cx + cosr * (R * 0.96 - len), cy + sinr * (R * 0.96 - len))
-                ctx.lineTo(cx + cosr * R * 0.96, cy + sinr * R * 0.96)
-                ctx.stroke()
-                if (m.major) {
-                    var isCardinal = m.label.length === 1 && isNaN(m.label)
-                    ctx.fillStyle = isCardinal ? cPrimary.toString() : cMinorTick.toString()
-                    ctx.font = (isCardinal ? "bold " : "") + (isCardinal ? root.geo.cardinalFont : root.geo.tickFont) + "px " + monoFamily
-                    ctx.fillText(m.label, cx + cosr * R * 0.72, cy + sinr * R * 0.72)
-                }
+            ShapePath {                       // 白色描边底（外扩形成白边）
+                fillColor: root.cTick
+                strokeColor: root.cTick
+                strokeWidth: Math.max(1.2, 5 * root._k)
+                joinStyle: ShapePath.RoundJoin
+                capStyle: ShapePath.RoundCap
+                PathSvg { path: root.arrowPath(root._ptsOutline, true) }
             }
-            // 北向三角：盘面 0° 处（盘固定 → 恒在正上方）
-            ctx.fillStyle = cPrimary.toString()
-            var nRad = -Math.PI / 2
-            ctx.beginPath()
-            ctx.moveTo(cx + Math.cos(nRad) * R * 0.985, cy + Math.sin(nRad) * R * 0.985)
-            ctx.lineTo(cx + Math.cos(nRad - 0.10) * R * 0.86, cy + Math.sin(nRad - 0.10) * R * 0.86)
-            ctx.lineTo(cx + Math.cos(nRad + 0.10) * R * 0.86, cy + Math.sin(nRad + 0.10) * R * 0.86)
-            ctx.closePath(); ctx.fill()
-            ctx.restore()   // 视口裁剪结束
+            ShapePath {                       // 左瓣（暗红 · 背光面）
+                fillColor: root.cNeedleDeep
+                strokeColor: "transparent"
+                PathSvg { path: root.arrowPath(root._ptsLeft, true) }
+            }
+            ShapePath {                       // 右瓣（亮红 · 受光面）
+                fillColor: root.cNeedle
+                strokeColor: "transparent"
+                PathSvg { path: root.arrowPath(root._ptsRight, true) }
+            }
+            ShapePath {                       // 中央脊线（立体折痕）
+                fillColor: "transparent"
+                strokeColor: root.cRidge
+                strokeWidth: Math.max(1, 2 * root._k)
+                capStyle: ShapePath.RoundCap
+                PathSvg { path: root.arrowPath(root._ptsRidge, false) }
+            }
         }
     }
 
-    // ============ 动态层：指针 + 方位标记 + 读数窗（按需重绘）============
-    Canvas {
-        id: needleCanvas
-        anchors.fill: parent
-        antialiasing: true
-        onAvailableChanged: requestPaint()
+    // ---- 方位标记 ----
+    // homeBearing 空心白环（0.62R 处小圆圈）已按用户要求退役
+    //（2026-10-23"罗盘内的小圆圈可以删除掉了"）。属性与读屏语义保留：
+    // 返航方位数值仍经 Accessible.name 报告，main.qml 绑定不断（契约
+    // 测试锚定），只是不再画盘面圆环。
 
-        onPaint: {
-            if (!root.geo || !root.valid) return
-            var ctx = getContext("2d")
-            var cx = root.geo.cx, cy = root.geo.cy, R = root.geo.R
-            ctx.clearRect(0, 0, width, height)
-            ctx.save()
-            ctx.beginPath(); ctx.arc(cx, cy, R - 1, 0, 2 * Math.PI); ctx.clip()
-
-            // ---- 返航/航点方位标记（绝对方位，固定盘面位置）。零发光。----
-            // homeBearing：空心白环（返航）
-            if (homeBearing >= 0) {
-                var hr = (homeBearing - 90) * Math.PI / 180
-                var ringR = R * 0.62
-                ctx.strokeStyle = cPrimary.toString()
-                ctx.lineWidth = 2
-                ctx.beginPath()
-                ctx.arc(cx + Math.cos(hr) * ringR, cy + Math.sin(hr) * ringR, R * 0.07, 0, 2 * Math.PI)
-                ctx.stroke()
-            }
-            // waypointBearing：实心三角（航点，与地图航线同色——mapRoute
-            // 固定亮青是信息编码而非装饰，罗盘内盘暗色不随主题，
-            // 信息色随主题会在暗盘上翻转）
-            if (waypointBearing >= 0) {
-                var br = (waypointBearing - 90) * Math.PI / 180
-                var tip = R * 0.86, base = R * 0.74, half = 0.10
-                ctx.fillStyle = Theme.mapRoute.toString()
-                ctx.beginPath()
-                ctx.moveTo(cx + Math.cos(br) * tip, cy + Math.sin(br) * tip)
-                ctx.lineTo(cx + Math.cos(br - half) * base, cy + Math.sin(br - half) * base)
-                ctx.lineTo(cx + Math.cos(br + half) * base, cy + Math.sin(br + half) * base)
-                ctx.closePath(); ctx.fill()
-            }
-
-            // ---- 中心航向指针：随 heading 平滑旋转的独立箭头 ----
-            // translate 后原点即圆心（geo 与盘面同一来源 → 旋转中心严格对齐）。
-            // 本坐标系内一律相对坐标——叠加 cx/cy 会双重平移把指针画出画布
-            // （上一版缺陷记录，勿回退）。
-            ctx.save()
-            ctx.translate(cx, cy)
-            ctx.rotate(_dispHeading * Math.PI / 180)   // 0°→指上(N)，顺时针增大
-            // 主针（亮灰白）：细长箭头形，尖端指向航向方位
-            ctx.fillStyle = cPrimary.toString()
-            ctx.beginPath()
-            ctx.moveTo(0, -R * 0.60)                   // 尖端（不触及标签环 R*0.72）
-            ctx.lineTo(-R * 0.045, -R * 0.08)
-            ctx.lineTo(R * 0.045, -R * 0.08)
-            ctx.closePath(); ctx.fill()
-            // 尾针（中灰）：反方向短尾，便于辨认指向
-            ctx.fillStyle = cMinorTick.toString()
-            ctx.beginPath()
-            ctx.moveTo(0, R * 0.22)
-            ctx.lineTo(-R * 0.028, 0)
-            ctx.lineTo(R * 0.028, 0)
-            ctx.closePath(); ctx.fill()
-            // 中心轴帽（金色小圆点，压住针根交界）
-            ctx.fillStyle = cGold.toString()
-            ctx.beginPath(); ctx.arc(0, 0, R * 0.032, 0, 2 * Math.PI); ctx.fill()
-            ctx.restore()   // 指针旋转坐标系结束
-
-            // ---- 顶部固定航向指示箭头（金色机头基准，不随指针旋转）----
-            ctx.fillStyle = cGold.toString()
-            ctx.beginPath()
-            ctx.moveTo(cx, cy - R * 0.84)              // 尖端指向盘面（机头方向）
-            ctx.lineTo(cx - R * 0.055, cy - R * 0.985)
-            ctx.lineTo(cx + R * 0.055, cy - R * 0.985)
-            ctx.closePath(); ctx.fill()
-
-            // ---- 中心航向读数窗（等宽字体，实时数值；盖住指针根部）----
-            // 纯黑底 + 中性描边 + 白字（真实 HSI 读数窗惯例，无发光无玻璃）。
-            var bw = R * 0.52, bh = R * 0.20
-            ctx.fillStyle = Theme.hudPanel.toString()
-            ctx.fillRect(cx - bw / 2, cy - bh / 2, bw, bh)
-            ctx.strokeStyle = Theme.hudBezel.toString()
-            ctx.lineWidth = 1
-            ctx.strokeRect(cx - bw / 2, cy - bh / 2, bw, bh)
-            var hdg = Math.round(((_dispHeading % 360) + 360) % 360)
-            ctx.fillStyle = cPrimary.toString()
-            ctx.font = "bold " + root.geo.readoutFont + "px " + monoFamily
-            ctx.textAlign = "center"; ctx.textBaseline = "middle"
-            ctx.fillText(hdg.toString().padStart(3, "0") + "\u00B0", cx, cy)
-            // "HDG" 小标签（读数窗上方）
-            ctx.font = root.geo.hdgTagFont + "px " + monoFamily
-            ctx.fillText("HDG", cx, cy - bh / 2 - root.geo.hdgTagFont * 0.8)
-
-            ctx.restore()   // 视口裁剪结束
-        }
+    // ---- 底部航向读数（参考件"盘外底部"位置，等宽字体）----
+    Text {
+        visible: root.valid
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: root.height - root._readoutH + (root._readoutH - height) / 2
+        text: "HEADING " + root.pad3(root.heading) + "°"
+        font.pixelSize: Theme.fontGaugeTick
+        font.bold: true
+        font.family: Theme.fontFamilyMono
+        color: Theme.hudMinor
     }
 
     // 无效遮罩（测试锚定："无航向数据"字符串不得改动）。
-    // 用 hudMask/hudMaskText 固定暗玻璃：仪表球本身不随主题，遮罩跟着翻
-    // 会在浅色主题下变成白玻璃压暗盘的怪异混搭。
+    // 用 hudMask 固定暗玻璃：仪表球本身不随主题，遮罩跟着翻会在浅色
+    // 主题下变成白玻璃压暗盘的怪异混搭。
     Rectangle {
         anchors.fill: parent
         radius: width / 2
@@ -283,7 +220,7 @@ Item {
         Text {
             anchors.centerIn: parent
             text: "无航向数据"
-            font.pixelSize: 10
+            font.pixelSize: Theme.fontGaugeTick
             font.bold: true
             color: Theme.hudMaskText
         }

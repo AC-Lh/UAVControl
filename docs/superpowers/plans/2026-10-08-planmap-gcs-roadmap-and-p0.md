@@ -1,6 +1,8 @@
 # PlanMap 地面站功能路线与 P0 实施计划
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+>
+> **2026-10-20 更新**：产品优先级任务总规划已迁移至 [2026-10-20 任务总规划](2026-10-20-planmap-product-roadmap-p0-p1-p2.md)，本文第二节"总体路线"的 P0/P1/P2 排定不再作为优先级依据；本文的 P0 设计与验收细节仍是有效实现基线。
 
 **Goal:** 将 PlanMap 从“遥测显示与基础航线编辑原型”逐步建设为具备飞行安全闭环、任务规划、配置诊断和多机管理能力的地面站，并首先完成仅供显式启用的 SITL 飞行控制闭环。
 

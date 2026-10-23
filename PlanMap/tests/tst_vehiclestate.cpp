@@ -3,6 +3,9 @@
 #include "mavlinkchannel.h"
 #include "core/vehiclestate.h"
 
+#include <cstring>
+#include <limits>
+
 #include <QtTest>
 
 namespace {
@@ -151,6 +154,32 @@ mavlink_message_t disarmedHeartbeatMessage()
     return msg;
 }
 
+// 动力遥测（2026-10-22 动力页签）：输出通道 PWM + 电调遥测 1-4
+mavlink_message_t servoOutputRawMessage(uint16_t s1, uint16_t s2,
+                                        uint16_t s3, uint16_t s4,
+                                        uint8_t port = 0)
+{
+    mavlink_message_t msg{};
+    mavlink_msg_servo_output_raw_pack(1, 1, &msg, 1000, port,
+                                      s1, s2, s3, s4, 0, 0, 0, 0,
+                                      0, 0, 0, 0, 0, 0, 0, 0);
+    return msg;
+}
+
+mavlink_message_t escTelemetryMessage(const int8_t *temperature,
+                                      const uint16_t *current,
+                                      const uint16_t *rpm)
+{
+    mavlink_message_t msg{};
+    const uint16_t volts[4] = {2240, 2240, 2240, 2240};
+    const uint16_t totals[4] = {0, 0, 0, 0};
+    const uint16_t counts[4] = {1, 1, 1, 1};
+    mavlink_msg_esc_telemetry_1_to_4_pack(1, 1, &msg,
+                                          reinterpret_cast<const uint8_t *>(temperature),
+                                          volts, current, totals, rpm, counts);
+    return msg;
+}
+
 mavlink_message_t radioStatusMessage(uint8_t rssi, uint8_t remrssi, uint8_t txbuf,
                                      uint8_t noise, uint8_t remnoise,
                                      uint16_t rxerrors, uint16_t fixed)
@@ -158,6 +187,15 @@ mavlink_message_t radioStatusMessage(uint8_t rssi, uint8_t remrssi, uint8_t txbu
     mavlink_message_t msg{};
     mavlink_msg_radio_status_pack(1, 1, &msg, rssi, remrssi, txbuf, noise,
                                   remnoise, rxerrors, fixed);
+    return msg;
+}
+
+// 机体振动（2026-10-23 L3）：VIBRATION 三轴 + 三轴削波累计
+mavlink_message_t vibrationMessage(float x, float y, float z,
+                                   uint32_t clip0, uint32_t clip1, uint32_t clip2)
+{
+    mavlink_message_t msg{};
+    mavlink_msg_vibration_pack(1, 1, &msg, 0, x, y, z, clip0, clip1, clip2);
     return msg;
 }
 
@@ -694,6 +732,27 @@ void TestVehicleState::radioStatusBecomesStale()
     QVERIFY(!state.property("radioStatusValid").toBool());
 }
 
+// 空速有效性（impeccable critique 2026-10-20）：未装空速传感器时
+// VFR_HUD.airspeed 恒报 0、navigationValid 区分不了——airspeedValid
+// 必须由 SYS_STATUS 差压位（present+enabled+health 三有）门控。
+void TestVehicleState::airspeedValidFollowsDifferentialPressureBits()
+{
+    VehicleState state;
+    state.handleMessage(heartbeatMessage());
+    state.handleMessage(navigationMessage());   // airspeed = 0.0f
+    QVERIFY(!state.airspeedValid());            // SYS_STATUS 未收 → 未知
+
+    const quint32 dp = MAV_SYS_STATUS_SENSOR_DIFFERENTIAL_PRESSURE;
+    state.handleMessage(sysStatusMessage(dp, dp, dp));
+    QVERIFY(state.airspeedValid());             // 三有 → 有效
+
+    state.handleMessage(sysStatusMessage(dp, dp, 0));
+    QVERIFY(!state.airspeedValid());            // 健康位缺 → 故障即无效
+
+    state.handleMessage(sysStatusMessage(0, 0, 0));
+    QVERIFY(!state.airspeedValid());            // 未安装 → 无效
+}
+
 void TestVehicleState::systemSensorsDistinguishHealthStates()
 {
     const quint32 gyro = MAV_SYS_STATUS_SENSOR_3D_GYRO;
@@ -710,7 +769,7 @@ void TestVehicleState::systemSensorsDistinguishHealthStates()
     QVERIFY(state.property("sysStatusValid").toBool());
     const QVariantList sensors = state.property("sensorHealth").toList();
     QCOMPARE(sensors.size(), 6);
-    QCOMPARE(sensors.at(0).toMap().value("name").toString(), QStringLiteral("陀螺仪"));
+    QCOMPARE(sensors.at(0).toMap().value("name").toString(), QStringLiteral("主陀螺仪"));
     QCOMPARE(sensors.at(0).toMap().value("status").toString(), QStringLiteral("正常"));
     QCOMPARE(sensors.at(1).toMap().value("status").toString(), QStringLiteral("正常"));
     QCOMPARE(sensors.at(2).toMap().value("status").toString(), QStringLiteral("故障"));
@@ -814,4 +873,161 @@ void TestVehicleState::observedArmedDurationHasExplicitSource()
     QCOMPARE(state.property("flightTimeSeconds").toDouble(), finalSeconds);
     QCOMPARE(state.property("flightTimeSource").toString(),
              QStringLiteral("ground_station_armed"));
+}
+
+// AUTOPILOT_VERSION 解析（详情页固件识别数据源）：
+// flight_sw_version 是 v2 编码 major<<24|minor<<16|patch<<8|type，
+// git hash 按 ASCII 字符串显示（QGC/Mission Planner 同款约定）。
+void TestVehicleState::autopilotVersionDecodesFirmwareIdentity()
+{
+    VehicleState state;
+    QVERIFY(!state.property("firmwareValid").toBool());
+
+    mavlink_autopilot_version_t av{};
+    av.capabilities = 0;
+    // 4.5.3 official（type=4）：major 4 / minor 5 / patch 3
+    av.flight_sw_version = (4u << 24) | (5u << 16) | (3u << 8) | 4u;
+    const char hash[8] = { 'a', '3', 'f', '9', 'c', '1', 'd', '7' };
+    std::memcpy(av.flight_custom_version, hash, 8);
+    av.board_version = 477;
+
+    mavlink_message_t msg{};
+    mavlink_msg_autopilot_version_encode(1, 1, &msg, &av);
+    state.handleMessage(msg);
+
+    QVERIFY(state.property("firmwareValid").toBool());
+    QCOMPARE(state.property("firmwareVersion").toString(),
+             QStringLiteral("4.5.3"));
+    QCOMPARE(state.property("firmwareGitHash").toString(),
+             QStringLiteral("a3f9c1d7"));
+    QCOMPARE(state.property("boardVersion").toInt(), 477);
+
+    // dev 档（type=0）版本号带 -dev 后缀
+    mavlink_autopilot_version_t dev{};
+    dev.flight_sw_version = (4u << 24) | (6u << 16) | (0u << 8) | 0u;
+    mavlink_message_t devMsg{};
+    mavlink_msg_autopilot_version_encode(1, 1, &devMsg, &dev);
+    state.handleMessage(devMsg);
+    QCOMPARE(state.property("firmwareVersion").toString(),
+             QStringLiteral("4.6.0-dev"));
+}
+
+// 动力遥测：SERVO_OUTPUT_RAW（MAIN 输出 PWM）与 ESC_TELEMETRY_1_TO_4
+//（转速/温度/电流）按字段有效性进 motors（动力页签数据源）
+void TestVehicleState::servoAndEscTelemetryFeedMotors()
+{
+    VehicleState state;
+    QVERIFY(!state.property("motorsValid").toBool());
+
+    state.handleMessage(servoOutputRawMessage(1500, 1200, 0, 0));
+    const QVariantList motors = state.property("motors").toList();
+    QCOMPARE(motors.size(), 4);
+    // MAIN 1-2 已配置（>0）有效；3-4 未配置通道报 0 → 不伪装有效
+    QVERIFY(motors[0].toMap().value("pwmValid").toBool());
+    QCOMPARE(motors[0].toMap().value("pwmUs").toInt(), 1500);
+    QVERIFY(motors[1].toMap().value("pwmValid").toBool());
+    QVERIFY(!motors[2].toMap().value("pwmValid").toBool());
+    QVERIFY(!motors[3].toMap().value("pwmValid").toBool());
+    // ESC 尚未上报：转速/温度/电流无源（pwm 源已足以点亮 motorsValid）
+    QVERIFY(!motors[0].toMap().value("rpmValid").toBool());
+    QVERIFY(state.property("motorsValid").toBool());
+
+    const int revisionAfterServo = state.property("motorsRevision").toInt();
+
+    // ESC 遥测：M4 温度 0 哨兵（无传感器）→ 该项无效，其余全有效
+    const int8_t temps[4] = {45, 50, 75, 0};
+    const uint16_t currents[4] = {850, 900, 1000, 0};
+    const uint16_t rpms[4] = {5200, 5300, 5400, 5500};
+    state.handleMessage(escTelemetryMessage(temps, currents, rpms));
+
+    QVERIFY(state.property("motorsRevision").toInt() > revisionAfterServo);
+    const QVariantList after = state.property("motors").toList();
+    QCOMPARE(after[0].toMap().value("rpm").toInt(), 5200);
+    QCOMPARE(after[0].toMap().value("tempC").toInt(), 45);
+    QVERIFY(qAbs(after[0].toMap().value("currentA").toDouble() - 8.5) < 0.001);
+    QVERIFY(after[3].toMap().value("rpmValid").toBool());
+    QVERIFY(!after[3].toMap().value("tempValid").toBool());
+    QVERIFY(state.property("motorsValid").toBool());
+}
+
+// AUX（port=1）是云台/灯光等外设输出，不得顶掉 MAIN 电机读数
+void TestVehicleState::auxPortServoOutputIsIgnored()
+{
+    VehicleState state;
+    state.handleMessage(servoOutputRawMessage(1500, 1500, 1500, 1500));
+    state.handleMessage(servoOutputRawMessage(900, 900, 900, 900, 1));
+    const QVariantList motors = state.property("motors").toList();
+    QCOMPARE(motors[0].toMap().value("pwmUs").toInt(), 1500);
+    QCOMPARE(motors[3].toMap().value("pwmUs").toInt(), 1500);
+}
+
+// 动力遥测全源超时：motorsValid 翻 false，各分项 valid 同步失效
+//（不把最后一次读数伪装成实时值）
+void TestVehicleState::motorTelemetryBecomesStale()
+{
+    VehicleState state;
+    state.setStaleTimeoutMs(20);
+    state.handleMessage(servoOutputRawMessage(1500, 1500, 1500, 1500));
+    QVERIFY(state.property("motorsValid").toBool());
+
+    QTest::qWait(60);
+    state.expireStaleData();
+    QVERIFY(!state.property("motorsValid").toBool());
+    const QVariantList motors = state.property("motors").toList();
+    QVERIFY(!motors[0].toMap().value("pwmValid").toBool());
+}
+
+// 机体振动（L3）：初始无数据 valid=false（UI "—"），VIBRATION 到包后
+// 三轴原值与三轴削波累计直读，重复到包以最新为准
+void TestVehicleState::vibrationExposesAxesAndClipping()
+{
+    VehicleState state;
+    QVERIFY(!state.vibrationValid());
+
+    state.handleMessage(vibrationMessage(0.4f, 0.3f, 0.8f, 2, 0, 5));
+    QVERIFY(state.vibrationValid());
+    QVERIFY(qAbs(state.vibrationX() - 0.4) < 0.001);
+    QVERIFY(qAbs(state.vibrationY() - 0.3) < 0.001);
+    QVERIFY(qAbs(state.vibrationZ() - 0.8) < 0.001);
+    QCOMPARE(state.vibrationClip0(), 2u);
+    QCOMPARE(state.vibrationClip1(), 0u);
+    QCOMPARE(state.vibrationClip2(), 5u);
+
+    // 累计计数随包推进（单调不减语义由飞控侧保证，地面站直读不加工）
+    state.handleMessage(vibrationMessage(0.5f, 0.6f, 0.7f, 3, 1, 5));
+    QCOMPARE(state.vibrationClip0(), 3u);
+    QCOMPARE(state.vibrationClip1(), 1u);
+    QVERIFY(qAbs(state.vibrationZ() - 0.7) < 0.001);
+}
+
+// 振动数据过期：stale 窗口后 valid 翻 false（不把最后读数伪装成实时）
+void TestVehicleState::vibrationBecomesStale()
+{
+    VehicleState state;
+    state.setStaleTimeoutMs(20);
+    state.handleMessage(vibrationMessage(0.4f, 0.3f, 0.8f, 0, 0, 0));
+    QVERIFY(state.vibrationValid());
+
+    QTest::qWait(60);
+    state.expireStaleData();
+    QVERIFY(!state.vibrationValid());
+}
+
+// 畸形包防御：非有限 float 整包拒绝（与姿态/HUD 同规），
+// 有效位不点亮、旧值不被污染
+void TestVehicleState::nonFiniteVibrationPacketIsRejected()
+{
+    VehicleState state;
+    state.handleMessage(vibrationMessage(0.4f, 0.3f, 0.8f, 1, 2, 3));
+    QVERIFY(state.vibrationValid());
+
+    const float nanValue = std::numeric_limits<float>::quiet_NaN();
+    state.handleMessage(vibrationMessage(nanValue, 0.3f, 0.8f, 9, 9, 9));
+    QVERIFY(state.vibrationValid());
+    QVERIFY(qAbs(state.vibrationX() - 0.4) < 0.001);
+    QCOMPARE(state.vibrationClip0(), 1u);
+
+    state.handleMessage(vibrationMessage(0.4f, std::numeric_limits<float>::infinity(), 0.8f, 9, 9, 9));
+    QVERIFY(qAbs(state.vibrationY() - 0.3) < 0.001);
+    QCOMPARE(state.vibrationClip1(), 2u);
 }

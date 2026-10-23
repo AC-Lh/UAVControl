@@ -188,7 +188,7 @@ bool FlightControl::takeoff(double altitudeMeters)
     // 按数值 custom_mode 判定而非 UI 展示串：flightMode() 由 flightModeName()
     // 派生（含 "MODE %1" 兜底分支），展示词一改这里就静默失效
     if (vehicle->customMode() != modeTable().value(QStringLiteral("GUIDED"))) {
-        finishFailure(QStringLiteral("起飞前必须切换到 GUIDED 模式"));
+        finishFailure(QStringLiteral("起飞前必须切换到 引导(GUIDED) 模式"));
         return false;
     }
     if (!vehicle->gpsValid() || !vehicle->positionValid()) {

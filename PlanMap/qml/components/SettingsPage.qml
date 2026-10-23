@@ -52,6 +52,7 @@ Rectangle {
 
     // ---- 注入（实例化处绑定）----
     property var store: null              // Qt.labs.settings 对象（落盘真相）
+    property var currentVehicle: null     // 当前在控飞机（main.qml 注入，传感器兼容面板只读）
     property bool satelliteMode: false    // 运行态回显（main.qml 绑定）
     property real uiScaleValue: 1.0       // 界面缩放展示（main.qml 绑定 uiScale）
     // 图传预设：数据与落盘函数归 main.qml（单一真相），本页只做管理 UI。
@@ -108,20 +109,28 @@ Rectangle {
         { key: "map",     name: "地图",   desc: "底图与缓存" },
         { key: "video",   name: "图传",   desc: "RTSP/SRT 视频接入" },
         { key: "link",    name: "数传链路", desc: "MAVLink UDP" },
+        { key: "sensor",  name: "传感器", desc: "罗盘与校准" },
         { key: "about",   name: "关于",   desc: "版本与部署信息" }
     ]
 
     // ============ 头部：返回 + 标题 ============
+    // G-chrome 分层：设置页是全屏覆盖层，headerBar 与主界面顶栏同属
+    // "chrome 层"（全局导航），borderStrong 分隔线与工作区（surface）
+    // 一眼分层。G-layer 2026-10-23：与顶栏同步走 chrome 头部微渐变
+    //（全库唯一允许的渐变，见 Theme.qml 渐变限档）。
     Rectangle {
         id: headerBar
         anchors { top: parent.top; left: parent.left; right: parent.right }
         height: Math.round(44 * Theme.screenScale)
-        color: Theme.surface
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: Theme.chromeGradTop }
+            GradientStop { position: 1.0; color: Theme.chromeGradBottom }
+        }
 
         Rectangle {
             anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
             height: 1
-            color: Theme.border
+            color: Theme.borderStrong
         }
 
         RowLayout {
@@ -174,7 +183,7 @@ Rectangle {
             anchors.margins: Theme.spaceSM
             model: root.categories
             currentIndex: 0
-            spacing: 2
+            spacing: Theme.spaceTight
             clip: true
             // 键盘上下键切换分类（QGC 设置中心同款键盘路径）
             keyNavigationEnabled: true
@@ -198,7 +207,7 @@ Rectangle {
                 }
 
                 contentItem: ColumnLayout {
-                    spacing: 1
+                    spacing: Theme.spaceTight
                     Text {
                         text: modelData.name
                         font.pixelSize: Theme.fontEmphasis
@@ -268,7 +277,7 @@ Rectangle {
                                    color: Theme.textPrimary
                                    Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
                             RowLayout {
-                                spacing: 6
+                                spacing: Theme.spacePill
                                 Repeater {
                                     model: [
                                         { label: "跟随系统", value: -1 },
@@ -313,7 +322,7 @@ Rectangle {
                                    color: Theme.textPrimary
                                    Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
                             RowLayout {
-                                spacing: 6
+                                spacing: Theme.spacePill
                                 Repeater {
                                     model: [
                                         { label: "自动", value: -1 },
@@ -353,7 +362,7 @@ Rectangle {
                                    color: Theme.textPrimary
                                    Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
                             RowLayout {
-                                spacing: 6
+                                spacing: Theme.spacePill
                                 Repeater {
                                     model: [
                                         { label: "紧凑", value: 0 },
@@ -375,7 +384,7 @@ Rectangle {
                             Item { Layout.fillWidth: true }
                         }
                         Text {
-                            text: "紧凑档省出约 10% 空间；大字档面向强光/低视力场景，关键遥测与告警 12px→14px，随屏幕缩放叠加。改动立即生效并持久化。"
+                            text: "紧凑档省出约 10% 空间；大字档面向强光/低视力场景，关键遥测与告警 13px→15px，随屏幕缩放叠加。改动立即生效并持久化。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -391,7 +400,7 @@ Rectangle {
                                    color: Theme.textPrimary
                                    Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
                             RowLayout {
-                                spacing: 6
+                                spacing: Theme.spacePill
                                 Repeater {
                                     model: [
                                         { label: "自适应", value: 0 },
@@ -415,7 +424,7 @@ Rectangle {
                             Item { Layout.fillWidth: true }
                         }
                         Text {
-                            text: "选择后窗口大小立即改变并记住（重启保持）。「铺满」最大化窗口；屏幕小于所选分辨率时自动收缩，不会超出桌面。手动拖拽窗口边缘调整大小不改变此设置。"
+                            text: "选择后窗口大小立即改变并记住（重启保持）。固定分辨率档会同时下调界面缩放避免组件溢出；「自适应/铺满」按屏幕分辨率自动缩放。屏幕小于所选分辨率时自动收缩，不会超出桌面。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -433,15 +442,14 @@ Rectangle {
                                    Layout.alignment: Qt.AlignTop }
                             ColumnLayout {
                                 Layout.fillWidth: true
-                                spacing: 6
-                                // 三个开关药丸单行排布（impeccable layout）：同类
-                                // 选项一行扫视，窄窗口 Flow 自动折行；原竖排三行
-                                // 无对齐关系、徒耗纵向空间
+                                spacing: Theme.spacePill
+                                // 两个开关药丸单行排布（impeccable layout）：同类
+                                // 选项一行扫视，窄窗口 Flow 自动折行；机队列表开关
+                                // 已退役（2026-10-20 设计图定稿：详情仅五卡）
                                 Flow {
-                                    spacing: 6
+                                    spacing: Theme.spacePill
                                     Repeater {
                                         model: [
-                                            { label: "机队列表", key: "showFleetSection" },
                                             { label: "电池对比条", key: "showBatteryBars" },
                                             { label: "EKF 矩阵", key: "showEkfMatrix" }
                                         ]
@@ -502,7 +510,7 @@ Rectangle {
                                    color: Theme.textPrimary
                                    Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
                             RowLayout {
-                                spacing: 6
+                                spacing: Theme.spacePill
                                 Repeater {
                                     model: [
                                         { label: "街道", value: false },
@@ -578,7 +586,7 @@ Rectangle {
                                color: Theme.textPrimary }
                         Text {
                             text: "缓存目录：" + tileDownloader.cacheDirectory
-                            font.pixelSize: Theme.fontLabel; font.family: "Consolas"
+                            font.pixelSize: Theme.fontLabel; font.family: Theme.fontFamilyMono
                             color: Theme.textSecondary
                             wrapMode: Text.WrapAnywhere
                             Layout.fillWidth: true
@@ -596,7 +604,11 @@ Rectangle {
                             Layout.preferredHeight: 4
                             radius: 2
                             color: Theme.border
-                            visible: root.cacheSizeMb > 0
+                            // 占用条"出现/消失"本身传达状态变化：150ms 渐显渐隐
+                            //（visible 跟随 opacity>0，淡完才折叠空间）
+                            opacity: root.cacheSizeMb > 0 ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
 
                             Rectangle {
                                 anchors { top: parent.top; left: parent.left; bottom: parent.bottom }
@@ -606,7 +618,7 @@ Rectangle {
                                 color: root.cacheSizeMb >= root.cacheLimitMb * 0.75
                                        ? Theme.warning : Theme.accent
                                 Behavior on width {
-                                    NumberAnimation { duration: 240; easing.type: Easing.OutQuad }
+                                    NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
                                 }
                             }
                         }
@@ -631,7 +643,7 @@ Rectangle {
                                 font.pixelSize: Theme.fontBody
                                 Layout.preferredWidth: Math.round(130 * Theme.screenScale)
                                 enabled: !tileDownloader.downloading
-                                baseColor: Theme.border; pressedColor: Theme.accentBright
+                                baseColor: Theme.border
                                 onClicked: root.requestOfflinePack()
                             }
                             Item { Layout.fillWidth: true }
@@ -711,6 +723,9 @@ Rectangle {
                                 Layout.alignment: Qt.AlignVCenter
                                 width: 6; height: 6; radius: 3
                                 color: videoStream.streaming ? Theme.success : Theme.textSecondary
+                                // 状态点色变 150ms（与告警徽章同档）：连接
+                                // 状态切换是本页最实质的状态变化
+                                Behavior on color { ColorAnimation { duration: 150 } }
                             }
                             Text {
                                 text: videoStream.statusText
@@ -757,7 +772,12 @@ Rectangle {
                             id: videoHint
                             text: ""
                             font.pixelSize: Theme.fontLabel; color: Theme.danger
-                            visible: text !== ""
+                            // 错误提示淡入（impeccable animate 反馈层）：120ms
+                            // 传达"新反馈出现"，避免生硬弹出；visible 跟随
+                            // opacity>0，淡出走完才折叠空间。
+                            opacity: text !== "" ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
@@ -895,10 +915,45 @@ Rectangle {
                     spacing: Theme.spaceXL
 
                     ColumnLayout {
+                        id: linkSection
+
+                        // 串口下拉数据源（availableSerialPorts 快照）与
+                        // 波特率档（数传电台常见档，默认 57600 = SiK 系惯例）
+                        property var serialPortList: []
+                        property var baudRates: [9600, 19200, 38400, 57600,
+                                                115200, 230400, 460800, 921600]
+                        // 用户挂起选择（下拉已选但未点"应用"）。重枚举同步
+                        // 以它为基准——popup 每次打开都会重枚举，若一律按
+                        // store 恢复会把未应用的挂起选择抹掉（选完再点开
+                        // 下拉核对即丢失，2026-10-23 审查 D-2）
+                        property string pendingSerialName: ""
+
+                        function refreshSerialPorts() {
+                            serialPortList = mavlinkLink.availableSerialPorts()
+                            syncSerialSelection()
+                        }
+                        // 同步下拉选中项：挂起选择优先，其次 store 上次端口
+                        //（都找不到保持 -1 空态引导——挂起端口被拔出时同样
+                        // 回落，真实状态优先）
+                        function syncSerialSelection() {
+                            var want = pendingSerialName !== ""
+                                       ? pendingSerialName
+                                       : store.mavlinkSerialName
+                            var idx = -1
+                            for (var i = 0; i < serialPortList.length; ++i) {
+                                if (serialPortList[i].name === want) {
+                                    idx = i
+                                    break
+                                }
+                            }
+                            serialNameBox.currentIndex = idx
+                        }
+                        Component.onCompleted: refreshSerialPorts()
+
                         Layout.fillWidth: true
                         spacing: Theme.spaceSM
 
-                        Text { text: "MAVLink UDP 链路"; font.pixelSize: Theme.fontHeading; font.bold: true
+                        Text { text: "数传链路（MAVLink）"; font.pixelSize: Theme.fontHeading; font.bold: true
                                color: Theme.textPrimary }
                         RowLayout {
                             Layout.fillWidth: true
@@ -912,20 +967,62 @@ Rectangle {
                                      : mavlinkLink.linkState === 3 ? Theme.danger
                                      : mavlinkLink.linkState === 1 ? Theme.warning
                                      : Theme.textSecondary
+                                // 同图传状态点：150ms 色变传达链路状态迁移
+                                Behavior on color { ColorAnimation { duration: 150 } }
                             }
                             Text {
                                 text: "链路状态：" + root.linkStateText()
-                                      + (mavlinkLink.listenPort > 0
-                                         ? "（监听 0.0.0.0:" + mavlinkLink.listenPort + "）" : "")
+                                      + (mavlinkLink.transport === 1
+                                         ? (mavlinkLink.peerText !== "—"
+                                            ? "（串口 " + mavlinkLink.peerText + "）" : "")
+                                         : (mavlinkLink.listenPort > 0
+                                            ? "（监听 0.0.0.0:" + mavlinkLink.listenPort + "）" : ""))
                                 font.pixelSize: Theme.fontBody
                                 color: mavlinkLink.linkState === 2 ? Theme.success : Theme.textPrimary
                                 Layout.fillWidth: true
                                 elide: Text.ElideRight
                             }
                         }
+                        // 传输方式：UDP（现状）/ 串口（数传电台、机载电脑
+                        // 直连）。未编译串口支持时 model 只剩 UDP 一档。
+                        // 选择只切换下方配置行的显隐，点"应用"才真正生效
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSM
+                            Text { text: "传输方式"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            ThemeComboBox {
+                                id: linkTransportBox
+                                model: mavlinkLink.serialAvailable
+                                       ? ["UDP", "串口"] : ["UDP"]
+                                // 生效态初始化；应用成功后经
+                                // Connections 同步回生效值（BND-2：
+                                // onActivated 后只读绑定已被打破）
+                                currentIndex: mavlinkLink.transport === 1 ? 1 : 0
+                                Layout.preferredWidth: Math.round(110 * Theme.screenScale)
+                                onActivated: refreshSerialPorts()
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        // 自动识别开关（QGC autoconnect 惯例）：UDP 未连上
+                        // 心跳时后台试探 USB 串口（排除蓝牙/被占用口，
+                        // 115200→57600 轮换），收到有效 MAVLink 帧即自动建链。
+                        // BND-2 惯例：checked 只读绑定 store，onToggled 写
+                        // store + 运行态（C++ 探测状态机即时启停）
+                        ThemeCheckBox {
+                            text: "自动识别 USB 飞控（插入即连接）"
+                            checked: store.mavlinkAutoConnect
+                            onToggled: {
+                                store.mavlinkAutoConnect = checked
+                                mavlinkLink.autoConnectEnabled = checked
+                            }
+                        }
+                        // ---- UDP 档：监听端口（现状行为不变）----
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            visible: linkTransportBox.currentIndex === 0
                             Text { text: "监听端口"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
                                    Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
@@ -936,7 +1033,7 @@ Rectangle {
                                       ? mavlinkLink.listenPort
                                       : (store && store.mavlinkPort > 0 ? store.mavlinkPort : 14550)
                                 validator: IntValidator { bottom: 1024; top: 65535 }
-                                font.family: "Consolas"
+                                font.family: Theme.fontFamilyMono
                                 horizontalAlignment: TextInput.AlignHCenter
                             }
                             ActionButton {
@@ -954,6 +1051,7 @@ Rectangle {
                                     // 原地重启：绑定失败（端口被占）时保留旧链路文案提示
                                     if (mavlinkLink.start(port)) {
                                         store.mavlinkPort = port
+                                        store.mavlinkTransport = "udp"
                                         portHint.text = ""
                                     } else {
                                         portHint.text = "端口绑定失败（可能被其它程序占用）"
@@ -962,16 +1060,292 @@ Rectangle {
                             }
                             Item { Layout.fillWidth: true }
                         }
+                        // ---- 串口档：端口 + 波特率（数传电台/机载电脑直连）----
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            visible: linkTransportBox.currentIndex === 1
+                            // 每次切到串口档都重新枚举：飞控可能在上次
+                            // 启动之后才插上（快照是启动时的旧列表）
+                            onVisibleChanged: {
+                                if (visible)
+                                    linkSection.refreshSerialPorts()
+                            }
+
+                            Text { text: "串口端口"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            ThemeComboBox {
+                                id: serialNameBox
+                                model: linkSection.serialPortList.map(function(p) {
+                                    return p && p.name ? p.name : ""
+                                })
+                                // 空态引导：没有可用串口时显示占位文案
+                                displayText: count === 0
+                                             ? "未检测到串口"
+                                             : (currentIndex < 0
+                                                ? "请选择串口"
+                                                : currentText)
+                                currentIndex: -1
+                                // 记录挂起选择（5.12 信号处理无参数注入，
+                                // 激活时 currentIndex 已更新为新选项）
+                                onActivated: {
+                                    linkSection.pendingSerialName =
+                                        (linkSection.serialPortList[currentIndex]
+                                         || {}).name || ""
+                                }
+                                Layout.preferredWidth: Math.round(150 * Theme.screenScale)
+                                // 下拉打开前重枚举（最强刷新保险）：串口
+                                // 枚举 ~10ms 同步成本，设置页低频操作可接受
+                                popup.onAboutToShow: linkSection.refreshSerialPorts()
+                            }
+                            Text { text: "波特率"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary }
+                            ThemeComboBox {
+                                id: baudBox
+                                model: linkSection.baudRates.map(function(b) {
+                                    return String(b)
+                                })
+                                // 恢复上次使用的波特率（未知值回 57600 档）
+                                currentIndex: {
+                                    var idx = linkSection.baudRates.indexOf(store.mavlinkBaud)
+                                    return idx >= 0 ? idx : 3
+                                }
+                                Layout.preferredWidth: Math.round(110 * Theme.screenScale)
+                            }
+                            ActionButton {
+                                text: "应用"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(72 * Theme.screenScale)
+                                baseColor: Theme.accentDeep; pressedColor: Theme.accent
+                                onClicked: {
+                                    var p = linkSection.serialPortList[serialNameBox.currentIndex]
+                                    var name = p && p.name ? p.name : ""
+                                    var baud = parseInt(baudBox.currentText, 10)
+                                    if (name === "" || !(baud > 0)) {
+                                        portHint.text = "请选择串口端口"
+                                        return
+                                    }
+                                    // 原地切换：startSerial 内部先 stop（含关 UDP）
+                                    if (mavlinkLink.startSerial(name, baud)) {
+                                        store.mavlinkTransport = "serial"
+                                        store.mavlinkSerialName = name
+                                        store.mavlinkBaud = baud
+                                        // 已生效：清挂起，回落 store 基准
+                                        linkSection.pendingSerialName = ""
+                                        portHint.text = ""
+                                    } else {
+                                        portHint.text = "串口打开失败（可能被占用或已拔出）"
+                                    }
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        // 应用成功后把传输方式下拉同步回生效值（用户交互
+                        // 打破 currentIndex 只读绑定，BND-2 惯例的收尾侧）
+                        Connections {
+                            target: mavlinkLink
+                            onTransportChanged: {
+                                linkTransportBox.currentIndex =
+                                    mavlinkLink.transport === 1 ? 1 : 0
+                                if (mavlinkLink.transport === 1)
+                                    linkSection.refreshSerialPorts()
+                            }
+                        }
                         Text {
                             id: portHint
                             text: ""
                             font.pixelSize: Theme.fontLabel; color: Theme.danger
-                            visible: text !== ""
+                            // 与 videoHint 同一反馈层惯例：120ms 淡入淡出
+                            opacity: text !== "" ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
                         Text {
-                            text: "飞控/数传把心跳发往本机该 UDP 端口即可建立链路。改动立即重启监听并持久化；SITL 仿真通常使用 14550。"
+                            text: "UDP：飞控/数传把心跳发往本机该端口即可建立链路（SITL 仿真通常 14550）。串口：数传电台/机载电脑直连，固定 8N1 无流控。改动立即生效并持久化。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    Item { Layout.fillHeight: true }
+                }
+            }
+
+            // ================= 传感器 =================
+            Flickable {
+                clip: true
+                contentWidth: width
+                contentHeight: sensorCol.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { }
+
+                ColumnLayout {
+                    id: sensorCol
+                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
+                    spacing: Theme.spaceXL
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "罗盘校准"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
+
+                        // ---- 状态与进度 ----
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Rectangle {
+                                Layout.alignment: Qt.AlignVCenter
+                                width: 6; height: 6; radius: 3
+                                color: compassCal.calibrating ? Theme.warning
+                                     : compassCal.calStatus === 4 ? Theme.success
+                                     : compassCal.calStatus >= 5 ? Theme.danger
+                                     : Theme.textSecondary
+                            }
+                            Text {
+                                text: "状态：" + compassCal.statusText
+                                font.pixelSize: Theme.fontBody
+                                color: Theme.textPrimary
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        // 进度条（校准中显示）
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 6
+                            radius: 3
+                            color: Theme.border
+                            visible: compassCal.calibrating
+                            Rectangle {
+                                width: parent.width * (compassCal.progressPct / 100.0)
+                                height: parent.height
+                                radius: 3
+                                color: Theme.accentDeep
+                            }
+                        }
+
+                        // 质量系数与上一次报告
+                        Text {
+                            text: "质量系数：" + (compassCal.fitness > 0 ? compassCal.fitness.toFixed(2) : "—")
+                            font.pixelSize: Theme.fontBody
+                            color: Theme.textSecondary
+                            visible: compassCal.fitness > 0
+                        }
+                        Text {
+                            text: compassCal.lastReportText
+                            font.pixelSize: Theme.fontLabel
+                            color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                            visible: compassCal.lastReportText !== ""
+                        }
+
+                        // ---- 操作按钮 ----
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+
+                            ActionButton {
+                                text: compassCal.calibrating ? "校准中…" : "开始校准"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(96 * Theme.screenScale)
+                                baseColor: Theme.accentDeep; pressedColor: Theme.accent
+                                enabled: compassCal.canControl && !compassCal.busy && !compassCal.calibrating
+                                onClicked: compassCal.startCalibration()
+                            }
+                            ActionButton {
+                                text: "接受结果"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(96 * Theme.screenScale)
+                                baseColor: Theme.success; pressedColor: Theme.success
+                                enabled: compassCal.canControl && !compassCal.busy && compassCal.calStatus === 4
+                                onClicked: compassCal.acceptCalibration()
+                            }
+                            ActionButton {
+                                text: "取消校准"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(96 * Theme.screenScale)
+                                baseColor: Theme.dangerDeep; pressedColor: Theme.danger
+                                enabled: compassCal.canControl && !compassCal.busy && compassCal.calibrating
+                                onClicked: compassCal.cancelCalibration()
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+
+                        Text {
+                            text: "校准期间请按提示旋转飞机各轴；校准成功后会显示质量系数（越小越好，通常 < 0.5）。校准结果需点击「接受结果」写入飞控，否则重启后丢失。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    // ---- 传感器兼容（飞控上报的传感器安装/启用/健康一览）----
+                    // 数据源是 VehicleState.sensorHealth（SYS_STATUS 三张位图解释，
+                    // 与详情页"上报状态"明细同源）——设置页只做只读呈现，
+                    // 不做第二份解析。数据缺失/未上报时明确显示，不伪装读数。
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "传感器兼容"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
+
+                        Text {
+                            text: !root.currentVehicle ? "未连接飞机"
+                                : !root.currentVehicle.sysStatusValid
+                                  ? "已连接，等待飞控上报传感器状态（SYS_STATUS）"
+                                : ""
+                            font.pixelSize: Theme.fontBody
+                            color: Theme.textSecondary
+                            visible: text !== ""
+                        }
+
+                        Repeater {
+                            model: root.currentVehicle && root.currentVehicle.sysStatusValid
+                                   ? root.currentVehicle.sensorHealth : []
+                            delegate: RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+                                Text {
+                                    text: modelData.name
+                                    font.pixelSize: Theme.fontBody
+                                    color: Theme.textPrimary
+                                    Layout.preferredWidth: Math.round(110 * Theme.screenScale)
+                                }
+                                Rectangle {
+                                    Layout.alignment: Qt.AlignVCenter
+                                    width: 6; height: 6; radius: 3
+                                    color: modelData.status === "正常" ? Theme.success
+                                         : modelData.status === "故障" ? Theme.danger
+                                         : modelData.status === "未知" ? Theme.warning
+                                         : Theme.textSecondary
+                                }
+                                Text {
+                                    text: modelData.status
+                                    font.pixelSize: Theme.fontBody
+                                    color: modelData.status === "正常" ? Theme.success
+                                         : modelData.status === "故障" ? Theme.danger
+                                         : modelData.status === "未知" ? Theme.warning
+                                         : Theme.textSecondary
+                                    Layout.fillWidth: true
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "显示飞控通过 MAVLink SYS_STATUS 上报的传感器安装/启用/健康状态：「故障」表示飞控自检未通过，「未安装」表示飞控未配置该传感器，「未启用」表示已安装但被当前固件配置停用。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -1017,14 +1391,14 @@ Rectangle {
                                color: Theme.textPrimary }
                         Text {
                             text: "任务存档：" + missionFile.missionsRoot()
-                            font.pixelSize: Theme.fontLabel; font.family: "Consolas"
+                            font.pixelSize: Theme.fontLabel; font.family: Theme.fontFamilyMono
                             color: Theme.textSecondary
                             wrapMode: Text.WrapAnywhere
                             Layout.fillWidth: true
                         }
                         Text {
                             text: "瓦片缓存：" + tileDownloader.cacheDirectory
-                            font.pixelSize: Theme.fontLabel; font.family: "Consolas"
+                            font.pixelSize: Theme.fontLabel; font.family: Theme.fontFamilyMono
                             color: Theme.textSecondary
                             wrapMode: Text.WrapAnywhere
                             Layout.fillWidth: true

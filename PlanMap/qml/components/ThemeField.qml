@@ -21,8 +21,8 @@ TextField {
     selectByMouse: true
     hoverEnabled: true
     implicitHeight: Math.round(28 * Theme.screenScale)
-    leftPadding: 8
-    rightPadding: 8
+    leftPadding: Theme.spaceSM
+    rightPadding: Theme.spaceSM
 
     background: Rectangle {
         color: Theme.fieldBg
