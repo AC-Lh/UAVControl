@@ -349,7 +349,8 @@ QtObject {
     // ——典型的"AI 生成感"装饰堆料，与真实航电相悖。本批参考真实
     // PFD/HSI 惯例回归工程朴素：白/灰刻度、零发光、纯色盘面。
     // hudPrimary 亮灰白：刻度/指针/地平线（真 PFD 刻度惯例，对暗盘 ~12:1）；
-    // hudMinor 中灰：次级刻度（辅助图形，对暗盘 ~4.6:1）；
+    // hudMinor 次灰：次级刻度（辅助图形，2026-10-22 用户反馈"刻度看不清"
+    // 二次提亮 #8C97A6→#A5B1C0，对暗盘 ~4.6:1→~6.5:1，主/次层级仍保留）；
     // hudGold 琥珀黄：机身参考符号（军标惯例色，固定中心最不能丢的元素）；
     // hudWarning 橙：±30° 俯仰限位、横滚 >60° 超限告警（与项目黄/红语义区分）；
     // hudSky/hudGround/hudHorizonGreen：姿态仪天地纯色（2026-10-21 用户
@@ -362,11 +363,11 @@ QtObject {
     // hudPanel 深蓝灰盘（2026-10-16 配色优化：近黑盘贴近黑右栏背景糊成
     // 一团，提亮并偏向青蓝——与天空色同族、与背景拉开层次）；
     // hudBezel 外壳描边（同步提亮一档，保证盘面与背景的边界可读）；
-    // hudMinor 次级刻度（同步提亮，暗盘上 ≥3:1）。
+    // hudMinor 次级刻度（两轮提亮，暗盘上 ≥6:1）。
     readonly property color hudPrimary: "#E8EDF2"
     readonly property color hudGold:    "#FFC53D"
     readonly property color hudWarning: "#FFA24D"
-    readonly property color hudMinor:   "#8C97A6"
+    readonly property color hudMinor:   "#A5B1C0"
     readonly property color hudSky:         "#42B9FF"
     readonly property color hudGround:      "#F95706"
     readonly property color hudHorizonGreen:"#27D14A"

@@ -25,6 +25,17 @@ import QtQuick 2.12
 //     不再借用次级色）；次刻度加长 7→9；边缘淡出下限 0.15→0.4。
 //   · 滚转弧轨 hudBezel→hudMinor（bezel 对暗盘 ~2.2:1 几乎不可见）。
 //
+// 2026-10-22 飞行态姿态溢出修复（用户反馈"模拟飞行姿态仪溢出"）：
+//   · adi 角部补遮罩环（三段式，先例 AttitudeIndicator 2026-10-21）——
+//     attLayer 矩形 clip 随滚转旋转，天地方角探出盘面弧且旋转越大外扫
+//     越远；移植时 maskOutset 常量预留了但环本体漏移植，补齐
+//     （maskColor = 宿主底 Theme.bgDeep，不引 QtGraphicalEffects）。
+//
+// 2026-10-22 刻度辨识度二轮强化（用户反馈"刻度线看不清楚"）：
+//   · hudMinor 令牌二次提亮 #8C97A6→#A5B1C0（暗盘 ~6.5:1，Theme 同步）；
+//   · 空速/高度带次刻度加长 9→12、THR/V/S 次刻度 8→10（长线在暗底更醒目）；
+//   · 边缘淡出下限 0.4→0.55（两端刻度不过淡，层次仍保留）。
+//
 // 布局（参考件比例，以根高为 500 设计基准等比）：
 //   [THR] [空速带] [姿态仪(正方形)] [高度带] [V/S]
 Item {
@@ -126,9 +137,9 @@ Item {
                     Repeater {
                         model: [0, 50, 100]
                         Rectangle {
-                            x: thrScale.width - (modelData === 50 ? 12 : 8)
+                            x: thrScale.width - (modelData === 50 ? 12 : 10)
                             y: Math.round(thrScale.yOf(modelData)) - 1
-                            width: modelData === 50 ? 12 : 8
+                            width: modelData === 50 ? 12 : 10
                             height: 2
                             color: modelData === 50 ? Theme.hudPrimary : Theme.hudMinor
                         }
@@ -206,12 +217,12 @@ Item {
                 Behavior on _disp { NumberAnimation { duration: 120; easing.type: Easing.InOutQuad } }
 
                 function yOf(v) { return (yTop + yBot) / 2 - (v - _disp) * pxPer }
-                // 刻度边缘淡出（参考件细节）：离中心越远越淡；下限 0.4——
-                // 原 0.15 边缘刻度近乎不可见，淡出是层次不是消失
+                // 刻度边缘淡出（参考件细节）：离中心越远越淡；下限 0.55——
+                // 淡出是层次不是消失（原 0.15→0.4→0.55 两轮用户反馈上调）
                 function edgeFade(yc) {
                     var half = (yBot - yTop) / 2
                     var d = Math.abs(yc - (yTop + yBot) / 2) / Math.max(1, half - 14)
-                    return Math.max(0.4, 1 - d * d)
+                    return Math.max(0.55, 1 - d * d)
                 }
 
                 // 顶部标签
@@ -239,9 +250,9 @@ Item {
                         opacity: spdPanel.edgeFade(yC)
 
                         Rectangle {
-                            x: parent.width - (parent.major ? 14 : 9)
+                            x: parent.width - (parent.major ? 14 : 12)
                             y: parent.major ? Math.round(parent.yC) - 1 : Math.round(parent.yC)
-                            width: parent.major ? 14 : 9
+                            width: parent.major ? 14 : 12
                             height: parent.major ? 2 : 1
                             color: parent.major ? Theme.hudPrimary : Theme.hudMinor
                         }
@@ -394,6 +405,23 @@ Item {
                         }
                     }
                 }
+            }
+
+            // 角部遮罩环（三段式，先例 AttitudeIndicator 2026-10-21）：attLayer
+            // 的 clip 是矩形裁剪且裁剪框随滚转旋转——天地方角探出盘面弧，
+            // 旋转越大角部外扫越远（2026-10-22 用户报"模拟飞行姿态仪溢出"；
+            // 移植时 maskOutset 常量预留了但环本体漏移植，此为补齐）。环外扩
+            // maskOutset、内缘弧与盘面弧同心同半径，只盖角部月牙与盘外带，
+            // 不遮任何盘面内容；maskColor 取宿主 controlPanel 底色 Theme.bgDeep
+            // （本组件根为透明 Item，月牙区露出的是宿主底）。
+            Rectangle {
+                anchors.centerIn: parent
+                width: parent.width + 2 * adi.maskOutset
+                height: parent.height + 2 * adi.maskOutset
+                radius: root._corner + adi.maskOutset
+                color: "transparent"
+                border.width: adi.maskOutset
+                border.color: Theme.bgDeep
             }
 
             // ---- 滚转弧轨（±45°，24 段短线段拼连续弧）----
@@ -559,7 +587,7 @@ Item {
                 function edgeFade(yc) {
                     var half = (yBot - yTop) / 2
                     var d = Math.abs(yc - (yTop + yBot) / 2) / Math.max(1, half - 14)
-                    return Math.max(0.4, 1 - d * d) // 下限 0.4：淡出是层次不是消失
+                    return Math.max(0.55, 1 - d * d) // 下限 0.55：淡出是层次不是消失
                 }
 
                 Text {
@@ -585,9 +613,9 @@ Item {
                         opacity: altPanel.edgeFade(yC)
 
                         Rectangle {
-                            x: parent.width - (parent.major ? 14 : 9)
+                            x: parent.width - (parent.major ? 14 : 12)
                             y: parent.major ? Math.round(parent.yC) - 1 : Math.round(parent.yC)
-                            width: parent.major ? 14 : 9
+                            width: parent.major ? 14 : 12
                             height: parent.major ? 2 : 1
                             color: parent.major ? Theme.hudPrimary : Theme.hudMinor
                         }
@@ -727,9 +755,9 @@ Item {
                         Rectangle {
                             readonly property real v: -10 + index * 2
                             readonly property bool major: index % 5 === 0
-                            x: vsiScale.width - (major ? 12 : 8)
+                            x: vsiScale.width - (major ? 12 : 10)
                             y: Math.round(vsiScale.yOf(v)) - 1
-                            width: major ? 12 : 8
+                            width: major ? 12 : 10
                             height: 2
                             color: major ? Theme.hudPrimary : Theme.hudMinor
                         }
