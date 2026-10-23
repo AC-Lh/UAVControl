@@ -904,6 +904,14 @@ ApplicationWindow {
         // MAVLink UDP 监听端口：0 = 未自定义（用环境变量/默认 14550）。
         // 设置页「应用」即重启监听并落盘
         property int mavlinkPort: 0
+        // 数传链路传输方式（2026-10-22 串口链路）："udp" / "serial"。
+        // 串口档记录端口名与波特率（8N1 无流控固定，不持久化进阶参数）
+        property string mavlinkTransport: "udp"
+        property string mavlinkSerialName: ""
+        property int mavlinkBaud: 57600
+        // 串口自动识别（QGC autoconnect 惯例）：UDP 未连上心跳时后台
+        // 试探 USB 串口飞控，插入即连接（设置页开关）
+        property bool mavlinkAutoConnect: true
         // 数据字号档（P-typeset）：0 紧凑 / 1 标准 / 2 大字（强光/低视力）。
         // 经 Theme.dataScale 作用于全部数据面板文字（遥测/告警/徽章/看板）
         property int dataTextScale: 1
@@ -1358,9 +1366,16 @@ ApplicationWindow {
             mapCenterLat = appSettings.savedCenterLat
             mapCenterLon = appSettings.savedCenterLon
         }
-        // 自定义数传端口（P4 设置页）：0 = 未自定义（沿用 main.cpp 的
-        // 环境变量/默认 14550）；与当前监听端口一致则不重启（无谓抖动）
-        if (appSettings.mavlinkPort >= 1024
+        // 数传链路（P4 设置页）：串口模式恢复串口链路——main.cpp 启动时
+        // 默认开的 UDP 由 startSerial 内部 stop 掉；UDP 模式沿用端口恢复
+        // 逻辑（0 = 未自定义沿用环境变量/默认 14550；与当前监听一致不重启）。
+        // 自动识别开关即时生效（写入 C++ 探测状态机，不重启链路）
+        mavlinkLink.autoConnectEnabled = appSettings.mavlinkAutoConnect
+        if (appSettings.mavlinkTransport === "serial"
+                && appSettings.mavlinkSerialName !== "") {
+            mavlinkLink.startSerial(appSettings.mavlinkSerialName,
+                                    appSettings.mavlinkBaud)
+        } else if (appSettings.mavlinkPort >= 1024
                 && appSettings.mavlinkPort !== mavlinkLink.listenPort) {
             mavlinkLink.start(appSettings.mavlinkPort)
         }
@@ -1523,6 +1538,13 @@ ApplicationWindow {
                             enabled: parent.restartable
                             cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                             onClicked: {
+                                // 串口模式重连：用持久化的端口名/波特率
+                                if (mavlinkLink.transport === 1) {
+                                    mavlinkLink.startSerial(
+                                        appSettings.mavlinkSerialName,
+                                        appSettings.mavlinkBaud)
+                                    return
+                                }
                                 var port = appSettings.mavlinkPort >= 1024
                                     ? appSettings.mavlinkPort
                                     : (root._lastListenPort > 0 ? root._lastListenPort : 14550)
