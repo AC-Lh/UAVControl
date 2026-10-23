@@ -932,10 +932,16 @@ void TestMapQml::settingsPageContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("property bool mapSatellite: false")));
     QVERIFY(source.contains(QStringLiteral("property bool rememberMapView: true")));
     QVERIFY(source.contains(QStringLiteral("property int mavlinkPort: 0")));
+    // 串口链路持久化键（2026-10-22）：传输方式/端口名/波特率
+    QVERIFY(source.contains(QStringLiteral("property string mavlinkTransport: \"udp\"")));
+    QVERIFY(source.contains(QStringLiteral("property string mavlinkSerialName: \"\"")));
+    QVERIFY(source.contains(QStringLiteral("property int mavlinkBaud: 57600")));
     QVERIFY(page.contains(QStringLiteral("store.themeMode")));
     QVERIFY(page.contains(QStringLiteral("store.touchModeOverride")));
     QVERIFY(page.contains(QStringLiteral("store.rememberMapView")));
     QVERIFY(page.contains(QStringLiteral("store.mavlinkPort")));
+    QVERIFY(page.contains(QStringLiteral("store.mavlinkSerialName")));
+    QVERIFY(page.contains(QStringLiteral("store.mavlinkBaud")));
     // 视频设置与视频对话框共用同一组键（单一真相，不允许第二出口）
     QVERIFY(page.contains(QStringLiteral("store.videoLastUrl")));
     QVERIFY(page.contains(QStringLiteral("store.videoLastTransport")));
@@ -969,6 +975,17 @@ void TestMapQml::settingsPageContractIsPresent()
     // 数传端口：原地重启监听（Q_INVOKABLE）+ 绑定失败反馈
     QVERIFY(page.contains(QStringLiteral("mavlinkLink.start(port)")));
     QVERIFY(page.contains(QStringLiteral("端口绑定失败")));
+    // 串口链路（2026-10-22）：传输方式切换显隐 + startSerial 应用 +
+    // 打开失败反馈 + 编译形态降级（serialAvailable 决定串口档是否入列）
+    QVERIFY(page.contains(QStringLiteral("mavlinkLink.startSerial(name, baud)")));
+    QVERIFY(page.contains(QStringLiteral("mavlinkLink.serialAvailable")));
+    QVERIFY(page.contains(QStringLiteral("串口打开失败")));
+    QVERIFY(page.contains(QStringLiteral("store.mavlinkTransport = \"serial\"")));
+    // 自动识别开关（2026-10-22）：BND-2 惯例（checked 只读绑定 store +
+    // onToggled 写 store 与运行态）+ 启动即应用
+    QVERIFY(page.contains(QStringLiteral("自动识别 USB 飞控")));
+    QVERIFY(page.contains(QStringLiteral("checked: store.mavlinkAutoConnect")));
+    QVERIFY(source.contains(QStringLiteral("appSettings.mavlinkAutoConnect")));
 
     // ---- 视野记忆：防抖落盘 + 启动恢复 + zoom 钳制 ----
     QVERIFY(source.contains(QStringLiteral("id: mapViewSaveTimer")));
@@ -1033,6 +1050,10 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "    property int touchModeOverride: -1\n"
         "    property bool rememberMapView: true\n"
         "    property int mavlinkPort: 0\n"
+        "    property string mavlinkTransport: \"udp\"\n"
+        "    property string mavlinkSerialName: \"\"\n"
+        "    property int mavlinkBaud: 57600\n"
+        "    property bool mavlinkAutoConnect: true\n"
         "    property string videoLastUrl: \"\"\n"
         "    property string videoLastTransport: \"tcp\"\n"
         "    property int dataTextScale: 1\n"
@@ -1059,7 +1080,13 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "    objectName: \"mavlinkLink\"\n"
         "    property int linkState: 2\n"
         "    property int listenPort: 14550\n"
+        "    // 串口链路字段：stub 取 UDP 生效态（transport 0）+ 有串口能力，\n"
+        "    // 探针只验证加载零警告\n"
+        "    property int transport: 0\n"
+        "    property bool serialAvailable: true\n"
         "    property var start: function(p) { return true }\n"
+        "    property var startSerial: function(p, b) { return true }\n"
+        "    property var availableSerialPorts: function() { return [] }\n"
         "  }\n"
         "  property QtObject compassCal: QtObject {\n"
         "    objectName: \"compassCal\"\n"

@@ -101,7 +101,8 @@ docs\            设计规格与可视化指南
 - Windows 自动化点击验证两件利器：NCHITTEST SendMessage 直查窗口命中；临时挂 contentItem 级 TapHandler 打印命中链。**截图点击坐标先放大裁剪定位**，凭缩略图目测 y 轴普遍偏低 15-30px。
 - FramelessHelper 的 HTCAPTION 拖动区是纯几何判定：全窗覆盖层的顶部交互按钮会被吞，须检查 setCaptionExcludeLeft/Right 豁免带。
 - **QML 新引入 import 模块后必须重跑 deploy.ps1**（2026-10-22 罗盘换 Shapes 首例）：qrc 内嵌 qml 不经 windeployqt 扫描源目录就不会部署对应 QML 插件（如 QtQuick\Shapes），qmllint/契约测试全查不出（测试 offscreen 加载走 Qt 安装目录），只有真实启动报"模块未安装"才裁决——新增 import 后冒烟前先 deploy。
-- 树莓派远端（图传/数传调试）：plink/pscp + 固定 hostkey 指纹，`-batch` 必须配 `-hostkey`；sudo 密码禁止内嵌命令，root 操作写脚本让用户自跑。
+- 树莓派远端（图传/数传调试）：plink/pscp + 固定 hostkey 指纹，`-batch` 必须配 `-hostkey`；sudo 密码禁止内嵌命令，root 操作写脚本让用户自跑。SSH 免密走 `ssh pi137`（~/.ssh/config 绑定专用免口令密钥 `id_ed25519_pi137`，直接 `ssh zf@192.168.137.91` 会失败——主密钥有口令保护）。
+- 树莓派数传链路（2026-10-22 搭建）：飞控 USB（ArduPilot fmuv3，`/dev/serial/by-id/usb-ArduPilot_fmuv3_*`，115200）→ 树莓派 mavlink-router（源码 `~/mavlink-router`，meson 编译需加 `-Dsystemdsystemunitdir=/lib/systemd/system` 绕过缺 libsystemd-dev）→ UDP 双出口：电台网 192.168.1.100:14550（主，实测遥测流 ~3KB/s）+ 热点网 192.168.137.1:14550（冗余）。systemd 服务 `mavlink-router.service` 开机自启；重装/改配置重跑 `~/mavlink-router/install-mavlink-router.sh`（root，用户自跑）。GCS 侧 PlanMap 默认监听 14550，真机接入配 `MAVLINK_PEER=192.168.1.20`。
 
 ## 8. 改动自检清单（提交前）
 
