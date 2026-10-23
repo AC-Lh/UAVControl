@@ -71,4 +71,8 @@ private slots:
     // 合规改造守护（Window 演示件/模拟驱动/游离色不回流）、valid 遮罩
     // 不伪装读数、读屏语义、main.qml 节首实例接线。
     void droneBatteryContractIsPresent();
+    // 机体振动契约（2026-10-23 L3：VIBRATION 消费）：曲线第四图实例与
+    // 采样字段（无效存 null 断线）、图选择行第四钮、详情行接线、
+    // CSV 导出列、配置弹窗分组——数据链路不静默丢失。
+    void vibrationTelemetryContractIsPresent();
 };

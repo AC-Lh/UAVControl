@@ -470,6 +470,28 @@ void VehicleState::handleMessage(const mavlink_message_t &msg)
         updateMotors();
         break;
     }
+    case MAVLINK_MSG_ID_VIBRATION: {
+        // 机体振动（L3）：三轴水平（m/s²）+ 三轴加速度计削波累计。float
+        // 原值非有限（NaN/Inf）整包拒绝——与姿态/HUD 防御同规；削波计数
+        // 是累计值（单调不减），UI 直读原值不做差分估算（真实状态优先）。
+        mavlink_vibration_t vibration{};
+        mavlink_msg_vibration_decode(&msg, &vibration);
+        if (!qIsFinite(vibration.vibration_x)
+            || !qIsFinite(vibration.vibration_y)
+            || !qIsFinite(vibration.vibration_z)) {
+            break;
+        }
+        m_vibrationX = vibration.vibration_x;
+        m_vibrationY = vibration.vibration_y;
+        m_vibrationZ = vibration.vibration_z;
+        m_vibrationClip0 = vibration.clipping_0;
+        m_vibrationClip1 = vibration.clipping_1;
+        m_vibrationClip2 = vibration.clipping_2;
+        m_vibrationAge.start();
+        m_vibrationValid = true;
+        emit vibrationChanged();
+        break;
+    }
     case MAVLINK_MSG_ID_HOME_POSITION: {
         mavlink_home_position_t home{};
         mavlink_msg_home_position_decode(&msg, &home);
@@ -848,6 +870,11 @@ void VehicleState::expireStaleData()
     // 无实际变化时静默，不空转发）
     if (m_motorsValid) {
         updateMotors();
+    }
+    if (m_vibrationValid && m_vibrationAge.isValid()
+        && m_vibrationAge.elapsed() > m_staleTimeoutMs) {
+        m_vibrationValid = false;
+        emit vibrationChanged();
     }
 }
 

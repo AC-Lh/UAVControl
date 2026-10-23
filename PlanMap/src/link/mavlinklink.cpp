@@ -666,7 +666,8 @@ void MavlinkLink::requestTelemetryStreams(uint8_t sysid, uint8_t compid)
     sendMessage(req);
 
     // 新固件路径：关键报文按指定微秒间隔（ATTITUDE 10Hz / 位置·HUD 5Hz
-    // / 系统·GPS·电池 1-2Hz）
+    // / 系统·GPS·电池 1-2Hz / 振动 1Hz——VIBRATION 默认流里没有，不请求
+    // 则机体振动全程盲区，L3 消费面等米下锅）
     struct Interval {
         uint16_t msgid;
         int32_t us;
@@ -678,6 +679,7 @@ void MavlinkLink::requestTelemetryStreams(uint8_t sysid, uint8_t compid)
         { MAVLINK_MSG_ID_SYS_STATUS, 500000 },
         { MAVLINK_MSG_ID_GPS_RAW_INT, 500000 },
         { MAVLINK_MSG_ID_BATTERY_STATUS, 1000000 },
+        { MAVLINK_MSG_ID_VIBRATION, 1000000 },
     };
     for (const Interval &iv : intervals) {
         mavlink_message_t cmd{};
