@@ -986,6 +986,14 @@ void TestMapQml::settingsPageContractIsPresent()
     QVERIFY(page.contains(QStringLiteral("自动识别 USB 飞控")));
     QVERIFY(page.contains(QStringLiteral("checked: store.mavlinkAutoConnect")));
     QVERIFY(source.contains(QStringLiteral("appSettings.mavlinkAutoConnect")));
+    // 串口恢复失败回退 UDP（2026-10-23 审查 D-1）：startSerial 先 stop
+    // 默认 UDP，失败不能留在无链路状态
+    QVERIFY(source.contains(
+        QStringLiteral("serial restore failed, fallback to UDP")));
+    // 串口挂起选择（2026-10-23 审查 D-2）：重枚举同步以挂起为基准 +
+    // 应用成功清挂起回落 store
+    QVERIFY(page.contains(QStringLiteral("property string pendingSerialName")));
+    QVERIFY(page.contains(QStringLiteral("linkSection.pendingSerialName = \"\"")));
 
     // ---- 视野记忆：防抖落盘 + 启动恢复 + zoom 钳制 ----
     QVERIFY(source.contains(QStringLiteral("id: mapViewSaveTimer")));

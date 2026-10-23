@@ -918,16 +918,26 @@ Rectangle {
                         property var serialPortList: []
                         property var baudRates: [9600, 19200, 38400, 57600,
                                                 115200, 230400, 460800, 921600]
+                        // 用户挂起选择（下拉已选但未点"应用"）。重枚举同步
+                        // 以它为基准——popup 每次打开都会重枚举，若一律按
+                        // store 恢复会把未应用的挂起选择抹掉（选完再点开
+                        // 下拉核对即丢失，2026-10-23 审查 D-2）
+                        property string pendingSerialName: ""
 
                         function refreshSerialPorts() {
                             serialPortList = mavlinkLink.availableSerialPorts()
                             syncSerialSelection()
                         }
-                        // 恢复上次使用的端口（找不到保持 -1 空态引导）
+                        // 同步下拉选中项：挂起选择优先，其次 store 上次端口
+                        //（都找不到保持 -1 空态引导——挂起端口被拔出时同样
+                        // 回落，真实状态优先）
                         function syncSerialSelection() {
+                            var want = pendingSerialName !== ""
+                                       ? pendingSerialName
+                                       : store.mavlinkSerialName
                             var idx = -1
                             for (var i = 0; i < serialPortList.length; ++i) {
-                                if (serialPortList[i].name === store.mavlinkSerialName) {
+                                if (serialPortList[i].name === want) {
                                     idx = i
                                     break
                                 }
@@ -1073,6 +1083,13 @@ Rectangle {
                                                 ? "请选择串口"
                                                 : currentText)
                                 currentIndex: -1
+                                // 记录挂起选择（5.12 信号处理无参数注入，
+                                // 激活时 currentIndex 已更新为新选项）
+                                onActivated: {
+                                    linkSection.pendingSerialName =
+                                        (linkSection.serialPortList[currentIndex]
+                                         || {}).name || ""
+                                }
                                 Layout.preferredWidth: Math.round(150 * Theme.screenScale)
                                 // 下拉打开前重枚举（最强刷新保险）：串口
                                 // 枚举 ~10ms 同步成本，设置页低频操作可接受
@@ -1111,6 +1128,8 @@ Rectangle {
                                         store.mavlinkTransport = "serial"
                                         store.mavlinkSerialName = name
                                         store.mavlinkBaud = baud
+                                        // 已生效：清挂起，回落 store 基准
+                                        linkSection.pendingSerialName = ""
                                         portHint.text = ""
                                     } else {
                                         portHint.text = "串口打开失败（可能被占用或已拔出）"

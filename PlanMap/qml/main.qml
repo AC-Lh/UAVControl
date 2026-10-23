@@ -1373,8 +1373,17 @@ ApplicationWindow {
         mavlinkLink.autoConnectEnabled = appSettings.mavlinkAutoConnect
         if (appSettings.mavlinkTransport === "serial"
                 && appSettings.mavlinkSerialName !== "") {
-            mavlinkLink.startSerial(appSettings.mavlinkSerialName,
-                                    appSettings.mavlinkBaud)
+            // 恢复失败（设备未插/被占用）不能留在无链路状态：startSerial
+            // 已先 stop 掉默认 UDP，失败必须回退重开 UDP——端口沿重连
+            // 按钮语义（自定义 > 启动实际端口 _lastListenPort > 14550）。
+            // store 不改写：设备可能只是本次未插，下次启动仍按串口恢复
+            if (!mavlinkLink.startSerial(appSettings.mavlinkSerialName,
+                                         appSettings.mavlinkBaud)) {
+                console.warn("[MAVLink] serial restore failed, fallback to UDP listen")
+                mavlinkLink.start(appSettings.mavlinkPort >= 1024
+                                  ? appSettings.mavlinkPort
+                                  : root._lastListenPort)
+            }
         } else if (appSettings.mavlinkPort >= 1024
                 && appSettings.mavlinkPort !== mavlinkLink.listenPort) {
             mavlinkLink.start(appSettings.mavlinkPort)
