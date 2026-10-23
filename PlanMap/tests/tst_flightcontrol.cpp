@@ -72,32 +72,89 @@ void inject(MavlinkLink &link, QUdpSocket &peer,
                         peer.localPort());
 }
 
+// 2026-10-22 后 GCS 首条飞控心跳会主动请求遥测流（REQUEST_DATA_STREAM
+// 与 SET_MESSAGE_INTERVAL 先于控制命令到达对端）——helper 循环读并跳过
+// 这两类噪声，只把真实被测报文（命令/ACK）返回给断言
 bool receiveMessage(QUdpSocket &peer, mavlink_message_t *message)
 {
     QElapsedTimer timer;
     timer.start();
-    while (!peer.hasPendingDatagrams() && timer.elapsed() < 500) {
-        QTest::qWait(5);
-    }
-    if (!peer.hasPendingDatagrams()) {
-        return false;
-    }
-    QByteArray datagram;
-    datagram.resize(static_cast<int>(peer.pendingDatagramSize()));
-    peer.readDatagram(datagram.data(), datagram.size());
-
-    *message = {};
-    mavlink_status_t status{};
-    bool parsed = false;
-    for (const char byte : datagram) {
-        if (mavlink_parse_char(MAVLINK_COMM_2,
-                               static_cast<uint8_t>(byte),
-                               message, &status)) {
-            parsed = true;
-            break;
+    while (true) {
+        while (!peer.hasPendingDatagrams() && timer.elapsed() < 500) {
+            QTest::qWait(5);
         }
+        if (!peer.hasPendingDatagrams()) {
+            return false;   // 500ms 无数据，超时
+        }
+        QByteArray datagram;
+        datagram.resize(static_cast<int>(peer.pendingDatagramSize()));
+        peer.readDatagram(datagram.data(), datagram.size());
+
+        mavlink_message_t candidate{};
+        mavlink_status_t status{};
+        bool parsed = false;
+        for (const char byte : datagram) {
+            if (mavlink_parse_char(MAVLINK_COMM_2,
+                                   static_cast<uint8_t>(byte),
+                                   &candidate, &status)) {
+                parsed = true;
+                break;
+            }
+        }
+        if (!parsed) {
+            continue;
+        }
+        if (candidate.msgid == MAVLINK_MSG_ID_REQUEST_DATA_STREAM) {
+            continue;   // 遥测流请求噪声
+        }
+        if (candidate.msgid == MAVLINK_MSG_ID_COMMAND_LONG) {
+            mavlink_command_long_t c;
+            mavlink_msg_command_long_decode(&candidate, &c);
+            if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL) {
+                continue;   // 遥测流请求噪声（COMMAND_LONG 载体）
+            }
+        }
+        *message = candidate;
+        return true;
     }
-    return parsed;
+}
+
+// 拒绝路径断言"对端无报文"前调用：清空首条心跳后 GCS 发出的遥测流
+// 请求噪声（REQUEST_DATA_STREAM / SET_MESSAGE_INTERVAL）；若读到任何
+// 非遥测流请求报文返回 false——说明被测路径非法发送了命令
+bool noUnexpectedMessages(QUdpSocket &peer)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (peer.hasPendingDatagrams() || timer.elapsed() < 80) {
+        while (peer.hasPendingDatagrams()) {
+            QByteArray datagram;
+            datagram.resize(static_cast<int>(peer.pendingDatagramSize()));
+            peer.readDatagram(datagram.data(), datagram.size());
+            mavlink_message_t message{};
+            mavlink_status_t status{};
+            for (const char byte : datagram) {
+                if (mavlink_parse_char(MAVLINK_COMM_2,
+                                       static_cast<uint8_t>(byte),
+                                       &message, &status) != MAVLINK_FRAMING_OK) {
+                    continue;
+                }
+                if (message.msgid == MAVLINK_MSG_ID_REQUEST_DATA_STREAM) {
+                    continue;   // 遥测流请求噪声
+                }
+                if (message.msgid == MAVLINK_MSG_ID_COMMAND_LONG) {
+                    mavlink_command_long_t c;
+                    mavlink_msg_command_long_decode(&message, &c);
+                    if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL) {
+                        continue;   // 遥测流请求噪声
+                    }
+                }
+                return false;   // 非遥测流报文 = 被测路径非法发送
+            }
+        }
+        QTest::qWait(10);
+    }
+    return true;
 }
 
 struct Harness
@@ -197,7 +254,7 @@ void TestFlightControl::disarmIsRejectedWhileVehicleIsAirborne()
 
     QVERIFY(!harness.control.disarm());
     QVERIFY(harness.control.statusText().contains(QStringLiteral("地面")));
-    QVERIFY(!harness.peer.hasPendingDatagrams());
+    QVERIFY(noUnexpectedMessages(harness.peer));
 }
 
 void TestFlightControl::disarmRequiresFreshOnGroundState()
@@ -229,7 +286,7 @@ void TestFlightControl::disarmRequiresFreshOnGroundState()
     // landedState 过期 = 数据缺失：文案必须指向"落地状态无法确认"
     // 而不是"不在地面"的操作违规（语义已随 disarm 文案拆分更新）
     QVERIFY(staleHarness.control.statusText().contains(QStringLiteral("落地状态")));
-    QVERIFY(!staleHarness.peer.hasPendingDatagrams());
+    QVERIFY(noUnexpectedMessages(staleHarness.peer));
 }
 
 void TestFlightControl::takeoffRequiresGuidedArmedGpsAndValidPosition()
@@ -262,7 +319,7 @@ void TestFlightControl::takeoffRejectsAltitudeOutsideSitlLimit()
 
     QVERIFY(!harness.control.takeoff(0.5));
     QVERIFY(harness.control.statusText().contains(QStringLiteral("1 到 100")));
-    QVERIFY(!harness.peer.hasPendingDatagrams());
+    QVERIFY(noUnexpectedMessages(harness.peer));
 }
 
 void TestFlightControl::rtlRequiresGpsAndHome()
@@ -344,7 +401,7 @@ void TestFlightControl::availableModesAreRestrictedToApprovedCopterModes()
                                 QStringLiteral("RTL"), QStringLiteral("LAND")}) {
         QVERIFY(!harness.control.setMode(mode));
         QVERIFY(harness.control.statusText().contains(QStringLiteral("不支持")));
-        QVERIFY(!harness.peer.hasPendingDatagrams());
+        QVERIFY(noUnexpectedMessages(harness.peer));
     }
 }
 

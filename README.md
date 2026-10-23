@@ -1,7 +1,7 @@
 # PlanMap 无人机地面站
 
 基于 Qt 5.12（QML）的地面站：高德地图航迹显示、任务规划与上传、MAVLink 遥测与飞行控制。
-MAVLink 使用 ardupilotmega 方言（vendored 头文件，随仓库分发），默认监听 UDP 14550。
+MAVLink 使用 ardupilotmega 方言（vendored 头文件，随仓库分发），数传链路支持 UDP（默认监听 14550）与串口直连双后端（第 5a 节）。
 
 > 本文档面向所有拉取代码的人：环境搭建、构建部署、启动运行、连数据源、跑测试、分发，
 > 以及每一步已知的坑。**请完整阅读对应章节再动手，多数"莫名其妙"都有前人踩过的记录。**
@@ -38,13 +38,12 @@ MAVLink 使用 ardupilotmega 方言（vendored 头文件，随仓库分发），
 - **不要用 1.0.2 的 libeay32/ssleay32**——Qt 5.12.12 不认。
 - **两个 DLL 必须同版本配对**，混用属未定义行为；脚本会先整体校验再统一拷贝，
   避免留下"只换了一个"的半成品。
-- 建议把可信来源的 DLL 放入 `PlanMap\third_party\openssl\bin\`（该目录有占位说明），
-  部署时显式指定来源：
-  ```powershell
-  pwsh -NoProfile -File tools\deploy.ps1 -OpenSslSource PlanMap\third_party\openssl\bin
-  ```
-- **对外发布前必须换成可信来源的 DLL，并记录版本号 + SHA256**。
-  开发期若从本机第三方应用里临时取用，仅限解封自用。
+- **仓库已自带可信来源 DLL**（2026-10-23 落位）：`PlanMap\third_party\openssl\bin\`
+  放有 FireDaemon 官方构建的 1.1.1w（来源与 SHA256 记录见该目录说明文件），
+  deploy.ps1 **默认从该目录取用**，`-OpenSslSource` 仍可显式覆盖。
+  历史默认 `D:\BaiduNetdisk\module\ImageViewer` 是开发期临时取用（不可审计），
+  已废弃——如脚本报缺文件，先确认 third_party 目录完整再考虑覆盖来源。
+- **对外发布前核对 third_party 目录说明文件里的版本号 + SHA256 记录**。
 
 ## 3. 构建与部署
 
@@ -139,6 +138,43 @@ pwsh -NoProfile -File tools\deploy.ps1 -SkipLaunchCheck # 跳过启动自检
 - **防火墙**：Windows 防火墙实测无需额外放行规则（UDP 入站已验证可达）。
 - 链路诊断工具：`tools\udp_probe.py`（限时抓包 + 消息类型统计 + 退出码判定）。
 
+## 5a. 数传串口直连（USB 飞控 / 数传电台）
+
+除 UDP 外，MavlinkLink 支持串口传输后端（`HAVE_SERIALPORT` 条件编译，`.pro`
+自动探测 Qt SerialPort 模块），参数固定 **8N1 无流控**；两条后端共用字节→报文
+解析循环与心跳状态机（Bound/Connected/Lost），业务层与 QML 消费面不感知传输类型。
+
+**配置入口**：设置页 → 数传链路（落盘进 appSettings，QSettings 单一真相）：
+
+| 设置项 | 键 | 默认 | 说明 |
+|---|---|---|---|
+| 传输方式 | `mavlinkTransport` | `udp` | `udp` / `serial` |
+| 串口端口 | `mavlinkSerialName` | 空 | 系统可用串口清单下拉（名称+描述） |
+| 波特率 | `mavlinkBaud` | 57600 | 数传电台惯例；自动识别会试 115200/57600 |
+| 自动识别 | `mavlinkAutoConnect` | 开 | 见下 |
+
+**自动识别**（QGC autoconnect 惯例）：UDP 未连上心跳时，独立 worker 线程每 2 秒
+轮询枚举串口，以 115200/57600 逐口试探——打开 → 发 GCS 心跳 → 1.5 秒窗内收到
+有效 MAVLink 帧即确认，自动 `startSerial` 建链。**枚举与试探全部在 worker 线程
+做**：USB CDC 驱动的串口属性查询实测会把主线程挂死秒级以上（2026-10-22 冒烟
+实证），绝不能在 GUI 线程做。
+
+**遥测流请求**：首次连上飞控主动请求（旧固件 `REQUEST_DATA_STREAM` ALL@4Hz +
+新固件 `SET_MESSAGE_INTERVAL` 按报文定档：ATTITUDE 10Hz / 位置·HUD 5Hz /
+系统·GPS·电池 1-2Hz），重连后重新请求（幂等无害）。UDP 模式同样受益。
+
+**启动恢复语义**（2026-10-23 审查修复后）：
+- 设置存了串口模式 → 启动按串口恢复（main.cpp 默认开的 UDP 由 `startSerial`
+  内部停掉）；
+- **恢复失败（设备未插/被占用）自动回退重开 UDP**——端口沿重连按钮语义
+  （自定义 > 上次实际端口 > 14550），且**不改写设置**：设备可能只是本次未插，
+  下次启动仍按串口恢复；
+- 设置页串口下拉有挂起选择：popup 重开重枚举时保留用户未应用的选项，应用
+  成功后才回落 store 基准。
+
+**测试形态**：tests.pro 故意不链 serialport（`serialAvailable=false`），正好
+覆盖 QML"串口档隐藏"分支；串口解析路径经 `feedBytes()` 复用层覆盖。
+
 ## 5b. 视频图传（RTSP）
 
 图传与遥测**完全独立**：MAVLink 链路（UDP 14550）是窄带控制信令，视频走
@@ -224,9 +260,9 @@ pwsh -NoProfile -File tools\run-tests.ps1 -Incremental -Class TestVehicleState
   不要直接盯着控制台等输出。
 - **exit code = 失败数**，0 = 全过。
 - `build-tests\` 里是历次验收留下的测试日志证据，**不要清理**。
-- 截至 2026-10-22 全量 16 类全绿，逐类 Totals 合计 233 项（含各类自动的
-  initTestCase/cleanupTestCase 各 2 项）：Smoke 4 / MavlinkLink 16 /
-  VehicleState 38 / VehicleRegistry 13 / MapQml 23 / FlightControl 24 /
+- 截至 2026-10-23 全量 16 类全绿，逐类 Totals 合计 248 项（含各类自动的
+  initTestCase/cleanupTestCase 各 2 项）：Smoke 4 / MavlinkLink 21 /
+  VehicleState 44 / VehicleRegistry 13 / MapQml 27 / FlightControl 24 /
   MissionControl 30 / ParameterControl 23 / TileDownloader 6 / ChartExporter 8 /
   RtspClient 9 / RtpSession 11 / RtpDepacketizer 12 / AvDecoder 6 /
   VideoController 6 / SrtReceiver 4。
@@ -271,6 +307,7 @@ pwsh -NoProfile -File tools\run-tests.ps1 -Incremental -Class TestVehicleState
 | 收到数据但界面没车 | 端口不一致 / SITL `--out` 指错 IP / 双实例抢端口 | 第 4、5 节逐项核对，用 udp_probe.py 抓包验证 |
 | 设置 MAVLINK_PEER 后收不到数据，诊断日志 rej 持续增长 | 锁定源与实际数据源不符（典型：SITL 对接用了 ip:port 精确形态，而 SITL 重启后源端口已变） | 第 5 节：对接 SITL/mavproxy 用无端口的仅 IP 形态；用 udp_probe.py 核对实际来源 |
 | 收不到任何数据 | mavproxy 缺 `--daemon` 已退出 | 第 5 节，VM 侧重启脚本 |
+| 设置页选了串口但启动后没链路 | 串口恢复失败已自动回退 UDP（看 stderr 有 `[MAVLink] serial restore failed`） | 插好 USB 飞控后自动识别建链，或设置页手动重选；确认设备未被其它程序占用 |
 | g++ 退出码 1 且零输出 | MinGW 运行库 DLL 不在 PATH | 确认用 build.ps1 构建，勿手动绕过 PATH 设置 |
 | pwsh 跑 .ps1 报语法错误 | 用了 Windows PowerShell 5.1 | 装/用 pwsh 7 |
 | 测试跑完控制台没输出 | stdout 被吞，正常现象 | 看 run-tests.ps1 落盘的结果文件 |

@@ -957,10 +957,16 @@ void TestMapQml::settingsPageContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("property bool mapSatellite: false")));
     QVERIFY(source.contains(QStringLiteral("property bool rememberMapView: true")));
     QVERIFY(source.contains(QStringLiteral("property int mavlinkPort: 0")));
+    // 串口链路持久化键（2026-10-22）：传输方式/端口名/波特率
+    QVERIFY(source.contains(QStringLiteral("property string mavlinkTransport: \"udp\"")));
+    QVERIFY(source.contains(QStringLiteral("property string mavlinkSerialName: \"\"")));
+    QVERIFY(source.contains(QStringLiteral("property int mavlinkBaud: 57600")));
     QVERIFY(page.contains(QStringLiteral("store.themeMode")));
     QVERIFY(page.contains(QStringLiteral("store.touchModeOverride")));
     QVERIFY(page.contains(QStringLiteral("store.rememberMapView")));
     QVERIFY(page.contains(QStringLiteral("store.mavlinkPort")));
+    QVERIFY(page.contains(QStringLiteral("store.mavlinkSerialName")));
+    QVERIFY(page.contains(QStringLiteral("store.mavlinkBaud")));
     // 视频设置与视频对话框共用同一组键（单一真相，不允许第二出口）
     QVERIFY(page.contains(QStringLiteral("store.videoLastUrl")));
     QVERIFY(page.contains(QStringLiteral("store.videoLastTransport")));
@@ -994,6 +1000,25 @@ void TestMapQml::settingsPageContractIsPresent()
     // 数传端口：原地重启监听（Q_INVOKABLE）+ 绑定失败反馈
     QVERIFY(page.contains(QStringLiteral("mavlinkLink.start(port)")));
     QVERIFY(page.contains(QStringLiteral("端口绑定失败")));
+    // 串口链路（2026-10-22）：传输方式切换显隐 + startSerial 应用 +
+    // 打开失败反馈 + 编译形态降级（serialAvailable 决定串口档是否入列）
+    QVERIFY(page.contains(QStringLiteral("mavlinkLink.startSerial(name, baud)")));
+    QVERIFY(page.contains(QStringLiteral("mavlinkLink.serialAvailable")));
+    QVERIFY(page.contains(QStringLiteral("串口打开失败")));
+    QVERIFY(page.contains(QStringLiteral("store.mavlinkTransport = \"serial\"")));
+    // 自动识别开关（2026-10-22）：BND-2 惯例（checked 只读绑定 store +
+    // onToggled 写 store 与运行态）+ 启动即应用
+    QVERIFY(page.contains(QStringLiteral("自动识别 USB 飞控")));
+    QVERIFY(page.contains(QStringLiteral("checked: store.mavlinkAutoConnect")));
+    QVERIFY(source.contains(QStringLiteral("appSettings.mavlinkAutoConnect")));
+    // 串口恢复失败回退 UDP（2026-10-23 审查 D-1）：startSerial 先 stop
+    // 默认 UDP，失败不能留在无链路状态
+    QVERIFY(source.contains(
+        QStringLiteral("serial restore failed, fallback to UDP")));
+    // 串口挂起选择（2026-10-23 审查 D-2）：重枚举同步以挂起为基准 +
+    // 应用成功清挂起回落 store
+    QVERIFY(page.contains(QStringLiteral("property string pendingSerialName")));
+    QVERIFY(page.contains(QStringLiteral("linkSection.pendingSerialName = \"\"")));
 
     // ---- 视野记忆：防抖落盘 + 启动恢复 + zoom 钳制 ----
     QVERIFY(source.contains(QStringLiteral("id: mapViewSaveTimer")));
@@ -1058,6 +1083,10 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "    property int touchModeOverride: -1\n"
         "    property bool rememberMapView: true\n"
         "    property int mavlinkPort: 0\n"
+        "    property string mavlinkTransport: \"udp\"\n"
+        "    property string mavlinkSerialName: \"\"\n"
+        "    property int mavlinkBaud: 57600\n"
+        "    property bool mavlinkAutoConnect: true\n"
         "    property string videoLastUrl: \"\"\n"
         "    property string videoLastTransport: \"tcp\"\n"
         "    property int dataTextScale: 1\n"
@@ -1084,7 +1113,13 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "    objectName: \"mavlinkLink\"\n"
         "    property int linkState: 2\n"
         "    property int listenPort: 14550\n"
+        "    // 串口链路字段：stub 取 UDP 生效态（transport 0）+ 有串口能力，\n"
+        "    // 探针只验证加载零警告\n"
+        "    property int transport: 0\n"
+        "    property bool serialAvailable: true\n"
         "    property var start: function(p) { return true }\n"
+        "    property var startSerial: function(p, b) { return true }\n"
+        "    property var availableSerialPorts: function() { return [] }\n"
         "  }\n"
         "  property QtObject compassCal: QtObject {\n"
         "    objectName: \"compassCal\"\n"
@@ -1371,9 +1406,10 @@ void TestMapQml::p2UxPolishContractIsPresent()
     // 图选择行：chartIndex 切换态 + 选中样式与时间窗按钮同惯例
     QVERIFY(source.contains(QStringLiteral("property int chartIndex: 0")));
     QVERIFY(source.contains(QStringLiteral("baseColor: root.chartIndex === modelData.idx")));
-    // 三图同位叠放，一次一张（visible 三处各锚一图）
-    QVERIFY2(source.count(QStringLiteral("visible: root.chartIndex === ")) == 3,
-             "three stacked charts must toggle by chartIndex");
+    // 各图同位叠放，一次一张（visible 四处各锚一图：飞行/电池/链路/振动，
+    // 2026-10-23 L3 增第四图）
+    QVERIFY2(source.count(QStringLiteral("visible: root.chartIndex === ")) == 4,
+             "four stacked charts must toggle by chartIndex");
 
     // ---- 控制确认语义色 ----
     QVERIFY(source.contains(QStringLiteral("readonly property color confirmActionColor")));
@@ -1829,4 +1865,47 @@ void TestMapQml::droneBatteryContractIsPresent()
              "exactly one DroneBattery instance in the detail PWR card");
     QVERIFY(mainSrc.contains(
         QStringLiteral("percent: root.vehicle ? root.vehicle.batteryRemaining : -1")));
+}
+
+// 机体振动契约（2026-10-23 L3：VIBRATION 消费）：
+//   曲线第四图实例（无效存 null 断线，不画 0 假线）+ 图选择行第四钮 +
+//   详情"机体振动水平"行接线（valid 门控 "—"）+ CSV 导出列 + 配置弹窗分组。
+// 采样→图/行的接线缺一即盲，文本契约锚定关键接线防静默丢失；
+// 链路层遥测流请求（VIBRATION 1Hz）是行为语义，由
+// tst_mavlinklink::requestsTelemetryStreamsAfterFirstHeartbeat 覆盖。
+void TestMapQml::vibrationTelemetryContractIsPresent()
+{
+    const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
+    QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+
+    // ---- 曲线第四图：实例 + 三序列字段定义 ----
+    QVERIFY(source.contains(QStringLiteral("id: vibrationChart")));
+    QVERIFY(source.contains(QStringLiteral("windowLabel: \"机体振动 X/Y/Z\"")));
+    QVERIFY(source.contains(QStringLiteral("property var chartVibFields")));
+    QVERIFY(source.contains(
+        QStringLiteral("visible: root.chartIndex === 3")));
+    QVERIFY(source.contains(QStringLiteral("{ idx: 3, label: \"振动\" }")));
+
+    // ---- 采样：vibrationValid 门控，无效存 null（断线语义，不伪装 0）----
+    QVERIFY(source.contains(
+        QStringLiteral("vibx: v && v.vibrationValid ? v.vibrationX : null")));
+    QVERIFY(source.contains(
+        QStringLiteral("viby: v && v.vibrationValid ? v.vibrationY : null")));
+    QVERIFY(source.contains(
+        QStringLiteral("vibz: v && v.vibrationValid ? v.vibrationZ : null")));
+
+    // ---- CSV 导出：列与采样字段一一对应 ----
+    QVERIFY(source.contains(QStringLiteral("vib_x_ms2")));
+    QVERIFY(source.contains(QStringLiteral("s.vibz === null ? \"\" : s.vibz")));
+
+    // ---- 配置弹窗分组 + 持久化：单一真相四处同源 ----
+    QVERIFY(source.contains(QStringLiteral("{ key: \"vib\",  title: \"机体振动\" }")));
+    QVERIFY(source.contains(QStringLiteral("vib: root._cleanFieldDefs(root.chartVibFields)")));
+    QVERIFY(source.contains(
+        QStringLiteral("if (cfg.vib  && cfg.vib.length)  root.chartVibFields  = cfg.vib")));
+
+    // ---- 详情行：valid 门控 "—" + 削波累计直读（不做差分估算）----
+    QVERIFY(source.contains(QStringLiteral("label: \"机体振动水平\"")));
+    QVERIFY(source.contains(QStringLiteral("root.vehicle.vibrationValid")));
+    QVERIFY(source.contains(QStringLiteral("v.vibrationClip0 + v.vibrationClip1 + v.vibrationClip2")));
 }

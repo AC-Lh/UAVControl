@@ -6,13 +6,68 @@
 #include <QHostAddress>
 #include <QObject>
 #include <QString>
+#include <QStringList>
+#include <QVariantList>
 
 class QUdpSocket;
 class QTimer;
+#ifdef HAVE_SERIALPORT
+// 槽签名用嵌套枚举 QSerialPort::SerialError，前置声明不够（嵌套类型
+// 访问要求完整定义），条件包含——只在串口形态付出这份编译开销
+#include <QSerialPort>
+class QThread;
+#endif
+
+#ifdef HAVE_SERIALPORT
+// 串口自动识别探测 worker（QGC autoconnect 惯例）。独立线程运行：
+// 串口枚举（availablePorts 的驱动属性查询）与试探 open 在真机环境
+// 可能秒级阻塞甚至挂起（USB CDC 驱动实测把主线程挂死——2026-10-22
+// 冒烟 Responding=False 实证），绝不能在主线程做。worker 内自持
+// 轮询/试探/心跳窗状态机，任意有效 MAVLink 帧即确认并发信号回
+// 主线程正式建链。
+class MavlinkProbeWorker : public QObject
+{
+    Q_OBJECT
+public:
+    explicit MavlinkProbeWorker(QObject *parent = nullptr);
+
+public slots:
+    void setEnabled(bool on);   // 开关（启停轮询，跨线程队列调用）
+    void stopProbing();         // 正式建链/关停时中止在途试探
+signals:
+    void probeConfirmed(const QString &portName, int baudRate);
+private slots:
+    void probeTick();
+    void probeTimeout();
+    void onReadyRead();
+private:
+    // 子对象（串口/定时器）必须在 worker 线程内创建：moveToThread 只移动
+    // worker 本身，构造期 new 的子对象留在主线程，定时器就会回到主线程
+    // 跑——探测又变成阻塞 GUI（本次修复前的实际行为）
+    void ensureProbeObjects();
+    bool probeIsCandidate(const QSerialPortInfo &info) const;
+    bool probeStartCandidate(const QString &portName, int baudRate);
+    void probeStartNext();
+    QSerialPort *m_serial = nullptr;   // 试探口（worker 线程内使用）
+    QTimer *m_tick = nullptr;          // 2s 轮询驱动
+    QTimer *m_wait = nullptr;          // 单口试探 1.5s 心跳窗（单发）
+    QStringList m_queue;               // 待试探 "port|baud" 队列
+    QString m_probingPort;             // 试探中的口（空 = 空闲）
+    int m_probingBaud = 0;
+    bool m_enabled = false;
+};
+#endif
 
 // 链路层：只负责"字节 ↔ 报文"，不含任何业务语义（不知道什么是姿态、航点）。
-// 上行一律发往从入站数据报学到的 peer —— mavproxy 的 --out 使用临时源端口
-// 且不监听 14550，所以不能假定对端端口固定。
+// 双传输后端（2026-10-22 串口链路落地）：
+//   · UDP —— 现状语义。上行一律发往从入站数据报学到的 peer —— mavproxy 的
+//     --out 使用临时源端口且不监听 14550，所以不能假定对端端口固定；
+//   · 串口（HAVE_SERIALPORT 条件编译）—— 数传电台/机载电脑串口直连。
+//     流式设备无数据报边界（mavlink_parse_char 天然按字节流解析）、
+//     无 peer 概念（上行直接 write，GCS 心跳开出即可发）。
+// 两条路径共用同一段字节→报文解析循环 feedBytes()（统计/心跳判定/信号）；
+// 心跳状态机（Bound/Connected/Lost）与统计对调用方完全同构——业务层与
+// QML 消费面（messageReceived/sendMessage/linkState 契约）不感知传输类型。
 class MavlinkLink : public QObject
 {
     Q_OBJECT
@@ -21,6 +76,18 @@ class MavlinkLink : public QObject
     // start/stop 时改变，二者必然伴随状态迁移，不必单开信号。
     Q_PROPERTY(quint16 listenPort READ listenPort NOTIFY linkStateChanged)
     Q_PROPERTY(QString peerText READ peerText NOTIFY peerChanged)
+    // 当前传输后端（0=UDP / 1=串口）。用户选择的模式：stop() 不复位，
+    // 由下一次 start()/startSerial() 改写（QML 重连按钮按它分流）。
+    Q_PROPERTY(int transport READ transport NOTIFY transportChanged)
+    // 编译形态是否含串口支持（tests.pro 故意不链 serialport → false，
+    // 正好覆盖 QML 侧"串口档隐藏"分支）
+    Q_PROPERTY(bool serialAvailable READ serialAvailable CONSTANT)
+    // 串口自动识别（QGC autoconnect 惯例）：UDP 传输未连上心跳时，后台
+    // 轮询枚举串口并以常见波特率试探（打开→发 GCS 心跳→1.5s 内收到
+    // 有效 MAVLink 帧即确认），确认后自动 startSerial 建链。
+    // 默认 false，由 QML appSettings.mavlinkAutoConnect 驱动。
+    Q_PROPERTY(bool autoConnectEnabled READ autoConnectEnabled
+               WRITE setAutoConnectEnabled NOTIFY autoConnectEnabledChanged)
     Q_PROPERTY(qulonglong packetsReceived READ packetsReceived NOTIFY statisticsChanged)
     Q_PROPERTY(qulonglong packetsDropped READ packetsDropped NOTIFY statisticsChanged)
     Q_PROPERTY(qulonglong packetsRejected READ packetsRejected NOTIFY statisticsChanged)
@@ -28,11 +95,17 @@ class MavlinkLink : public QObject
 public:
     enum LinkState {
         Disconnected = 0, // 未监听
-        Bound,            // 已绑定端口，尚无心跳
+        Bound,            // 已绑定端口/串口已开，尚无心跳
         Connected,        // 心跳正常
         Lost              // 曾经连上，心跳超时
     };
     Q_ENUM(LinkState)
+
+    enum Transport {
+        Udp = 0,
+        Serial = 1
+    };
+    Q_ENUM(Transport)
 
     explicit MavlinkLink(QObject *parent = nullptr);
     ~MavlinkLink() override;
@@ -40,12 +113,20 @@ public:
     // port = 0 时由系统分配（测试用）；返回是否绑定成功。
     // Q_INVOKABLE：设置页改端口后原地重启（无需重启整个程序）。
     Q_INVOKABLE bool start(quint16 port = 14550);
+    // 串口链路（portName 如 "COM5"，baudRate 数传惯例 57600；固定 8N1
+    // 无流控）。未编译串口支持 / 端口名空 / 打开失败返回 false。
+    Q_INVOKABLE bool startSerial(const QString &portName, int baudRate);
     Q_INVOKABLE void stop();
+    // 系统可用串口清单（[{name, description}]，QML 下拉数据源）；
+    // 未编译串口支持时返回空表。
+    Q_INVOKABLE QVariantList availableSerialPorts() const;
 
     // 测试入口：直接喂入一个数据报，绕过 socket
     void handleDatagram(const QByteArray &data,
                         const QHostAddress &sender,
                         quint16 senderPort);
+    // 测试入口：直接喂入一段字节流，绕过设备（串口路径的解析复用层）
+    void feedBytes(const QByteArray &data);
     bool sendMessage(const mavlink_message_t &message);
     void setHeartbeatTimeoutMs(int timeoutMs);
     void setHeartbeatIntervalMs(int intervalMs);
@@ -67,6 +148,10 @@ public:
     // start/stop 两处显式维护，与状态机同点变更。
     quint16 listenPort() const { return m_listenPort; }
     QString peerText() const;
+    Transport transport() const { return m_transport; }
+    bool serialAvailable() const;
+    bool autoConnectEnabled() const { return m_autoConnect; }
+    void setAutoConnectEnabled(bool on);
     quint32 lastMessageId() const { return m_lastMessageId; }
     qulonglong packetsReceived() const { return m_packetsReceived; }
     qulonglong packetsDropped() const { return m_packetsDropped; }
@@ -77,19 +162,45 @@ signals:
     void linkStateChanged(LinkState state);
     void peerChanged();
     void statisticsChanged();
+    void transportChanged();
+    void autoConnectEnabledChanged();
 
 private slots:
     void onReadyRead();
+#ifdef HAVE_SERIALPORT
+    void onSerialReadyRead();
+    // Qt 5.12 枚举名是 SerialPortError（Qt 6 改名 SerialError）
+    void onSerialError(QSerialPort::SerialPortError error);
+    // 自动识别确认（worker 线程发回，队列连接到主线程）
+    void onProbeConfirmed(const QString &portName, int baudRate);
+#endif
     void sendGcsHeartbeat();
     void checkHeartbeatTimeout();
 
 private:
     void setLinkState(LinkState s);
+    void setTransport(Transport t);
+    // 自动识别门条件（主线程算，worker 执行；无串口形态为空实现）
+    void updateProbeGate();
+    // 首次连上飞控时主动请求遥测流（QGC/MP 同款，见 cpp 实现注释）
+    void requestTelemetryStreams(uint8_t sysid, uint8_t compid);
     void rememberPeer(const QHostAddress &addr, quint16 port);
     void resetParser();
     void applyConfiguredPeer();
 
     QUdpSocket *m_socket = nullptr;
+    // 自动识别开关无条件成员：内联读（autoConnectEnabled）在无串口
+    // 形态（tests）也要编过——只有探测机构留在 #ifdef 内
+    bool m_autoConnect = false;
+#ifdef HAVE_SERIALPORT
+    QSerialPort *m_serial = nullptr;
+    QString m_serialPortName;
+    int m_serialBaud = 0;
+    // 自动识别探测（worker 线程）：枚举/isBusy/试探 open 全离主线程，
+    // 确认后经 probeConfirmed 信号回主线程 startSerial
+    MavlinkProbeWorker *m_probeWorker = nullptr;
+    QThread *m_probeThread = nullptr;
+#endif
     QTimer *m_heartbeatTimer = nullptr;
     QTimer *m_stateTimer = nullptr;
     mavlink_message_t m_rxMsg{};
@@ -100,6 +211,7 @@ private:
     bool m_peerLocked = false;
     quint16 m_lockPort = 0;   // 锁定时配置的端口；0 = 仅按 IP 锁定（源端口不限）
     quint16 m_listenPort = 0; // 当前监听端口（0 = 未监听）；start 成功时记录
+    Transport m_transport = Udp;
     LinkState m_state = Disconnected;
     quint32 m_lastMessageId = 0;
     qulonglong m_packetsReceived = 0;
@@ -107,4 +219,7 @@ private:
     qulonglong m_packetsRejected = 0;
     QElapsedTimer m_lastHeartbeat;
     int m_heartbeatTimeoutMs = 3000;
+    // 本链会话是否已向飞控请求过遥测流（首次非 GCS 心跳即置位，
+    // stop() 复位——重连后重新请求，幂等无害）
+    bool m_streamsRequested = false;
 };

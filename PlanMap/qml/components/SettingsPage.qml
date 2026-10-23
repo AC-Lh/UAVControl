@@ -912,10 +912,45 @@ Rectangle {
                     spacing: Theme.spaceXL
 
                     ColumnLayout {
+                        id: linkSection
+
+                        // 串口下拉数据源（availableSerialPorts 快照）与
+                        // 波特率档（数传电台常见档，默认 57600 = SiK 系惯例）
+                        property var serialPortList: []
+                        property var baudRates: [9600, 19200, 38400, 57600,
+                                                115200, 230400, 460800, 921600]
+                        // 用户挂起选择（下拉已选但未点"应用"）。重枚举同步
+                        // 以它为基准——popup 每次打开都会重枚举，若一律按
+                        // store 恢复会把未应用的挂起选择抹掉（选完再点开
+                        // 下拉核对即丢失，2026-10-23 审查 D-2）
+                        property string pendingSerialName: ""
+
+                        function refreshSerialPorts() {
+                            serialPortList = mavlinkLink.availableSerialPorts()
+                            syncSerialSelection()
+                        }
+                        // 同步下拉选中项：挂起选择优先，其次 store 上次端口
+                        //（都找不到保持 -1 空态引导——挂起端口被拔出时同样
+                        // 回落，真实状态优先）
+                        function syncSerialSelection() {
+                            var want = pendingSerialName !== ""
+                                       ? pendingSerialName
+                                       : store.mavlinkSerialName
+                            var idx = -1
+                            for (var i = 0; i < serialPortList.length; ++i) {
+                                if (serialPortList[i].name === want) {
+                                    idx = i
+                                    break
+                                }
+                            }
+                            serialNameBox.currentIndex = idx
+                        }
+                        Component.onCompleted: refreshSerialPorts()
+
                         Layout.fillWidth: true
                         spacing: Theme.spaceSM
 
-                        Text { text: "MAVLink UDP 链路"; font.pixelSize: Theme.fontHeading; font.bold: true
+                        Text { text: "数传链路（MAVLink）"; font.pixelSize: Theme.fontHeading; font.bold: true
                                color: Theme.textPrimary }
                         RowLayout {
                             Layout.fillWidth: true
@@ -934,17 +969,57 @@ Rectangle {
                             }
                             Text {
                                 text: "链路状态：" + root.linkStateText()
-                                      + (mavlinkLink.listenPort > 0
-                                         ? "（监听 0.0.0.0:" + mavlinkLink.listenPort + "）" : "")
+                                      + (mavlinkLink.transport === 1
+                                         ? (mavlinkLink.peerText !== "—"
+                                            ? "（串口 " + mavlinkLink.peerText + "）" : "")
+                                         : (mavlinkLink.listenPort > 0
+                                            ? "（监听 0.0.0.0:" + mavlinkLink.listenPort + "）" : ""))
                                 font.pixelSize: Theme.fontBody
                                 color: mavlinkLink.linkState === 2 ? Theme.success : Theme.textPrimary
                                 Layout.fillWidth: true
                                 elide: Text.ElideRight
                             }
                         }
+                        // 传输方式：UDP（现状）/ 串口（数传电台、机载电脑
+                        // 直连）。未编译串口支持时 model 只剩 UDP 一档。
+                        // 选择只切换下方配置行的显隐，点"应用"才真正生效
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSM
+                            Text { text: "传输方式"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            ThemeComboBox {
+                                id: linkTransportBox
+                                model: mavlinkLink.serialAvailable
+                                       ? ["UDP", "串口"] : ["UDP"]
+                                // 生效态初始化；应用成功后经
+                                // Connections 同步回生效值（BND-2：
+                                // onActivated 后只读绑定已被打破）
+                                currentIndex: mavlinkLink.transport === 1 ? 1 : 0
+                                Layout.preferredWidth: Math.round(110 * Theme.screenScale)
+                                onActivated: refreshSerialPorts()
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        // 自动识别开关（QGC autoconnect 惯例）：UDP 未连上
+                        // 心跳时后台试探 USB 串口（排除蓝牙/被占用口，
+                        // 115200→57600 轮换），收到有效 MAVLink 帧即自动建链。
+                        // BND-2 惯例：checked 只读绑定 store，onToggled 写
+                        // store + 运行态（C++ 探测状态机即时启停）
+                        ThemeCheckBox {
+                            text: "自动识别 USB 飞控（插入即连接）"
+                            checked: store.mavlinkAutoConnect
+                            onToggled: {
+                                store.mavlinkAutoConnect = checked
+                                mavlinkLink.autoConnectEnabled = checked
+                            }
+                        }
+                        // ---- UDP 档：监听端口（现状行为不变）----
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            visible: linkTransportBox.currentIndex === 0
                             Text { text: "监听端口"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
                                    Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
@@ -973,6 +1048,7 @@ Rectangle {
                                     // 原地重启：绑定失败（端口被占）时保留旧链路文案提示
                                     if (mavlinkLink.start(port)) {
                                         store.mavlinkPort = port
+                                        store.mavlinkTransport = "udp"
                                         portHint.text = ""
                                     } else {
                                         portHint.text = "端口绑定失败（可能被其它程序占用）"
@@ -980,6 +1056,99 @@ Rectangle {
                                 }
                             }
                             Item { Layout.fillWidth: true }
+                        }
+                        // ---- 串口档：端口 + 波特率（数传电台/机载电脑直连）----
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            visible: linkTransportBox.currentIndex === 1
+                            // 每次切到串口档都重新枚举：飞控可能在上次
+                            // 启动之后才插上（快照是启动时的旧列表）
+                            onVisibleChanged: {
+                                if (visible)
+                                    linkSection.refreshSerialPorts()
+                            }
+
+                            Text { text: "串口端口"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            ThemeComboBox {
+                                id: serialNameBox
+                                model: linkSection.serialPortList.map(function(p) {
+                                    return p && p.name ? p.name : ""
+                                })
+                                // 空态引导：没有可用串口时显示占位文案
+                                displayText: count === 0
+                                             ? "未检测到串口"
+                                             : (currentIndex < 0
+                                                ? "请选择串口"
+                                                : currentText)
+                                currentIndex: -1
+                                // 记录挂起选择（5.12 信号处理无参数注入，
+                                // 激活时 currentIndex 已更新为新选项）
+                                onActivated: {
+                                    linkSection.pendingSerialName =
+                                        (linkSection.serialPortList[currentIndex]
+                                         || {}).name || ""
+                                }
+                                Layout.preferredWidth: Math.round(150 * Theme.screenScale)
+                                // 下拉打开前重枚举（最强刷新保险）：串口
+                                // 枚举 ~10ms 同步成本，设置页低频操作可接受
+                                popup.onAboutToShow: linkSection.refreshSerialPorts()
+                            }
+                            Text { text: "波特率"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary }
+                            ThemeComboBox {
+                                id: baudBox
+                                model: linkSection.baudRates.map(function(b) {
+                                    return String(b)
+                                })
+                                // 恢复上次使用的波特率（未知值回 57600 档）
+                                currentIndex: {
+                                    var idx = linkSection.baudRates.indexOf(store.mavlinkBaud)
+                                    return idx >= 0 ? idx : 3
+                                }
+                                Layout.preferredWidth: Math.round(110 * Theme.screenScale)
+                            }
+                            ActionButton {
+                                text: "应用"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(72 * Theme.screenScale)
+                                baseColor: Theme.accentDeep; pressedColor: Theme.accent
+                                onClicked: {
+                                    var p = linkSection.serialPortList[serialNameBox.currentIndex]
+                                    var name = p && p.name ? p.name : ""
+                                    var baud = parseInt(baudBox.currentText, 10)
+                                    if (name === "" || !(baud > 0)) {
+                                        portHint.text = "请选择串口端口"
+                                        return
+                                    }
+                                    // 原地切换：startSerial 内部先 stop（含关 UDP）
+                                    if (mavlinkLink.startSerial(name, baud)) {
+                                        store.mavlinkTransport = "serial"
+                                        store.mavlinkSerialName = name
+                                        store.mavlinkBaud = baud
+                                        // 已生效：清挂起，回落 store 基准
+                                        linkSection.pendingSerialName = ""
+                                        portHint.text = ""
+                                    } else {
+                                        portHint.text = "串口打开失败（可能被占用或已拔出）"
+                                    }
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        // 应用成功后把传输方式下拉同步回生效值（用户交互
+                        // 打破 currentIndex 只读绑定，BND-2 惯例的收尾侧）
+                        Connections {
+                            target: mavlinkLink
+                            onTransportChanged: {
+                                linkTransportBox.currentIndex =
+                                    mavlinkLink.transport === 1 ? 1 : 0
+                                if (mavlinkLink.transport === 1)
+                                    linkSection.refreshSerialPorts()
+                            }
                         }
                         Text {
                             id: portHint
@@ -993,7 +1162,7 @@ Rectangle {
                             Layout.fillWidth: true
                         }
                         Text {
-                            text: "飞控/数传把心跳发往本机该 UDP 端口即可建立链路。改动立即重启监听并持久化；SITL 仿真通常使用 14550。"
+                            text: "UDP：飞控/数传把心跳发往本机该端口即可建立链路（SITL 仿真通常 14550）。串口：数传电台/机载电脑直连，固定 8N1 无流控。改动立即生效并持久化。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true

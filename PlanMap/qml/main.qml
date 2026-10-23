@@ -794,9 +794,9 @@ ApplicationWindow {
     // 无效样本存 null（图表断线显示），不伪装成 0。
     readonly property int chartCapacity: 1800
     property int chartWindowSec: 300    // 当前时间窗：60 / 300 / 900
-    // 当前查看的曲线图：0 飞行 / 1 电池 / 2 链路（2026-10-22 用户"尽量不要
+    // 当前查看的曲线图：0 飞行 / 1 电池 / 2 链路 / 3 振动（2026-10-22 用户"尽量不要
     // 滑动查看"——三图纵滚换为切换查看，单图占满视口判读性更好；查看态
-    // 不持久化，重启回到第一张）
+    // 不持久化，重启回到第一张。2026-10-23 L3 增第四图"振动"）
     property int chartIndex: 0
     property var chartSamples: []
     property var chartSnapshot: []      // 浅拷贝引用，赋新值触发图表重绘
@@ -821,6 +821,13 @@ ApplicationWindow {
     property var chartLinkFields: [
         { key: "rssi",    name: "RSSI", color: Theme.accent, unit: "%", axis: "l" },
         { key: "remrssi", name: "远端", color: Theme.chartSecondary, unit: "%", axis: "r" }
+    ]
+    // L3 机体振动：VIBRATION 三轴原值（m/s²）。序列色沿用飞行图三色系
+    //（accent/warning/success），同一色系跨图同语义不新增色板
+    property var chartVibFields: [
+        { key: "vibx", name: "X", color: Theme.accent,  unit: "m/s²", axis: "l" },
+        { key: "viby", name: "Y", color: Theme.warning, unit: "m/s²", axis: "l" },
+        { key: "vibz", name: "Z", color: Theme.success, unit: "m/s²", axis: "l" }
     ]
 
     // EKF 位定义单一真相：详情页状态节 HealthMatrix 消费
@@ -908,6 +915,14 @@ ApplicationWindow {
         // MAVLink UDP 监听端口：0 = 未自定义（用环境变量/默认 14550）。
         // 设置页「应用」即重启监听并落盘
         property int mavlinkPort: 0
+        // 数传链路传输方式（2026-10-22 串口链路）："udp" / "serial"。
+        // 串口档记录端口名与波特率（8N1 无流控固定，不持久化进阶参数）
+        property string mavlinkTransport: "udp"
+        property string mavlinkSerialName: ""
+        property int mavlinkBaud: 57600
+        // 串口自动识别（QGC autoconnect 惯例）：UDP 未连上心跳时后台
+        // 试探 USB 串口飞控，插入即连接（设置页开关）
+        property bool mavlinkAutoConnect: true
         // 数据字号档（P-typeset）：0 紧凑 / 1 标准 / 2 大字（强光/低视力）。
         // 经 Theme.dataScale 作用于全部数据面板文字（遥测/告警/徽章/看板）
         property int dataTextScale: 1
@@ -944,7 +959,8 @@ ApplicationWindow {
         appSettings.chartFieldConfig = JSON.stringify({
             alt: root._cleanFieldDefs(root.chartAltFields),
             volt: root._cleanFieldDefs(root.chartVoltFields),
-            link: root._cleanFieldDefs(root.chartLinkFields)
+            link: root._cleanFieldDefs(root.chartLinkFields),
+            vib: root._cleanFieldDefs(root.chartVibFields)
         })
     }
 
@@ -966,6 +982,7 @@ ApplicationWindow {
                 if (cfg.alt  && cfg.alt.length)  root.chartAltFields  = cfg.alt
                 if (cfg.volt && cfg.volt.length) root.chartVoltFields = cfg.volt
                 if (cfg.link && cfg.link.length) root.chartLinkFields = cfg.link
+                if (cfg.vib  && cfg.vib.length)  root.chartVibFields  = cfg.vib
             } catch (e) {
                 // 坏配置忽略，保持默认序列定义
             }
@@ -985,7 +1002,8 @@ ApplicationWindow {
             fields: {
                 alt: root.chartAltFields,
                 volt: root.chartVoltFields,
-                link: root.chartLinkFields
+                link: root.chartLinkFields,
+                vib: root.chartVibFields
             }
         }
         return chartExporter.exportProfile(name, cfg)
@@ -997,6 +1015,7 @@ ApplicationWindow {
         if (p.fields.alt  && p.fields.alt.length)  root.chartAltFields  = p.fields.alt
         if (p.fields.volt && p.fields.volt.length) root.chartVoltFields = p.fields.volt
         if (p.fields.link && p.fields.link.length) root.chartLinkFields = p.fields.link
+        if (p.fields.vib  && p.fields.vib.length)  root.chartVibFields  = p.fields.vib
         if (p.chartWindowSec === 60 || p.chartWindowSec === 300
                 || p.chartWindowSec === 900) {
             root.chartWindowSec = p.chartWindowSec
@@ -1019,7 +1038,12 @@ ApplicationWindow {
             // rssi 哨兵 -1（本端未上报）→ null 断线，不画 -1% 假线（与 remrssi 同规）
             rssi:    v && v.radioStatusValid && v.radioRssi >= 0 ? v.radioRssi : null,
             remrssi: v && v.radioStatusValid && v.radioRemoteRssi >= 0
-                     ? v.radioRemoteRssi : null
+                     ? v.radioRemoteRssi : null,
+            // L3 机体振动：VIBRATION 三轴原值。无数据/过期存 null 断线，
+            // 不画 0 假线（真实状态优先）
+            vibx: v && v.vibrationValid ? v.vibrationX : null,
+            viby: v && v.vibrationValid ? v.vibrationY : null,
+            vibz: v && v.vibrationValid ? v.vibrationZ : null
         })
         if (chartSamples.length > chartCapacity)
             chartSamples.shift()        // 环形语义：丢最旧
@@ -1046,14 +1070,18 @@ ApplicationWindow {
                 s.volt === null ? "" : s.volt,
                 s.rem === null ? "" : s.rem,
                 s.rssi === null ? "" : s.rssi,
-                s.remrssi === null ? "" : s.remrssi
+                s.remrssi === null ? "" : s.remrssi,
+                s.vibx === null ? "" : s.vibx,
+                s.viby === null ? "" : s.viby,
+                s.vibz === null ? "" : s.vibz
             ])
         }
         var stamp = Qt.formatDateTime(new Date(), "yyyyMMdd_HHmmss")
         chartExporter.exportCsv(
             chartExporter.defaultDir() + "/telemetry_" + stamp + ".csv",
             ["time", "alt_rel_m", "ground_speed_ms", "climb_ms",
-             "voltage_v", "remaining_pct", "rssi_pct", "remote_rssi_pct"],
+             "voltage_v", "remaining_pct", "rssi_pct", "remote_rssi_pct",
+             "vib_x_ms2", "vib_y_ms2", "vib_z_ms2"],
             rows)
     }
 
@@ -1362,9 +1390,25 @@ ApplicationWindow {
             mapCenterLat = appSettings.savedCenterLat
             mapCenterLon = appSettings.savedCenterLon
         }
-        // 自定义数传端口（P4 设置页）：0 = 未自定义（沿用 main.cpp 的
-        // 环境变量/默认 14550）；与当前监听端口一致则不重启（无谓抖动）
-        if (appSettings.mavlinkPort >= 1024
+        // 数传链路（P4 设置页）：串口模式恢复串口链路——main.cpp 启动时
+        // 默认开的 UDP 由 startSerial 内部 stop 掉；UDP 模式沿用端口恢复
+        // 逻辑（0 = 未自定义沿用环境变量/默认 14550；与当前监听一致不重启）。
+        // 自动识别开关即时生效（写入 C++ 探测状态机，不重启链路）
+        mavlinkLink.autoConnectEnabled = appSettings.mavlinkAutoConnect
+        if (appSettings.mavlinkTransport === "serial"
+                && appSettings.mavlinkSerialName !== "") {
+            // 恢复失败（设备未插/被占用）不能留在无链路状态：startSerial
+            // 已先 stop 掉默认 UDP，失败必须回退重开 UDP——端口沿重连
+            // 按钮语义（自定义 > 启动实际端口 _lastListenPort > 14550）。
+            // store 不改写：设备可能只是本次未插，下次启动仍按串口恢复
+            if (!mavlinkLink.startSerial(appSettings.mavlinkSerialName,
+                                         appSettings.mavlinkBaud)) {
+                console.warn("[MAVLink] serial restore failed, fallback to UDP listen")
+                mavlinkLink.start(appSettings.mavlinkPort >= 1024
+                                  ? appSettings.mavlinkPort
+                                  : root._lastListenPort)
+            }
+        } else if (appSettings.mavlinkPort >= 1024
                 && appSettings.mavlinkPort !== mavlinkLink.listenPort) {
             mavlinkLink.start(appSettings.mavlinkPort)
         }
@@ -1490,6 +1534,13 @@ ApplicationWindow {
                             enabled: parent.restartable
                             cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                             onClicked: {
+                                // 串口模式重连：用持久化的端口名/波特率
+                                if (mavlinkLink.transport === 1) {
+                                    mavlinkLink.startSerial(
+                                        appSettings.mavlinkSerialName,
+                                        appSettings.mavlinkBaud)
+                                    return
+                                }
                                 var port = appSettings.mavlinkPort >= 1024
                                     ? appSettings.mavlinkPort
                                     : (root._lastListenPort > 0 ? root._lastListenPort : 14550)
@@ -2660,8 +2711,16 @@ ApplicationWindow {
                                     TelemetryRow {
                                         Layout.fillWidth: true
                                         label: "机体振动水平"
-                                        value: "—"
-                                        hideEmpty: true
+                                        hint: "VIBRATION 三轴振动（m/s²）+ 加速度计削波累计；3 秒未刷新即视为超时"
+                                        value: {
+                                            if (!root.vehicle || !root.vehicle.vibrationValid) return "—"
+                                            var v = root.vehicle
+                                            var clip = v.vibrationClip0 + v.vibrationClip1 + v.vibrationClip2
+                                            return v.vibrationX.toFixed(2) + " / "
+                                                   + v.vibrationY.toFixed(2) + " / "
+                                                   + v.vibrationZ.toFixed(2)
+                                                   + " m/s² · 削波 " + clip
+                                        }
                                     }
                                     Repeater {
                                         model: root.vehicle ? root.vehicle.sensorHealth : []
@@ -2844,7 +2903,7 @@ ApplicationWindow {
                             // 第一行 = 时间窗（高频切换，与采样状态文本同组）；
                             // 第二行 = 低频动作（清空/导出/配置），行宽 336 ≤ 340。
                             // 2026-10-22 图切换行（用户"尽量不要滑动查看"）：
-                            // 三图一次一张占满视口，纵滚退役（工具行变三行，
+                            // 多图一次一张占满视口，纵滚退役（工具行变三行，
                             // 每行独立语义：选图 / 选窗 / 操作）。
                             ColumnLayout {
                                 Layout.fillWidth: true
@@ -2859,7 +2918,8 @@ ApplicationWindow {
                                     Repeater {
                                         model: [{ idx: 0, label: "飞行" },
                                                 { idx: 1, label: "电池" },
-                                                { idx: 2, label: "链路" }]
+                                                { idx: 2, label: "链路" },
+                                                { idx: 3, label: "振动" }]
                                         delegate: ActionButton {
                                             text: modelData.label
                                             implicitHeight: root.szSmall
@@ -2963,10 +3023,11 @@ ApplicationWindow {
                                     elide: Text.ElideMiddle
                                 }
 
-                                // 三图切换查看（2026-10-22 用户"尽量不要滑动
-                                // 查看"）：纵滚时右栏 ~500px 每图净绘图区仅
+                                // 多图切换查看（2026-10-22 用户"尽量不要滑动
+                                // 查看"，2026-10-23 L3 增振动第四图）：纵滚时
+                                // 右栏 ~500px 每图净绘图区仅
                                 // ~120px 双轴刻度挤成一团难判读，切换后单图
-                                // 占满全部可用高度。三图同位叠放 visible 切换，
+                                // 占满全部可用高度。各图同位叠放 visible 切换，
                                 // 切入 150ms OutCubic 淡入（页签切换内容淡入
                                 // 同档，退场瞬时）；不可见图不重绘，采样在根层
                                 // 持续进行不丢数据。
@@ -3022,6 +3083,23 @@ ApplicationWindow {
                                         samples: root.chartWindowedSamples
                                         windowLabel: "链路 RSSI"
                                         fields: root.chartLinkFields
+                                    }
+
+                                    // L3 机体振动趋势：三轴 VIBRATION 原值。飞控未发
+                                    // 振动流/数据过期时三条线全 null（空图），与详情行
+                                    // "—" 同语义，不画 0 假象（真实状态优先）
+                                    TelemetryChart {
+                                        id: vibrationChart
+                                        anchors.fill: parent
+                                        touchHints: root.touchMode
+                                        visible: root.chartIndex === 3
+                                        opacity: visible ? 1 : 0
+                                        Behavior on opacity {
+                                            NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+                                        }
+                                        samples: root.chartWindowedSamples
+                                        windowLabel: "机体振动 X/Y/Z"
+                                        fields: root.chartVibFields
                                     }
                                 }
                             }
@@ -5981,14 +6059,16 @@ exit: PopupExitTransition { }
         function defsOf(group) {
             return group === "alt" ? root.chartAltFields
                  : group === "volt" ? root.chartVoltFields
-                 : root.chartLinkFields
+                 : group === "link" ? root.chartLinkFields
+                 : root.chartVibFields
         }
 
         function reassign(group, defs) {
             var copy = defs.slice()
             if (group === "alt") root.chartAltFields = copy
             else if (group === "volt") root.chartVoltFields = copy
-            else root.chartLinkFields = copy
+            else if (group === "link") root.chartLinkFields = copy
+            else root.chartVibFields = copy
             root.saveChartConfig()
         }
 
@@ -6021,7 +6101,8 @@ exit: PopupExitTransition { }
                 model: [
                     { key: "alt",  title: "相对高度 / 地速" },
                     { key: "volt", title: "电池电压 / 剩余" },
-                    { key: "link", title: "链路 RSSI" }
+                    { key: "link", title: "链路 RSSI" },
+                    { key: "vib",  title: "机体振动" }
                 ]
                 delegate: ColumnLayout {
                     id: cfgGroup

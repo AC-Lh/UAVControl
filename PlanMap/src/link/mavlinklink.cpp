@@ -5,6 +5,11 @@
 #include <QNetworkDatagram>
 #include <QTimer>
 #include <QUdpSocket>
+#ifdef HAVE_SERIALPORT
+#include <QSerialPort>
+#include <QSerialPortInfo>
+#include <QThread>
+#endif
 
 MavlinkLink::MavlinkLink(QObject *parent)
     : QObject(parent)
@@ -14,6 +19,29 @@ MavlinkLink::MavlinkLink(QObject *parent)
 
     m_socket = new QUdpSocket(this);
     connect(m_socket, &QUdpSocket::readyRead, this, &MavlinkLink::onReadyRead);
+
+#ifdef HAVE_SERIALPORT
+    m_serial = new QSerialPort(this);
+    connect(m_serial, &QSerialPort::readyRead,
+            this, &MavlinkLink::onSerialReadyRead);
+    // Qt 5.8+ 的 errorOccurred：设备拔出（ResourceError）/权限丢失等
+    // 致命错误回落未连接；非致命枚举（NoError/UnknownError 噪声）忽略
+    connect(m_serial, &QSerialPort::errorOccurred,
+            this, &MavlinkLink::onSerialError);
+
+    // ---- 自动识别探测 worker（独立线程）----
+    // 枚举/试探 open 在真机环境可能把主线程挂死（2026-10-22 冒烟
+    // Responding=False 实证），全套移入 worker；确认后队列连接
+    // 回主线程 startSerial。
+    m_probeThread = new QThread(this);
+    m_probeWorker = new MavlinkProbeWorker();
+    m_probeWorker->moveToThread(m_probeThread);
+    connect(m_probeThread, &QThread::finished,
+            m_probeWorker, &QObject::deleteLater);
+    connect(m_probeWorker, &MavlinkProbeWorker::probeConfirmed,
+            this, &MavlinkLink::onProbeConfirmed);
+    m_probeThread->start();
+#endif
 
     m_heartbeatTimer = new QTimer(this);
     m_heartbeatTimer->setInterval(1000);
@@ -28,6 +56,15 @@ MavlinkLink::MavlinkLink(QObject *parent)
 
 MavlinkLink::~MavlinkLink()
 {
+#ifdef HAVE_SERIALPORT
+    // 停 worker 线程：quit 后 worker 经 finished→deleteLater 销毁，
+    // 指针必须置空（后续 stop()/setTransport 不得再访问悬垂对象）
+    if (m_probeThread) {
+        m_probeThread->quit();
+        m_probeThread->wait(3000);
+        m_probeWorker = nullptr;
+    }
+#endif
     stop();
 }
 
@@ -46,6 +83,7 @@ bool MavlinkLink::start(quint16 port)
     }
 
     applyConfiguredPeer();
+    setTransport(Udp);
     // 先赋端口再发状态信号：listenPort 的 NOTIFY 挂在 linkStateChanged 上，
     // QML 在信号里立即重读 listenPort——先通知后赋值会让绑定窗口期读到 0
     m_listenPort = m_socket->localPort();
@@ -54,6 +92,83 @@ bool MavlinkLink::start(quint16 port)
     m_stateTimer->start();
     qInfo() << "[MAVLink] listening on udp:0.0.0.0:" << m_socket->localPort();
     return true;
+}
+
+// 串口链路：数传电台/机载电脑直连。固定 8N1 无流控（数传电台与飞控
+// 串口的标准帧，不暴露配置——避免把设置页做成驱动面板）。无 peer 概念：
+// 上行直接 write，GCS 心跳开出即可发（比 UDP 免去等待首包学习）。
+bool MavlinkLink::startSerial(const QString &portName, int baudRate)
+{
+#ifdef HAVE_SERIALPORT
+    if (portName.isEmpty() || baudRate <= 0) {
+        qWarning() << "[MAVLink] startSerial: invalid args"
+                   << portName << baudRate;
+        return false;
+    }
+    stop();
+    resetParser();
+
+    m_serial->setPortName(portName);
+    m_serial->setBaudRate(baudRate);
+    m_serial->setDataBits(QSerialPort::Data8);
+    m_serial->setParity(QSerialPort::NoParity);
+    m_serial->setStopBits(QSerialPort::OneStop);
+    m_serial->setFlowControl(QSerialPort::NoFlowControl);
+    if (!m_serial->open(QIODevice::ReadWrite)) {
+        qWarning() << "[MAVLink] serial open failed on" << portName
+                   << ":" << m_serial->errorString();
+        setLinkState(Disconnected);
+        return false;
+    }
+
+    m_serialPortName = portName;
+    m_serialBaud = baudRate;
+    setTransport(Serial);
+    // 已建链：中止在途试探（跨线程队列调用，防御——确认路径通常已先行）
+    if (m_probeWorker) {
+        QMetaObject::invokeMethod(m_probeWorker, "stopProbing",
+                                  Qt::QueuedConnection);
+    }
+    setLinkState(Bound);
+    m_heartbeatTimer->start();
+    m_stateTimer->start();
+    // peerText 语义从 UDP peer 换成串口标识，通知 QML 重读
+    emit peerChanged();
+    qInfo() << "[MAVLink] opened serial" << portName << "@" << baudRate;
+    return true;
+#else
+    Q_UNUSED(portName);
+    Q_UNUSED(baudRate);
+    qWarning() << "[MAVLink] serial link unavailable "
+                  "(built without QtSerialPort)";
+    return false;
+#endif
+}
+
+QVariantList MavlinkLink::availableSerialPorts() const
+{
+    QVariantList list;
+#ifdef HAVE_SERIALPORT
+    const auto ports = QSerialPortInfo::availablePorts();
+    for (const QSerialPortInfo &info : ports) {
+        QVariantMap entry;
+        entry.insert(QStringLiteral("name"), info.portName());
+        entry.insert(QStringLiteral("description"), info.description());
+        list.append(entry);
+    }
+    // 诊断：QML 侧下拉为空时先看这行——区分"枚举为空"与"QML 未消费"
+    qInfo() << "[MAVLink] availableSerialPorts:" << list.size() << "ports";
+#endif
+    return list;
+}
+
+bool MavlinkLink::serialAvailable() const
+{
+#ifdef HAVE_SERIALPORT
+    return true;
+#else
+    return false;
+#endif
 }
 
 void MavlinkLink::stop()
@@ -67,6 +182,15 @@ void MavlinkLink::stop()
     if (m_socket->state() == QAbstractSocket::BoundState) {
         m_socket->close();
     }
+#ifdef HAVE_SERIALPORT
+    // 串口随 stop 一并关闭（切换传输/退出都会经过这里）；清标识让
+    // peerText 回 "—"——链路断了不该再显示"串口 COM5@57600"
+    if (m_serial && m_serial->isOpen()) {
+        m_serial->close();
+    }
+    m_serialPortName.clear();
+    m_serialBaud = 0;
+#endif
     m_listenPort = 0;
     m_hasPeer = false;
     m_peerLocked = false;
@@ -74,20 +198,39 @@ void MavlinkLink::stop()
     m_peerAddress.clear();
     m_peerPort = 0;
     m_lastHeartbeat.invalidate();
+    m_streamsRequested = false;   // 新会话重新请求遥测流
     resetParser();
     setLinkState(Disconnected);
 }
 
 bool MavlinkLink::sendMessage(const mavlink_message_t &message)
 {
-    if (!m_hasPeer || m_peerPort == 0) {
-        qWarning() << "[MAVLink] send skipped: no peer learned";
-        return false;
-    }
     unsigned char buffer[MAVLINK_MAX_PACKET_LEN] = {};
     const uint16_t length = mavlink_msg_to_send_buffer(buffer, &message);
     if (length == 0) {
         qWarning() << "[MAVLink] send skipped: empty MAVLink packet";
+        return false;
+    }
+
+#ifdef HAVE_SERIALPORT
+    if (m_transport == Serial) {
+        if (!m_serial || !m_serial->isOpen()) {
+            qWarning() << "[MAVLink] send skipped: serial not open";
+            return false;
+        }
+        const qint64 written = m_serial->write(
+            reinterpret_cast<const char *>(buffer), length);
+        if (written != length) {
+            qWarning() << "[MAVLink] serial send failed:"
+                       << m_serial->errorString();
+            return false;
+        }
+        return true;
+    }
+#endif
+
+    if (!m_hasPeer || m_peerPort == 0) {
+        qWarning() << "[MAVLink] send skipped: no peer learned";
         return false;
     }
     const qint64 written = m_socket->writeDatagram(
@@ -136,6 +279,19 @@ quint16 MavlinkLink::localPort() const
 
 QString MavlinkLink::peerText() const
 {
+#ifdef HAVE_SERIALPORT
+    // 串口模式没有 peer 学习：标识 = 端口名@波特率（诊断日志与设置页
+    // 状态行同源）；stop() 已清标识 → 回 "—"
+    if (m_transport == Serial) {
+        if (m_serialPortName.isEmpty()) {
+            return QStringLiteral("—");
+        }
+        return m_serialPortName + QLatin1Char('@')
+               + QString::number(m_serialBaud);
+    }
+#else
+    Q_UNUSED(m_transport)
+#endif
     if (!m_hasPeer) {
         return QStringLiteral("—");
     }
@@ -165,6 +321,267 @@ void MavlinkLink::onReadyRead()
     }
 }
 
+#ifdef HAVE_SERIALPORT
+void MavlinkLink::onSerialReadyRead()
+{
+    // 串口是字节流：readAll 到手的一段字节直接进共用解析循环
+    //（MAVLink 帧解析天然跨段续拼，粘包/断包都正确）
+    feedBytes(m_serial->readAll());
+}
+
+void MavlinkLink::onSerialError(QSerialPort::SerialPortError error)
+{
+    // 致命错误（设备拔出/权限丢失/设备消失）回落未连接。
+    // 不做自动重连：串口重连涉及用户意图（可能要换端口），由设置页手动发起
+    if (error == QSerialPort::DeviceNotFoundError
+        || error == QSerialPort::PermissionError
+        || error == QSerialPort::ResourceError) {
+        qWarning() << "[MAVLink] serial fatal error:"
+                   << m_serial->errorString();
+        stop();
+    }
+}
+
+// ---- 串口自动识别（QGC autoconnect 惯例，仅在 UDP 传输下补位）----
+void MavlinkLink::setAutoConnectEnabled(bool on)
+{
+    qInfo() << "[MAVLink] autoconnect switch ->" << on;
+    if (m_autoConnect == on) {
+        return;
+    }
+    m_autoConnect = on;
+    updateProbeGate();
+    emit autoConnectEnabledChanged();
+}
+
+// worker 确认（任意有效 MAVLink 帧 = 飞控在场）：主线程正式建链。
+// startSerial 内部 stop 旧 UDP 链路 + 通知 worker 停止试探（防御）
+void MavlinkLink::onProbeConfirmed(const QString &portName, int baudRate)
+{
+    startSerial(portName, baudRate);
+}
+
+// 探测门条件（主线程计算，worker 只执行）：开关开 && 传输是 UDP &&
+// 心跳未连通 才允许探测；UDP 已连上真机或用户手动选了串口时立即停探。
+void MavlinkLink::updateProbeGate()
+{
+    if (!m_probeWorker) {
+        return;
+    }
+    const bool shouldProbe = m_autoConnect
+                             && m_transport == Udp
+                             && m_state != Connected;
+    QMetaObject::invokeMethod(m_probeWorker, "setEnabled",
+                              Qt::QueuedConnection, Q_ARG(bool, shouldProbe));
+}
+
+// ==================== MavlinkProbeWorker 实现 ====================
+// 全部方法在 worker 线程执行（构造后 moveToThread），同步串口 IO
+// 只发生在该线程，GUI 永不被拖动。
+MavlinkProbeWorker::MavlinkProbeWorker(QObject *parent)
+    : QObject(parent)
+{
+    // 子对象不在这里创建：本类随后 moveToThread，子对象不会跟着移动，
+    // 构造期建的定时器会留在主线程（见 ensureProbeObjects 注释）
+}
+
+// 首次启用时在 worker 线程内建子对象（setEnabled 是队列调用，已在线程内）
+void MavlinkProbeWorker::ensureProbeObjects()
+{
+    if (m_serial) {
+        return;
+    }
+    m_serial = new QSerialPort(this);
+    connect(m_serial, &QSerialPort::readyRead,
+            this, &MavlinkProbeWorker::onReadyRead);
+    m_tick = new QTimer(this);
+    m_tick->setInterval(2000);
+    connect(m_tick, &QTimer::timeout,
+            this, &MavlinkProbeWorker::probeTick);
+    m_wait = new QTimer(this);
+    m_wait->setSingleShot(true);
+    m_wait->setInterval(1500);
+    connect(m_wait, &QTimer::timeout,
+            this, &MavlinkProbeWorker::probeTimeout);
+}
+
+void MavlinkProbeWorker::setEnabled(bool on)
+{
+    if (m_enabled == on) {
+        return;
+    }
+    m_enabled = on;
+    if (m_enabled) {
+        ensureProbeObjects();
+        m_tick->start();
+        probeTick();   // 开关即扫，不等首个 2s tick
+    } else {
+        if (m_tick) {
+            m_tick->stop();
+        }
+        stopProbing();
+    }
+}
+
+// 候选过滤：蓝牙 SPP 口绝不自动试探（打开可能触发系统配对流程）。
+// 刻意不用 isBusy()：其对某些 USB CDC 驱动的探测 open 会挂死
+// （2026-10-22 主线程挂死实证）——open 失败本身就是占用检查，语义等价
+bool MavlinkProbeWorker::probeIsCandidate(const QSerialPortInfo &info) const
+{
+    if (info.isNull() || info.portName().isEmpty()) {
+        return false;
+    }
+    const QString desc = info.description();
+    if (desc.contains(QLatin1String("Bluetooth"), Qt::CaseInsensitive)
+        || desc.contains(QStringLiteral("蓝牙"))) {
+        return false;
+    }
+    return true;
+}
+
+void MavlinkProbeWorker::probeTick()
+{
+    // 门条件：未启用/试探进行中（1.5s 窗 < 2s tick）不重复发起
+    if (!m_enabled || !m_probingPort.isEmpty()) {
+        return;
+    }
+
+    // 重建候选队列：每口两档波特率（115200=飞控 USB 默认 → 57600=数传）
+    m_queue.clear();
+    const auto ports = QSerialPortInfo::availablePorts();
+    for (const QSerialPortInfo &info : ports) {
+        if (!probeIsCandidate(info)) {
+            continue;
+        }
+        m_queue.append(info.portName() + QStringLiteral("|115200"));
+        m_queue.append(info.portName() + QStringLiteral("|57600"));
+    }
+    qInfo() << "[MAVLink] autoconnect:" << ports.size() << "ports,"
+            << m_queue.size() / 2 << "candidates";
+    probeStartNext();
+}
+
+// 开始下一个候选：队列耗尽 → 空闲（本轮结束，下个 tick 重来）
+void MavlinkProbeWorker::probeStartNext()
+{
+    while (!m_queue.isEmpty()) {
+        const QString entry = m_queue.takeFirst();
+        const int sep = entry.lastIndexOf(QLatin1Char('|'));
+        if (sep <= 0) {
+            continue;
+        }
+        if (probeStartCandidate(entry.left(sep), entry.mid(sep + 1).toInt())) {
+            return;   // 试探中，1.5s 心跳窗内等结果
+        }
+        // 打开失败（恰被占用/刚拔出）：静默继续下一个
+    }
+    m_probingPort.clear();
+    m_probingBaud = 0;
+}
+
+bool MavlinkProbeWorker::probeStartCandidate(const QString &portName,
+                                             int baudRate)
+{
+    if (portName.isEmpty() || baudRate <= 0) {
+        return false;
+    }
+    m_serial->setPortName(portName);
+    m_serial->setBaudRate(baudRate);
+    m_serial->setDataBits(QSerialPort::Data8);
+    m_serial->setParity(QSerialPort::NoParity);
+    m_serial->setStopBits(QSerialPort::OneStop);
+    m_serial->setFlowControl(QSerialPort::NoFlowControl);
+    if (!m_serial->open(QIODevice::ReadWrite)) {
+        return false;
+    }
+    m_probingPort = portName;
+    m_probingBaud = baudRate;
+    mavlink_reset_channel_status(MAVLINK_COMM_1);
+    // 试探日志：诊断"飞控插着却没自动连上"——看这行区分"没枚举到/
+    // 没试探"与"试探了但没收到有效帧"（每个候选口一行 / 2s）
+    qInfo() << "[MAVLink] autoconnect: probing" << portName << "@" << baudRate;
+    // 立即发一帧 GCS 心跳：部分飞控 CDC 串口收到数据才开始回包；
+    // 数传电台透传同样需要 GCS 侧先有流量
+    mavlink_message_t hb{};
+    mavlink_msg_heartbeat_pack(255, 190, &hb, MAV_TYPE_GCS,
+                               MAV_AUTOPILOT_INVALID, 0, 0, 0);
+    unsigned char buf[MAVLINK_MAX_PACKET_LEN] = {};
+    const uint16_t len = mavlink_msg_to_send_buffer(buf, &hb);
+    m_serial->write(reinterpret_cast<const char *>(buf), len);
+    m_wait->start();
+    return true;
+}
+
+void MavlinkProbeWorker::onReadyRead()
+{
+    if (m_probingPort.isEmpty()) {
+        return;
+    }
+    const QByteArray data = m_serial->readAll();
+    mavlink_message_t msg{};
+    mavlink_status_t st{};
+    for (const char byte : data) {
+        // 任意有效帧（CRC 兜底，波特率错配的乱码不可能通过）即确认；
+        // COMM_1 独立解析，不污染正式链路的统计/状态
+        if (mavlink_parse_char(MAVLINK_COMM_1,
+                               static_cast<uint8_t>(byte),
+                               &msg, &st) == MAVLINK_FRAMING_OK) {
+            const QString name = m_probingPort;
+            const int baud = m_probingBaud;
+            qInfo() << "[MAVLink] autoconnect: MAVLink frame on"
+                    << name << "@" << baud;
+            stopProbing();
+            emit probeConfirmed(name, baud);
+            return;
+        }
+    }
+}
+
+// 终止一切探测活动（确认后 / 开关关闭 / 门条件失效时调用）
+void MavlinkProbeWorker::stopProbing()
+{
+    if (m_wait) {
+        m_wait->stop();
+    }
+    m_queue.clear();
+    if (m_serial && m_serial->isOpen()) {
+        m_serial->close();
+    }
+    m_probingPort.clear();
+    m_probingBaud = 0;
+}
+
+// 单口 1.5s 心跳窗超时：静默失败换下一个（波特率错配的乱码过不了
+// CRC，不会误判）；窗口期内被关停（enabled=false）则就地终止
+void MavlinkProbeWorker::probeTimeout()
+{
+    if (!m_enabled) {
+        stopProbing();
+        return;
+    }
+    probeStartNext();
+}
+#endif
+
+// 无串口编译形态（tests.pro）下无探测机构，但属性状态语义保持一致
+//（开关可写、可读回、发变更通知），只是不产生任何探测行为——否则
+// tst 的属性往返用例与 QML 绑定都会失真
+#ifndef HAVE_SERIALPORT
+void MavlinkLink::setAutoConnectEnabled(bool on)
+{
+    if (m_autoConnect == on) {
+        return;
+    }
+    m_autoConnect = on;
+    emit autoConnectEnabledChanged();
+}
+
+void MavlinkLink::updateProbeGate()
+{
+    // 无探测机构：门条件不产生任何行为
+}
+#endif
+
 void MavlinkLink::handleDatagram(const QByteArray &data,
                                  const QHostAddress &sender,
                                  quint16 senderPort)
@@ -183,6 +600,12 @@ void MavlinkLink::handleDatagram(const QByteArray &data,
 
     rememberPeer(sender, senderPort);
 
+    feedBytes(data);
+}
+
+// 字节 → 报文的共用解析循环（UDP 数据报与串口字节流都走这里）。
+void MavlinkLink::feedBytes(const QByteArray &data)
+{
     // 坏包计数只能从**通道状态**里读，有三条实测依据（都在 mavlink_helpers.h）：
     //  1) mavlink_parse_char() 对坏 CRC 也返回 0（第 1026 行 return 0），
     //     所以"看返回值"发现不了坏包；
@@ -205,6 +628,14 @@ void MavlinkLink::handleDatagram(const QByteArray &data,
                 && m_rxMsg.sysid != 255) {
                 m_lastHeartbeat.start();
                 setLinkState(Connected);
+                // 首次连上飞控即主动请求遥测流（QGC/MP 同款 GCS 行为）：
+                // ArduPilot 默认 SRx_*=0 只回心跳，不请求就永远拿不到
+                // ATTITUDE/GLOBAL_POSITION_INT 等（2026-10-22 实机确认
+                // rx 恒 ~1Hz、last=0 即为此）
+                if (!m_streamsRequested) {
+                    m_streamsRequested = true;
+                    requestTelemetryStreams(m_rxMsg.sysid, m_rxMsg.compid);
+                }
             }
             emit messageReceived(m_rxMsg);
             emit statisticsChanged();
@@ -215,6 +646,50 @@ void MavlinkLink::handleDatagram(const QByteArray &data,
             chanStatus->parse_error = 0; // 取走，避免同一错误被下一个字节重复计入
             emit statisticsChanged();
         }
+    }
+}
+
+// 主动请求遥测流（QGC/MP 同款 GCS 行为，2026-10-22 实机验证落地）。
+// 双通道双保险：
+//   1) REQUEST_DATA_STREAM(ALL, 4Hz) —— 旧固件/全流兜底，ArduPilot 收到
+//      即按请求速率发全部 standard streams（会话级，不改 SRx_* 参数）；
+//   2) MAV_CMD_SET_MESSAGE_INTERVAL —— 新固件（≥4.0）精确档，覆盖关键
+//      报文为指定间隔（REQUEST_DATA_STREAM 的 4Hz 对姿态/位置偏慢）。
+// 幂等：每链会话只发一次（m_streamsRequested 守卫，stop() 复位）。
+void MavlinkLink::requestTelemetryStreams(uint8_t sysid, uint8_t compid)
+{
+    // 旧固件路径：MAV_DATA_STREAM_ALL = 0，4Hz，start_stop=1
+    mavlink_message_t req{};
+    mavlink_msg_request_data_stream_pack(255, 190, &req,
+                                         sysid, compid,
+                                         MAV_DATA_STREAM_ALL, 4, 1);
+    sendMessage(req);
+
+    // 新固件路径：关键报文按指定微秒间隔（ATTITUDE 10Hz / 位置·HUD 5Hz
+    // / 系统·GPS·电池 1-2Hz / 振动 1Hz——VIBRATION 默认流里没有，不请求
+    // 则机体振动全程盲区，L3 消费面等米下锅）
+    struct Interval {
+        uint16_t msgid;
+        int32_t us;
+    };
+    static const Interval intervals[] = {
+        { MAVLINK_MSG_ID_ATTITUDE, 100000 },
+        { MAVLINK_MSG_ID_GLOBAL_POSITION_INT, 200000 },
+        { MAVLINK_MSG_ID_VFR_HUD, 200000 },
+        { MAVLINK_MSG_ID_SYS_STATUS, 500000 },
+        { MAVLINK_MSG_ID_GPS_RAW_INT, 500000 },
+        { MAVLINK_MSG_ID_BATTERY_STATUS, 1000000 },
+        { MAVLINK_MSG_ID_VIBRATION, 1000000 },
+    };
+    for (const Interval &iv : intervals) {
+        mavlink_message_t cmd{};
+        mavlink_msg_command_long_pack(255, 190, &cmd,
+                                      sysid, compid,
+                                      MAV_CMD_SET_MESSAGE_INTERVAL, 0,
+                                      static_cast<float>(iv.msgid),
+                                      static_cast<float>(iv.us),
+                                      0, 0, 0, 0, 0);
+        sendMessage(cmd);
     }
 }
 
@@ -323,4 +798,20 @@ void MavlinkLink::setLinkState(LinkState s)
     m_state = s;
     qInfo() << "[MAVLink] link state ->" << static_cast<int>(s);
     emit linkStateChanged(s);
+    // UDP 心跳通断影响探测门（已连上真机 → 停探；掉线 → 恢复探测）
+    updateProbeGate();
+}
+
+// 传输后端只在 start/startSerial 成功路径上切换；stop() 不复位——
+// transport 记录"用户选择的模式"，QML 重连按钮按它分流
+void MavlinkLink::setTransport(Transport t)
+{
+    if (m_transport == t) {
+        return;
+    }
+    m_transport = t;
+    qInfo() << "[MAVLink] transport ->" << (t == Udp ? "udp" : "serial");
+    emit transportChanged();
+    // 手动切到串口即停探（用户显式选择优先于自动识别）
+    updateProbeGate();
 }

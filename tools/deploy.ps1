@@ -15,7 +15,10 @@
 
     OpenSSL 版本要求：**>= 1.1.1h**。更早的补丁版缺 CVE-2022-0778 等修复，
     而我们是拿 TLS 拉远程瓦片的，正落在攻击面上；1.1.1w 是 1.1.1 的最终版。
-    默认来源是本机已知可用的开发期副本；**发布版本必须换成可信来源并记录版本与 SHA256**。
+    默认来源是仓库自带的可信 DLL（PlanMap\third_party\openssl\bin，FireDaemon
+    1.1.1w 官方构建，来源与 SHA256 记录见该目录说明文件）；-OpenSslSource 可
+    显式覆盖。**发布版本必须可审计来源并记录版本与 SHA256**——历史默认
+    D:\BaiduNetdisk\module\ImageViewer 是开发期临时取用，2026-10-23 起废弃。
 
 .EXAMPLE
     .\deploy.ps1
@@ -26,7 +29,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet('release', 'debug')][string]$Config = 'release',
-    [string]$OpenSslSource = 'D:\BaiduNetdisk\module\ImageViewer',
+    [string]$OpenSslSource = '',
     [switch]$SkipLaunchCheck
 )
 
@@ -43,6 +46,14 @@ $root   = Split-Path -Parent $PSScriptRoot
 $sub    = if ($Config -eq 'debug') { 'debug' } else { 'release' }
 $outDir = Join-Path $root "build-release\$sub"
 $exe    = Join-Path $outDir 'PlanMap.exe'
+
+# OpenSSL 默认来源收敛（2026-10-23）：仓库自带可信 DLL（third_party/openssl/bin，
+# FireDaemon 1.1.1w 官方构建）。历史默认 D:\BaiduNetdisk\module\ImageViewer 是
+# 开发期临时取用、不可审计——不收敛的话每次 build.ps1 -Deploy 都会把不可信
+# DLL 静默回灌进部署目录，发布合规记录形同虚设。
+if (-not $OpenSslSource) {
+    $OpenSslSource = Join-Path $root 'PlanMap\third_party\openssl\bin'
+}
 
 if (-not (Test-Path -LiteralPath $exe)) {
     throw "找不到 $exe`n请先执行： tools\build.ps1 -Config $Config"
