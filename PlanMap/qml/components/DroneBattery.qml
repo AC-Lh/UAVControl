@@ -10,8 +10,9 @@
  *     Theme.success/warning/danger 令牌，禁止参考件游离色；
  *   · 电压/电流小字不搬——动力电池节的 TelemetryRow 已有同源行（去重）；
  *   · 呼吸告警对齐项目告警脉冲惯例 350ms×2（参考件 480ms，超动效档）；
- *   · 补 valid 遮罩与 Accessible（参考件没有）——真实状态优先：
- *     valid=false 整体"无数据"遮罩；电压在而余量未报告时读数 "—"，
+ *   · 补 valid 占位与 Accessible（参考件没有）——真实状态优先：
+ *     valid=false 壳体骨架 + 读数 "—" + 状态行"无数据"（2026-10-24
+ *     用户决策去整件遮罩，单份提示）；电压在而余量未报告时读数 "—"，
  *     不拿 0% 伪装读数。
  * 数据由 main.qml 从 VehicleState 直绑，本组件是纯显示件。
  */
@@ -112,9 +113,32 @@ Item {
             font.pixelSize: Theme.fontRingValue
             font.family: Theme.fontFamilyMono
             font.bold: true
-            color: root.low ? Theme.danger : Theme.textPrimary
+            // 无效/未报告 = 次要灰占位（不伪装正常读数）；低电红色告警
+            color: root.low ? Theme.danger
+                 : root.known ? Theme.textPrimary : Theme.textSecondary
             style: Text.Outline
             styleColor: "#A0000000"     // 半透明描边压彩格，保证读数可辨
+        }
+
+        // 内缘立体光线（2026-10-24 立体感：凸起塑料壳"上光下影"，
+        // 低透明平色叠层非渐变；右缘让位正极凸头间隙）
+        Rectangle {
+            anchors {
+                top: parent.top; topMargin: 1
+                left: parent.left; leftMargin: 1
+                right: parent.right; rightMargin: 7
+            }
+            height: 1
+            color: "#24FFFFFF"
+        }
+        Rectangle {
+            anchors {
+                bottom: parent.bottom; bottomMargin: 1
+                left: parent.left; leftMargin: 1
+                right: parent.right; rightMargin: 7
+            }
+            height: 1
+            color: "#2E000000"
         }
     }
 
@@ -145,19 +169,8 @@ Item {
         }
     }
 
-    // ---------- invalid 遮罩（真实状态优先：无 BATTERY_STATUS 不伪装读数） ----------
-    Rectangle {
-        anchors.fill: parent
-        radius: Theme.radiusControl
-        color: Theme.hudMask
-        visible: !root.valid
-
-        Text {
-            anchors.centerIn: parent
-            text: "无数据"
-            font.pixelSize: Theme.fontCaption
-            font.family: Theme.fontFamilyMono
-            color: Theme.hudMaskText
-        }
-    }
+    // 无效态呈现（2026-10-24 去遮罩改版）：原 hudMask 整件遮罩已删——
+    // 它会与状态行"无数据"形成同屏双份提示（实测观感破碎）。现在壳体
+    // 骨架 + 灰 "—" 读数 + 状态行单份"• 无数据"足量传达，格条在
+    // invalid 时已按 visible 门控隐藏。
 }

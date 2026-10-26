@@ -14,8 +14,10 @@ import QtQuick 2.12
 //     参考件 500 高设计基准等比缩放，带 Theme 令牌下限。
 //   · 底部航向带不移植：航向由导航行 CompassGauge 承担（2026-10-21 定稿），
 //     同屏双显违反去重约束；右栏 <600 窄档由本组件整体兜底。
-//   · 每个分区保留 valid 遮罩（"—"/"无数据"/"等待姿态"，不伪装读数）与
-//     Accessible 语义（参考件无此层，按项目铁律补齐）。
+//   · 每个分区保留 valid 指示（读数 "—"/"--"、当前值指示线/三角隐藏、
+//     "等待姿态"胶囊；2026-10-24 用户决策去掉整面暗遮罩——无效态靠
+//     读数占位与指示线隐藏表达，刻度骨架照常）与 Accessible 语义
+//     （参考件无此层，按项目铁律补齐）。
 //
 // 2026-10-22 刻度辨识度强化（用户反馈"刻度刻画不好、辨识度低"）：
 //   · 刻度线整数像素取整——原 yC-0.5 半像素定位遇遥测小数恒跨两像素，
@@ -97,9 +99,9 @@ Item {
                 id: thrPanel
                 anchors.fill: parent
                 radius: root._corner
-                color: Theme.hudPanel
+                color: Theme.gaugePanel
                 border.width: 1
-                border.color: Theme.hudBezel
+                border.color: Theme.gaugeBezel
                 clip: true
 
                 Text {
@@ -110,8 +112,8 @@ Item {
                     font.bold: true
                     font.family: Theme.fontFamilyMono
                     color: root.navigationValid
-                           ? (root.throttle > 90 ? Theme.hudWarning : Theme.hudPrimary)
-                           : Theme.hudMinor
+                           ? (root.throttle > 90 ? Theme.warning : Theme.gaugeTickPri)
+                           : Theme.gaugeTickSec
                 }
                 Text {
                     id: thrLabel
@@ -120,7 +122,7 @@ Item {
                     font.pixelSize: Theme.fontGaugeTick
                     font.bold: true
                     font.family: Theme.fontFamilyMono
-                    color: Theme.hudMinor
+                    color: Theme.gaugeTickSec
                 }
 
                 // 标尺：0/50/100 刻度 + 50% 悬停参考线 + 指针
@@ -141,7 +143,7 @@ Item {
                             y: Math.round(thrScale.yOf(modelData)) - 1
                             width: modelData === 50 ? 12 : 10
                             height: 2
-                            color: modelData === 50 ? Theme.hudPrimary : Theme.hudMinor
+                            color: modelData === 50 ? Theme.gaugeTickPri : Theme.gaugeTickSec
                         }
                     }
                     // 悬停位参考线（参考件 "50% 悬停" 的线化表达——24px 宽
@@ -151,7 +153,7 @@ Item {
                         width: thrScale.width
                         height: 1
                         y: Math.round(thrScale.yOf(50))
-                        color: Theme.hudMinor
+                        color: Theme.gaugeTickSec
                         opacity: 0.45
                     }
                     // 当前油门：横线 + 右缘三角（参考件指针形态）
@@ -161,7 +163,7 @@ Item {
                         width: Math.max(0, thrScale.width - 7)
                         height: 2
                         y: Math.round(thrScale.yOf(root.throttle)) - 1
-                        color: root.throttle > 90 ? Theme.hudWarning : Theme.hudCyan
+                        color: root.throttle > 90 ? Theme.warning : Theme.info
                     }
                     Text {
                         visible: root.navigationValid
@@ -170,23 +172,42 @@ Item {
                         text: "▶"
                         font.pixelSize: Theme.fontGaugeTick
                         font.family: Theme.fontFamilyMono
-                        color: root.throttle > 90 ? Theme.hudWarning : Theme.hudCyan
+                        color: root.throttle > 90 ? Theme.warning : Theme.info
                     }
                 }
 
-                // 无效遮罩（不拿 0% 伪装读数）
+                // 无效态（2026-10-24 用户决策去遮罩）：读数 "—"+灰、当前
+                // 油门线/三角上方 visible 门控隐藏，标尺骨架照常——不再
+                // 整面暗遮罩（原 hudMask"无数据"块已删）。
+                // 立体边框二轮加强（2026-10-24）：双线 bezel（外 gaugeBezel +
+                // 内亮环全周）+ 上/左内影、下/右内光（角部内缩 2px 防伸出
+                // 圆角）——凹陷井方向光感，低透明平色叠层非渐变
                 Rectangle {
-                    anchors.fill: parent
-                    radius: thrPanel.radius
-                    color: Theme.hudMask
-                    visible: !root.navigationValid
-                    Text {
-                        anchors.centerIn: parent
-                        text: "无数据"
-                        font.pixelSize: Theme.fontGaugeTick
-                        font.bold: true
-                        color: Theme.hudMaskText
-                    }
+                    anchors { fill: parent; margins: 1 }
+                    radius: parent.radius - 1
+                    color: "transparent"
+                    border.width: 1
+                    border.color: "#2EFFFFFF"
+                }
+                Rectangle {
+                    anchors { top: parent.top; topMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
+                    height: 1
+                    color: "#3C000000"
+                }
+                Rectangle {
+                    anchors { left: parent.left; leftMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
+                    width: 1
+                    color: "#28000000"
+                }
+                Rectangle {
+                    anchors { bottom: parent.bottom; bottomMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
+                    height: 1
+                    color: "#30FFFFFF"
+                }
+                Rectangle {
+                    anchors { right: parent.right; rightMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
+                    width: 1
+                    color: "#1EFFFFFF"
                 }
             }
         }
@@ -205,9 +226,9 @@ Item {
                 id: spdPanel
                 anchors.fill: parent
                 radius: root._corner
-                color: Theme.hudPanel
+                color: Theme.gaugePanel
                 border.width: 1
-                border.color: Theme.hudBezel
+                border.color: Theme.gaugeBezel
                 clip: true
 
                 readonly property real yTop: 16
@@ -232,7 +253,7 @@ Item {
                     font.pixelSize: Theme.fontGaugeTick
                     font.bold: true
                     font.family: Theme.fontFamilyMono
-                    color: Theme.hudMinor
+                    color: Theme.gaugeTickSec
                 }
 
                 // 刻度：窗 ±10 m/s，1 m/s 一格，5 m/s 主刻度带数字。
@@ -257,7 +278,7 @@ Item {
                             width: parent.major ? Math.max(12, Math.round(46 * root._k))
                                                 : Math.max(10, Math.round(36 * root._k))
                             height: parent.major ? 2 : 1
-                            color: parent.major ? Theme.hudPrimary : Theme.hudMinor
+                            color: parent.major ? Theme.gaugeTickPri : Theme.gaugeTickSec
                         }
                         Text {
                             visible: parent.major
@@ -266,16 +287,18 @@ Item {
                             text: parent.v
                             font.pixelSize: Theme.fontGaugeReadout
                             font.family: Theme.fontFamilyMono
-                            color: Theme.hudPrimary
+                            color: Theme.gaugeTickPri
                         }
                     }
                 }
 
-                // 中央指针线（读数框盖住中段，线在两侧露出）
+                // 中央指针线（读数框盖住中段，线在两侧露出；无效时隐藏——
+                // 去遮罩后若常亮会伪装成"0 m/s 实时读数"，2026-10-24）
                 Rectangle {
+                    visible: root.navigationValid
                     anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter }
                     height: 2
-                    color: Theme.hudCyan
+                    color: Theme.info
                 }
 
                 // 中央读数框（铺满盘内，右缘三角指标尺方向）
@@ -283,9 +306,9 @@ Item {
                     anchors.centerIn: parent
                     width: parent.width - 4; height: 20
                     radius: 4
-                    color: Theme.hudPanel
+                    color: Theme.gaugePanel
                     border.width: 1
-                    border.color: root.navigationValid ? Theme.hudCyan : Theme.hudBezel
+                    border.color: root.navigationValid ? Theme.info : Theme.gaugeBezel
 
                     Text {
                         anchors.centerIn: parent
@@ -293,30 +316,47 @@ Item {
                         text: root.navigationValid ? root.speed.toFixed(1) : "--"
                         font.pixelSize: Theme.fontGaugeReadout; font.bold: true
                         font.family: Theme.fontFamilyMono
-                        color: root.navigationValid ? Theme.hudPrimary : Theme.hudMinor
+                        color: root.navigationValid ? Theme.gaugeTickPri : Theme.gaugeTickSec
                     }
                     Text {
                         anchors { right: parent.right; rightMargin: 1; verticalCenter: parent.verticalCenter }
                         text: "▶"
                         font.pixelSize: Theme.fontGaugeTick
                         font.family: Theme.fontFamilyMono
-                        color: root.navigationValid ? Theme.hudCyan : Theme.hudMinor
+                        color: root.navigationValid ? Theme.info : Theme.gaugeTickSec
                     }
                 }
 
-                // 无效遮罩
+                // 无效态（2026-10-24 用户决策去遮罩）：读数框 "--"+灰边、
+                // 中央指针线隐藏，刻度骨架照常——原 hudMask"ASPD --"
+                // 整面块已删。
+                // 立体边框二轮加强（同 THR 井：内亮环 + 上/左影下/右光）
                 Rectangle {
-                    anchors.fill: parent
-                    radius: spdPanel.radius
-                    color: Theme.hudMask
-                    visible: !root.navigationValid
-                    Text {
-                        anchors.centerIn: parent
-                        text: "ASPD --"
-                        font.pixelSize: Theme.fontGaugeTick
-                        font.bold: true
-                        color: Theme.hudMaskText
-                    }
+                    anchors { fill: parent; margins: 1 }
+                    radius: parent.radius - 1
+                    color: "transparent"
+                    border.width: 1
+                    border.color: "#2EFFFFFF"
+                }
+                Rectangle {
+                    anchors { top: parent.top; topMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
+                    height: 1
+                    color: "#3C000000"
+                }
+                Rectangle {
+                    anchors { left: parent.left; leftMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
+                    width: 1
+                    color: "#28000000"
+                }
+                Rectangle {
+                    anchors { bottom: parent.bottom; bottomMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
+                    height: 1
+                    color: "#30FFFFFF"
+                }
+                Rectangle {
+                    anchors { right: parent.right; rightMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
+                    width: 1
+                    color: "#1EFFFFFF"
                 }
             }
         }
@@ -346,7 +386,7 @@ Item {
             Rectangle {
                 anchors.fill: parent
                 radius: root._corner
-                color: Theme.hudPanel
+                color: Theme.gaugePanel
             }
 
             // ---- 姿态运动层（纯色天地 + 地平线带 + 俯仰刻度）----
@@ -574,7 +614,7 @@ Item {
                 radius: root._corner
                 color: "transparent"
                 border.width: 1
-                border.color: Theme.hudBezel
+                border.color: Theme.gaugeBezel
             }
         }
 
@@ -592,9 +632,9 @@ Item {
                 id: altPanel
                 anchors.fill: parent
                 radius: root._corner
-                color: Theme.hudPanel
+                color: Theme.gaugePanel
                 border.width: 1
-                border.color: Theme.hudBezel
+                border.color: Theme.gaugeBezel
                 clip: true
 
                 readonly property real yTop: 16
@@ -626,7 +666,7 @@ Item {
                     font.pixelSize: Theme.fontGaugeTick
                     font.bold: true
                     font.family: Theme.fontFamilyMono
-                    color: Theme.hudMinor
+                    color: Theme.gaugeTickSec
                 }
 
                 // 刻度：窗 ±25m，1m 一格，5m 主刻度带数字（1m 间距仅 ~4.5px，
@@ -662,26 +702,28 @@ Item {
                                 width: parent.major ? Math.max(12, Math.round(46 * root._k))
                                                     : Math.max(10, Math.round(36 * root._k))
                                 height: parent.major ? 2 : 1
-                                color: parent.major ? Theme.hudPrimary : Theme.hudMinor
+                                color: parent.major ? Theme.gaugeTickPri : Theme.gaugeTickSec
                             }
                             Text {
                                 visible: parent.major
                                 x: 4
                                 y: Math.round(parent.yC - height / 2)
-                                text: parent.m
-                                font.pixelSize: Theme.fontGaugeReadout
-                                font.family: Theme.fontFamilyMono
-                                color: Theme.hudPrimary
+                            text: parent.m
+                            font.pixelSize: Theme.fontGaugeReadout
+                            font.family: Theme.fontFamilyMono
+                            color: Theme.gaugeTickPri
                             }
                         }
                     }
                 }
 
-                // 中央指针线
+                // 中央指针线（无效时隐藏——去遮罩后常亮会伪装成
+                // "0 m 实时读数"，2026-10-24）
                 Rectangle {
+                    visible: root.positionValid
                     anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter }
                     height: 2
-                    color: Theme.hudCyan
+                    color: Theme.info
                 }
 
                 // 中央读数框（数值 + 升降箭头 + 右缘三角）
@@ -689,9 +731,9 @@ Item {
                     anchors.centerIn: parent
                     width: parent.width - 4; height: 20
                     radius: 4
-                    color: Theme.hudPanel
+                    color: Theme.gaugePanel
                     border.width: 1
-                    border.color: root.positionValid ? Theme.hudCyan : Theme.hudBezel
+                    border.color: root.positionValid ? Theme.info : Theme.gaugeBezel
 
                     Row {
                         anchors.centerIn: parent
@@ -701,13 +743,13 @@ Item {
                             text: root.positionValid ? root.altitude.toFixed(1) : "--"
                             font.pixelSize: Theme.fontGaugeReadout; font.bold: true
                             font.family: Theme.fontFamilyMono
-                            color: root.positionValid ? Theme.hudPrimary : Theme.hudMinor
+                            color: root.positionValid ? Theme.gaugeTickPri : Theme.gaugeTickSec
                         }
                         Text {
                             visible: root.positionValid && Math.abs(root.climbRate) > 0.3
                             text: root.climbRate > 0 ? "▲" : "▼"
                             font.pixelSize: Theme.fontGaugeTick
-                            color: Theme.hudCyan
+                            color: Theme.info
                         }
                     }
                     Text {
@@ -715,23 +757,40 @@ Item {
                         text: "▶"
                         font.pixelSize: Theme.fontGaugeTick
                         font.family: Theme.fontFamilyMono
-                        color: root.positionValid ? Theme.hudCyan : Theme.hudMinor
+                        color: root.positionValid ? Theme.info : Theme.gaugeTickSec
                     }
                 }
 
-                // 无效遮罩
+                // 无效态（2026-10-24 用户决策去遮罩）：读数框 "--"+灰边、
+                // 中央指针线隐藏，刻度骨架照常——原 hudMask"ALT --"
+                // 整面块已删。
+                // 立体边框二轮加强（同 THR 井：内亮环 + 上/左影下/右光）
                 Rectangle {
-                    anchors.fill: parent
-                    radius: altPanel.radius
-                    color: Theme.hudMask
-                    visible: !root.positionValid
-                    Text {
-                        anchors.centerIn: parent
-                        text: "ALT --"
-                        font.pixelSize: Theme.fontGaugeTick
-                        font.bold: true
-                        color: Theme.hudMaskText
-                    }
+                    anchors { fill: parent; margins: 1 }
+                    radius: parent.radius - 1
+                    color: "transparent"
+                    border.width: 1
+                    border.color: "#2EFFFFFF"
+                }
+                Rectangle {
+                    anchors { top: parent.top; topMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
+                    height: 1
+                    color: "#3C000000"
+                }
+                Rectangle {
+                    anchors { left: parent.left; leftMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
+                    width: 1
+                    color: "#28000000"
+                }
+                Rectangle {
+                    anchors { bottom: parent.bottom; bottomMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
+                    height: 1
+                    color: "#30FFFFFF"
+                }
+                Rectangle {
+                    anchors { right: parent.right; rightMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
+                    width: 1
+                    color: "#1EFFFFFF"
                 }
             }
         }
@@ -746,9 +805,9 @@ Item {
             // 配色与 signed1 同一 ±0.05 死区：读数显示 0.0 时不能同时
             // 亮"下降"告警色（-0.02 的噪声抖动不是下降）
             readonly property color levelColor: !root.navigationValid
-                ? Theme.hudMinor
-                : (root.climbRate > 0.05 ? Theme.hudLevelOk
-                   : root.climbRate < -0.05 ? Theme.hudLevelWarn : Theme.hudCyan)
+                ? Theme.gaugeTickSec
+                : (root.climbRate > 0.05 ? Theme.success
+                   : root.climbRate < -0.05 ? Theme.warning : Theme.info)
 
             Accessible.role: Accessible.Graphic
             Accessible.name: root.navigationValid
@@ -759,9 +818,9 @@ Item {
                 id: vsiPanel
                 anchors.fill: parent
                 radius: root._corner
-                color: Theme.hudPanel
+                color: Theme.gaugePanel
                 border.width: 1
-                border.color: Theme.hudBezel
+                border.color: Theme.gaugeBezel
                 clip: true
 
                 Text {
@@ -773,7 +832,7 @@ Item {
                     font.pixelSize: Theme.fontGaugeTick
                     font.bold: true
                     font.family: Theme.fontFamilyMono
-                    color: root.navigationValid ? vsi.levelColor : Theme.hudMinor
+                    color: root.navigationValid ? vsi.levelColor : Theme.gaugeTickSec
                 }
                 Text {
                     id: vsiLabel
@@ -782,7 +841,7 @@ Item {
                     font.pixelSize: Theme.fontGaugeTick
                     font.bold: true
                     font.family: Theme.fontFamilyMono
-                    color: Theme.hudMinor
+                    color: Theme.gaugeTickSec
                 }
 
                 // 标尺：±10 m/s，2 m/s 一格
@@ -805,7 +864,7 @@ Item {
                             y: Math.round(vsiScale.yOf(v)) - 1
                             width: major ? 12 : 10
                             height: 2
-                            color: major ? Theme.hudPrimary : Theme.hudMinor
+                            color: major ? Theme.gaugeTickPri : Theme.gaugeTickSec
                         }
                     }
                     // 零线（平飞参照）
@@ -814,7 +873,7 @@ Item {
                         width: vsiScale.width
                         height: 1
                         y: Math.round(vsiScale.yOf(0))
-                        color: Theme.hudPrimary
+                        color: Theme.gaugeTickPri
                         opacity: 0.5
                     }
                     // 当前升降率：横线 + 右缘三角（按方向着色）
@@ -824,7 +883,7 @@ Item {
                         width: Math.max(0, vsiScale.width - 7)
                         height: 2
                         y: Math.round(vsiScale.yOf(root.climbRate)) - 1
-                        color: vsi.hasClimb ? vsi.levelColor : Theme.hudCyan
+                        color: vsi.hasClimb ? vsi.levelColor : Theme.info
                     }
                     Text {
                         visible: root.navigationValid
@@ -833,23 +892,40 @@ Item {
                         text: "▶"
                         font.pixelSize: Theme.fontGaugeTick
                         font.family: Theme.fontFamilyMono
-                        color: vsi.hasClimb ? vsi.levelColor : Theme.hudCyan
+                        color: vsi.hasClimb ? vsi.levelColor : Theme.info
                     }
                 }
 
-                // 无效遮罩
+                // 无效态（2026-10-24 用户决策去遮罩）：读数 "—"+灰、当前
+                // 升降线/三角上方 visible 门控隐藏，标尺骨架照常——原
+                // hudMask"无数据"整面块已删。
+                // 立体边框二轮加强（同 THR 井：内亮环 + 上/左影下/右光）
                 Rectangle {
-                    anchors.fill: parent
-                    radius: vsiPanel.radius
-                    color: Theme.hudMask
-                    visible: !root.navigationValid
-                    Text {
-                        anchors.centerIn: parent
-                        text: "无数据"
-                        font.pixelSize: Theme.fontGaugeTick
-                        font.bold: true
-                        color: Theme.hudMaskText
-                    }
+                    anchors { fill: parent; margins: 1 }
+                    radius: parent.radius - 1
+                    color: "transparent"
+                    border.width: 1
+                    border.color: "#2EFFFFFF"
+                }
+                Rectangle {
+                    anchors { top: parent.top; topMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
+                    height: 1
+                    color: "#3C000000"
+                }
+                Rectangle {
+                    anchors { left: parent.left; leftMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
+                    width: 1
+                    color: "#28000000"
+                }
+                Rectangle {
+                    anchors { bottom: parent.bottom; bottomMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
+                    height: 1
+                    color: "#30FFFFFF"
+                }
+                Rectangle {
+                    anchors { right: parent.right; rightMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
+                    width: 1
+                    color: "#1EFFFFFF"
                 }
             }
         }
