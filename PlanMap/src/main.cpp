@@ -25,6 +25,7 @@
 #include "core/systemtheme.h"
 #include "core/vehicleregistry.h"
 #include "core/vehiclestate.h"
+#include "link/linkmanager.h"
 #include "link/mavlinklink.h"
 #include "map/tiledownloader.h"
 #include "mission/geometryfilehandler.h"
@@ -296,25 +297,49 @@ int main(int argc, char *argv[])
                                       + QStringLiteral("/tiles"), &app);
     engine.rootContext()->setContextProperty("tileDownloader", &tileDownloader);
 
-    MavlinkLink mavlinkLink(&app);
+    // 数传端口：MAVLINK_PORT 环境变量或默认 14550（appSettings 持久化
+    // 端口列表由 QML 侧后续应用，本阶段只装配环境变量单口）
+    bool portOk = false;
+    const int configuredPort = qEnvironmentVariableIntValue("MAVLINK_PORT", &portOk);
+    const quint16 mavlinkPort = portOk && configuredPort > 0
+        && configuredPort <= 65535
+        ? static_cast<quint16>(configuredPort)
+        : 14550;
+
+    // 多链路管理器（路线 B）：先建链再装配，primaryLink 才有值可注入
+    LinkManager linkManager(&app);
+    linkManager.setupUdpLinks(QList<quint16>{ mavlinkPort });
+    if (!linkManager.primaryLink()) {
+        qWarning() << "[MAVLink] UDP listener unavailable; telemetry disabled";
+    }
     VehicleRegistry vehicleRegistry(&app);
-    QObject::connect(&mavlinkLink, &MavlinkLink::messageReceived,
-                     &vehicleRegistry, &VehicleRegistry::handleMessage);
-    // 注册沿索取 AUTOPILOT_VERSION（详情页固件识别数据源）
-    vehicleRegistry.setLink(&mavlinkLink);
+    // 聚合报文流接注册表：handleMessage 有单参/双参重载，函数指针绑定
+    // 二义性，走 lambda 显式选双参形态（from 用于 sysid→链路绑定路由）
+    QObject::connect(&linkManager, &LinkManager::messageReceived,
+                     &vehicleRegistry,
+                     [&vehicleRegistry](const mavlink_message_t &msg,
+                                        MavlinkLink *from) {
+        vehicleRegistry.handleMessage(msg, from);
+    });
+    // 注册沿索取 AUTOPILOT_VERSION（详情页固件识别数据源）：
+    // 主链路；setupUdpLinks 全失败时为空，守卫后再注入
+    if (MavlinkLink *primary = linkManager.primaryLink()) {
+        vehicleRegistry.setLink(primary);
+    }
 
     const bool sitlControlsEnabled =
         qEnvironmentVariable("PLANMAP_SITL_CONTROLS") == QStringLiteral("1");
-    FlightControl flightControl(&mavlinkLink, &vehicleRegistry,
+    FlightControl flightControl(&linkManager, &vehicleRegistry,
                                 sitlControlsEnabled, &app);
-    MissionControl missionControl(&mavlinkLink, &vehicleRegistry,
+    MissionControl missionControl(&linkManager, &vehicleRegistry,
                                   sitlControlsEnabled, &app);
-    ParameterControl parameterControl(&mavlinkLink, &vehicleRegistry,
+    ParameterControl parameterControl(&linkManager, &vehicleRegistry,
                                       sitlControlsEnabled, &app);
-    CompassCalibration compassCal(&mavlinkLink, &vehicleRegistry,
+    CompassCalibration compassCal(&linkManager, &vehicleRegistry,
                                   sitlControlsEnabled, &app);
 
-    engine.rootContext()->setContextProperty("mavlinkLink", &mavlinkLink);
+    // QML 侧 main.qml 后续阶段改绑 linkManager 聚合属性/快照
+    engine.rootContext()->setContextProperty("linkManager", &linkManager);
     engine.rootContext()->setContextProperty("vehicleRegistry", &vehicleRegistry);
     engine.rootContext()->setContextProperty("flightControl", &flightControl);
     engine.rootContext()->setContextProperty("missionControl", &missionControl);
@@ -342,31 +367,35 @@ int main(int argc, char *argv[])
     QTimer diagnosticsTimer;
     diagnosticsTimer.setInterval(5000);
     QObject::connect(&diagnosticsTimer, &QTimer::timeout,
-                     &app, [&mavlinkLink, &vehicleRegistry]() {
+                     &app, [&linkManager, &vehicleRegistry]() {
         const VehicleState *vehicle = vehicleRegistry.current();
-        qInfo("[MAVLink] state=%d rx=%llu drop=%llu rej=%llu last=%u peer=%s "
-              "sysid=%d mode=%s armed=%d",
-              static_cast<int>(mavlinkLink.linkState()),
-              static_cast<unsigned long long>(mavlinkLink.packetsReceived()),
-              static_cast<unsigned long long>(mavlinkLink.packetsDropped()),
-              static_cast<unsigned long long>(mavlinkLink.packetsRejected()),
-              mavlinkLink.lastMessageId(),
-              qPrintable(mavlinkLink.peerText()),
+        // 聚合行：刻度 + 当前机概览（保持单行可 grep）
+        qInfo("[MAVLink] state=%d sysid=%d mode=%s armed=%d vehicles=%d",
+              linkManager.linkState(),
               vehicle ? vehicle->sysid() : -1,
               vehicle ? qPrintable(vehicle->flightMode()) : "-",
-              vehicle && vehicle->armed() ? 1 : 0);
+              vehicle && vehicle->armed() ? 1 : 0,
+              vehicleRegistry.vehicleCount());
+        // 逐链路行（2026-10-26 路线 B）：多链路下只看主链路会漏掉其余口
+        // 的断流/丢包——真机多机调试按链路逐行对账
+        const QVariantList snapshot = linkManager.linksSnapshot();
+        for (const QVariant &entry : snapshot) {
+            const QVariantMap l = entry.toMap();
+            qInfo("[MAVLink] link=%s state=%d rx=%llu drop=%llu rej=%llu "
+                  "peer=%s%s",
+                  qPrintable(l.value("id").toString()),
+                  l.value("state").toInt(),
+                  static_cast<unsigned long long>(
+                      l.value("packetsReceived").toULongLong()),
+                  static_cast<unsigned long long>(
+                      l.value("packetsDropped").toULongLong()),
+                  static_cast<unsigned long long>(
+                      l.value("packetsRejected").toULongLong()),
+                  qPrintable(l.value("peerText").toString()),
+                  l.value("primary").toBool() ? " [primary]" : "");
+        }
     });
     diagnosticsTimer.start();
-
-    bool portOk = false;
-    const int configuredPort = qEnvironmentVariableIntValue("MAVLINK_PORT", &portOk);
-    const quint16 mavlinkPort = portOk && configuredPort > 0
-        && configuredPort <= 65535
-        ? static_cast<quint16>(configuredPort)
-        : 14550;
-    if (!mavlinkLink.start(mavlinkPort)) {
-        qWarning() << "[MAVLink] UDP listener unavailable; telemetry disabled";
-    }
 
     engine.load(QUrl(QStringLiteral("qrc:/qml/main.qml")));
 

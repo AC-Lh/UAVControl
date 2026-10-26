@@ -79,7 +79,8 @@ docs\            设计规格与可视化指南
 - 表单控件一律用 ThemeField / ThemeComboBox / ThemeCheckBox（全库裸 TextField/ComboBox/CheckBox 已清零；裸 CheckBox 走系统 palette，暗底文字实测不可读——impeccable polish 2026-10-20 补第三员）；checkable 状态开关用只读 checked 绑定 + onToggled 写 store（BND-2 坑，见下）。
 - 中性底（`baseColor: Theme.border`）按钮的按压色一律走 ActionButton 默认 `surfacePressed`（蓝灰，G-color 2026-10-17），禁止显式传 `accentBright`——灰底突跳高饱和蓝是"亮蓝闪跳"；选中态（accent 底）按压才用 accentBright，主操作/危险按钮各用 accent、dangerDeepPressed 语义对。
 - 字体家族同样收敛 Theme 单一真相（G-typeset，2026-10-16）：界面 sans 用 `Theme.fontFamilyUi`，遥测数值/时间戳/航点表等数据载体一律 `Theme.fontFamilyMono`（等宽，平台感知）——禁止再写 `"Consolas"` / `"Segoe UI"` 字面量（含仪表 Canvas 的 `ctx.font` 拼串与组件本地平台分支副本）。顶栏/设置页头部属 chrome 层：`bgDeep` + `borderStrong` 分隔线，与工作区 `surface` 分层；顶栏高度改 32 须与 main.cpp `setTitleBarHeight(32)` 同步。
-- 控制类（FlightControl/MissionControl）同构：SITL 门禁 → 255-190 发送 → 2 秒×3 超时重发；新增控制类沿用同一结构。
+- 控制类（FlightControl/MissionControl）同构：SITL 门禁 → 255-190 发送 → 2 秒×3 超时重发；新增控制类沿用同一结构。罗盘校准（CompassCalibration）在此之上加**多窗超时按 statusCode 分派**（2026-10-26 真机评审 R1）：命令窗/校准窗/待接受窗三段独立——校准成功进 WaitingAccept 必须清校准态、换窗续跑，否则人工确认会被校准窗判超时（曾因此"校准白做"）；多罗盘按 compass_id 分存聚合（进度最慢/质量最差/任一失败整体失败），禁止只看 0 号。该模块已入测试工程（tst_compasscalibration），**新控制类必须随做进 tests.pro**——罗盘校准曾因不在测试工程让两处高危存活到真机评审前。
+- **多链路架构（2026-10-26 路线 B，QGC 式）**：链路编排收敛在 LinkManager（src\link\linkmanager，context property `linkManager`）——MavlinkLink 实例不再单例，每链路带 id（"udp:14550"/"serial:COM5"）；VehicleRegistry 维护 sysid→链路绑定（双参 handleMessage），控制类上行一律走 `registry.sendToSysid()` 按"目标机所在链路"路由，**禁止再直连单链路 sendMessage**。新控制类构造第一参是 LinkManager*。链路层纪律不变："不知道 sysid 语义"——路由决策在 Registry，LinkManager 只做通道编排。blockReason 双层链路判定惯例：聚合级"MAVLink 链路未连接"（linkManager.linkState，无 sysid 依赖先查）→ 目标机绑定级"目标机链路未连接"（linkForSysid，后置）。QML 侧 appSettings 端口集持久化键 `mavlinkUdpPortsJson`（JSON 数组，""=启动默认，primary 永不移除）；MAVLINK_PEER 只作用主链路。
 
 ## 6. Qt 5.12 / QML 高频坑（README 未覆盖的语言级）
 

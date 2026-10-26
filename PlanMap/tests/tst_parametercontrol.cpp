@@ -3,6 +3,7 @@
 #include "control/parametercontrol.h"
 #include "core/vehicleregistry.h"
 #include "core/vehiclestate.h"
+#include "link/linkmanager.h"
 #include "link/mavlinklink.h"
 
 #include <QUdpSocket>
@@ -94,7 +95,8 @@ bool receiveMessage(QUdpSocket &peer, mavlink_message_t *message)
         if (candidate.msgid == MAVLINK_MSG_ID_COMMAND_LONG) {
             mavlink_command_long_t c;
             mavlink_msg_command_long_decode(&candidate, &c);
-            if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL) {
+            if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL
+                        || c.command == MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES) {
                 continue;   // 遥测流请求噪声（COMMAND_LONG 载体）
             }
         }
@@ -129,7 +131,8 @@ bool noUnexpectedMessages(QUdpSocket &peer)
                 if (message.msgid == MAVLINK_MSG_ID_COMMAND_LONG) {
                     mavlink_command_long_t c;
                     mavlink_msg_command_long_decode(&message, &c);
-                    if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL) {
+                    if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL
+                        || c.command == MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES) {
                         continue;   // 遥测流请求噪声
                     }
                 }
@@ -144,19 +147,25 @@ bool noUnexpectedMessages(QUdpSocket &peer)
 struct Harness
 {
     QUdpSocket peer;
-    MavlinkLink link;
+    LinkManager links;
+    // 引用别名：全文既有 harness.link 调用点零改动（2026-10-26 路线 B）
+    MavlinkLink &link;
     VehicleRegistry registry;
     ParameterControl params;
 
     explicit Harness(bool enabled = true)
-        : params(&link, &registry, enabled)
+        : link(*[this]() { return links.addUdpLink(0) ? links.primaryLink()
+                                                      : nullptr; }())
+        , params(&links, &registry, enabled)
     {
         peer.bind(QHostAddress(QHostAddress::LocalHost),
                   static_cast<quint16>(0));
         link.setHeartbeatIntervalMs(60000);
-        link.start(0);
+        // 路线 B：注入走双参 handleMessage 建 sysid→链路绑定
         QObject::connect(&link, &MavlinkLink::messageReceived,
-                         &registry, &VehicleRegistry::handleMessage);
+                         [this](const mavlink_message_t &msg) {
+            registry.handleMessage(msg, &link);
+        });
     }
 
     void connectVehicle(bool armed = false, quint32 mode = 0)
@@ -167,7 +176,43 @@ struct Harness
 
 } // namespace
 
-// ===== 门禁 =====
+// M6（2026-10-26 评审）：单条读未获回包时补 2 次重发（共 3 次请求），
+// 耗尽才收口失败——窄带数传首包丢失不再让操作员手动重试
+void TestParameterControl::singleReadRetriesTwiceBeforeFailing()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setStepTimeoutMs(80);
+
+    QVERIFY(harness.params.requestRead(QStringLiteral("BATT_CAPACITY")));
+
+    // 等 3 个超时窗（80ms × 3）+ 余量：初次 + 2 次重发全部发出
+    QTest::qWait(420);
+
+    // 数 peer 收到的 PARAM_REQUEST_READ：初次 + 重发 = 3 条
+    int requestCount = 0;
+    while (harness.peer.hasPendingDatagrams()) {
+        QByteArray datagram;
+        datagram.resize(static_cast<int>(harness.peer.pendingDatagramSize()));
+        harness.peer.readDatagram(datagram.data(), datagram.size());
+        mavlink_message_t m{};
+        mavlink_status_t st{};
+        for (const char byte : datagram) {
+            if (mavlink_parse_char(MAVLINK_COMM_2,
+                                   static_cast<uint8_t>(byte),
+                                   &m, &st) != MAVLINK_FRAMING_OK) {
+                continue;
+            }
+            if (m.msgid == MAVLINK_MSG_ID_PARAM_REQUEST_READ) {
+                ++requestCount;
+            }
+        }
+    }
+    QCOMPARE(requestCount, 3);
+    QCOMPARE(harness.params.singleState(),
+             static_cast<int>(ParameterControl::SingleFailed));
+    QVERIFY(harness.params.statusText().contains(QStringLiteral("超时")));
+}
 
 void TestParameterControl::rejectsWithoutConnectedVehicle()
 {

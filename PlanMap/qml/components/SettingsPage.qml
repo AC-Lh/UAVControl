@@ -91,15 +91,63 @@ Rectangle {
                         && systemTheme.appUsesDarkTheme ? 0 : 1))
     }
 
-    // 链路状态文案（与 main.qml activeDroneLink 同语义；独立实现是因为
-    // 本页不需要"当前飞机"上下文，只描述链路本身）
-    function linkStateText() {
-        switch (mavlinkLink.linkState) {
-        case 0: return "未监听"
-        case 1: return "等待心跳"
+    // 链路卡状态文案（2026-10-26 路线 B 多链路：按 linksSnapshot 的 state
+    // 刻度 0 未连接/1 监听中/2 已连接/3 丢失；与 main.qml activeDroneLink
+    // 同语义，独立实现因为本页按"每条链路"呈现而非聚合）
+    function linkStateText(state) {
+        switch (state) {
+        case 1: return "监听中"
         case 2: return "已连接"
         case 3: return "链路丢失"
-        default: return "未知"
+        default: return "未连接"
+        }
+    }
+    // 状态点配色：已连接绿/丢失红/监听黄/未连接灰（沿用现有状态点样式）
+    function linkStateColor(state) {
+        return state === 2 ? Theme.success
+             : state === 3 ? Theme.danger
+             : state === 1 ? Theme.warning
+             : Theme.textSecondary
+    }
+
+    // mavlinkUdpPortsJson 读写（2026-10-26 路线 B 多链路；单一真相在
+    // main.qml 的 appSettings/store）：JSON 数组如 [14550,14551]；
+    // "" 未配置 / 损坏 JSON 回 []（不卡设置页）
+    function readUdpPorts() {
+        var raw = store && store.mavlinkUdpPortsJson
+                  ? store.mavlinkUdpPortsJson : ""
+        try {
+            var arr = JSON.parse(raw !== "" ? raw : "[]")
+            if (!Array.isArray(arr)) return []
+            var out = []
+            for (var i = 0; i < arr.length; ++i) {
+                var p = parseInt(arr[i], 10)
+                if (p >= 1024 && p <= 65535) out.push(p)
+            }
+            return out
+        } catch (e) {
+            return []
+        }
+    }
+    function writeUdpPorts(ports) {
+        if (store)
+            store.mavlinkUdpPortsJson = JSON.stringify(ports)
+    }
+    // 添加 UDP 链路成功后落盘（"" 未配置 → 首次写入即成为明确配置）
+    function addUdpPortToStore(port) {
+        var ports = readUdpPorts()
+        if (ports.indexOf(port) < 0) {
+            ports.push(port)
+            writeUdpPorts(ports)
+        }
+    }
+    // 断开 UDP 链路后从端口集移除（串口链路不入该键）
+    function removeUdpPortFromStore(port) {
+        var ports = readUdpPorts()
+        var idx = ports.indexOf(port)
+        if (idx >= 0) {
+            ports.splice(idx, 1)
+            writeUdpPorts(ports)
         }
     }
 
@@ -108,7 +156,7 @@ Rectangle {
         { key: "general", name: "通用",   desc: "外观与显示" },
         { key: "map",     name: "地图",   desc: "底图与缓存" },
         { key: "video",   name: "图传",   desc: "RTSP/SRT 视频接入" },
-        { key: "link",    name: "数传链路", desc: "MAVLink UDP" },
+        { key: "link",    name: "数传链路", desc: "UDP/串口多链路管理" },
         { key: "sensor",  name: "传感器", desc: "罗盘与校准" },
         { key: "params",  name: "飞控参数", desc: "读取与写入飞控参数" },
         { key: "about",   name: "关于",   desc: "版本与部署信息" }
@@ -923,14 +971,42 @@ Rectangle {
                         property var serialPortList: []
                         property var baudRates: [9600, 19200, 38400, 57600,
                                                 115200, 230400, 460800, 921600]
-                        // 用户挂起选择（下拉已选但未点"应用"）。重枚举同步
+                        // 用户挂起选择（下拉已选但未点"连接"）。重枚举同步
                         // 以它为基准——popup 每次打开都会重枚举，若一律按
                         // store 恢复会把未应用的挂起选择抹掉（选完再点开
                         // 下拉核对即丢失，2026-10-23 审查 D-2）
                         property string pendingSerialName: ""
+                        // 链路卡数据源（2026-10-26 路线 B 多链路）：linksSnapshot
+                        // 拷贝 + 指纹 diff 守卫（_lastFleetKey 惯例），内容不变
+                        // 不重建 model，防 Repeater 整列重置闪烁
+                        property var linkRows: []
+                        property string _lastLinkKey: ""
+                        // 脏标记：onLinkStatesChanged 置位，1s 节流 Timer 消费
+                        //（context property 信号不能直接驱动属性绑定）
+                        property bool linkStatesDirty: false
 
+                        // 链路卡重建：构建快照指纹，变化才赋 model。
+                        // 触发源 = onLinkStatesChanged 置脏 + Timer 节流
+                        function refreshLinkCards() {
+                            var snap = linkManager.linksSnapshot()
+                            var key = ""
+                            for (var i = 0; i < snap.length; ++i) {
+                                var l = snap[i]
+                                key += l.id + "|" + l.state + "|" + l.primary
+                                     + "|" + l.peerText
+                                     + "|" + Number(l.packetsReceived)
+                                     + "|" + Number(l.packetsDropped) + ";"
+                            }
+                            if (key !== _lastLinkKey) {
+                                _lastLinkKey = key
+                                linkRows = snap
+                            }
+                        }
+                        // 串口枚举经 LinkManager 转发主链路（MavlinkLink*
+                        // 未注册 QML 类型，不能直接取对象），
+                        // 多链路串口枚举待后续——主链路缺位时回空列表
                         function refreshSerialPorts() {
-                            serialPortList = mavlinkLink.availableSerialPorts()
+                            serialPortList = linkManager.availableSerialPorts()
                             syncSerialSelection()
                         }
                         // 同步下拉选中项：挂起选择优先，其次 store 上次端口
@@ -949,60 +1025,161 @@ Rectangle {
                             }
                             serialNameBox.currentIndex = idx
                         }
-                        Component.onCompleted: refreshSerialPorts()
+                        Component.onCompleted: {
+                            refreshSerialPorts()
+                            refreshLinkCards()   // 初始建卡（此后走信号置脏 + Timer）
+                        }
 
                         Layout.fillWidth: true
                         spacing: Theme.spaceSM
 
                         Text { text: "数传链路（MAVLink）"; font.pixelSize: Theme.fontHeading; font.bold: true
                                color: Theme.textPrimary }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            // 状态点：已连接绿/丢失红/等待黄/未监听灰，
-                            // 与文字组成双通道（不只靠颜色传达）
-                            Rectangle {
-                                Layout.alignment: Qt.AlignVCenter
-                                width: 6; height: 6; radius: 3
-                                color: mavlinkLink.linkState === 2 ? Theme.success
-                                     : mavlinkLink.linkState === 3 ? Theme.danger
-                                     : mavlinkLink.linkState === 1 ? Theme.warning
-                                     : Theme.textSecondary
-                                // 同图传状态点：150ms 色变传达链路状态迁移
-                                Behavior on color { ColorAnimation { duration: 150 } }
-                            }
-                            Text {
-                                text: "链路状态：" + root.linkStateText()
-                                      + (mavlinkLink.transport === 1
-                                         ? (mavlinkLink.peerText !== "—"
-                                            ? "（串口 " + mavlinkLink.peerText + "）" : "")
-                                         : (mavlinkLink.listenPort > 0
-                                            ? "（监听 0.0.0.0:" + mavlinkLink.listenPort + "）" : ""))
-                                font.pixelSize: Theme.fontBody
-                                color: mavlinkLink.linkState === 2 ? Theme.success : Theme.textPrimary
+                        // ---- 链路卡列表（2026-10-26 路线 B 多链路）----
+                        // 每条活动链路一卡：传输类型 + 名称 + 状态点 + 对端 +
+                        // 收/丢包计数；主链路标"主"且不可断开
+                        Repeater {
+                            model: linkSection.linkRows
+                            delegate: Rectangle {
                                 Layout.fillWidth: true
-                                elide: Text.ElideRight
+                                implicitHeight: linkCardCol.implicitHeight
+                                                + Theme.spaceMD * 2
+                                radius: Theme.radiusCard
+                                color: Theme.surface
+                                border.width: 1
+                                border.color: modelData.primary
+                                              ? Theme.borderStrong : Theme.border
+
+                                ColumnLayout {
+                                    id: linkCardCol
+                                    x: Theme.spaceMD; y: Theme.spaceMD
+                                    width: parent.width - Theme.spaceMD * 2
+                                    spacing: Theme.spaceXS
+
+                                    RowLayout {
+                                        width: parent.width
+                                        spacing: Theme.spaceSM
+                                        // 状态点：颜色 + 文字双通道（不只靠颜色表意）
+                                        Rectangle {
+                                            Layout.alignment: Qt.AlignVCenter
+                                            width: 6; height: 6; radius: 3
+                                            color: linkStateColor(modelData.state)
+                                            Behavior on color { ColorAnimation { duration: 150 } }
+                                        }
+                                        // 传输类型：UDP / 串口（标识类数据走等宽字）
+                                        Text {
+                                            text: modelData.transport === "udp" ? "UDP" : "串口"
+                                            font.pixelSize: Theme.fontLabel
+                                            font.family: Theme.fontFamilyMono
+                                            color: Theme.textSecondary
+                                        }
+                                        // 链路名：去掉 "udp:"/"serial:" 前缀
+                                        Text {
+                                            text: String(modelData.id).indexOf(":") >= 0
+                                                  ? String(modelData.id).slice(
+                                                        String(modelData.id).indexOf(":") + 1)
+                                                  : String(modelData.id)
+                                            font.pixelSize: Theme.fontBody
+                                            font.family: Theme.fontFamilyMono
+                                            color: Theme.textPrimary
+                                            elide: Text.ElideRight
+                                            Layout.maximumWidth: Math.round(160 * Theme.screenScale)
+                                        }
+                                        // 主链路徽标（primary 永不移除，兜底链路）
+                                        Rectangle {
+                                            visible: modelData.primary
+                                            implicitWidth: primaryText.implicitWidth + Theme.spaceSM
+                                            implicitHeight: Math.round(16 * Theme.screenScale)
+                                            radius: Theme.radiusChip
+                                            color: Theme.accentDeep
+                                            Text {
+                                                id: primaryText
+                                                anchors.centerIn: parent
+                                                text: "主"
+                                                font.pixelSize: Theme.fontLabel
+                                                color: Theme.overlayForeground
+                                            }
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        Text {
+                                            text: linkStateText(modelData.state)
+                                            font.pixelSize: Theme.fontBody
+                                            color: modelData.state === 2 ? Theme.success
+                                                 : modelData.state === 3 ? Theme.danger
+                                                 : Theme.textPrimary
+                                        }
+                                        // 断开：主链路不显示（UDP 同步移出持久化端口集）
+                                        ActionButton {
+                                            visible: !modelData.primary
+                                            text: "断开"
+                                            implicitHeight: Math.round(26 * Theme.screenScale)
+                                            font.pixelSize: Theme.fontLabel
+                                            onClicked: {
+                                                var port = parseInt(
+                                                    String(modelData.id).split(":")[1], 10)
+                                                if (modelData.transport === "udp" && port > 0)
+                                                    linkSection.removeUdpPortFromStore(port)
+                                                linkManager.removeLink(modelData.id)
+                                                linkSection.refreshLinkCards()
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        // 对端：链路上报了有效 peerText 才展示（"—"为无效占位）
+                                        visible: modelData.peerText !== ""
+                                                 && modelData.peerText !== "—"
+                                        text: "对端 " + modelData.peerText
+                                        font.pixelSize: Theme.fontLabel
+                                        font.family: Theme.fontFamilyMono
+                                        color: Theme.textSecondary
+                                    }
+                                    Text {
+                                        text: "收包 " + Number(modelData.packetsReceived)
+                                              + " · 丢包 " + Number(modelData.packetsDropped)
+                                        font.pixelSize: Theme.fontLabel
+                                        font.family: Theme.fontFamilyMono
+                                        color: Theme.textSecondary
+                                    }
+                                }
                             }
                         }
-                        // 传输方式：UDP（现状）/ 串口（数传电台、机载电脑
-                        // 直连）。未编译串口支持时 model 只剩 UDP 一档。
-                        // 选择只切换下方配置行的显隐，点"应用"才真正生效
+                        // ---- 添加 UDP 链路（成功即落盘 mavlinkUdpPortsJson）----
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSM
-                            Text { text: "传输方式"; font.pixelSize: Theme.fontBody
+                            Text { text: "添加 UDP"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
                                    Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            ThemeComboBox {
-                                id: linkTransportBox
-                                model: mavlinkLink.serialAvailable
-                                       ? ["UDP", "串口"] : ["UDP"]
-                                // 生效态初始化；应用成功后经
-                                // Connections 同步回生效值（BND-2：
-                                // onActivated 后只读绑定已被打破）
-                                currentIndex: mavlinkLink.transport === 1 ? 1 : 0
+                            ThemeField {
+                                id: udpPortInput
                                 Layout.preferredWidth: Math.round(110 * Theme.screenScale)
-                                onActivated: refreshSerialPorts()
+                                placeholderText: "端口"
+                                validator: IntValidator { bottom: 1024; top: 65535 }
+                                font.family: Theme.fontFamilyMono
+                                horizontalAlignment: TextInput.AlignHCenter
+                            }
+                            ActionButton {
+                                text: "添加"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(72 * Theme.screenScale)
+                                baseColor: Theme.accentDeep; pressedColor: Theme.accent
+                                onClicked: {
+                                    const port = parseInt(udpPortInput.text, 10)
+                                    if (!(port >= 1024 && port <= 65535)) {
+                                        portHint.text = "端口需在 1024-65535 之间"
+                                        return
+                                    }
+                                    if (linkManager.addUdpLink(port)) {
+                                        linkSection.addUdpPortToStore(port)
+                                        udpPortInput.text = ""
+                                        portHint.text = ""
+                                    } else {
+                                        // 绑定失败（端口被占）不影响现有链路，文案提示
+                                        portHint.text = "端口绑定失败（可能被其它程序占用）"
+                                    }
+                                    linkSection.refreshLinkCards()
+                                }
                             }
                             Item { Layout.fillWidth: true }
                         }
@@ -1016,62 +1193,16 @@ Rectangle {
                             checked: store.mavlinkAutoConnect
                             onToggled: {
                                 store.mavlinkAutoConnect = checked
-                                mavlinkLink.autoConnectEnabled = checked
+                                linkManager.autoConnectEnabled = checked
                             }
                         }
-                        // ---- UDP 档：监听端口（现状行为不变）----
+                        // ---- 串口链路：端口 + 波特率（数传电台/机载电脑直连）----
+                        // 2026-10-26 路线 B 多链路：串口与 UDP 并存建链不替换，
+                        // 断开走链路卡「断开」；未编译串口支持时整档隐藏
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSM
-                            visible: linkTransportBox.currentIndex === 0
-                            Text { text: "监听端口"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            ThemeField {
-                                id: portInput
-                                Layout.preferredWidth: Math.round(110 * Theme.screenScale)
-                                text: mavlinkLink.listenPort > 0
-                                      ? mavlinkLink.listenPort
-                                      : (store && store.mavlinkPort > 0 ? store.mavlinkPort : 14550)
-                                validator: IntValidator { bottom: 1024; top: 65535 }
-                                font.family: Theme.fontFamilyMono
-                                horizontalAlignment: TextInput.AlignHCenter
-                            }
-                            ActionButton {
-                                text: "应用"
-                                implicitHeight: Math.round(30 * Theme.screenScale)
-                                font.pixelSize: Theme.fontBody
-                                Layout.preferredWidth: Math.round(72 * Theme.screenScale)
-                                baseColor: Theme.accentDeep; pressedColor: Theme.accent
-                                onClicked: {
-                                    const port = parseInt(portInput.text, 10)
-                                    if (!(port >= 1024 && port <= 65535)) {
-                                        portHint.text = "端口需在 1024-65535 之间"
-                                        return
-                                    }
-                                    // 原地重启：绑定失败（端口被占）时保留旧链路文案提示
-                                    if (mavlinkLink.start(port)) {
-                                        store.mavlinkPort = port
-                                        store.mavlinkTransport = "udp"
-                                        portHint.text = ""
-                                    } else {
-                                        portHint.text = "端口绑定失败（可能被其它程序占用）"
-                                    }
-                                }
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
-                        // ---- 串口档：端口 + 波特率（数传电台/机载电脑直连）----
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            visible: linkTransportBox.currentIndex === 1
-                            // 每次切到串口档都重新枚举：飞控可能在上次
-                            // 启动之后才插上（快照是启动时的旧列表）
-                            onVisibleChanged: {
-                                if (visible)
-                                    linkSection.refreshSerialPorts()
-                            }
+                            visible: linkManager.serialAvailable
 
                             Text { text: "串口端口"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
@@ -1115,7 +1246,7 @@ Rectangle {
                                 Layout.preferredWidth: Math.round(110 * Theme.screenScale)
                             }
                             ActionButton {
-                                text: "应用"
+                                text: "连接"
                                 implicitHeight: Math.round(30 * Theme.screenScale)
                                 font.pixelSize: Theme.fontBody
                                 Layout.preferredWidth: Math.round(72 * Theme.screenScale)
@@ -1128,8 +1259,9 @@ Rectangle {
                                         portHint.text = "请选择串口端口"
                                         return
                                     }
-                                    // 原地切换：startSerial 内部先 stop（含关 UDP）
-                                    if (mavlinkLink.startSerial(name, baud)) {
+                                    // 并存建链（路线 B）：不替换 UDP；已存在同
+                                    // 端口串口链路则由 C++ 侧先移除再建
+                                    if (linkManager.startSerialLink(name, baud)) {
                                         store.mavlinkTransport = "serial"
                                         store.mavlinkSerialName = name
                                         store.mavlinkBaud = baud
@@ -1139,19 +1271,27 @@ Rectangle {
                                     } else {
                                         portHint.text = "串口打开失败（可能被占用或已拔出）"
                                     }
+                                    linkSection.refreshLinkCards()
                                 }
                             }
                             Item { Layout.fillWidth: true }
                         }
-                        // 应用成功后把传输方式下拉同步回生效值（用户交互
-                        // 打破 currentIndex 只读绑定，BND-2 惯例的收尾侧）
+                        // 链路卡刷新接线（2026-10-26 路线 B 多链路）：状态/
+                        // 统计/对端变化先置脏，1s 节流 Timer 统一重建（遥测
+                        // 高频期避免每包重建整列）；页隐藏时 Timer 停转
                         Connections {
-                            target: mavlinkLink
-                            onTransportChanged: {
-                                linkTransportBox.currentIndex =
-                                    mavlinkLink.transport === 1 ? 1 : 0
-                                if (mavlinkLink.transport === 1)
-                                    linkSection.refreshSerialPorts()
+                            target: linkManager
+                            onLinkStatesChanged: linkSection.linkStatesDirty = true
+                        }
+                        Timer {
+                            id: linkCardTimer
+                            interval: 1000
+                            repeat: true
+                            running: root.visible
+                            onTriggered: {
+                                if (!linkSection.linkStatesDirty) return
+                                linkSection.linkStatesDirty = false
+                                linkSection.refreshLinkCards()
                             }
                         }
                         Text {
@@ -1166,7 +1306,7 @@ Rectangle {
                             Layout.fillWidth: true
                         }
                         Text {
-                            text: "UDP：飞控/数传把心跳发往本机该端口即可建立链路（SITL 仿真通常 14550）。串口：数传电台/机载电脑直连，固定 8N1 无流控。改动立即生效并持久化。"
+                            text: "UDP：飞控/数传把心跳发往本机端口即建立链路（SITL 仿真通常 14550），可添加多条并行监听。串口：数传电台/机载电脑直连，固定 8N1 无流控，与 UDP 并存。增删即时生效并持久化。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -1260,7 +1400,11 @@ Rectangle {
                                 font.pixelSize: Theme.fontBody
                                 Layout.preferredWidth: Math.round(96 * Theme.screenScale)
                                 baseColor: Theme.accentDeep; pressedColor: Theme.accent
-                                enabled: compassCal.canControl && !compassCal.busy && !compassCal.calibrating
+                                // 5 = WaitingAccept（2026-10-26 罗盘校准 R1）：
+                                // 待接受态不开新轮，先接受或取消上一轮结果
+                                enabled: compassCal.canControl && !compassCal.busy
+                                         && !compassCal.calibrating
+                                         && compassCal.statusCode !== 5
                                 onClicked: compassCal.startCalibration()
                             }
                             ActionButton {
@@ -1278,7 +1422,11 @@ Rectangle {
                                 font.pixelSize: Theme.fontBody
                                 Layout.preferredWidth: Math.round(96 * Theme.screenScale)
                                 baseColor: Theme.dangerDeep; pressedColor: Theme.danger
-                                enabled: compassCal.canControl && !compassCal.busy && compassCal.calibrating
+                                // 5 = WaitingAccept（R1）：待接受态也能放弃，
+                                // 否则操作员被锁死在"只能接受"里
+                                enabled: compassCal.canControl && !compassCal.busy
+                                         && (compassCal.calibrating
+                                             || compassCal.statusCode === 5)
                                 onClicked: compassCal.cancelCalibration()
                             }
                             Item { Layout.fillWidth: true }

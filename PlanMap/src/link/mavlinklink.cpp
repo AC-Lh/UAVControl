@@ -52,6 +52,12 @@ MavlinkLink::MavlinkLink(QObject *parent)
     m_stateTimer->setInterval(100);
     connect(m_stateTimer, &QTimer::timeout,
             this, &MavlinkLink::checkHeartbeatTimeout);
+
+    m_streamRetryTimer = new QTimer(this);
+    m_streamRetryTimer->setSingleShot(true);
+    m_streamRetryTimer->setInterval(2000);
+    connect(m_streamRetryTimer, &QTimer::timeout,
+            this, &MavlinkLink::sendTelemetryStreamRetry);
 }
 
 MavlinkLink::~MavlinkLink()
@@ -199,6 +205,9 @@ void MavlinkLink::stop()
     m_peerPort = 0;
     m_lastHeartbeat.invalidate();
     m_streamsRequested = false;   // 新会话重新请求遥测流
+    if (m_streamRetryTimer) {
+        m_streamRetryTimer->stop();
+    }
     resetParser();
     setLinkState(Disconnected);
 }
@@ -658,6 +667,27 @@ void MavlinkLink::feedBytes(const QByteArray &data)
 // 幂等：每链会话只发一次（m_streamsRequested 守卫，stop() 复位）。
 void MavlinkLink::requestTelemetryStreams(uint8_t sysid, uint8_t compid)
 {
+    m_streamSysid = sysid;
+    m_streamCompid = compid;
+    sendTelemetryStreamRequests(sysid, compid);
+    // 首跳补发（2026-10-26 评审）：8 条突发 ~200B 在窄带（数传 3KB/s）
+    // 同窗口内可能部分丢失，丢失后本会话只剩心跳。2s 后补发一轮兜底，
+    // SET_MESSAGE_INTERVAL 重设同值幂等无害；链路已断则槽内放弃（重连
+    // 会话经 stop() 复位 m_streamsRequested 重新走首跳路径）
+    m_streamRetryTimer->start();
+}
+
+void MavlinkLink::sendTelemetryStreamRetry()
+{
+    if (m_state != Connected) {
+        return;
+    }
+    qInfo() << "[MAVLink] telemetry stream request retry";
+    sendTelemetryStreamRequests(m_streamSysid, m_streamCompid);
+}
+
+void MavlinkLink::sendTelemetryStreamRequests(uint8_t sysid, uint8_t compid)
+{
     // 旧固件路径：MAV_DATA_STREAM_ALL = 0，4Hz，start_stop=1
     mavlink_message_t req{};
     mavlink_msg_request_data_stream_pack(255, 190, &req,
@@ -680,6 +710,17 @@ void MavlinkLink::requestTelemetryStreams(uint8_t sysid, uint8_t compid)
         { MAVLINK_MSG_ID_GPS_RAW_INT, 500000 },
         { MAVLINK_MSG_ID_BATTERY_STATUS, 1000000 },
         { MAVLINK_MSG_ID_VIBRATION, 1000000 },
+        // EXTENDED_SYS_STATE（落地状态）与 HOME_POSITION（Home 点）是安全
+        // 操作的数据前置：disarm 门禁要 landedStateValid、RTL 门禁要
+        // homeValid，vehiclestate 仅从这两条消息置有效位。ArduPilot 默认
+        // 不流式发送，不请求则真机上"上锁/返航"永久灰置
+        //（2026-10-26 真机测试风险评估 H1/H2）
+        { MAVLINK_MSG_ID_EXTENDED_SYS_STATE, 1000000 },
+        { MAVLINK_MSG_ID_HOME_POSITION, 1000000 },
+        // EKF 状态报告：详情页 HealthMatrix 的数据源（vehiclestate 消费）。
+        // ArduPilot 只在 EKF 状态变化时偶发，不请求则健康矩阵全程无数据
+        //（2026-10-26 第二轮评审 M1）
+        { MAVLINK_MSG_ID_EKF_STATUS_REPORT, 1000000 },
     };
     for (const Interval &iv : intervals) {
         mavlink_message_t cmd{};

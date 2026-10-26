@@ -3,6 +3,7 @@
 #include "control/missioncontrol.h"
 #include "core/vehicleregistry.h"
 #include "core/vehiclestate.h"
+#include "link/linkmanager.h"
 #include "link/mavlinklink.h"
 
 #include <QUdpSocket>
@@ -163,7 +164,8 @@ bool receiveMessage(QUdpSocket &peer, mavlink_message_t *message)
         if (candidate.msgid == MAVLINK_MSG_ID_COMMAND_LONG) {
             mavlink_command_long_t c;
             mavlink_msg_command_long_decode(&candidate, &c);
-            if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL) {
+            if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL
+                        || c.command == MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES) {
                 continue;   // 遥测流请求噪声（COMMAND_LONG 载体）
             }
         }
@@ -198,7 +200,8 @@ bool noUnexpectedMessages(QUdpSocket &peer)
                 if (message.msgid == MAVLINK_MSG_ID_COMMAND_LONG) {
                     mavlink_command_long_t c;
                     mavlink_msg_command_long_decode(&message, &c);
-                    if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL) {
+                    if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL
+                        || c.command == MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES) {
                         continue;   // 遥测流请求噪声
                     }
                 }
@@ -213,19 +216,25 @@ bool noUnexpectedMessages(QUdpSocket &peer)
 struct Harness
 {
     QUdpSocket peer;
-    MavlinkLink link;
+    LinkManager links;
+    // 引用别名：全文既有 harness.link 调用点零改动（2026-10-26 路线 B）
+    MavlinkLink &link;
     VehicleRegistry registry;
     MissionControl mission;
 
     explicit Harness(bool enabled = true)
-        : mission(&link, &registry, enabled)
+        : link(*[this]() { return links.addUdpLink(0) ? links.primaryLink()
+                                                      : nullptr; }())
+        , mission(&links, &registry, enabled)
     {
         peer.bind(QHostAddress(QHostAddress::LocalHost),
                   static_cast<quint16>(0));
         link.setHeartbeatIntervalMs(60000);
-        link.start(0);
+        // 路线 B：注入走双参 handleMessage 建 sysid→链路绑定
         QObject::connect(&link, &MavlinkLink::messageReceived,
-                         &registry, &VehicleRegistry::handleMessage);
+                         [this](const mavlink_message_t &msg) {
+            registry.handleMessage(msg, &link);
+        });
     }
 
     void connectVehicle(bool armed = false, quint32 mode = 0)

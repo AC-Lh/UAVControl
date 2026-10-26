@@ -394,10 +394,20 @@ void TestMavlinkLink::requestsTelemetryStreamsAfterFirstHeartbeat()
     // L3 振动流请求：VIBRATION 不在飞控默认流里，不主动请求则机体振动
     // 全程盲区——与 ATTITUDE 档同判据（msgid + 间隔值）
     bool sawVibInterval = false;
+    // 安全操作数据前置（2026-10-26 真机测试风险评估 H1/H2）：
+    // EXTENDED_SYS_STATE 撑 disarm 的 landedStateValid 门禁、
+    // HOME_POSITION 撑 rtl() 的 homeValid 门禁，缺流则真机上
+    // "上锁/返航"永久灰置
+    bool sawLandedInterval = false;
+    bool sawHomeInterval = false;
+    // EKF 健康矩阵数据前置（2026-10-26 第二轮评审 M1）：不请求则
+    // 详情页 EKF 位图全程无数据
+    bool sawEkfInterval = false;
     QElapsedTimer timer;
     timer.start();
     while (timer.elapsed() < 2000
-           && !(sawRequestStream && sawSetInterval && sawVibInterval)) {
+           && !(sawRequestStream && sawSetInterval && sawVibInterval
+                && sawLandedInterval && sawHomeInterval && sawEkfInterval)) {
         if (!receiver.waitForReadyRead(200) && !receiver.hasPendingDatagrams()) {
             continue;
         }
@@ -436,6 +446,24 @@ void TestMavlinkLink::requestsTelemetryStreamsAfterFirstHeartbeat()
                         QCOMPARE(static_cast<int>(c.param2), 1000000);
                         sawVibInterval = true;
                     }
+                    if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL
+                        && static_cast<int>(c.param1)
+                           == static_cast<int>(MAVLINK_MSG_ID_EXTENDED_SYS_STATE)) {
+                        QCOMPARE(static_cast<int>(c.param2), 1000000);
+                        sawLandedInterval = true;
+                    }
+                    if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL
+                        && static_cast<int>(c.param1)
+                           == static_cast<int>(MAVLINK_MSG_ID_HOME_POSITION)) {
+                        QCOMPARE(static_cast<int>(c.param2), 1000000);
+                        sawHomeInterval = true;
+                    }
+                    if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL
+                        && static_cast<int>(c.param1)
+                           == static_cast<int>(MAVLINK_MSG_ID_EKF_STATUS_REPORT)) {
+                        QCOMPARE(static_cast<int>(c.param2), 1000000);
+                        sawEkfInterval = true;
+                    }
                 }
             }
         }
@@ -443,5 +471,11 @@ void TestMavlinkLink::requestsTelemetryStreamsAfterFirstHeartbeat()
     QVERIFY2(sawRequestStream, "REQUEST_DATA_STREAM not sent");
     QVERIFY2(sawSetInterval, "SET_MESSAGE_INTERVAL not sent");
     QVERIFY2(sawVibInterval, "VIBRATION SET_MESSAGE_INTERVAL not sent");
+    QVERIFY2(sawLandedInterval,
+             "EXTENDED_SYS_STATE SET_MESSAGE_INTERVAL not sent");
+    QVERIFY2(sawHomeInterval,
+             "HOME_POSITION SET_MESSAGE_INTERVAL not sent");
+    QVERIFY2(sawEkfInterval,
+             "EKF_STATUS_REPORT SET_MESSAGE_INTERVAL not sent");
     link.stop();
 }

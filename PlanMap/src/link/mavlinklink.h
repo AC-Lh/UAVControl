@@ -176,6 +176,9 @@ private slots:
 #endif
     void sendGcsHeartbeat();
     void checkHeartbeatTimeout();
+    // 首跳 2s 后补发一轮遥测流请求（2026-10-26 评审：8 条突发在窄带
+    // 上可能部分丢失，本会话不再补发会"已连接但没遥测"）
+    void sendTelemetryStreamRetry();
 
 private:
     void setLinkState(LinkState s);
@@ -184,6 +187,8 @@ private:
     void updateProbeGate();
     // 首次连上飞控时主动请求遥测流（QGC/MP 同款，见 cpp 实现注释）
     void requestTelemetryStreams(uint8_t sysid, uint8_t compid);
+    // 遥测流请求发送体（首轮 + 补发共用，见 cpp 各消息注释）
+    void sendTelemetryStreamRequests(uint8_t sysid, uint8_t compid);
     void rememberPeer(const QHostAddress &addr, quint16 port);
     void resetParser();
     void applyConfiguredPeer();
@@ -203,6 +208,10 @@ private:
 #endif
     QTimer *m_heartbeatTimer = nullptr;
     QTimer *m_stateTimer = nullptr;
+    // 首跳遥测流请求的补发定时器（单发 2s，见 sendTelemetryStreamRetry）
+    QTimer *m_streamRetryTimer = nullptr;
+    quint8 m_streamSysid = 0;    // 首跳心跳的来源（补发目标）
+    quint8 m_streamCompid = 0;
     mavlink_message_t m_rxMsg{};
     mavlink_status_t m_rxStatus{};
     QHostAddress m_peerAddress;

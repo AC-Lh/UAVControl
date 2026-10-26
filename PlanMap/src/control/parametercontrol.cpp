@@ -2,6 +2,7 @@
 
 #include "../core/vehiclestate.h"
 #include "../core/vehicleregistry.h"
+#include "../link/mavlinklink.h"
 
 #include <QHash>
 #include <cstring>
@@ -46,10 +47,10 @@ QString paramIdFromWire(const char *id)
 
 } // namespace
 
-ParameterControl::ParameterControl(MavlinkLink *link, VehicleRegistry *registry,
+ParameterControl::ParameterControl(LinkManager *links, VehicleRegistry *registry,
                                    bool enabled, QObject *parent)
     : QObject(parent)
-    , m_link(link)
+    , m_links(links)
     , m_registry(registry)
     , m_enabled(enabled)
 {
@@ -65,11 +66,14 @@ ParameterControl::ParameterControl(MavlinkLink *link, VehicleRegistry *registry,
     connect(&m_timeoutTimer, &QTimer::timeout,
             this, &ParameterControl::onStepTimeout);
 
-    if (m_link) {
-        connect(m_link, &MavlinkLink::messageReceived,
-                this, &ParameterControl::handleMessage);
-        connect(m_link, &MavlinkLink::linkStateChanged,
-                this, &ParameterControl::onLinkStateChanged);
+    if (m_links) {
+        // 多链路聚合报文流：控制类只关心报文内容，不关心来源链路
+        connect(m_links, &LinkManager::messageReceived,
+                this, [this](const mavlink_message_t &msg, MavlinkLink *) {
+            handleMessage(msg);
+        });
+        connect(m_links, &LinkManager::linkStatesChanged,
+                this, &ParameterControl::onLinksChanged);
     }
     if (m_registry) {
         connect(m_registry, &VehicleRegistry::currentChanged,
@@ -94,11 +98,14 @@ QString ParameterControl::blockReason() const
     if (m_busy) {
         return QStringLiteral("参数传输仍在进行中");
     }
-    if (!m_link || m_link->linkState() != MavlinkLink::Connected) {
-        return QStringLiteral("MAVLink 链路未连接");
-    }
+    // 链路判定需目标机 sysid（linkForSysid），故放在"没有当前飞机"之后
     if (!m_registry || !m_registry->current()) {
         return QStringLiteral("没有当前飞机");
+    }
+    MavlinkLink *l = m_registry->linkForSysid(
+        static_cast<quint8>(m_registry->current()->sysid()));
+    if (!l || l->linkState() != MavlinkLink::Connected) {
+        return QStringLiteral("MAVLink 链路未连接");
     }
     if (!m_registry->current()->heartbeatValid()) {
         return QStringLiteral("当前飞机心跳无效");
@@ -165,7 +172,12 @@ bool ParameterControl::requestAll()
     mavlink_message_t message{};
     mavlink_msg_param_request_list_pack(
         255, 190, &message, m_targetSysid, m_targetComponent);
-    if (!m_link->sendMessage(message)) {
+    // 路线 B：目标机绑定链路缺失时给明确文案（同 FlightControl）
+    if (!m_registry->linkForSysid(m_targetSysid)) {
+        finishBulkFailure(QStringLiteral("目标机链路未连接"));
+        return false;
+    }
+    if (!m_registry->sendToSysid(m_targetSysid, message)) {
         finishBulkFailure(QStringLiteral("参数读取：MAVLink 报文发送失败"));
         return false;
     }
@@ -197,6 +209,7 @@ bool ParameterControl::requestRead(const QString &name)
     const QString wireName = QString::fromLatin1(paramIdBytes(name));
 
     m_pendingName = wireName;
+    m_stepRetries = 0;
     m_busy = true;
     m_direction = Direction::ReadOne;
     m_singleState = SinglePending;
@@ -242,6 +255,8 @@ bool ParameterControl::setParam(const QString &name, double value)
 
     m_pendingName = wireName;
     m_pendingValue = value;
+    m_pendingType = type;
+    m_stepRetries = 0;
     m_busy = true;
     m_direction = Direction::WriteOne;
     m_singleState = SinglePending;
@@ -296,7 +311,12 @@ void ParameterControl::sendRequestRead(const QString &name)
     mavlink_msg_param_request_read_pack(
         255, 190, &message,
         m_targetSysid, m_targetComponent, paramId, -1);
-    if (!m_link->sendMessage(message)) {
+    // 路线 B：目标机绑定链路缺失时给明确文案（同 FlightControl）
+    if (!m_registry->linkForSysid(m_targetSysid)) {
+        finishSingleFailure(QStringLiteral("目标机链路未连接"));
+        return;
+    }
+    if (!m_registry->sendToSysid(m_targetSysid, message)) {
         finishSingleFailure(QStringLiteral("参数读取：MAVLink 报文发送失败"));
         return;
     }
@@ -313,7 +333,12 @@ void ParameterControl::sendParamSet(const QString &name, double value,
         255, 190, &message,
         m_targetSysid, m_targetComponent, paramId,
         static_cast<float>(value), type);
-    if (!m_link->sendMessage(message)) {
+    // 路线 B：目标机绑定链路缺失时给明确文案（同 FlightControl）
+    if (!m_registry->linkForSysid(m_targetSysid)) {
+        finishSingleFailure(QStringLiteral("目标机链路未连接"));
+        return;
+    }
+    if (!m_registry->sendToSysid(m_targetSysid, message)) {
         finishSingleFailure(QStringLiteral("参数写入：MAVLink 报文发送失败"));
         return;
     }
@@ -372,16 +397,21 @@ void ParameterControl::handleMessage(const mavlink_message_t &message)
     }
 }
 
-void ParameterControl::onLinkStateChanged(MavlinkLink::LinkState state)
+void ParameterControl::onLinksChanged()
 {
-    if (state != MavlinkLink::Connected && m_busy) {
-        const QString message = m_direction == Direction::BulkRead
-            ? QStringLiteral("MAVLink 链路丢失，参数读取未完成")
-            : QStringLiteral("MAVLink 链路丢失，参数操作未完成");
-        if (m_direction == Direction::BulkRead) {
-            finishBulkFailure(message);
+    if (m_busy) {
+        MavlinkLink *l = m_registry
+            ? m_registry->linkForSysid(m_targetSysid) : nullptr;
+        if (!l || l->linkState() != MavlinkLink::Connected) {
+            if (m_direction == Direction::BulkRead) {
+                finishBulkFailure(QStringLiteral(
+                    "MAVLink 链路丢失，参数读取未完成"));
+            } else {
+                finishSingleFailure(QStringLiteral(
+                    "MAVLink 链路丢失，参数操作未完成"));
+            }
         } else {
-            finishSingleFailure(message);
+            emit stateChanged();
         }
     } else {
         emit stateChanged();
@@ -402,6 +432,21 @@ void ParameterControl::onStepTimeout()
     if (!m_busy
         || (m_direction != Direction::ReadOne
             && m_direction != Direction::WriteOne)) {
+        return;
+    }
+    // M6（2026-10-26 评审）：窄带数传首包丢失概率不低——各补 2 次重发。
+    // PARAM_REQUEST_READ / PARAM_SET 均幂等（读无副作用、写值固定且回读
+    // 校验），重发安全；重试耗尽才收口
+    if (m_stepRetries < kMaxStepRetries) {
+        ++m_stepRetries;
+        m_statusText = QStringLiteral("参数 %1：未确认，第 %2 次重发")
+                           .arg(m_pendingName).arg(m_stepRetries);
+        emit stateChanged();
+        if (m_direction == Direction::ReadOne) {
+            sendRequestRead(m_pendingName);   // 内部重启 timeoutTimer
+        } else {
+            sendParamSet(m_pendingName, m_pendingValue, m_pendingType);
+        }
         return;
     }
     finishSingleFailure(QStringLiteral(

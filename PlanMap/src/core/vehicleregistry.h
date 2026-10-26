@@ -4,6 +4,7 @@
 
 #include <QHash>
 #include <QList>
+#include <QMap>
 #include <QObject>
 
 class MavlinkLink;
@@ -20,13 +21,23 @@ public:
     explicit VehicleRegistry(const QList<quint8> &allowedSysIds,
                              QObject *parent = nullptr);
 
+    // 单参形态：无来源链路（测试/兼容路径），路由绑定不更新，AUTOPILOT_
+    // VERSION 请求走 setLink 注入的默认链路。多链路形态用双参重载。
     void handleMessage(const mavlink_message_t &msg);
+    // 多链路形态（2026-10-26 路线 B）：报文带来源链路——首次见到该 sysid
+    // 时建立 sysid→链路绑定，后续指令按绑定路由（sendToSysid）
+    void handleMessage(const mavlink_message_t &msg, MavlinkLink *from);
     void expireStaleData();
 
-    // 注入链路（可选）：设置后，新车辆注册沿自动发 AUTOPILOT_VERSION
-    // 索取命令（MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES）。测试探针不注入
-    // 时安全空转。
+    // 注入默认链路（可选）：单参 handleMessage 的注册沿索取链路回退。
+    // 多链路形态下由 LinkManager 装配，此接口保留给测试探针。
     void setLink(MavlinkLink *link);
+
+    // ---- 指令路由（路线 B 核心）----
+    // 目标机的绑定链路；无绑定返回 nullptr
+    MavlinkLink *linkForSysid(quint8 sysid) const;
+    // 按目标机绑定链路发送报文；无绑定/发送失败返回 false
+    bool sendToSysid(quint8 sysid, const mavlink_message_t &msg);
 
     // 断开车辆的移除宽限期（心跳静默超过它 → 回收 VehicleState）。
     // 默认 30000ms：远大于 staleTimeoutMs（3s，仅标数据失效），
@@ -60,11 +71,13 @@ private:
     bool accepts(quint8 sysid) const;
     void removeSilentVehicles();
     void removeVehicle(quint8 sysid);
-    void requestAutopilotVersion(quint8 sysid, quint8 compid);
+    void requestAutopilotVersion(MavlinkLink *via, quint8 sysid, quint8 compid);
 
     QList<quint8> m_allowedSysIds;
     QHash<quint8, VehicleState *> m_vehicles;
+    // sysid → 来源链路绑定（路线 B）：首次注册建立，换链路来包即更新
+    QMap<quint8, MavlinkLink *> m_vehicleLinks;
     VehicleState *m_current = nullptr;
     int m_removalTimeoutMs = 30000;
-    MavlinkLink *m_link = nullptr;
+    MavlinkLink *m_link = nullptr;   // 默认链路（单参形态回退用）
 };

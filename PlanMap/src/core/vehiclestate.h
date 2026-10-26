@@ -102,6 +102,11 @@ class VehicleState : public QObject
 
     Q_PROPERTY(QString lastStatustext READ lastStatustext NOTIFY statustextChanged)
     Q_PROPERTY(int statustextSeverity READ statustextSeverity NOTIFY statustextChanged)
+    // 近期 statustext 历史（2026-10-26 评审 M5）：PreArm 检查失败常连发
+    // 多条，只留最后一条会让操作员漏看前因。环形缓冲容量 5，条目
+    // {text, severity}，QML 告警时间线消费完整序列（告警条仍显示最后一条）
+    Q_PROPERTY(QVariantList statustextHistory READ statustextHistory
+               NOTIFY statustextChanged)
 
     // 固件识别（AUTOPILOT_VERSION，注册沿主动索取）。静态事实语义：
     // 不随 stale 计时失效（同 autopilotType），车辆对象回收重连后
@@ -239,6 +244,7 @@ public:
 
     QString lastStatustext() const { return m_lastStatustext; }
     int statustextSeverity() const { return m_statustextSeverity; }
+    QVariantList statustextHistory() const;
 
     bool firmwareValid() const { return m_firmwareValid; }
     QString firmwareVersion() const { return m_firmwareVersion; }
@@ -444,6 +450,14 @@ private:
 
     QString m_lastStatustext;
     int m_statustextSeverity = 0;
+
+    // statustext 历史环形缓冲（M5）：新条目尾插，超限丢最旧
+    struct StatustextRecord {
+        QString text;
+        int severity = 0;
+    };
+    static constexpr int kMaxStatustextHistory = 5;
+    QVector<StatustextRecord> m_statustextHistory;
 
     bool m_firmwareValid = false;
     QString m_firmwareVersion;

@@ -956,7 +956,7 @@ void TestMapQml::settingsPageContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("property int touchModeOverride: -1")));
     QVERIFY(source.contains(QStringLiteral("property bool mapSatellite: false")));
     QVERIFY(source.contains(QStringLiteral("property bool rememberMapView: true")));
-    QVERIFY(source.contains(QStringLiteral("property int mavlinkPort: 0")));
+    QVERIFY(source.contains(QStringLiteral("property string mavlinkUdpPortsJson: \"\"")));
     // 串口链路持久化键（2026-10-22）：传输方式/端口名/波特率
     QVERIFY(source.contains(QStringLiteral("property string mavlinkTransport: \"udp\"")));
     QVERIFY(source.contains(QStringLiteral("property string mavlinkSerialName: \"\"")));
@@ -964,7 +964,7 @@ void TestMapQml::settingsPageContractIsPresent()
     QVERIFY(page.contains(QStringLiteral("store.themeMode")));
     QVERIFY(page.contains(QStringLiteral("store.touchModeOverride")));
     QVERIFY(page.contains(QStringLiteral("store.rememberMapView")));
-    QVERIFY(page.contains(QStringLiteral("store.mavlinkPort")));
+    QVERIFY(page.contains(QStringLiteral("store.mavlinkUdpPortsJson")));
     QVERIFY(page.contains(QStringLiteral("store.mavlinkSerialName")));
     QVERIFY(page.contains(QStringLiteral("store.mavlinkBaud")));
     // 视频设置与视频对话框共用同一组键（单一真相，不允许第二出口）
@@ -997,13 +997,15 @@ void TestMapQml::settingsPageContractIsPresent()
         QStringLiteral("onSetSatelliteModeRequested: root.satelliteMode = satellite")));
     QVERIFY(source.contains(
         QStringLiteral("onSatelliteModeChanged: appSettings.mapSatellite = satelliteMode")));
-    // 数传端口：原地重启监听（Q_INVOKABLE）+ 绑定失败反馈
-    QVERIFY(page.contains(QStringLiteral("mavlinkLink.start(port)")));
+    // 数传链路（2026-10-26 路线 B 多链路）：添加 UDP 链路（Q_INVOKABLE）+
+    // 绑定失败反馈
+    QVERIFY(page.contains(QStringLiteral("linkManager.addUdpLink(port)")));
     QVERIFY(page.contains(QStringLiteral("端口绑定失败")));
-    // 串口链路（2026-10-22）：传输方式切换显隐 + startSerial 应用 +
-    // 打开失败反馈 + 编译形态降级（serialAvailable 决定串口档是否入列）
-    QVERIFY(page.contains(QStringLiteral("mavlinkLink.startSerial(name, baud)")));
-    QVERIFY(page.contains(QStringLiteral("mavlinkLink.serialAvailable")));
+    // 串口链路（2026-10-22；2026-10-26 路线 B 多链路改并存建链）：
+    // startSerialLink 应用 + 打开失败反馈 + 编译形态降级
+    //（serialAvailable 决定串口档是否显示）
+    QVERIFY(page.contains(QStringLiteral("linkManager.startSerialLink(name, baud)")));
+    QVERIFY(page.contains(QStringLiteral("linkManager.serialAvailable")));
     QVERIFY(page.contains(QStringLiteral("串口打开失败")));
     QVERIFY(page.contains(QStringLiteral("store.mavlinkTransport = \"serial\"")));
     // 自动识别开关（2026-10-22）：BND-2 惯例（checked 只读绑定 store +
@@ -1011,10 +1013,10 @@ void TestMapQml::settingsPageContractIsPresent()
     QVERIFY(page.contains(QStringLiteral("自动识别 USB 飞控")));
     QVERIFY(page.contains(QStringLiteral("checked: store.mavlinkAutoConnect")));
     QVERIFY(source.contains(QStringLiteral("appSettings.mavlinkAutoConnect")));
-    // 串口恢复失败回退 UDP（2026-10-23 审查 D-1）：startSerial 先 stop
-    // 默认 UDP，失败不能留在无链路状态
+    // 串口恢复失败只告警（2026-10-26 路线 B 多链路：UDP 链路常驻，
+    // 原"回退重开 UDP"分支退役，无链路风险消失）
     QVERIFY(source.contains(
-        QStringLiteral("serial restore failed, fallback to UDP")));
+        QStringLiteral("serial restore failed, keep UDP listen")));
     // 串口挂起选择（2026-10-23 审查 D-2）：重枚举同步以挂起为基准 +
     // 应用成功清挂起回落 store
     QVERIFY(page.contains(QStringLiteral("property string pendingSerialName")));
@@ -1055,7 +1057,7 @@ void TestMapQml::settingsPageContractIsPresent()
 
 // P4 系统设置页：stub 依赖真实例化。
 // SettingsPage 依赖七个名字（appSettings/tileDownloader/videoStream/
-// mavlinkLink/compassCal/missionFile/systemTheme），组件文件内的非限定名只走
+// linkManager/compassCal/missionFile/systemTheme），组件文件内的非限定名只走
 // 上下文链（看不到实例化处的 id）——所以 stub 必须注册为 context
 // property。做法：第一阶段用纯 QML QtObject 建 stub 树（形态对齐
 // main.cpp 的注册：属性 → property；Q_INVOKABLE → property var 函数；
@@ -1082,7 +1084,7 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "    property int themeMode: -1\n"
         "    property int touchModeOverride: -1\n"
         "    property bool rememberMapView: true\n"
-        "    property int mavlinkPort: 0\n"
+        "    property string mavlinkUdpPortsJson: \"\"\n"
         "    property string mavlinkTransport: \"udp\"\n"
         "    property string mavlinkSerialName: \"\"\n"
         "    property int mavlinkBaud: 57600\n"
@@ -1109,23 +1111,34 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "    property var start: function(u) { }\n"
         "    property var stop: function() { }\n"
         "  }\n"
-        "  property QtObject mavlinkLink: QtObject {\n"
-        "    objectName: \"mavlinkLink\"\n"
-        "    property int linkState: 2\n"
-        "    property int listenPort: 14550\n"
-        "    // 串口链路字段：stub 取 UDP 生效态（transport 0）+ 有串口能力，\n"
-        "    // 探针只验证加载零警告\n"
-        "    property int transport: 0\n"
+        // 2026-10-26 路线 B 多链路：stub 换 LinkManager 形态（context
+        // property 同名），属性/方法集与 SettingsPage 新绑定一一对应；
+        // Q_INVOKABLE 用 property var 函数模拟，Connections 需要显式信号
+        "  property QtObject linkManager: QtObject {\n"
+        "    objectName: \"linkManager\"\n"
+        "    property int linkState: 0\n"
         "    property bool serialAvailable: true\n"
-        "    property var start: function(p) { return true }\n"
-        "    property var startSerial: function(p, b) { return true }\n"
+        "    property bool autoConnectEnabled: false\n"
+        // 显式信号只保留 linkStatesChanged：autoConnectEnabledChanged 与
+        // property 自带 change 信号重名 → QML Duplicate signal name
+        "    signal linkStatesChanged()\n"
+        "    property var linksSnapshot: function() { return [] }\n"
+        "    // 主链路返回 null → availableSerialPorts 走空数组分支\n"
+        "    property var primaryLink: function() { return null }\n"
         "    property var availableSerialPorts: function() { return [] }\n"
+        "    property var startSerialLink: function(p, b) { return true }\n"
+        "    property var removeLink: function(id) { }\n"
+        "    property var addUdpLink: function(port) { return true }\n"
+        "    property var restartAll: function() { }\n"
         "  }\n"
         "  property QtObject compassCal: QtObject {\n"
         "    objectName: \"compassCal\"\n"
         "    // 字段集与 SettingsPage 罗盘校准面板的绑定一一对应：\n"
         "    // 探针只验证加载零警告，值取各分支的静默侧\n"
         "    property bool calibrating: false\n"
+        "    // 2026-10-26 罗盘校准 R1：待接受态（5=WaitingAccept）——\n"
+        "    // 开始/取消按钮按它放行，探针取 0 走静默分支\n"
+        "    property int statusCode: 0\n"
         "    property int calStatus: 0\n"
         "    property int progressPct: 0\n"
         "    property double fitness: 0\n"
@@ -1173,7 +1186,7 @@ void TestMapQml::settingsPageLoadsAndApplies()
 
     const QStringList stubNames = {
         QStringLiteral("appSettings"),   QStringLiteral("tileDownloader"),
-        QStringLiteral("videoStream"),   QStringLiteral("mavlinkLink"),
+        QStringLiteral("videoStream"),   QStringLiteral("linkManager"),
         QStringLiteral("compassCal"),    QStringLiteral("missionFile"),
         QStringLiteral("parameterControl"), QStringLiteral("systemTheme")
     };

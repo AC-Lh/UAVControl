@@ -2,11 +2,12 @@
 
 #include "../core/vehiclestate.h"
 #include "../core/vehicleregistry.h"
+#include "../link/mavlinklink.h"
 
-MissionControl::MissionControl(MavlinkLink *link, VehicleRegistry *registry,
+MissionControl::MissionControl(LinkManager *links, VehicleRegistry *registry,
                                bool enabled, QObject *parent)
     : QObject(parent)
-    , m_link(link)
+    , m_links(links)
     , m_registry(registry)
     , m_enabled(enabled)
 {
@@ -18,11 +19,14 @@ MissionControl::MissionControl(MavlinkLink *link, VehicleRegistry *registry,
     connect(&m_timeoutTimer, &QTimer::timeout,
             this, &MissionControl::onTimeout);
 
-    if (m_link) {
-        connect(m_link, &MavlinkLink::messageReceived,
-                this, &MissionControl::handleMessage);
-        connect(m_link, &MavlinkLink::linkStateChanged,
-                this, &MissionControl::onLinkStateChanged);
+    if (m_links) {
+        // 多链路聚合报文流：控制类只关心报文内容，不关心来源链路
+        connect(m_links, &LinkManager::messageReceived,
+                this, [this](const mavlink_message_t &msg, MavlinkLink *) {
+            handleMessage(msg);
+        });
+        connect(m_links, &LinkManager::linkStatesChanged,
+                this, &MissionControl::onLinksChanged);
     }
     if (m_registry) {
         connect(m_registry, &VehicleRegistry::currentChanged,
@@ -52,11 +56,18 @@ QString MissionControl::blockReason() const
     if (m_busy) {
         return QStringLiteral("任务传输仍在进行中");
     }
-    if (!m_link || m_link->linkState() != MavlinkLink::Connected) {
+    // 双层链路判定（路线 B）：聚合级（无 sysid 依赖，恢复单链路时代的
+    // 首查语义）→ 目标机绑定级（需 current 的 sysid，后置）
+    if (!m_registry || m_links->linkState() != MavlinkLink::Connected) {
         return QStringLiteral("MAVLink 链路未连接");
     }
-    if (!m_registry || !m_registry->current()) {
+    if (!m_registry->current()) {
         return QStringLiteral("没有当前飞机");
+    }
+    MavlinkLink *l = m_registry->linkForSysid(
+        static_cast<quint8>(m_registry->current()->sysid()));
+    if (!l || l->linkState() != MavlinkLink::Connected) {
+        return QStringLiteral("目标机链路未连接");
     }
     if (!m_registry->current()->heartbeatValid()) {
         return QStringLiteral("当前飞机心跳无效");
@@ -217,7 +228,12 @@ void MissionControl::sendClearAll()
     mavlink_msg_mission_clear_all_pack(
         255, 190, &message,
         m_targetSysid, m_targetComponent, MAV_MISSION_TYPE_MISSION);
-    if (!m_link->sendMessage(message)) {
+    // 路线 B：目标机绑定链路缺失时给明确文案（同 FlightControl）
+    if (!m_registry->linkForSysid(m_targetSysid)) {
+        finishFailure(QStringLiteral("目标机链路未连接"));
+        return;
+    }
+    if (!m_registry->sendToSysid(m_targetSysid, message)) {
         finishFailure(QStringLiteral("任务清除：MAVLink 报文发送失败"));
         return;
     }
@@ -270,7 +286,12 @@ bool MissionControl::setCurrentItem(int seq)
         m_targetSysid, m_targetComponent,
         MAV_CMD_DO_SET_MISSION_CURRENT, 0,
         static_cast<float>(seq), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
-    if (!m_link->sendMessage(message)) {
+    // 路线 B：目标机绑定链路缺失时给明确文案（同 FlightControl）
+    if (!m_registry->linkForSysid(m_targetSysid)) {
+        finishFailure(QStringLiteral("目标机链路未连接"));
+        return false;
+    }
+    if (!m_registry->sendToSysid(m_targetSysid, message)) {
         finishFailure(QStringLiteral("任务命令：MAVLink 报文发送失败"));
         return false;
     }
@@ -323,7 +344,12 @@ void MissionControl::sendMissionCount()
         m_targetSysid, m_targetComponent,
         static_cast<uint16_t>(m_items.size()),
         MAV_MISSION_TYPE_MISSION);
-    if (!m_link->sendMessage(message)) {
+    // 路线 B：目标机绑定链路缺失时给明确文案（同 FlightControl）
+    if (!m_registry->linkForSysid(m_targetSysid)) {
+        finishFailure(QStringLiteral("目标机链路未连接"));
+        return;
+    }
+    if (!m_registry->sendToSysid(m_targetSysid, message)) {
         finishFailure(QStringLiteral("任务上传：MAVLink 报文发送失败"));
         return;
     }
@@ -344,7 +370,12 @@ void MissionControl::sendItem(uint16_t seq)
         item.param1, item.param2, item.param3, item.param4,
         item.x, item.y, item.z,
         MAV_MISSION_TYPE_MISSION);
-    if (!m_link->sendMessage(message)) {
+    // 路线 B：目标机绑定链路缺失时给明确文案（同 FlightControl）
+    if (!m_registry->linkForSysid(m_targetSysid)) {
+        finishFailure(QStringLiteral("目标机链路未连接"));
+        return;
+    }
+    if (!m_registry->sendToSysid(m_targetSysid, message)) {
         finishFailure(QStringLiteral("任务上传：MAVLink 报文发送失败"));
         return;
     }
@@ -357,7 +388,12 @@ void MissionControl::sendRequestList()
     mavlink_msg_mission_request_list_pack(
         255, 190, &message,
         m_targetSysid, m_targetComponent, MAV_MISSION_TYPE_MISSION);
-    if (!m_link->sendMessage(message)) {
+    // 路线 B：目标机绑定链路缺失时给明确文案（同 FlightControl）
+    if (!m_registry->linkForSysid(m_targetSysid)) {
+        finishFailure(QStringLiteral("目标机链路未连接"));
+        return;
+    }
+    if (!m_registry->sendToSysid(m_targetSysid, message)) {
         finishFailure(QStringLiteral("任务下载：MAVLink 报文发送失败"));
         return;
     }
@@ -370,7 +406,12 @@ void MissionControl::sendRequestInt(uint16_t seq)
     mavlink_msg_mission_request_int_pack(
         255, 190, &message,
         m_targetSysid, m_targetComponent, seq, MAV_MISSION_TYPE_MISSION);
-    if (!m_link->sendMessage(message)) {
+    // 路线 B：目标机绑定链路缺失时给明确文案（同 FlightControl）
+    if (!m_registry->linkForSysid(m_targetSysid)) {
+        finishFailure(QStringLiteral("目标机链路未连接"));
+        return;
+    }
+    if (!m_registry->sendToSysid(m_targetSysid, message)) {
         finishFailure(QStringLiteral("任务下载：MAVLink 报文发送失败"));
         return;
     }
@@ -581,25 +622,31 @@ void MissionControl::cancelTransfer()
     finishFailure(text);
 }
 
-void MissionControl::onLinkStateChanged(MavlinkLink::LinkState state)
+void MissionControl::onLinksChanged()
 {
-    if (state != MavlinkLink::Connected && m_busy) {
-        QString message;
-        switch (m_direction) {
-        case Direction::Download:
-            message = QStringLiteral("MAVLink 链路丢失，任务下载未完成");
-            break;
-        case Direction::Clear:
-            message = QStringLiteral("MAVLink 链路丢失，任务清除未完成");
-            break;
-        case Direction::Command:
-            message = QStringLiteral("MAVLink 链路丢失，任务命令未完成");
-            break;
-        default:
-            message = QStringLiteral("MAVLink 链路丢失，任务上传未完成");
-            break;
+    if (m_busy) {
+        MavlinkLink *l = m_registry
+            ? m_registry->linkForSysid(m_targetSysid) : nullptr;
+        if (!l || l->linkState() != MavlinkLink::Connected) {
+            QString message;
+            switch (m_direction) {
+            case Direction::Download:
+                message = QStringLiteral("MAVLink 链路丢失，任务下载未完成");
+                break;
+            case Direction::Clear:
+                message = QStringLiteral("MAVLink 链路丢失，任务清除未完成");
+                break;
+            case Direction::Command:
+                message = QStringLiteral("MAVLink 链路丢失，任务命令未完成");
+                break;
+            default:
+                message = QStringLiteral("MAVLink 链路丢失，任务上传未完成");
+                break;
+            }
+            finishFailure(message);
+        } else {
+            emit stateChanged();
         }
-        finishFailure(message);
     } else {
         emit stateChanged();
     }

@@ -138,42 +138,58 @@ pwsh -NoProfile -File tools\deploy.ps1 -SkipLaunchCheck # 跳过启动自检
 - **防火墙**：Windows 防火墙实测无需额外放行规则（UDP 入站已验证可达）。
 - 链路诊断工具：`tools\udp_probe.py`（限时抓包 + 消息类型统计 + 退出码判定）。
 
-## 5a. 数传串口直连（USB 飞控 / 数传电台）
+## 5a. 数传多链路（UDP 多口 + 串口直连）
 
-除 UDP 外，MavlinkLink 支持串口传输后端（`HAVE_SERIALPORT` 条件编译，`.pro`
-自动探测 Qt SerialPort 模块），参数固定 **8N1 无流控**；两条后端共用字节→报文
-解析循环与心跳状态机（Bound/Connected/Lost），业务层与 QML 消费面不感知传输类型。
+多链路架构（2026-10-26 路线 B，QGC/MP 形态）：链路编排收敛在 **LinkManager**，
+同时维护 N 条独立链路——UDP 多口（如 SITL 多机 14550/14551/14552 各一架）与
+串口直连**并存不互斥**。每条链路有独立的心跳状态机（Bound/Connected/Lost）、
+对端与统计；各机遥测按 sysid 注册进机群，**指令按"目标机所在链路"路由**
+（VehicleRegistry 维护 sysid→链路绑定）。顶栏链路状态取聚合刻度：任一链路
+Connected 即"已连接"；全部曾连上的链路丢失才报"链路丢失"。
 
-**配置入口**：设置页 → 数传链路（落盘进 appSettings，QSettings 单一真相）：
+MavlinkLink 支持串口传输后端（`HAVE_SERIALPORT` 条件编译，`.pro` 自动探测
+Qt SerialPort 模块），参数固定 **8N1 无流控**；两条后端共用字节→报文解析
+循环与心跳状态机，业务层不感知传输类型。
+
+**配置入口**：设置页 → 数传链路 → 连接管理（落盘进 appSettings，QSettings
+单一真相）：
 
 | 设置项 | 键 | 默认 | 说明 |
 |---|---|---|---|
-| 传输方式 | `mavlinkTransport` | `udp` | `udp` / `serial` |
+| UDP 端口集 | `mavlinkUdpPortsJson` | 空（=启动默认 14550） | JSON 数组如 `[14550,14551]`；设置页添加/断开 UDP 链路即写回 |
 | 串口端口 | `mavlinkSerialName` | 空 | 系统可用串口清单下拉（名称+描述） |
 | 波特率 | `mavlinkBaud` | 57600 | 数传电台惯例；自动识别会试 115200/57600 |
 | 自动识别 | `mavlinkAutoConnect` | 开 | 见下 |
 
-**自动识别**（QGC autoconnect 惯例）：UDP 未连上心跳时，独立 worker 线程每 2 秒
-轮询枚举串口，以 115200/57600 逐口试探——打开 → 发 GCS 心跳 → 1.5 秒窗内收到
-有效 MAVLink 帧即确认，自动 `startSerial` 建链。**枚举与试探全部在 worker 线程
-做**：USB CDC 驱动的串口属性查询实测会把主线程挂死秒级以上（2026-10-22 冒烟
-实证），绝不能在 GUI 线程做。
+- 启动端口：`MAVLINK_PORT` 环境变量或默认 14550 建主链路，随后 QML 按
+  `mavlinkUdpPortsJson` 对齐端口集（主链路永不移除；损坏 JSON 回默认）。
+- 串口链路经连接管理"连接"按钮建立（`startSerialLink`），与 UDP 链路**并存**；
+  断开用链路卡上的"断开"。`mavlinkTransport` 键已退役。
+- `MAVLINK_PEER` 环境变量只作用**主链路**（14550）：锁定指令目标来源防同
+  网段伪造；其余链路自动学习对端。多机场景主链路锁地面侧可达的那台
+  router/电台 IP。
 
-**遥测流请求**：首次连上飞控主动请求（旧固件 `REQUEST_DATA_STREAM` ALL@4Hz +
-新固件 `SET_MESSAGE_INTERVAL` 按报文定档：ATTITUDE 10Hz / 位置·HUD 5Hz /
-系统·GPS·电池 1-2Hz），重连后重新请求（幂等无害）。UDP 模式同样受益。
+**自动识别**（QGC autoconnect 惯例）：挂**主链路**，其 UDP 未连上心跳时，
+独立 worker 线程每 2 秒轮询枚举串口，以 115200/57600 逐口试探——打开 → 发
+GCS 心跳 → 1.5 秒窗内收到有效 MAVLink 帧即确认，自动建链。**枚举与试探全部
+在 worker 线程做**：USB CDC 驱动的串口属性查询实测会把主线程挂死秒级以上
+（2026-10-22 冒烟实证），绝不能在 GUI 线程做。
 
-**启动恢复语义**（2026-10-23 审查修复后）：
-- 设置存了串口模式 → 启动按串口恢复（main.cpp 默认开的 UDP 由 `startSerial`
-  内部停掉）；
-- **恢复失败（设备未插/被占用）自动回退重开 UDP**——端口沿重连按钮语义
-  （自定义 > 上次实际端口 > 14550），且**不改写设置**：设备可能只是本次未插，
-  下次启动仍按串口恢复；
+**遥测流请求**：每条链路首次连上飞控主动请求（旧固件 `REQUEST_DATA_STREAM`
+ALL@4Hz + 新固件 `SET_MESSAGE_INTERVAL` 按报文定档：ATTITUDE 10Hz / 位置·HUD
+5Hz / 系统·GPS·电池 1-2Hz），首跳 2 秒后补发一轮兜底窄带丢包，重连后重新
+请求（幂等无害）。
+
+**启动恢复语义**（2026-10-26 路线 B 后）：
+- UDP 端口集常驻：按 `mavlinkUdpPortsJson` 恢复（未配置只开 14550）；
+- 设置存了串口 → 启动尝试 `startSerialLink` 并存建链；**恢复失败只告警不
+  回退**——UDP 链路本来就在跑，串口设备可能只是本次未插，设置不改写；
 - 设置页串口下拉有挂起选择：popup 重开重枚举时保留用户未应用的选项，应用
   成功后才回落 store 基准。
 
 **测试形态**：tests.pro 故意不链 serialport（`serialAvailable=false`），正好
-覆盖 QML"串口档隐藏"分支；串口解析路径经 `feedBytes()` 复用层覆盖。
+覆盖 QML"串口档隐藏"分支；串口解析路径经 `feedBytes()` 复用层覆盖；多链路
+编排与路由见 tst_linkmanager。
 
 ## 5b. 视频图传（RTSP）
 

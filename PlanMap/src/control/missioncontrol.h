@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../link/mavlinkchannel.h"
-#include "../link/mavlinklink.h"
+#include "../link/linkmanager.h"
 
 #include <QTimer>
 #include <QVariantList>
@@ -79,7 +79,7 @@ public:
     };
     Q_ENUM(CommandState)
 
-    MissionControl(MavlinkLink *link, VehicleRegistry *registry,
+    MissionControl(LinkManager *links, VehicleRegistry *registry,
                    bool enabled, QObject *parent = nullptr);
 
     bool enabled() const { return m_enabled; }
@@ -115,7 +115,7 @@ signals:
 
 private slots:
     void handleMessage(const mavlink_message_t &message);
-    void onLinkStateChanged(MavlinkLink::LinkState state);
+    void onLinksChanged();
     void onTimeout();
 
 private:
@@ -170,7 +170,7 @@ private:
     QString missionAckText(uint8_t type) const;
     void watchCurrentVehicle();
 
-    MavlinkLink *m_link = nullptr;
+    LinkManager *m_links = nullptr;
     VehicleRegistry *m_registry = nullptr;
     bool m_enabled = false;
     bool m_busy = false;

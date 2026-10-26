@@ -25,6 +25,7 @@ private slots:
     void navControllerOutputUpdatesTarget();
     void navigationTargetBecomesStale();
     void computesHomeDistanceAndBearing();
+    void zeroCoordinateHomePacketIsRejected();
     void staleAttitudeBecomesInvalid();
     void staleNavigationBecomesInvalid();
     void staleGpsBecomesInvalid();
@@ -46,6 +47,8 @@ private slots:
     void sysStatusIsSingleBatteryFallback();
     void batteryCurrentUsesCentiampUnits();
     void gpsHdopSentinelIsUnavailable();
+    void twoDFixDoesNotValidateGps();
+    void statustextHistoryRetainsRecentMessages();
     void autopilotVersionDecodesFirmwareIdentity();
     // 动力遥测（2026-10-22 动力页签）：SERVO_OUTPUT_RAW + ESC_TELEMETRY_1_TO_4
     void servoAndEscTelemetryFeedMotors();

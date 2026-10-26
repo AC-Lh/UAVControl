@@ -61,6 +61,7 @@ INCLUDEPATH += $$PWD/src
 HEADERS += \
     src/link/mavlinkchannel.h \
     src/link/mavlinklink.h \
+    src/link/linkmanager.h \
     src/control/flightcontrol.h \
     src/control/missioncontrol.h \
     src/control/parametercontrol.h \
@@ -84,6 +85,7 @@ HEADERS += \
 SOURCES += \
     src/main.cpp \
     src/link/mavlinklink.cpp \
+    src/link/linkmanager.cpp \
     src/control/flightcontrol.cpp \
     src/control/missioncontrol.cpp \
     src/control/parametercontrol.cpp \

@@ -120,6 +120,7 @@ void VehicleRegistry::removeVehicle(quint8 sysid)
     }
     emit vehicleRemoved(sysid);
     m_vehicles.remove(sysid);
+    m_vehicleLinks.remove(sysid);   // 路由绑定随车回收（路线 B）
     delete state;   // parent 是 registry，QObject 自动从 children 摘除
     emit vehiclesChanged();
 }
@@ -132,9 +133,10 @@ bool VehicleRegistry::accepts(quint8 sysid) const
     return m_allowedSysIds.isEmpty() || m_allowedSysIds.contains(sysid);
 }
 
-void VehicleRegistry::requestAutopilotVersion(quint8 sysid, quint8 compid)
+void VehicleRegistry::requestAutopilotVersion(MavlinkLink *via, quint8 sysid,
+                                              quint8 compid)
 {
-    if (!m_link) {
+    if (!via) {
         return;   // 测试探针/未注入链路：静默跳过
     }
     // 发送方 255/190 与控制类同约定；COMMAND_LONG 只用 param1（1=请求
@@ -145,7 +147,7 @@ void VehicleRegistry::requestAutopilotVersion(quint8 sysid, quint8 compid)
         MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES,
         0 /*confirmation*/,
         1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
-    if (!m_link->sendMessage(message)) {
+    if (!via->sendMessage(message)) {
         qWarning() << "[Registry] autopilot version request send failed for sysid"
                    << sysid;
     }
@@ -153,20 +155,43 @@ void VehicleRegistry::requestAutopilotVersion(quint8 sysid, quint8 compid)
 
 void VehicleRegistry::handleMessage(const mavlink_message_t &msg)
 {
+    // 单参形态（测试/兼容）：无来源链路，绑定不更新，注册沿请求走默认链路
+    handleMessage(msg, nullptr);
+}
+
+void VehicleRegistry::handleMessage(const mavlink_message_t &msg,
+                                    MavlinkLink *from)
+{
     if (!accepts(msg.sysid)) {
         return;
     }
 
     VehicleState *state = vehicle(msg.sysid);
+    bool newlyRegistered = false;
     if (!state) {
         state = new VehicleState(msg.sysid, this);
         m_vehicles.insert(msg.sysid, state);
+        newlyRegistered = true;
         emit vehicleAdded(state);
         emit vehiclesChanged();
-        // 注册沿索取 AUTOPILOT_VERSION：该消息飞控不自发（流式心跳里
-        // 没有），须显式请求才回。目标用首个包的 sysid/compid（心跳通常
-        // 来自飞控主组件），与消息本身来源精确对上。
-        requestAutopilotVersion(msg.sysid, msg.compid);
+    }
+
+    // 路由绑定（路线 B）：优先记来源链路；单参形态保留既有绑定不覆盖
+    MavlinkLink *requestVia = from;
+    if (from) {
+        if (m_vehicleLinks.value(msg.sysid) != from) {
+            m_vehicleLinks.insert(msg.sysid, from);
+        }
+    } else if (!m_vehicleLinks.contains(msg.sysid) && m_link) {
+        m_vehicleLinks.insert(msg.sysid, m_link);
+    }
+
+    // 注册沿索取 AUTOPILOT_VERSION（仅新注册一次）：该消息飞控不自发，
+    // 须显式请求。目标用首个包的 sysid/compid（心跳通常来自飞控主组件），
+    // 与消息本身来源精确对上；发送链路 = 来源链路，缺省回退默认链路
+    if (newlyRegistered) {
+        requestVia = from ? from : m_vehicleLinks.value(msg.sysid, m_link);
+        requestAutopilotVersion(requestVia, msg.sysid, msg.compid);
     }
 
     state->handleMessage(msg);
@@ -176,4 +201,18 @@ void VehicleRegistry::handleMessage(const mavlink_message_t &msg)
         qInfo() << "[Registry] current vehicle -> sysid" << state->sysid();
         emit currentChanged();
     }
+}
+
+MavlinkLink *VehicleRegistry::linkForSysid(quint8 sysid) const
+{
+    return m_vehicleLinks.value(sysid, nullptr);
+}
+
+bool VehicleRegistry::sendToSysid(quint8 sysid, const mavlink_message_t &msg)
+{
+    MavlinkLink *link = m_vehicleLinks.value(sysid, nullptr);
+    if (!link) {
+        return false;   // 目标机未注册/无绑定链路：调用方给出明确失败文案
+    }
+    return link->sendMessage(msg);
 }

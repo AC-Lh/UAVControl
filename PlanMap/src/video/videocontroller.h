@@ -2,6 +2,7 @@
 
 #include <QElapsedTimer>
 #include <QImage>
+#include <QMutex>
 #include <QObject>
 #include <QTimer>
 #include <QUrl>
@@ -70,8 +71,9 @@ public:
     int decodeFps();
     bool decoderAvailable() const;
     bool rtpActive();
-    // 最新解码帧（无帧时空 QImage）
-    QImage frame() const { return m_frame; }
+    // 最新解码帧（无帧时空 QImage）。QML 渲染线程经 VideoImageProvider
+    // 调用——与主线程写侧跨线程，M7（2026-10-26 评审）加锁
+    QImage frame() const;
     // 当前 URL 是否为 SRT 模式（srt:// 前缀）
     bool isSrtMode() const { return m_srtMode; }
 
@@ -131,6 +133,10 @@ private:
     int m_clockRate = 90000;
 
     QImage m_frame;
+    // 帧指针的读侧在 QML 渲染线程（requestImage）、写侧在主线程
+    //（解码输出 lambda）——非原子指针写读是理论数据竞争，QImage COW
+    // 只保证像素缓冲不撕裂，不保证成员本身（M7）
+    mutable QMutex m_frameMutex;
     quint64 m_frameId = 0;
     int m_frameCount = 0;
     QVector<qint64> m_frameTimesMs;    // 解码帧率滑动窗

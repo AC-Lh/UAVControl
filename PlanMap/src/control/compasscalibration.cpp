@@ -2,14 +2,15 @@
 
 #include "../core/vehiclestate.h"
 #include "../core/vehicleregistry.h"
+#include "../link/mavlinklink.h"
 
 #include <QDebug>
 
-CompassCalibration::CompassCalibration(MavlinkLink *link,
+CompassCalibration::CompassCalibration(LinkManager *links,
                                        VehicleRegistry *registry,
                                        bool enabled, QObject *parent)
     : QObject(parent)
-    , m_link(link)
+    , m_links(links)
     , m_registry(registry)
     , m_enabled(enabled)
 {
@@ -20,11 +21,14 @@ CompassCalibration::CompassCalibration(MavlinkLink *link,
     connect(&m_timeoutTimer, &QTimer::timeout,
             this, &CompassCalibration::onTimeout);
 
-    if (m_link) {
-        connect(m_link, &MavlinkLink::messageReceived,
-                this, &CompassCalibration::handleMessage);
-        connect(m_link, &MavlinkLink::linkStateChanged,
-                this, &CompassCalibration::onLinkStateChanged);
+    if (m_links) {
+        // 多链路聚合报文流：控制类只关心报文内容，不关心来源链路
+        connect(m_links, &LinkManager::messageReceived,
+                this, [this](const mavlink_message_t &msg, MavlinkLink *) {
+            handleMessage(msg);
+        });
+        connect(m_links, &LinkManager::linkStatesChanged,
+                this, &CompassCalibration::onLinksChanged);
     }
     if (m_registry) {
         connect(m_registry, &VehicleRegistry::currentChanged,
@@ -38,7 +42,14 @@ CompassCalibration::CompassCalibration(MavlinkLink *link,
 
 bool CompassCalibration::canControl() const
 {
-    return m_enabled && m_link && m_link->linkState() == MavlinkLink::Connected;
+    // 目标机绑定链路判定（多链路形态）：需要 current 才有 sysid 可查——
+    // 无 current 时与"链路未就绪"同判 false
+    if (!m_enabled || !m_registry || !m_registry->current()) {
+        return false;
+    }
+    MavlinkLink *l = m_registry->linkForSysid(
+        static_cast<quint8>(m_registry->current()->sysid()));
+    return l && l->linkState() == MavlinkLink::Connected;
 }
 
 QString CompassCalibration::blockReason() const
@@ -46,7 +57,12 @@ QString CompassCalibration::blockReason() const
     if (!m_enabled) {
         return QStringLiteral("控制功能未启用，仅限 SITL：请设置 PLANMAP_SITL_CONTROLS=1");
     }
-    if (!m_link || m_link->linkState() != MavlinkLink::Connected) {
+    // 与 canControl 等价判定：查目标机绑定链路（需 current 提供 sysid）
+    MavlinkLink *l = (m_registry && m_registry->current())
+        ? m_registry->linkForSysid(
+              static_cast<quint8>(m_registry->current()->sysid()))
+        : nullptr;
+    if (!l || l->linkState() != MavlinkLink::Connected) {
         return QStringLiteral("MAVLink 链路未就绪");
     }
     return QString();
@@ -62,8 +78,25 @@ void CompassCalibration::setCalTimeoutMs(int timeoutMs)
     m_calTimeoutMs = timeoutMs;
 }
 
+void CompassCalibration::setAcceptTimeoutMs(int timeoutMs)
+{
+    m_acceptTimeoutMs = timeoutMs;
+}
+
 bool CompassCalibration::startCalibration()
 {
+    // 待接受态守卫（R1）：上一轮结果未处理时不开新轮——旧实现此处无守卫，
+    // 会叠加出一台"飞控在校准会话中"被 DENIED 的糊涂账
+    if (m_statusCode == WaitingAccept && !m_busy) {
+        finishFailure(QStringLiteral(
+            "上一次校准结果待处理——请先「接受结果」或「取消校准」"));
+        return false;
+    }
+    // 新一轮：清上一轮罗盘记录，聚合值与报告文本一并归零
+    m_compasses.clear();
+    m_fitness = 0.0;
+    m_progressPct = 0;
+    m_lastReportText.clear();
     // mask=0：全部罗盘；retry=1：失败自动重试；autosave=0：完成后需人工确认
     return sendCommandLong(QStringLiteral("开始罗盘校准"), MAV_CMD_DO_START_MAG_CAL,
                            0.0f, 1.0f, 0.0f);
@@ -92,6 +125,7 @@ void CompassCalibration::clearStatus()
     m_calStatus = 0;
     m_progressPct = 0;
     m_fitness = 0.0;
+    m_compasses.clear();
     m_lastReportText.clear();
     m_statusText = canControl()
         ? QStringLiteral("就绪")
@@ -105,10 +139,6 @@ bool CompassCalibration::ensureReady()
         finishFailure(QStringLiteral("控制功能未启用，仅限 SITL：请设置 PLANMAP_SITL_CONTROLS=1"));
         return false;
     }
-    if (!m_link || m_link->linkState() != MavlinkLink::Connected) {
-        finishFailure(QStringLiteral("MAVLink 链路未就绪"));
-        return false;
-    }
     if (m_busy) {
         finishFailure(QStringLiteral("有命令在途，请稍候"));
         return false;
@@ -116,6 +146,13 @@ bool CompassCalibration::ensureReady()
     VehicleState *vehicle = m_registry ? m_registry->current() : nullptr;
     if (!vehicle || vehicle->sysid() <= 0) {
         finishFailure(QStringLiteral("未选中目标飞机"));
+        return false;
+    }
+    // 链路判定需目标机 sysid（linkForSysid），故放在"未选中目标飞机"之后
+    MavlinkLink *l = m_registry->linkForSysid(
+        static_cast<quint8>(vehicle->sysid()));
+    if (!l || l->linkState() != MavlinkLink::Connected) {
+        finishFailure(QStringLiteral("MAVLink 链路未就绪"));
         return false;
     }
     return true;
@@ -139,7 +176,12 @@ bool CompassCalibration::sendCommandLong(const QString &label, uint16_t command,
         255, 190, &message,
         m_targetSysid, m_targetComponent, command, 0,
         p1, p2, p3, p4, p5, p6, p7);
-    if (!m_link->sendMessage(message)) {
+    // 路线 B：目标机绑定链路缺失时给明确文案（同 FlightControl）
+    if (!m_registry->linkForSysid(m_targetSysid)) {
+        finishFailure(QStringLiteral("目标机链路未连接"));
+        return false;
+    }
+    if (!m_registry->sendToSysid(m_targetSysid, message)) {
         m_lastCommand = label;
         finishFailure(QStringLiteral("%1：MAVLink 报文发送失败").arg(label));
         return false;
@@ -234,8 +276,10 @@ QString CompassCalibration::commandResultText(uint8_t result) const
 
 void CompassCalibration::handleMessage(const mavlink_message_t &message)
 {
-    // 只处理来自目标飞机的报文（多机场景防串扰）
-    if (message.sysid != m_targetSysid) {
+    // 只处理来自目标飞机主组件的报文：sysid 防多机串扰；compid 防
+    // 同机云台/相机等组件的 ACK/状态串扰状态机（2026-10-26 评审 R4）
+    if (message.sysid != m_targetSysid
+            || message.compid != m_targetComponent) {
         return;
     }
 
@@ -274,27 +318,50 @@ void CompassCalibration::handleMessage(const mavlink_message_t &message)
     case MAVLINK_MSG_ID_MAG_CAL_PROGRESS: {
         mavlink_mag_cal_progress_t progress{};
         mavlink_msg_mag_cal_progress_decode(&message, &progress);
-        // 只关心第一个罗盘的状态（mask 通常全选，进度按 compass_id=0 展示）
-        if (progress.compass_id != 0) {
-            return;
-        }
-        m_calStatus = progress.cal_status;
-        m_progressPct = progress.completion_pct;
+        // R2（2026-10-26 评审）：逐罗盘记录——fmuv3 多罗盘按 compass_id
+        // 分发，只认 0 号会丢掉其余罗盘的失败信号
+        CompassRecord &rec = m_compasses[progress.compass_id];
+        rec.progressPct = progress.completion_pct;
+        rec.calStatus = progress.cal_status;
+        rebuildAggregates();
 
+        if (progress.cal_status >= MAG_CAL_FAILED) {
+            finishFailure(QStringLiteral("罗盘 %1 校准失败：%2")
+                              .arg(progress.compass_id)
+                              .arg(calStatusText(progress.cal_status)));
+            break;
+        }
         if (progress.cal_status == MAG_CAL_RUNNING_STEP_ONE
             || progress.cal_status == MAG_CAL_RUNNING_STEP_TWO) {
-            m_calibrating = true;
-            m_statusCode = Calibrating;
+            // 待接受态又见 RUNNING（retry 重启/其余罗盘未完）：回校准态
+            if (m_statusCode == WaitingAccept) {
+                m_calibrating = true;
+                m_statusCode = Calibrating;
+            }
+            if (!m_calibrating) {
+                m_calibrating = true;
+                m_statusCode = Calibrating;   // 防呆：START ACK 丢失但进度已来
+            }
             m_statusText = QStringLiteral("%1 · %2%")
                                .arg(calStatusText(progress.cal_status))
-                               .arg(progress.completion_pct);
-            m_timeoutTimer.start(); // 收到进度即续命
+                               .arg(m_progressPct);
+            m_timeoutTimer.setInterval(m_calTimeoutMs);
+            m_timeoutTimer.start();   // 收到进度即续命
         } else if (progress.cal_status == MAG_CAL_SUCCESS) {
-            // 校准成功，等待用户接受（REPORT 通常在 ACCEPT 后到）
-            m_statusText = QStringLiteral("校准成功，质量系数待接受后显示");
-        } else if (progress.cal_status >= MAG_CAL_FAILED) {
-            finishFailure(QStringLiteral("校准失败：%1")
-                              .arg(calStatusText(progress.cal_status)));
+            // 单罗盘完成：整体切换由 REPORT 或"已见罗盘全部 SUCCESS"驱动。
+            // 提前全 SUCCESS 时进待接受（REPORT 随后补质量系数），后续
+            // RUNNING PROGRESS 有上面的回校准态防呆
+            bool allSuccess = !m_compasses.isEmpty();
+            for (auto it = m_compasses.constBegin();
+                 it != m_compasses.constEnd(); ++it) {
+                if (it.value().calStatus != MAG_CAL_SUCCESS) {
+                    allSuccess = false;
+                    break;
+                }
+            }
+            if (allSuccess && m_calibrating) {
+                enterWaitingAccept();
+            }
         }
         emit stateChanged();
         break;
@@ -303,28 +370,41 @@ void CompassCalibration::handleMessage(const mavlink_message_t &message)
     case MAVLINK_MSG_ID_MAG_CAL_REPORT: {
         mavlink_mag_cal_report_t report{};
         mavlink_msg_mag_cal_report_decode(&message, &report);
-        if (report.compass_id != 0) {
-            return;
-        }
-        m_fitness = report.fitness;
-        m_lastReportText = QStringLiteral(
-            "质量 %1 · 偏移(%2, %3, %4) · %5")
-            .arg(report.fitness, 0, 'f', 2)
-            .arg(report.ofs_x, 0, 'f', 1)
-            .arg(report.ofs_y, 0, 'f', 1)
-            .arg(report.ofs_z, 0, 'f', 1)
-            .arg(report.autosaved ? QStringLiteral("已自动保存")
-                                  : QStringLiteral("待人工接受"));
+        // R2：逐罗盘记录质量系数——单看 0 号会静默丢掉其余罗盘的失败报告
+        CompassRecord &rec = m_compasses[report.compass_id];
+        rec.fitness = report.fitness;
+        rec.ofsX = report.ofs_x;
+        rec.ofsY = report.ofs_y;
+        rec.ofsZ = report.ofs_z;
+        rec.calStatus = report.cal_status;
+        rec.autosaved = report.autosaved;
+        rec.reportReceived = true;
+        rebuildAggregates();
 
-        // 如果 REPORT 到达且我们处于 Calibrating，说明飞控已自动完成
-        if (m_calibrating && report.autosaved) {
-            finishSuccess(QStringLiteral("校准完成：%1").arg(m_lastReportText));
-        } else if (m_calibrating && report.cal_status == MAG_CAL_FAILED) {
-            finishFailure(QStringLiteral("校准失败：%1").arg(m_lastReportText));
-        } else if (!m_calibrating && !m_busy) {
-            // 非校准态收到 REPORT（例如飞控重启后主动上报），只更新显示
-            emit stateChanged();
+        if (report.cal_status >= MAG_CAL_FAILED) {
+            finishFailure(QStringLiteral("罗盘 %1 校准失败：%2（质量 %3）")
+                              .arg(report.compass_id)
+                              .arg(calStatusText(report.cal_status))
+                              .arg(report.fitness, 0, 'f', 2));
+            break;
         }
+        if (report.cal_status == MAG_CAL_SUCCESS) {
+            if (report.autosaved
+                    && (m_calibrating || m_statusCode == WaitingAccept)) {
+                // autosave 模式（个别固件配置）：飞控直接落盘，无需人工接受
+                finishSuccess(QStringLiteral("校准完成：%1").arg(m_lastReportText));
+            } else if (m_calibrating) {
+                // 手动模式：校准成功 → 待接受。REPORT 在校准完成时即发
+                //（旧注释"通常在 ACCEPT 后到"与 ArduPilot 实测行为不符，
+                // 这是 R1 状态机卡死的根因之一）
+                enterWaitingAccept();
+            }
+            // WaitingAccept 态的后续罗盘 REPORT：只刷新聚合展示（fitness
+            // 实时变最差值）——旧实现在此分支静默，fitness 上不了屏
+        }
+        // 状态无关：REPORT 永远驱动展示刷新（R1：旧实现校准态不发
+        // stateChanged，操作员看不到质量系数）
+        emit stateChanged();
         break;
     }
 
@@ -333,10 +413,72 @@ void CompassCalibration::handleMessage(const mavlink_message_t &message)
     }
 }
 
-void CompassCalibration::onLinkStateChanged(MavlinkLink::LinkState state)
+void CompassCalibration::enterWaitingAccept()
 {
-    if (state != MavlinkLink::Connected) {
-        if (m_busy || m_calibrating) {
+    // Calibrating → WaitingAccept（R1）：校准旋转阶段结束，解除校准窗、
+    // 起接受窗——旧实现不清 calibrating 不停 timer，60s 校准窗把人工
+    // 确认判成"校准超时"，操作员旋转飞机白做
+    m_calibrating = false;
+    m_statusCode = WaitingAccept;
+    m_statusText = QStringLiteral(
+        "校准成功，质量系数见下——点「接受结果」写入飞控");
+    m_timeoutTimer.setInterval(m_acceptTimeoutMs);
+    m_timeoutTimer.start();
+    emit stateChanged();
+}
+
+void CompassCalibration::rebuildAggregates()
+{
+    // 聚合规则（R2）：任一罗盘失败取失败码（最慢态的最小值规则会掩盖
+    // 失败）；否则取最慢非失败态；进度取最小；fitness 取最差；文本逐罗盘
+    int failStatus = 0;
+    int slowest = -1;
+    int minPct = 100;
+    double worstFitness = 0.0;
+    QStringList parts;
+    for (auto it = m_compasses.constBegin(); it != m_compasses.constEnd(); ++it) {
+        const CompassRecord &rec = it.value();
+        if (rec.calStatus >= MAG_CAL_FAILED) {
+            if (failStatus == 0) {
+                failStatus = rec.calStatus;
+            }
+        } else if (slowest < rec.calStatus) {
+            slowest = rec.calStatus;
+        }
+        minPct = qMin(minPct, rec.progressPct);
+        if (rec.reportReceived) {
+            worstFitness = qMax(worstFitness, rec.fitness);
+            parts.append(QStringLiteral("罗盘%1：质量 %2，偏移(%3, %4, %5)，%6")
+                             .arg(it.key())
+                             .arg(rec.fitness, 0, 'f', 2)
+                             .arg(rec.ofsX, 0, 'f', 1)
+                             .arg(rec.ofsY, 0, 'f', 1)
+                             .arg(rec.ofsZ, 0, 'f', 1)
+                             .arg(rec.autosaved
+                                      ? QStringLiteral("已自动保存")
+                                      : QStringLiteral("待人工接受")));
+        }
+    }
+    m_calStatus = failStatus != 0
+        ? failStatus
+        : (slowest >= 0 ? slowest : 0);
+    m_progressPct = m_compasses.isEmpty() ? 0 : minPct;
+    m_fitness = worstFitness;
+    m_lastReportText = parts.join(QStringLiteral("；"));
+}
+
+void CompassCalibration::onLinksChanged()
+{
+    // 多链路聚合信号：按"目标机绑定链路"判定——其他链路抖动不误伤校准会话
+    MavlinkLink *l = (m_registry && m_registry->current())
+        ? m_registry->linkForSysid(
+              static_cast<quint8>(m_registry->current()->sysid()))
+        : nullptr;
+    const bool connected = l && l->linkState() == MavlinkLink::Connected;
+    if (!connected) {
+        // WaitingAccept 也属于在途会话（R1）：链路断了校准结果同样收不了
+        // 口，一并按失败处理，不悬空
+        if (m_busy || m_calibrating || m_statusCode == WaitingAccept) {
             finishFailure(QStringLiteral("链路断开，校准中止"));
         }
         m_calibrating = false;
@@ -356,10 +498,20 @@ void CompassCalibration::onLinkStateChanged(MavlinkLink::LinkState state)
 
 void CompassCalibration::onTimeout()
 {
+    // 三段超时按 statusCode 分派（R1）：待接受窗（从容查看质量系数）/
+    // 校准窗（无进度续命失败）/ 命令窗（ACK 未回）——旧实现一刀切，
+    // 校准窗会追杀人工确认阶段
+    if (m_statusCode == WaitingAccept) {
+        finishFailure(QStringLiteral(
+            "校准结果长时间未接受已丢弃——请重新校准"));
+        return;
+    }
+    if (m_busy || m_statusCode == Pending) {
+        finishFailure(QStringLiteral("%1：飞控未确认（超时）").arg(m_lastCommand));
+        return;
+    }
     if (m_calibrating) {
         finishFailure(QStringLiteral("校准超时（%1秒无进度更新）")
                           .arg(m_calTimeoutMs / 1000));
-    } else {
-        finishFailure(QStringLiteral("%1：飞控未确认（超时）").arg(m_lastCommand));
     }
 }

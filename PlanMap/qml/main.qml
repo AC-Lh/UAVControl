@@ -50,7 +50,7 @@ ApplicationWindow {
     // 影响面：仅退出时一行 stderr，不影响运行。
     onClosing: {
         lineRepaintTimer.stop()
-        // 退出时序守卫：析构期 mavlinkLink 的 linkStateChanged 仍会触发
+        // 退出时序守卫：析构期 linkManager 的 linkStatesChanged 仍会触发
         // refreshTelemetryModels，而 vehicleRegistry 可能已销毁——
         // 调 fleetSnapshot() 会抛 TypeError（退出 stderr 噪音，实测）。
         root.appClosing = true
@@ -186,16 +186,18 @@ ApplicationWindow {
     // 而"在控哪架"是其中后果最严重的一条。
     // M3 接入 DroneRegistry 后由选中机绑定：颜色取该机识别色（与地图机标、
     // 机队列表同色，三处必须一致，否则色彩编码就失去意义）。
+    // 2026-10-26 路线 B 多链路：链路状态取 LinkManager 聚合值
+    //（2=任一链路已连接；context property 由 main.cpp 启动即注册）
     property bool activeDroneOnline:
-        vehicle && vehicle.heartbeatValid && mavlinkLink && mavlinkLink.linkState === 2
+        vehicle && vehicle.heartbeatValid && linkManager.linkState === 2
     property color activeDroneColor: activeDroneOnline ? Theme.accent : Theme.borderStrong
     property string activeDroneLabel:
         activeDroneOnline ? ("飞机 " + vehicle.sysid) : "— 未连接"
+    // 2026-10-26 路线 B 多链路：聚合刻度 0 未连接 / 1 监听中 / 2 已连接 / 3 丢失
     property string activeDroneLink: {
-        if (typeof mavlinkLink === "undefined") return "无链路"
-        switch (mavlinkLink.linkState) {
-        case 0: return "未监听"
-        case 1: return "等待心跳"
+        switch (linkManager.linkState) {
+        case 0: return "未连接"
+        case 1: return "监听中"
         case 2: return "已连接"
         case 3: return "链路丢失"
         default: return "未知"
@@ -279,7 +281,7 @@ ApplicationWindow {
         if (!flightControl.canControl)
             return flightControl.blockReason
         if (!controlConfirmCheck.checked)
-            return "请确认当前连接是 SITL 仿真"
+            return "请先勾选控制确认框"
         if (!v)
             return "没有当前飞机"
 
@@ -325,7 +327,7 @@ ApplicationWindow {
         if (!flightControl.canControl)
             return ""
         if (!controlConfirmCheck || !controlConfirmCheck.checked)
-            return "请确认当前连接是 SITL 仿真"
+            return "请先勾选控制确认框"
 
         var toggleAction = root.vehicle && root.vehicle.armed
                 ? ["disarm", "上锁"] : ["arm", "解锁"]
@@ -451,7 +453,7 @@ ApplicationWindow {
         // level 分级（P1 评审修复）：fatal = 后果最严重、飞行中必须立即处置的
         // 三类（链路丢失/低电/姿态超时），告警条对其脉冲提醒（见 fatalAlarmPulse）；
         // 其余为 warn 级，静态呈现即可。告警历史时间线以 text 为键，不受影响。
-        if (typeof mavlinkLink !== "undefined" && mavlinkLink.linkState === 3) {
+        if (linkManager.linkState === 3) {  // 2026-10-26 路线 B 多链路：聚合丢失态
             alarmModel.append({ text: "MAVLink 链路丢失", level: "fatal" })
         }
         if (hasHeartbeat && !hasGps) {
@@ -477,8 +479,16 @@ ApplicationWindow {
         if (v && v.attitudeReceived && !v.attitudeValid) {
             alarmModel.append({ text: "姿态数据超时", level: "fatal" })
         }
+        // M3（2026-10-26 评审）：statustext 按协议严重度分级——0-2
+        //（EMERGENCY/ALERT/CRITICAL）是飞行中必须立即处置的 failsafe
+        //（EKF variance/crash/radio），升 fatal 走呼吸脉冲；3-4
+        //（ERROR/WARNING）多为 PreArm 提醒，保持 warn 静态（地面反复
+        // 解锁不轰炸操作员）
         if (v && v.lastStatustext !== "" && v.statustextSeverity <= 4) {
-            alarmModel.append({ text: "飞控告警：" + v.lastStatustext, level: "warn" })
+            alarmModel.append({
+                text: "飞控告警：" + v.lastStatustext,
+                level: v.statustextSeverity <= 2 ? "fatal" : "warn"
+            })
         }
 
         // M3 告警时间线：diff 本次活跃集合与上次集合 ——
@@ -496,6 +506,23 @@ ApplicationWindow {
                 root.pushAlarmHistory(root.lastAlarmKeys[ak], true)
         }
         root.lastAlarmKeys = currentKeys
+
+        // M5（2026-10-26 评审）：飞控 statustext 历史入时间线——PreArm 连发
+        // 多条时告警条只显示最后一条，时间线必须收全（环形缓冲容量 5）。
+        // 出现即记录、不参与上面的恢复 diff：statustext 无"恢复"语义，
+        // 滑出缓冲不伪造"已恢复"；同文本重发去重（PreArm 消息常重复）
+        if (v) {
+            var stHistory = v.statustextHistory
+            for (var ah = 0; ah < stHistory.length; ++ah) {
+                var st = stHistory[ah]
+                if (st.severity > 4)
+                    continue
+                if (root.statustextTimelineKeys.indexOf(st.text) < 0) {
+                    root.statustextTimelineKeys.push(st.text)
+                    root.pushAlarmHistory(st.text, false)
+                }
+            }
+        }
 
         // P1 评审修复：致命告警键集合。显式维护而非绑定遍历——ListModel
         // get(i) 不建立依赖，靠 count 变化会漏"同数异文"的刷新。
@@ -578,17 +605,16 @@ ApplicationWindow {
         onBatteriesChanged: root.refreshTelemetryModels()
     }
 
+    // 2026-10-26 路线 B 多链路：改绑 LinkManager 聚合信号（任何链路状态/
+    // 统计/对端变化都发）；一键重启语义统一为 restartAll()，原单链路
+    // listenPort 记忆（_lastListenPort）随多链路口径退役
     Connections {
-        target: mavlinkLink
-        onLinkStateChanged: {
+        target: linkManager
+        onLinkStatesChanged: {
             root.refreshTelemetryModels()
-            // 记录最后实际绑定端口（一键重启用：stop 后 listenPort 归零，
-            // 但重启用回同一个端口）
-            if (mavlinkLink.listenPort > 0)
-                root._lastListenPort = mavlinkLink.listenPort
-            // SITL 门禁会话级重置：链路断开/丢失/重绑（非 Connected）
+            // SITL 门禁会话级重置：聚合链路离开已连接（非 2）
             // 即会话结束，重连后需重新勾选确认
-            if (state !== 2 && controlConfirmCheck)
+            if (linkManager.linkState !== 2 && controlConfirmCheck)
                 controlConfirmCheck.checked = false
         }
     }
@@ -914,10 +940,13 @@ ApplicationWindow {
         property real savedCenterLat: 39.9042
         property real savedCenterLon: 116.4074
         property int savedMapZoom: 15
-        // MAVLink UDP 监听端口：0 = 未自定义（用环境变量/默认 14550）。
-        // 设置页「应用」即重启监听并落盘
-        property int mavlinkPort: 0
-        // 数传链路传输方式（2026-10-22 串口链路）："udp" / "serial"。
+        // UDP 链路端口集（2026-10-26 路线 B 多链路）：JSON 数组如
+        // "[14550,14551]"，设置页增删 UDP 链路即同步写。"" = 未配置
+        //（沿用 main.cpp 启动默认端口，启动校正跳过）；"[]" = 用户明确
+        // 清空（同样只留启动默认，跳过增删）；损坏 JSON 静默回默认不卡启动
+        property string mavlinkUdpPortsJson: ""
+        // 数传链路传输方式（2026-10-22 串口链路；路线 B 后串口与 UDP
+        // 并存，本键仅作"上次使用串口"的启动恢复判据）：
         // 串口档记录端口名与波特率（8N1 无流控固定，不持久化进阶参数）
         property string mavlinkTransport: "udp"
         property string mavlinkSerialName: ""
@@ -1372,6 +1401,39 @@ ApplicationWindow {
         windowResTimer.start()
     }
 
+    // 启动链路校正（2026-10-26 路线 B 多链路）：按 mavlinkUdpPortsJson
+    // 对齐 UDP 链路集合——快照里有而配置无的 UDP 链路移除（主链路永不
+    // 移除），配置里有而快照没有的补建。""（未配置）与 "[]"（明确清空，
+    // 只留启动默认）都跳过对比，语义与设置页写回闭环；损坏 JSON 静默
+    // 回默认，不让坏数据卡启动
+    function applyPersistedLinks() {
+        var raw = appSettings.mavlinkUdpPortsJson
+        if (raw === "" || raw === "[]") return
+        var ports
+        try {
+            ports = JSON.parse(raw)
+        } catch (e) {
+            return
+        }
+        if (!Array.isArray(ports)) return
+        var want = []
+        for (var i = 0; i < ports.length; ++i) {
+            var p = parseInt(ports[i], 10)
+            if (p >= 1024 && p <= 65535) want.push(p)
+        }
+        if (want.length === 0) return
+        var snap = linkManager.linksSnapshot()
+        for (var s = 0; s < snap.length; ++s) {
+            var l = snap[s]
+            if (l.transport !== "udp" || l.primary) continue
+            var port = parseInt(String(l.id).split(":")[1], 10)
+            if (want.indexOf(port) < 0)
+                linkManager.removeLink(l.id)
+        }
+        for (var w = 0; w < want.length; ++w)
+            linkManager.addUdpLink(want[w])
+    }
+
     // 根级唯一 Component.onCompleted（同一对象重复声明会致命，合并入口）
     Component.onCompleted: {
         // 主题初始化（P2 双主题 + 柔雾第三主题）：手动选过 → 用偏好
@@ -1392,27 +1454,22 @@ ApplicationWindow {
             mapCenterLat = appSettings.savedCenterLat
             mapCenterLon = appSettings.savedCenterLon
         }
-        // 数传链路（P4 设置页）：串口模式恢复串口链路——main.cpp 启动时
-        // 默认开的 UDP 由 startSerial 内部 stop 掉；UDP 模式沿用端口恢复
-        // 逻辑（0 = 未自定义沿用环境变量/默认 14550；与当前监听一致不重启）。
+        // 数传链路（2026-10-26 路线 B 多链路）：UDP 链路由 main.cpp 启动时
+        // 建好且常驻，这里只做两件事——①按 mavlinkUdpPortsJson 校正 UDP
+        // 链路集合；②串口模式额外并存一条串口链路（QGC 式并存，不再
+        // "串口替换 UDP"，原"恢复失败回退重开 UDP"分支随之退役）。
         // 自动识别开关即时生效（写入 C++ 探测状态机，不重启链路）
-        mavlinkLink.autoConnectEnabled = appSettings.mavlinkAutoConnect
+        linkManager.autoConnectEnabled = appSettings.mavlinkAutoConnect
+        root.applyPersistedLinks()
         if (appSettings.mavlinkTransport === "serial"
                 && appSettings.mavlinkSerialName !== "") {
-            // 恢复失败（设备未插/被占用）不能留在无链路状态：startSerial
-            // 已先 stop 掉默认 UDP，失败必须回退重开 UDP——端口沿重连
-            // 按钮语义（自定义 > 启动实际端口 _lastListenPort > 14550）。
-            // store 不改写：设备可能只是本次未插，下次启动仍按串口恢复
-            if (!mavlinkLink.startSerial(appSettings.mavlinkSerialName,
-                                         appSettings.mavlinkBaud)) {
-                console.warn("[MAVLink] serial restore failed, fallback to UDP listen")
-                mavlinkLink.start(appSettings.mavlinkPort >= 1024
-                                  ? appSettings.mavlinkPort
-                                  : root._lastListenPort)
+            // 恢复失败（设备未插/被占用）只告警：UDP 链路仍在，不存在
+            // 无链路风险；store 不改写——设备可能只是本次未插，下次启动
+            // 仍按串口恢复
+            if (!linkManager.startSerialLink(appSettings.mavlinkSerialName,
+                                             appSettings.mavlinkBaud)) {
+                console.warn("[MAVLink] serial restore failed, keep UDP listen")
             }
-        } else if (appSettings.mavlinkPort >= 1024
-                && appSettings.mavlinkPort !== mavlinkLink.listenPort) {
-            mavlinkLink.start(appSettings.mavlinkPort)
         }
         root._draftKeyOwner = root.currentDroneKey
         root.restoreDraft()
@@ -1523,15 +1580,16 @@ ApplicationWindow {
                     }
                     Text {
                         // 链路状态用"符号 + 文字"双重编码，不靠颜色单独表意。
-                        // 丢失/未监听态可点 = 一键重启监听（critique 控制项 3 分）：
-                        // 此前唯一入口埋在设置页端口"应用"，应激场景要翻两层。
-                        // 端口优先级：设置页自定义 > 最后实际绑定 > 默认 14550
-                        property bool restartable: mavlinkLink.linkState === 0
-                                                   || mavlinkLink.linkState === 3
+                        // 丢失/未连接态可点 = 一键重启全部链路（critique 控制项
+                        // 3 分，应激场景少翻层）。2026-10-26 路线 B 多链路：
+                        // 多链路无单一"重开某端口"口径，统一 restartAll()
+                        // 全部原地重开，原 _lastListenPort 记忆随之退役
+                        property bool restartable: linkManager.linkState === 0
+                                                   || linkManager.linkState === 3
                         text: {
-                            var s = mavlinkLink.linkState
+                            var s = linkManager.linkState
                             if (s === 3) return "○ 链路丢失 · 点击重启"
-                            if (s === 0) return "○ 未监听 · 点击重启"
+                            if (s === 0) return "○ 未连接 · 点击重启"
                             return (root.activeDroneOnline ? "● " : "○ ") + root.activeDroneLink
                         }
                         font.pixelSize: Theme.fontBody
@@ -1541,19 +1599,7 @@ ApplicationWindow {
                             anchors.fill: parent
                             enabled: parent.restartable
                             cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onClicked: {
-                                // 串口模式重连：用持久化的端口名/波特率
-                                if (mavlinkLink.transport === 1) {
-                                    mavlinkLink.startSerial(
-                                        appSettings.mavlinkSerialName,
-                                        appSettings.mavlinkBaud)
-                                    return
-                                }
-                                var port = appSettings.mavlinkPort >= 1024
-                                    ? appSettings.mavlinkPort
-                                    : (root._lastListenPort > 0 ? root._lastListenPort : 14550)
-                                mavlinkLink.start(port)
-                            }
+                            onClicked: linkManager.restartAll()
                         }
                     }
                 }
@@ -3895,7 +3941,9 @@ exit: PopupExitTransition { }
                                                     // impeccable polish：原裸 CheckBox 走系统 palette，
                                                     // 暗底黑字不可读；换 ThemeCheckBox 后字号也从
                                                     // 10×uiScale 魔数升为 fontBody 令牌（安全文字要可读）
-                                                    text: "我确认这是 SITL 仿真（本会话保持）"
+                                                    // 2026-10-26 真机测试（M2）：文案中性化——
+                                                    // 真机也要勾"这是 SITL 仿真"会弱化确认严肃性
+                                                    text: "我确认允许向已连接飞机发送控制指令（本会话保持）"
                                                     enabled: flightControl.enabled
                                                     Layout.fillWidth: true
                                                 }
@@ -5414,9 +5462,12 @@ exit: PopupExitTransition { }
     // _lastFlightStatusCode 供 onStateChanged 识别 Pending→Failed 边沿
     property var lastFlightCommand: null
     property int _lastFlightStatusCode: 0
-    // 顶栏链路一键重启用：stop 后 listenPort 归零，记忆最后实际绑定端口
-    property int _lastListenPort: 14550
+    // _lastListenPort 已随多链路退役（2026-10-26 路线 B）：一键重启统一
+    // restartAll()，无需记忆"最后实际绑定端口"
     property string _lastFleetKey: ""   // 机队快照指纹（diff 守卫，见 refreshTelemetryModels）
+    // 飞控 statustext 已入时间线的文本集合（M5）：同文本重发去重，防
+    // PreArm 重复消息把时间线刷屏
+    property var statustextTimelineKeys: []
 
     // 记录一条告警历史。resolved=true 表示该告警已恢复。
     function pushAlarmHistory(text, resolved) {

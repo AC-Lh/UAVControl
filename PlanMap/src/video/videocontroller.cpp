@@ -208,7 +208,9 @@ VideoController::VideoController(QObject *parent)
     // ---- 解码输出 ----
     connect(m_videoDecoder, &AvDecoder::videoFrame, this,
             [this](const QImage &image, quint32) {
+        m_frameMutex.lock();
         m_frame = image;
+        m_frameMutex.unlock();
         ++m_frameId;
         ++m_frameCount;
         m_frameTimesMs.append(QDateTime::currentMSecsSinceEpoch());
@@ -288,6 +290,14 @@ quint64 VideoController::packetsLost() const
 double VideoController::jitterMs() const
 {
     return m_rtp->jitterMs();
+}
+
+QImage VideoController::frame() const
+{
+    // 读侧在 QML 渲染线程（requestImage），写侧主线程（解码输出）——
+    // 帧指针交接加锁（M7）；QImage 浅拷贝在锁内完成，像素缓冲 COW 共享
+    QMutexLocker locker(&m_frameMutex);
+    return m_frame;
 }
 
 int VideoController::decodeFps()

@@ -21,6 +21,7 @@ private slots:
     void availableModesAreRestrictedToApprovedCopterModes();
     void setModeSendsAcknowledgedCommand();
     void setModeAutoSendsCustomModeThree();
+    void setModeRtlSendsCustomModeSix();
     void acceptedCommandAckCompletesCommand();
     void commandAckFromDifferentComponentIsIgnored();
     void deniedCommandAckExposesFailure();

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../link/mavlinkchannel.h"
-#include "../link/mavlinklink.h"
+#include "../link/linkmanager.h"
 
 #include <QHash>
 #include <QString>
@@ -58,7 +58,7 @@ public:
     };
     Q_ENUM(SingleState)
 
-    ParameterControl(MavlinkLink *link, VehicleRegistry *registry,
+    ParameterControl(LinkManager *links, VehicleRegistry *registry,
                      bool enabled, QObject *parent = nullptr);
 
     bool enabled() const { return m_enabled; }
@@ -87,7 +87,7 @@ signals:
 
 private slots:
     void handleMessage(const mavlink_message_t &message);
-    void onLinkStateChanged(MavlinkLink::LinkState state);
+    void onLinksChanged();
     void onQuietTimeout();
     void onStepTimeout();
 
@@ -115,7 +115,7 @@ private:
     void finishSingleFailure(const QString &message);
     void watchCurrentVehicle();
 
-    MavlinkLink *m_link = nullptr;
+    LinkManager *m_links = nullptr;
     VehicleRegistry *m_registry = nullptr;
     bool m_enabled = false;
     bool m_busy = false;
@@ -135,6 +135,11 @@ private:
     int m_singleState = SingleIdle;
     QString m_pendingName;       // 等待回包的参数名（读/写共用）
     double m_pendingValue = 0.0; // 写：期望值
+    uint8_t m_pendingType = MAV_PARAM_TYPE_REAL32;   // 写：类型（重发复用）
+    // 单条读写重试（2026-10-26 评审 M6）：窄带首包丢失概率不低，补 2 次
+    // 重发——读无副作用、写值固定且回读校验，均幂等安全
+    static constexpr int kMaxStepRetries = 2;
+    int m_stepRetries = 0;
 
     QHash<QString, ParamRecord> m_params;
 

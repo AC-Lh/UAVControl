@@ -18,6 +18,12 @@ const QHash<QString, quint32> &modeTable()
         {QStringLiteral("LOITER"), 5},
         // 任务模式：上传航线后手动切 AUTO（custom_mode=3）按航线飞行
         {QStringLiteral("AUTO"), 3},
+        // RTL 兜底：MAV_CMD_NAV_RETURN_TO_LAUNCH 路径被 homeValid 门禁拦
+        //（HOME_POSITION 未到流时 rtl() 拒绝），真机紧急返航不能只有一条
+        // 路——DO_SET_MODE 模式切换不依赖 homeValid（2026-10-26 风险评估 H2）。
+        // custom_mode=6 与 flightModeName 的 SITL 实测映射一致（11 是
+        // DRIFT，发错会被飞控拒绝）
+        {QStringLiteral("RTL"), 6},
         {QStringLiteral("POSHOLD"), 16},
         {QStringLiteral("BRAKE"), 17}
     };
@@ -26,10 +32,10 @@ const QHash<QString, quint32> &modeTable()
 
 } // namespace
 
-FlightControl::FlightControl(MavlinkLink *link, VehicleRegistry *registry,
+FlightControl::FlightControl(LinkManager *links, VehicleRegistry *registry,
                              bool enabled, QObject *parent)
     : QObject(parent)
-    , m_link(link)
+    , m_links(links)
     , m_registry(registry)
     , m_enabled(enabled)
 {
@@ -40,11 +46,14 @@ FlightControl::FlightControl(MavlinkLink *link, VehicleRegistry *registry,
     connect(&m_timeoutTimer, &QTimer::timeout,
             this, &FlightControl::onTimeout);
 
-    if (m_link) {
-        connect(m_link, &MavlinkLink::messageReceived,
-                this, &FlightControl::handleMessage);
-        connect(m_link, &MavlinkLink::linkStateChanged,
-                this, &FlightControl::onLinkStateChanged);
+    if (m_links) {
+        // 多链路聚合报文流：控制类只关心报文内容，不关心来源链路
+        connect(m_links, &LinkManager::messageReceived,
+                this, [this](const mavlink_message_t &msg, MavlinkLink *) {
+            handleMessage(msg);
+        });
+        connect(m_links, &LinkManager::linkStatesChanged,
+                this, &FlightControl::onLinksChanged);
     }
     if (m_registry) {
         connect(m_registry, &VehicleRegistry::currentChanged,
@@ -69,11 +78,18 @@ QString FlightControl::blockReason() const
     if (m_busy) {
         return QStringLiteral("上一条控制指令仍在等待确认");
     }
-    if (!m_link || m_link->linkState() != MavlinkLink::Connected) {
+    // 双层链路判定（路线 B）：聚合级（无 sysid 依赖，恢复单链路时代的
+    // 首查语义）→ 目标机绑定级（需 current 的 sysid，后置）
+    if (!m_registry || m_links->linkState() != MavlinkLink::Connected) {
         return QStringLiteral("MAVLink 链路未连接");
     }
-    if (!m_registry || !m_registry->current()) {
+    if (!m_registry->current()) {
         return QStringLiteral("没有当前飞机");
+    }
+    MavlinkLink *l = m_registry->linkForSysid(
+        static_cast<quint8>(m_registry->current()->sysid()));
+    if (!l || l->linkState() != MavlinkLink::Connected) {
+        return QStringLiteral("目标机链路未连接");
     }
     if (!m_registry->current()->heartbeatValid()) {
         return QStringLiteral("当前飞机心跳无效");
@@ -92,6 +108,7 @@ QStringList FlightControl::availableModes() const
         QStringLiteral("LOITER"),
         QStringLiteral("GUIDED"),
         QStringLiteral("AUTO"),
+        QStringLiteral("RTL"),
         QStringLiteral("POSHOLD"),
         QStringLiteral("BRAKE")
     };
@@ -277,7 +294,13 @@ bool FlightControl::sendCommandLong(const QString &label, uint16_t command,
         255, 190, &message,
         m_targetSysid, m_targetComponent, command, 0,
         p1, p2, p3, p4, p5, p6, p7);
-    if (!m_link->sendMessage(message)) {
+    // 路线 B：目标机绑定链路缺失时给明确文案，不落"报文发送失败"的
+    // 笼统失败（无绑定 = 该机从未在本站任何链路上注册过）
+    if (!m_registry->linkForSysid(m_targetSysid)) {
+        finishFailure(QStringLiteral("目标机链路未连接"));
+        return false;
+    }
+    if (!m_registry->sendToSysid(m_targetSysid, message)) {
         m_lastCommand = label;
         finishFailure(QStringLiteral("%1：MAVLink 报文发送失败").arg(label));
         return false;
@@ -431,10 +454,16 @@ void FlightControl::handleMessage(const mavlink_message_t &message)
     }
 }
 
-void FlightControl::onLinkStateChanged(MavlinkLink::LinkState state)
+void FlightControl::onLinksChanged()
 {
-    if (state != MavlinkLink::Connected && m_busy) {
-        finishFailure(QStringLiteral("MAVLink 链路丢失，控制指令未确认"));
+    if (m_busy) {
+        MavlinkLink *l = m_registry
+            ? m_registry->linkForSysid(m_targetSysid) : nullptr;
+        if (!l || l->linkState() != MavlinkLink::Connected) {
+            finishFailure(QStringLiteral("MAVLink 链路丢失，控制指令未确认"));
+        } else {
+            emit stateChanged();
+        }
     } else {
         emit stateChanged();
     }

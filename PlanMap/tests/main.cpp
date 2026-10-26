@@ -13,6 +13,8 @@
 #include "tst_flightcontrol.h"
 #include "tst_missioncontrol.h"
 #include "tst_parametercontrol.h"
+#include "tst_compasscalibration.h"
+#include "tst_linkmanager.h"
 #include "tst_tiledownloader.h"
 #include "tst_chartexporter.h"
 #include "tst_rtspclient.h"
@@ -61,6 +63,8 @@ int main(int argc, char *argv[])
     runClass<TestFlightControl>("TestFlightControl", argc, argv);
     runClass<TestMissionControl>("TestMissionControl", argc, argv);
     runClass<TestParameterControl>("TestParameterControl", argc, argv);
+    runClass<TestCompassCalibration>("TestCompassCalibration", argc, argv);
+    runClass<TestLinkManager>("TestLinkManager", argc, argv);
     runClass<TestTileDownloader>("TestTileDownloader", argc, argv);
     runClass<TestChartExporter>("TestChartExporter", argc, argv);
     runClass<TestRtspClient>("TestRtspClient", argc, argv);

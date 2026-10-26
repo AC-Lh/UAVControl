@@ -7,6 +7,7 @@ class TestParameterControl : public QObject
     Q_OBJECT
 
 private slots:
+    void singleReadRetriesTwiceBeforeFailing();
     // 门禁
     void rejectsWithoutConnectedVehicle();
     // 超长名截断到线上宽度（15 字符），不整条拒绝

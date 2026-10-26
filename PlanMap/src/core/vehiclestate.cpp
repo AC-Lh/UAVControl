@@ -259,7 +259,10 @@ void VehicleState::handleMessage(const mavlink_message_t &msg)
         }
         m_hdopValid = hdopValid;
         m_gpsAge.start();
-        const bool valid = gps.fix_type >= 2;
+        // fix_type ≥ 3（3D fix）才判有效（2026-10-26 评审 M4）：ArduCopter
+        // 解锁需要 3D fix + EKF 收敛，2D fix 判有效会出现"UI 说 GPS 有效、
+        // arm 被飞控拒"的矛盾——UI 门禁必须不松于飞控实际要求
+        const bool valid = gps.fix_type >= 3;
         if (valid != m_gpsValid) {
             m_gpsValid = valid;
             emit gpsValidChanged();
@@ -495,6 +498,13 @@ void VehicleState::handleMessage(const mavlink_message_t &msg)
     case MAVLINK_MSG_ID_HOME_POSITION: {
         mavlink_home_position_t home{};
         mavlink_msg_home_position_decode(&msg, &home);
+        // 零坐标哨兵整包拒绝（2026-10-26 第二轮评审 M2）：ArduPilot 无
+        // EKF 原点时 home=(0,0)。不拒绝会置 homeValid=true 放行 RTL 门禁，
+        // 把"返航到几内亚湾"伪装成有效操作。与 GLOBAL_POSITION_INT 的
+        // B1 哨兵同款防御；唯一误伤是几内亚湾那一个点，可接受。
+        if (home.latitude == 0 && home.longitude == 0) {
+            break;
+        }
         m_homeLat = home.latitude / 1.0e7;
         m_homeLon = home.longitude / 1.0e7;
         m_homeValid = true;
@@ -519,6 +529,15 @@ void VehicleState::handleMessage(const mavlink_message_t &msg)
         std::memcpy(buffer, statusText.text, MAVLINK_MSG_STATUSTEXT_FIELD_TEXT_LEN);
         m_lastStatustext = QString::fromUtf8(buffer).trimmed();
         m_statustextSeverity = statusText.severity;
+        // 历史环形缓冲（M5）：PreArm 连发多条时保留前因，空文本不记
+        //（占位/心跳性空包没有信息量）
+        if (!m_lastStatustext.isEmpty()) {
+            m_statustextHistory.append(
+                StatustextRecord{m_lastStatustext, m_statustextSeverity});
+            while (m_statustextHistory.size() > kMaxStatustextHistory) {
+                m_statustextHistory.removeFirst();
+            }
+        }
         emit statustextChanged();
         break;
     }
@@ -691,6 +710,18 @@ double VehicleState::flightTimeSeconds() const
     const double elapsed = m_flightTimerActive
         ? m_flightTimer.elapsed() / 1000.0 : 0.0;
     return m_flightBaseSeconds + elapsed;
+}
+
+QVariantList VehicleState::statustextHistory() const
+{
+    QVariantList list;
+    for (const StatustextRecord &rec : m_statustextHistory) {
+        QVariantMap entry;
+        entry.insert(QStringLiteral("text"), rec.text);
+        entry.insert(QStringLiteral("severity"), rec.severity);
+        list.append(entry);
+    }
+    return list;
 }
 
 void VehicleState::updateSensorHealth(quint32 present, quint32 enabled, quint32 health)

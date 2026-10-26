@@ -3,6 +3,7 @@
 #include "control/flightcontrol.h"
 #include "core/vehicleregistry.h"
 #include "core/vehiclestate.h"
+#include "link/linkmanager.h"
 #include "link/mavlinklink.h"
 
 #include <QSignalSpy>
@@ -110,7 +111,8 @@ bool receiveMessage(QUdpSocket &peer, mavlink_message_t *message)
         if (candidate.msgid == MAVLINK_MSG_ID_COMMAND_LONG) {
             mavlink_command_long_t c;
             mavlink_msg_command_long_decode(&candidate, &c);
-            if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL) {
+            if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL
+                        || c.command == MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES) {
                 continue;   // 遥测流请求噪声（COMMAND_LONG 载体）
             }
         }
@@ -145,7 +147,8 @@ bool noUnexpectedMessages(QUdpSocket &peer)
                 if (message.msgid == MAVLINK_MSG_ID_COMMAND_LONG) {
                     mavlink_command_long_t c;
                     mavlink_msg_command_long_decode(&message, &c);
-                    if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL) {
+                    if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL
+                        || c.command == MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES) {
                         continue;   // 遥测流请求噪声
                     }
                 }
@@ -160,19 +163,31 @@ bool noUnexpectedMessages(QUdpSocket &peer)
 struct Harness
 {
     QUdpSocket peer;
-    MavlinkLink link;
+    LinkManager links;
+    // 引用别名：全文既有 harness.link 调用点零改动（2026-10-26 路线 B）
+    MavlinkLink &link;
     VehicleRegistry registry;
     FlightControl control;
 
     explicit Harness(bool enabled = true)
-        : control(&link, &registry, enabled)
+        : link(*[this]() {
+              // addUdpLink(0)：端口系统分配；QVERIFY 不可用于初始化列表，
+              // 失败时断言放在构造体内第一条（primaryLink 为空即崩，测试
+              // 会立刻失败——正常路径恒非空）
+              return links.addUdpLink(0) ? links.primaryLink() : nullptr;
+          }())
+        , control(&links, &registry, enabled)
     {
+        QVERIFY(link.linkState() != MavlinkLink::Lost);   // 链路已建立
         peer.bind(QHostAddress(QHostAddress::LocalHost),
                   static_cast<quint16>(0));
         link.setHeartbeatIntervalMs(60000);
-        link.start(0);
+        // 路线 B：注入须走双参 handleMessage 建 sysid→链路绑定——
+        // 否则控制类 sendToSysid 无路由，全部指令路径挂
         QObject::connect(&link, &MavlinkLink::messageReceived,
-                         &registry, &VehicleRegistry::handleMessage);
+                         [this](const mavlink_message_t &msg) {
+            registry.handleMessage(msg, &link);
+        });
     }
 
     void connectVehicle(bool armed = false, quint32 mode = 0)
@@ -385,12 +400,16 @@ void TestFlightControl::landRequiresArmedVehicle()
 void TestFlightControl::availableModesAreRestrictedToApprovedCopterModes()
 {
     Harness harness;
+    // 2026-10-26 真机测试（风险评估 H2）：RTL(11) 加入白名单——
+    // NAV_RETURN_TO_LAUNCH 路径被 homeValid 门禁拦，模式切换是紧急
+    // 返航的第二条路，不依赖 HOME_POSITION 到流
     const QStringList expected = {
         QStringLiteral("STABILIZE"),
         QStringLiteral("ALT_HOLD"),
         QStringLiteral("LOITER"),
         QStringLiteral("GUIDED"),
         QStringLiteral("AUTO"),
+        QStringLiteral("RTL"),
         QStringLiteral("POSHOLD"),
         QStringLiteral("BRAKE")
     };
@@ -398,7 +417,7 @@ void TestFlightControl::availableModesAreRestrictedToApprovedCopterModes()
 
     harness.connectVehicle();
     for (const QString &mode : {QStringLiteral("ACRO"),
-                                QStringLiteral("RTL"), QStringLiteral("LAND")}) {
+                                QStringLiteral("LAND")}) {
         QVERIFY(!harness.control.setMode(mode));
         QVERIFY(harness.control.statusText().contains(QStringLiteral("不支持")));
         QVERIFY(noUnexpectedMessages(harness.peer));
@@ -442,6 +461,27 @@ void TestFlightControl::setModeAutoSendsCustomModeThree()
     QCOMPARE(static_cast<int>(command.command),
              static_cast<int>(MAV_CMD_DO_SET_MODE));
     QCOMPARE(command.param2, 3.0f);
+}
+
+void TestFlightControl::setModeRtlSendsCustomModeSix()
+{
+    // RTL 兜底路径（2026-10-26 真机测试风险评估 H2）：紧急返航的第二条
+    // 路。ArduCopter 的 RTL custom_mode=6（flightModeName 的 SITL 实测
+    // 映射同源）——曾误写 11（DRIFT），数值断言防回归
+    Harness harness;
+    harness.connectVehicle();
+
+    QVERIFY(harness.control.setMode(QStringLiteral("RTL")));
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_COMMAND_LONG));
+
+    mavlink_command_long_t command{};
+    mavlink_msg_command_long_decode(&message, &command);
+    QCOMPARE(static_cast<int>(command.command),
+             static_cast<int>(MAV_CMD_DO_SET_MODE));
+    QCOMPARE(command.param2, 6.0f);
 }
 
 void TestFlightControl::acceptedCommandAckCompletesCommand()

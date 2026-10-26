@@ -266,6 +266,15 @@ mavlink_message_t sysStatusBatteryMessage(uint16_t voltageMv, int16_t currentCa,
     return msg;
 }
 
+// 飞控 statustext（M5）：severity 0=EMERGENCY..4=WARNING..7=DEBUG；
+// 方言新版多 id/chunk 两参（分片协议），单包消息传 0
+mavlink_message_t statustextMessage(uint8_t severity, const char *text)
+{
+    mavlink_message_t msg{};
+    mavlink_msg_statustext_pack(1, 1, &msg, severity, text, 0, 0);
+    return msg;
+}
+
 mavlink_message_t gpsRawIntMessage(uint8_t fixType, uint16_t eph, uint8_t satellites)
 {
     mavlink_message_t msg{};
@@ -504,13 +513,29 @@ void TestVehicleState::navigationTargetBecomesStale()
 
 void TestVehicleState::computesHomeDistanceAndBearing()
 {
+    // home 不取 (0,0)（零坐标哨兵会拒绝，2026-10-26 评审 M2）：平移到
+    // 赤道上 (0°,2°E)，飞机在正东 1°——纬度必须为 0：1°N 处跨 1° 经度
+    // 比赤道短 17m，会撞 ±2m 断言容差。经度非零不触发双零哨兵
     VehicleState state;
-    state.handleMessage(homeMessageAt(0, 0));
-    state.handleMessage(positionMessageAt(0, 10000000));
+    state.handleMessage(homeMessageAt(0, 20000000));
+    state.handleMessage(positionMessageAt(0, 30000000));
 
     QVERIFY(state.property("homeNavigationValid").toBool());
     QVERIFY(qAbs(state.property("homeDistance").toDouble() - 111195.0) < 2.0);
     QVERIFY(qAbs(state.property("homeBearing").toDouble() - 90.0) < 0.01);
+}
+
+void TestVehicleState::zeroCoordinateHomePacketIsRejected()
+{
+    // 零坐标哨兵（2026-10-26 评审 M2）：ArduPilot 无 EKF 原点时 home=(0,0)，
+    // 不拒绝会置 homeValid=true 放行 RTL 门禁——与位置包的 B1 哨兵同族
+    VehicleState state;
+    state.handleMessage(homeMessageAt(0, 0));
+    QVERIFY(!state.homeValid());
+
+    // 随后的有效 home 包仍能正常建立（哨兵只拒双零，不锁死状态）
+    state.handleMessage(homeMessage());
+    QVERIFY(state.homeValid());
 }
 
 void TestVehicleState::staleAttitudeBecomesInvalid()
@@ -692,6 +717,55 @@ void TestVehicleState::gpsHdopSentinelIsUnavailable()
     state.handleMessage(gpsRawIntMessage(3, UINT16_MAX, 12));
     QVERIFY(!state.property("hdopValid").toBool());
     QCOMPARE(state.property("hdop").toDouble(), 1.5);
+}
+
+void TestVehicleState::twoDFixDoesNotValidateGps()
+{
+    // fix_type 门限 ≥3（2026-10-26 评审 M4）：ArduCopter 解锁需要 3D fix，
+    // 2D fix 判有效会出现"UI 说 GPS 有效、arm 被飞控拒"的矛盾——
+    // UI 门禁必须不松于飞控实际要求
+    VehicleState twoD;
+    twoD.handleMessage(gpsRawIntMessage(2, 125, 12));
+    QVERIFY(!twoD.gpsValid());
+
+    VehicleState threeD;
+    threeD.handleMessage(gpsRawIntMessage(3, 125, 12));
+    QVERIFY(threeD.gpsValid());
+
+    // 无 fix（fix_type=1）同样无效
+    VehicleState noFix;
+    noFix.handleMessage(gpsRawIntMessage(1, 125, 12));
+    QVERIFY(!noFix.gpsValid());
+}
+
+void TestVehicleState::statustextHistoryRetainsRecentMessages()
+{
+    // 历史环形缓冲（2026-10-26 评审 M5）：PreArm 连发多条只留最后一条
+    // 会让操作员漏看前因——容量 5、新条目尾插、超限丢最旧
+    VehicleState state;
+    state.handleMessage(statustextMessage(4, "PreArm: Compass 1 offset"));
+    state.handleMessage(statustextMessage(4, "PreArm: Baro not healthy"));
+    state.handleMessage(statustextMessage(3, "PreArm: GPS failsafe"));
+    state.handleMessage(statustextMessage(4, "PreArm: Thruster 1"));
+    state.handleMessage(statustextMessage(4, "PreArm: RC not calibrated"));
+    state.handleMessage(statustextMessage(2, "PreArm: EKF variance"));   // 挤出第一条
+
+    const QVariantList history = state.property("statustextHistory").toList();
+    QCOMPARE(history.size(), 5);
+    // 最旧的已被挤出；新条目尾插保序
+    QCOMPARE(history.first().toMap().value("text").toString(),
+             QStringLiteral("PreArm: Baro not healthy"));
+    QCOMPARE(history.last().toMap().value("text").toString(),
+             QStringLiteral("PreArm: EKF variance"));
+    // 便捷属性语义不变：最后一条
+    QCOMPARE(state.property("lastStatustext").toString(),
+             QStringLiteral("PreArm: EKF variance"));
+    QCOMPARE(state.property("statustextSeverity").toInt(), 2);
+
+    // 空文本（trim 后）不进历史——占位/心跳性空包没有信息量
+    VehicleState blankGuard;
+    blankGuard.handleMessage(statustextMessage(4, "   "));
+    QCOMPARE(blankGuard.property("statustextHistory").toList().size(), 0);
 }
 
 void TestVehicleState::radioStatusExposesReportedMetrics()

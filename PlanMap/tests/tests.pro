@@ -37,6 +37,8 @@ HEADERS += \
     tst_flightcontrol.h \
     tst_missioncontrol.h \
     tst_parametercontrol.h \
+    tst_compasscalibration.h \
+    tst_linkmanager.h \
     tst_tiledownloader.h \
     tst_chartexporter.h \
     tst_rtspclient.h \
@@ -48,12 +50,14 @@ HEADERS += \
     rtspservermock.h \
     ../src/link/mavlinkchannel.h \
     ../src/link/mavlinklink.h \
+    ../src/link/linkmanager.h \
     ../src/core/vehiclestate.h \
     ../src/core/vehicleregistry.h \
     ../src/core/chartexporter.h \
     ../src/control/flightcontrol.h \
     ../src/control/missioncontrol.h \
     ../src/control/parametercontrol.h \
+    ../src/control/compasscalibration.h \
     ../src/map/tiledownloader.h \
     ../src/video/avdecoder.h \
     ../src/video/rtpdepacketizer.h \
@@ -72,6 +76,8 @@ SOURCES += \
     tst_flightcontrol.cpp \
     tst_missioncontrol.cpp \
     tst_parametercontrol.cpp \
+    tst_compasscalibration.cpp \
+    tst_linkmanager.cpp \
     tst_tiledownloader.cpp \
     tst_chartexporter.cpp \
     tst_rtspclient.cpp \
@@ -81,12 +87,14 @@ SOURCES += \
     tst_videocontroller.cpp \
     tst_srtreceiver.cpp \
     ../src/link/mavlinklink.cpp \
+    ../src/link/linkmanager.cpp \
     ../src/core/vehiclestate.cpp \
     ../src/core/vehicleregistry.cpp \
     ../src/core/chartexporter.cpp \
     ../src/control/flightcontrol.cpp \
     ../src/control/missioncontrol.cpp \
     ../src/control/parametercontrol.cpp \
+    ../src/control/compasscalibration.cpp \
     ../src/map/tiledownloader.cpp \
     ../src/video/avdecoder.cpp \
     ../src/video/rtpdepacketizer.cpp \
