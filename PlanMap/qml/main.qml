@@ -156,7 +156,9 @@ ApplicationWindow {
     readonly property int  gaugeSize: controlPanel.width < 600 ? 150
                                     : controlPanel.width < 800 ? 198 : 240
     readonly property int  btnHeight: Math.round(44 * uiScale)    // 操作按钮高
-    readonly property int  panelGap:  Math.round(10 * uiScale)    // 面板内间距
+    // panelGap(10×uiScale) 已退役（2026-10-24 区间节律改版）：面板/块间距
+    // 统一归位 Theme 间距令牌（space*，4pt 网格），不再持有 uiScale 缩放的
+    // 网格外孤儿档——全库 space* 消费点本就是不缩放令牌。
     // 小按钮令牌（B-2）：页签内/标题行的紧凑按钮原先写死 20/22/24/40px，
     // 全部绕过了 btnHeight 令牌 —— 大屏（uiScale 1.2/1.4）上热区物理过小。
     // 统一收进令牌随 uiScale 缩放；44px 全达标需要行高体系重构（第四批），
@@ -2005,6 +2007,9 @@ ApplicationWindow {
                     visible: !root.contentSwapped
                     anchors {
                         top: parent.top; left: parent.left; right: parent.right
+                        // 标题与顶栏 chrome 边界的一口呼吸（2026-10-24
+                        // 呼吸感改版；仪表列高随 rightCardRow 自适应吸收）
+                        topMargin: Theme.spaceSM
                     }
                     spacing: Theme.spaceSM
 
@@ -2032,18 +2037,56 @@ ApplicationWindow {
                         left: parent.left; right: parent.right; bottom: parent.bottom
                     }
 
-                    // 左仪表列（运动量）：相对高度 / 地速
+                    // 左仪表列（运动量）：相对高度 / 地速 —— 一框两表
+                    //（2026-10-24 用户要求框线框起来）：凹陷仪表井与 PFD
+                    // 面板同一立体语言（gaugePanel 井底 + gaugeBezel 外线 +
+                    // 内亮环 + 上/左内影下/右内光）。
                     // 列宽 160（2026-10-22 用户二轮加大：盘径由列宽卡住
                     // min(宽,高)，加宽列 = 盘变大 + videoHost 变窄 → 画面
-                    // 比例高自动下降，视频区同步压缩）
-                    ColumnLayout {
+                    // 比例高自动下降，视频区同步压缩；框内边距吃掉 16px，
+                    // 盘径略缩——框化换结构感，用户权衡取舍）
+                    Rectangle {
                         id: videoDataLeft
                         width: 160
                         visible: !root.contentSwapped && controlPanel.width >= 600
                         anchors {
                             left: parent.left; top: parent.top; bottom: parent.bottom
                         }
-                        spacing: Theme.spaceSM
+                        radius: Theme.radiusControl
+                        color: Theme.gaugePanel
+                        border.width: 1
+                        border.color: Theme.gaugeBezel
+
+                        // ---- 立体边框（凹陷井；角部内缩防伸出圆角）----
+                        Rectangle {
+                            anchors { fill: parent; margins: 1 }
+                            radius: parent.radius - 1
+                            color: "transparent"
+                            border.width: 1
+                            border.color: "#2EFFFFFF"
+                        }
+                        Rectangle {
+                            anchors { top: parent.top; topMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
+                            height: 1; color: "#3C000000"
+                        }
+                        Rectangle {
+                            anchors { left: parent.left; leftMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
+                            width: 1; color: "#28000000"
+                        }
+                        Rectangle {
+                            anchors { bottom: parent.bottom; bottomMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
+                            height: 1; color: "#30FFFFFF"
+                        }
+                        Rectangle {
+                            anchors { right: parent.right; rightMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
+                            width: 1; color: "#1EFFFFFF"
+                        }
+
+                        ColumnLayout {
+                            id: videoDataLeftCol
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceSM
+                            spacing: Theme.spaceSM
 
                         // 相对高度盘（0~120m 量程，超量程满弧钳制）
                         // 盘表簇用 3/4 圆环（2026-10-22 用户要求，缺口朝下）：
@@ -2052,7 +2095,7 @@ ApplicationWindow {
                         RingGauge {
                             Layout.fillWidth: true
                             Layout.preferredHeight: Math.max(96, Math.min(160,
-                                Math.round((rightCardRow.height - Theme.spaceSM) / 2)))
+                                Math.round((videoDataLeftCol.height - Theme.spaceSM) / 2)))
                             arcSpan: 0.75
                             arcStart: 0.625
                             min: 0; max: 120; tickInterval: 30
@@ -2071,7 +2114,7 @@ ApplicationWindow {
                         RingGauge {
                             Layout.fillWidth: true
                             Layout.preferredHeight: Math.max(96, Math.min(160,
-                                Math.round((rightCardRow.height - Theme.spaceSM) / 2)))
+                                Math.round((videoDataLeftCol.height - Theme.spaceSM) / 2)))
                             arcSpan: 0.75
                             arcStart: 0.625
                             min: 0; max: 30; tickInterval: 10
@@ -2084,6 +2127,7 @@ ApplicationWindow {
                             value: root.telemetryValue(root.vehicle && root.vehicle.navigationValid,
                                                        root.vehicle ? root.vehicle.groundSpeed : 0, 1)
                             unit: "m/s"
+                        }
                         }
                     }
 
@@ -2117,16 +2161,51 @@ ApplicationWindow {
                         }
                     }
 
-                    // 右仪表列（能量/任务）：电池余量 / Home 距离
+                    // 右仪表列（能量/任务）：电池余量 / Home 距离 —— 一框
+                    // 两表（2026-10-24 用户要求框线框起来，凹陷井同左列）。
                     // 电池在上（安全关键项更醒目），Home 在下（列宽 160 同左列）
-                    ColumnLayout {
+                    Rectangle {
                         id: videoDataRight
                         width: 160
                         visible: !root.contentSwapped && controlPanel.width >= 600
                         anchors {
                             right: parent.right; top: parent.top; bottom: parent.bottom
                         }
-                        spacing: Theme.spaceSM
+                        radius: Theme.radiusControl
+                        color: Theme.gaugePanel
+                        border.width: 1
+                        border.color: Theme.gaugeBezel
+
+                        // ---- 立体边框（凹陷井；角部内缩防伸出圆角）----
+                        Rectangle {
+                            anchors { fill: parent; margins: 1 }
+                            radius: parent.radius - 1
+                            color: "transparent"
+                            border.width: 1
+                            border.color: "#2EFFFFFF"
+                        }
+                        Rectangle {
+                            anchors { top: parent.top; topMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
+                            height: 1; color: "#3C000000"
+                        }
+                        Rectangle {
+                            anchors { left: parent.left; leftMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
+                            width: 1; color: "#28000000"
+                        }
+                        Rectangle {
+                            anchors { bottom: parent.bottom; bottomMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
+                            height: 1; color: "#30FFFFFF"
+                        }
+                        Rectangle {
+                            anchors { right: parent.right; rightMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
+                            width: 1; color: "#1EFFFFFF"
+                        }
+
+                        ColumnLayout {
+                            id: videoDataRightCol
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceSM
+                            spacing: Theme.spaceSM
 
                         // 电池余量盘（0~100%），分档即色（3/4 圆环同左列）。
                         // remainingKnown 必须显式判 >= 0：batteryValid 可由电压/
@@ -2137,7 +2216,7 @@ ApplicationWindow {
                         RingGauge {
                             Layout.fillWidth: true
                             Layout.preferredHeight: Math.max(96, Math.min(160,
-                                Math.round((rightCardRow.height - Theme.spaceSM) / 2)))
+                                Math.round((videoDataRightCol.height - Theme.spaceSM) / 2)))
                             arcSpan: 0.75
                             arcStart: 0.625
                             min: 0; max: 100; tickInterval: 25
@@ -2164,7 +2243,7 @@ ApplicationWindow {
                         RingGauge {
                             Layout.fillWidth: true
                             Layout.preferredHeight: Math.max(96, Math.min(160,
-                                Math.round((rightCardRow.height - Theme.spaceSM) / 2)))
+                                Math.round((videoDataRightCol.height - Theme.spaceSM) / 2)))
                             arcSpan: 0.75
                             arcStart: 0.625
                             min: 0; max: 5000; tickInterval: 1000
@@ -2177,6 +2256,7 @@ ApplicationWindow {
                             value: root.vehicle && root.vehicle.homeNavigationValid
                                    ? root.fmtDistance(root.vehicle.homeDistance) : "—"
                             unit: ""
+                        }
                         }
                     }
                 }
@@ -2191,8 +2271,21 @@ ApplicationWindow {
 
                 ColumnLayout {
                     id: controlColumn
-                    anchors.fill: parent; anchors.margins: Theme.spaceMD
-                    spacing: root.panelGap
+                    anchors.fill: parent
+                    // 区间 3× 节律（2026-10-24 呼吸感改版）：区隔 24 / 组内
+                    // 12。ColumnLayout 无逐对 spacing，用"spacing 基档 + 页签
+                    // 行 topMargin 叠加"表达：上边距 spaceXL = 视频区↔仪表区
+                    // 区间隔；PFD 行↔页签 = spacing 12 + 页签 topMargin 12 =
+                    // 24（区间隔）；页签↔内容卡 = 12（组内紧档，tab 与其
+                    // 内容一体）。原方案的内层包装列会连带重排 ~2000 行缩进，
+                    // 弃用，几何等价。
+                    // 预算前提：PFD 行高由 controlPanel 宽度三档固定
+                    //（gaugeSize），不随右栏高度压缩——1920×1080 内容卡可用
+                    // ~308px 仍高于详情五卡最小需求（~264），五卡不滚动；
+                    // 临界（如大字档）时区间退 spaceLG(16)，勿用网格外值。
+                    anchors.margins: Theme.spaceMD
+                    anchors.topMargin: Theme.spaceXL
+                    spacing: Theme.spaceMD
 
                     // ================= 常驻飞行仪表 =================
                     // 仪表不吃滚动、永远可见（飞的时候必须盯着的）。
@@ -2292,6 +2385,9 @@ ApplicationWindow {
                     TabBar {
                         id: detailTabs
                         Layout.fillWidth: true
+                        // 区间隔叠加（见 controlColumn 头注释）：与上方 PFD
+                        // 行隔开 24，与下方内容卡保持组内 12 紧档
+                        Layout.topMargin: Theme.spaceMD
                         background: Rectangle {
                             radius: 9
                             color: Theme.bgDeep
@@ -3645,7 +3741,7 @@ exit: PopupExitTransition { }
                                 ColumnLayout {
                                     id: controlTabCol
                                     width: controlFlick.width
-                                    spacing: root.panelGap
+                                    spacing: Theme.spaceMD
 
                                     // D7 门禁常驻警示：SITL 控制开关开启期间持续可见。
                                     // 风险场景是"测试时开了门禁，连真机时忘了关"——

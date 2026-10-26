@@ -32,7 +32,7 @@ import QtQuick 2.12
 //      controlPanel 的底色令牌），宿主底色不同时经属性覆盖。
 //   4. bezelRing 重描 1px 弧形边框——原 root.border 被天地子项盖住
 //      形同虚设，描边移到最上层才真正可见。
-// 环外扩 7px < GridLayout 间距 12 / panelGap 10，不触碰邻件。
+// 环外扩 7px < GridLayout 间距 12，不触碰邻件。
 //
 // 契约（与 main.qml 绑定、tst_mapqml 锚定一致，重写不得破坏）：
 //   property bool valid / real pitch / real roll（度，抬头/右滚为正）。

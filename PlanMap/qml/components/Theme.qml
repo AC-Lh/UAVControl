@@ -22,14 +22,14 @@ import QtQuick 2.12
 //     悬停提亮 / 亮底深字等深色类分支逻辑自动复用。
 //
 // 色板参考（同族或兼容基调，避免混搭感）：
-//   深色 · 石墨工程分层（2026-10-23 G-layer 换版：在 G-graphite 石墨基调上
-//        做"层次感 + 去 AI 化"——AI 模板脸靠光效（渐变按钮/发光药丸/亮蓝
-//        闪光）造层次，工程软件靠"层 + 线"造层次。四层色阶越抬越亮
-//        （bgDeep→surface→surfaceRaised，fieldBg 反向下陷），1px 结构线
-//        划区块，accent 降半档饱和回工程蓝。沿革：slate 蓝灰→中性深灰
-//        （G-color 2026-10-17）→仪表族蓝灰（H-slate 2026-10-23 早）→
-//        石墨中性灰（G-graphite 同日）→石墨工程分层（本次）；PFD/仪表球
-//        固定军标族不跟——天地色/盘面是行业编码，见下方行业编码例外）；
+//   深色 · 东京夜靛蓝分层（2026-10-24 用户定稿：石墨中性灰被评"不好"，
+//        三候选真实换板对比后选 Tokyo Night 家族——靛蓝底 + 靛蓝染白文字，
+//        与仪表族蓝天/青锚点同谱。四层"越抬越亮 + 下陷"约定沿用 G-layer
+//        （层 + 线造层次，非光效）。沿革：slate 蓝灰→中性深灰（G-color
+//        2026-10-17）→仪表族蓝灰（H-slate 2026-10-23 早）→石墨中性灰
+//        （G-graphite 同日）→石墨工程分层（G-layer 同日）→东京夜靛蓝分层
+//        （本次）；PFD/仪表球固定军标族不跟——天地色/盘面是行业编码，
+//        见下方行业编码例外）；
 //   浅色 · 日间暖沙分层（暖砂底延续：bgDeep 深沙=窗口、surface 浅沙=
 //        面板、surfaceRaised 纯白=抬起组件、fieldBg 内嵌下陷；语义色与
 //        深板同族各取深浅一档，切换不断族；全部对 surface ≥4.5:1）；
@@ -51,18 +51,23 @@ import QtQuick 2.12
 //     平色，按压反馈走 surfacePressed 色变。装饰性渐变/发光不得回归；
 //   · 行业编码例外 —— 姿态仪天地纯色（hudSky/hudGround/hudHorizonGreen）
 //     与青色锚点 hudCyan 是 PFD 信息编码配色而非装饰，固定不随主题；
+//     盘面结构件（原 hudPanel/hudBezel/hudPrimary/hudMinor）自 2026-10-24
+//     用户决策起由 gaugePanel/gaugeBezel/gaugeTickPri/gaugeTickSec 四令牌
+//     承担、随主题翻转（立体感内缘光线用 #AARRGGBB 半透明叠层，非渐变）；
 //   · 禁止新增游离色（青/紫/品红等与上述色系无关的颜色一律不收）。
 //
-// 对比度备忘（WCAG，深色对 surface #1A1E23 / 浅色对 surface #F7F3EC /
-// 柔雾对 surface #303446；G-layer 换版深浅两板全案重算 2026-10-23，
-// 柔雾板沿用 G-graphite 前复算值）：
-//   textPrimary 15.3 / 15.0 / 6.1    textSecondary 7.2 / 6.9 / 4.5
-//   success 6.7 / 5.5 / 5.4          danger 4.9 / 5.3 / 4.8
-//   accent 5.4 / 6.1 / 4.1(图形档)   info 4.8 / 6.1 / 5.7
-//   alarmText（对各自 alarmSurface）6.6 / 6.4 / 6.3
-// 层次三件套实测（G-layer 层次感的证据）：层阶 surface/bgDeep 1.17/1.18、
-//   surfaceRaised/surface 1.35/1.11（浅板白抬起）、surface/fieldBg 1.08/1.09
-//   （下陷）；结构线 border 1.48/1.68、borderStrong 2.31/3.11。
+// 对比度备忘（WCAG，深色对 surface #1A1B26 / 浅色对 surface #F7F3EC /
+// 柔雾对 surface #303446；深板东京夜 2026-10-24 全案复算，浅板沿用
+// G-layer 2026-10-23 复算值，柔雾板沿用 G-graphite 前复算值）：
+//   textPrimary 10.6 / 15.0 / 6.1    textSecondary 5.7 / 6.9 / 4.5
+//   success 9.4 / 5.5 / 5.4          danger 6.5 / 5.3 / 4.8
+//   accent 6.8 / 6.1 / 4.1(图形档)   info 10.0 / 6.1 / 5.7
+//   alarmText（对各自 alarmSurface）7.7 / 6.4 / 6.3
+//   按钮底白字：accentDeep 6.7 / dangerDeep 6.9 / successDeep 5.1 /
+//   warningDeep 5.4 / cautionDeep 5.2；accentForeground 对 accent 7.1
+// 层次三件套实测（G-layer 层次感的证据）：层阶 surface/bgDeep 1.10/1.18、
+//   surfaceRaised/surface 1.22/1.11（浅板白抬起）、surface/fieldBg 1.09/1.09
+//   （下陷）；结构线 border 1.27/1.68、borderStrong 1.91/3.11。
 //   暗色下层间填充对比天然只有 1.1~1.4，靠线与抬升/下陷约定共同表达层次。
 // 注意：textSecondary 是次要文字的下限，不要再引入更暗/更浅的灰做正文/读数。
 QtObject {
@@ -152,31 +157,35 @@ QtObject {
     // 注意必须用 property var：Qt 5.12 文档级不允许裸 var 语句
     //（"JavaScript declaration outside Script element"，运行时实测）。
     readonly property var _palettes: [
-        // 0 深色(石墨工程分层 · G-layer 2026-10-23：层次感 + 去 AI 化——
-        //    四层越抬越亮（bgDeep→surface→surfaceRaised，fieldBg 反向下陷），
-        //    1px 结构线划区块；accent 降半档饱和回工程蓝（#5198D4，对
-        //    surface 5.4），语义色一律平色。对比度/层阶全案重算见头注释备忘，
-        //    文本对比均 ≥ 旧板)
+        // 0 深色(东京夜靛蓝分层 · 2026-10-24 用户定稿：石墨中性灰被评"不好"
+        //    ——三候选真实换板截图对比（A 东京夜/B Nord/C Radix 石墨+高纯蓝）
+        //    后用户选 A。四层约定不动，中性底从零色相石墨换为 Tokyo Night
+        //    靛蓝家族（夜/暴风两档底 + 全系靛蓝染白文字），层间台阶与语义
+        //    色全案对比度复算见头注释备忘；accent 族同步换 #7AA2F7 主蓝
+        //    （与仪表族蓝天/青锚点同谱）。B 落选：青蓝与 Aurora 语义色过淡；
+        //    C 落选：观感变化太小。语义平色、层+线表达层次等 G-layer 规矩沿用。
         {
-            bgDeep: "#0A0C0E", surface: "#1A1E23", surfaceRaised: "#2E353D",
-            selection: "#22313F", overlay: "#CC0A0C0E",
-            border: "#333B44", borderStrong: "#4E5862",
-            textPrimary: "#F2F5F8", textSoft: "#C9D0D7", textSecondary: "#A3ABB3",
-            accent: "#5198D4", accentBright: "#74B3E4", accentDeep: "#1B6FA8",
-            accentForeground: "#0A0C0E",
-            success: "#45B872", warning: "#E0A800", danger: "#E2654A", info: "#3E8FCB",
-            violet: "#A78BFA",
-            alarmSurface: "#3F2620", alarmBorder: "#824735", alarmText: "#EDA184",
-            dangerDeep: "#482A21", dangerDeepPressed: "#C24E38",
-            successSurface: "#1F2C23", alarmEdge: "#56382B",
-            fieldBg: "#12171B", surfacePressed: "#3A5570",
-            successDeep: "#2D7D4A", successDeepPressed: "#57A66E",
-            warningDeep: "#8F6D0A", warningDeepPressed: "#C29B2A",
-            cautionDeep: "#7E4A16", cautionDeepPressed: "#C27C30",
-            chartBg: "#D91A1E23", chartGrid: "#29A3ABB3", chartGuide: "#8CA3ABB3",
-            chartSecondary: "#A3ABB3", gaugeRing: "#A3ABB3",
-            healthOk: "#2945B872", healthBad: "#33E2654A", healthUnknown: "#24A3ABB3",
-            chromeGradTop: "#121519", chromeGradBottom: "#0A0C0E"
+            bgDeep: "#111117", surface: "#1A1B26", surfaceRaised: "#262B40",
+            selection: "#292E42", overlay: "#CC111117",
+            border: "#292E42", borderStrong: "#414868",
+            textPrimary: "#C0CAF5", textSoft: "#A9B1D6", textSecondary: "#8B93BE",
+            accent: "#7AA2F7", accentBright: "#8FB5FB", accentDeep: "#3D59A1",
+            accentForeground: "#111117",
+            success: "#9ECE6A", warning: "#E0AF68", danger: "#F7768E", info: "#7DCFFF",
+            violet: "#BB9AF7",
+            alarmSurface: "#33222C", alarmBorder: "#7A3B52", alarmText: "#F0A6B4",
+            dangerDeep: "#8C4356", dangerDeepPressed: "#C25E75",
+            successSurface: "#283A34", alarmEdge: "#5A3344",
+            fieldBg: "#12121A", surfacePressed: "#39476B",
+            successDeep: "#3A7A55", successDeepPressed: "#5CA377",
+            warningDeep: "#7E6815", warningDeepPressed: "#C2A24E",
+            cautionDeep: "#9E5C22", cautionDeepPressed: "#C68445",
+            chartBg: "#D91A1B26", chartGrid: "#298B93BE", chartGuide: "#8C8B93BE",
+            chartSecondary: "#8B93BE", gaugeRing: "#8B93BE",
+            gaugePanel: "#151827", gaugeBezel: "#3B4261",
+            gaugeTickPri: "#C0CAF5", gaugeTickSec: "#8B93BE",
+            healthOk: "#299ECE6A", healthBad: "#33F7768E", healthUnknown: "#248B93BE",
+            chromeGradTop: "#15151B", chromeGradBottom: "#111117"
         },
         // 1 浅色(日间暖沙分层 · G-layer 2026-10-23：四层约定在浅板的形态是
         //    "越抬越亮"——深沙窗口/浅沙面板/纯白抬起组件/暖灰下陷输入框；
@@ -200,6 +209,8 @@ QtObject {
             cautionDeep: "#A65914", cautionDeepPressed: "#874710",
             chartBg: "#F2FFFFFF", chartGrid: "#2E5A5247", chartGuide: "#8C5A5247",
             chartSecondary: "#5A5247", gaugeRing: "#5A5247",
+            gaugePanel: "#FFFFFF", gaugeBezel: "#C8BDAC",
+            gaugeTickPri: "#211E19", gaugeTickSec: "#5A5247",
             healthOk: "#29256F47", healthBad: "#33AC4225", healthUnknown: "#245A5247",
             chromeGradTop: "#EFE9DE", chromeGradBottom: "#E7E1D5"
         },
@@ -222,6 +233,8 @@ QtObject {
             cautionDeep: "#96591F", cautionDeepPressed: "#B06E2C",
             chartBg: "#D9292C3C", chartGrid: "#29A5ADCB", chartGuide: "#8CA5ADCB",
             chartSecondary: "#9FA6C4", gaugeRing: "#A5ADCB",
+            gaugePanel: "#262A3B", gaugeBezel: "#51576D",
+            gaugeTickPri: "#C6D0F5", gaugeTickSec: "#ABB2D1",
             healthOk: "#29A6D189", healthBad: "#33F2A5AB", healthUnknown: "#24ABB2D1",
             // chrome 头部微渐变：柔雾既有色值不动，仅按 G-layer 渐变限档
             // 新增同族微渐变对（mantle→crust 档，明度差 ~1.1:1）
@@ -369,6 +382,19 @@ QtObject {
     // RingGauge 空轨道用其实档（全不透明，对 bgDeep 三主题 ~6:1，
     // 2026-10-22 空环与背景同色问题两轮提比后定稿）。
     readonly property color gaugeRing: _tok("gaugeRing")
+    // ---- 仪表盘面（2026-10-24 用户决策主题化：DronePFD/CompassGauge 的
+    // 盘面底/描边/刻度随主题翻转——深/柔雾=凹陷暗井、浅=白色仪表面）----
+    // gaugePanel 盘面底；gaugeBezel 盘缘描边；gaugeTickPri 主刻度/读数；
+    // gaugeTickSec 次刻度/标签/无效占位。
+    // 仍固定不随主题的行业编码：hudSky/hudGround/hudHorizonGreen（天地）、
+    // hudNeedle 三件（罗盘红箭头）、hudGold（机身参考）、hudWarning（ADI
+    // 俯仰限位）、hudPointerDark（亮天滚转指针）、hudCyan（ADI 指针/读数
+    // 框描边——压在固定天地色上）。库内备用组件（AttitudeIndicator/
+    // SpeedTape/AltitudeTape/竖条族）仍消费 hud* 旧令牌不动。
+    readonly property color gaugePanel: _tok("gaugePanel")
+    readonly property color gaugeBezel: _tok("gaugeBezel")
+    readonly property color gaugeTickPri: _tok("gaugeTickPri")
+    readonly property color gaugeTickSec: _tok("gaugeTickSec")
     // 仪表"等待数据"遮罩（随仪表球的暗玻璃固定，不随 UI 主题翻转）
     readonly property color hudMask: "#CC111827"
     readonly property color hudMaskText: "#94A3B8"

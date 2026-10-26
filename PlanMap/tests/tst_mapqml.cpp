@@ -859,8 +859,8 @@ void TestMapQml::themeSingletonLoadsAndSwitches()
     QQmlEngine engine;
 
     // 探针：深色板取值 → 切浅色 → 等动画到浅色板 → 切柔雾 → 柔雾板取值。
-    // bgDeep 深板 #0A0C0E / 浅板 #E7E1D5 / 柔雾板 #292C3C——三值必须都
-    // 取到且互不相同（G-layer 2026-10-23：深浅两板换工程分层板，柔雾不动）。
+    // bgDeep 深板 #111117 / 浅板 #E7E1D5 / 柔雾板 #292C3C——三值必须都
+    // 取到且互不相同（2026-10-24 深板换东京夜靛蓝板，浅色/柔雾不动）。
     const char *probe =
         "import QtQml 2.12\n"
         "import \"components\"\n"
@@ -900,8 +900,8 @@ void TestMapQml::themeSingletonLoadsAndSwitches()
     const QColor darkBg = obj->property("darkBg").value<QColor>();
     const bool switched = obj->property("switched").toBool();
     QVERIFY2(switched, "Theme.isDark must default to true (dark)");
-    QVERIFY2(darkBg == QColor(QStringLiteral("#0A0C0E")),
-             qPrintable(QStringLiteral("dark bgDeep expected #0A0C0E, got %1")
+    QVERIFY2(darkBg == QColor(QStringLiteral("#111117")),
+             qPrintable(QStringLiteral("dark bgDeep expected #111117, got %1")
                            .arg(darkBg.name())));
 
     // 切换后 lightBg 仍绑定 Theme.bgDeep——等 Behavior 动画（240ms）走完
@@ -1837,9 +1837,13 @@ void TestMapQml::droneBatteryContractIsPresent()
     // 分档对齐告警阈值（<20 danger，与低电 fatal 告警同源）
     QVERIFY(comp.contains(QStringLiteral("property int percent: -1")));
     QVERIFY(comp.contains(QStringLiteral("percent < 20")));
-    // 真实状态优先：余量未报告显示 "—" 不伪装 0%，invalid 走遮罩
+    // 真实状态优先：余量未报告显示 "—" 不伪装 0%；invalid 走占位读数 +
+    // 状态行单份"无数据"（2026-10-24 用户决策去整件遮罩——遮罩曾与状态
+    // 行形成同屏双份提示；禁遮罩回流）
     QVERIFY(comp.contains(QStringLiteral("余量未报告")));
-    QVERIFY(comp.contains(QStringLiteral("Theme.hudMask")));
+    QVERIFY(comp.contains(QStringLiteral("root.known ? Theme.textPrimary : Theme.textSecondary")));
+    QVERIFY2(!comp.contains(QStringLiteral("Theme.hudMask")),
+             "invalid overlay mask was removed 2026-10-24; do not reintroduce");
     // 合规改造守护：参考件的 Window 演示壳/模拟驱动/游离色/第三方 import
     // 不得回流（锚定字符串字面量，头注释的合规说明不算回流）
     QVERIFY2(!comp.contains(QStringLiteral("Window {")),

@@ -55,7 +55,8 @@ docs\            设计规格与可视化指南
 - 控制指令受 `PLANMAP_SITL_CONTROLS=1` 门禁，解锁按钮复用 `requestControl` 门禁链路；安全关键操作（解锁）与系统偏好操作（主题/退出）视觉分组，热区满足桌面可用性下限。
 - 全屏态（地图/视频/互换）必须保留最低安全集：fullscreenSafetyBar 承载告警 + 解锁状态 + 解锁按钮。**新增全窗覆盖层/浮层前必须确认不遮挡它**（其 z=30，挂在 leftPanel 左上角）。
 - 告警分 fatal/warn 两级，致命告警未知悉时呼吸脉冲；同源遥测数据全屏去重（HUD 角标只在右栏不可见时显示）。
-- Canvas 仪表（姿态/罗盘/图表/高度带）必须带 Accessible 语义与 invalid 遮罩，不伪装读数。
+- Canvas 仪表（姿态/罗盘/图表/高度带）必须带 Accessible 语义与明确的 invalid 指示，不伪装读数。invalid 呈现形式（2026-10-24 用户决策去遮罩）：读数位占位（"—"/"--"）+ 当前值指示线/指针/三角隐藏 + Accessible 报"无数据/等待"，刻度骨架照常；**不再用整面暗遮罩**（DronePFD 四面 hudMask、罗盘整盘 hudMask、DroneBattery 整件 hudMask 已删——DroneBattery 遮罩曾与状态行形成同屏双份"无数据"，实测观感破碎；罗盘仅保留盘心"无航向数据"文字——该字符串测试锚定不得改动）。库内未实例化组件（AttitudeIndicator/VerticalBarGauge/ZoneBarGauge/SpeedTape/AltitudeTape）保留旧遮罩形态不动。
+- **仪表盘面主题化 + 立体感（2026-10-24 用户决策）**：DronePFD/CompassGauge 的盘面底/描边/刻度、RingGauge 的立体着色假设统一走 gaugePanel/gaugeBezel/gaugeTickPri/gaugeTickSec 四令牌随主题（深/柔雾=凹陷暗井、浅=白仪表面）；天地色/罗盘红针三件/hudGold/hudPointerDark/hudCyan(ADI 胶囊) 仍行业编码固定。立体感统一做法=**低透明 #AARRGGBB 平色叠层**：凹陷仪表井内缘"上影下光"1px 线、环带经 ring.frag 半弧叠层（上半白/下半黑=圆柱管着色）、凸起壳体（DroneBattery）"上光下影"；禁渐变/发光/DropShadow 实现立体感。
 
 **主题与视觉类**
 - 所有颜色收敛到 Theme 令牌（qml\components\Theme.qml），**禁止散落硬编码色值**；深/浅/柔雾三主题下都可读；地图/视频叠层用固定暗玻璃组（overlayDark 系），不随主题翻转。
@@ -63,6 +64,7 @@ docs\            设计规格与可视化指南
 - 动效预算：只传达状态（层切换/模态开合/选中反馈/告警色变），全部 ≤240ms OutCubic；遥测数值/告警脉冲/仪表平滑/地图/ComboBox popup 不动，**禁止花哨动画**。
 - 渐变/发光/投影**不设禁令**（2026-10-22 用户决策解禁，原"禁止发光/渐变"废止；DronePFD 等既有纯色实现不变，是否引入新效果按需个案决定）。底线仍是两条：颜色收敛 Theme 令牌（半透明叠层可用 #AARRGGBB 或新增令牌档）+ 深/浅/柔雾三主题逐一验证可读。刻度线/告警色等细线与小字号元素上叠加发光会直接降低辨识度，引入前自查对比度。
 - **渐变限档与四层约定（G-layer 2026-10-23）**：全库唯一允许的渐变是 chrome 头部条微渐变（`chromeGradTop`→`chromeGradBottom`，明度差 ~1.1:1 近乎不可察，仅顶栏/设置页头部）；主按钮/药丸/卡片/语义色一律平色，按压反馈走 surfacePressed 色变。层次感靠"层+线"而非光效：四层色阶越抬越亮（bgDeep→surface→surfaceRaised，fieldBg 反向下陷=输入框），结构用 1px border（常规）/borderStrong（激活/浮层）表达，禁止用渐变/发光造层次（AI 模板脸的来源）。
+- **区间 3× 节律（2026-10-24 呼吸感改版）**：右栏按"视频区/常驻仪表/数据面板"三区分层，**区间隔 spaceXL(24) / 组内 spaceSM~MD(8-12)**，与设置页 spaceXL 分节同构；页签与其内容卡是组内关系保持紧档。面板/块间距一律用 Theme.space* 令牌（4pt 网格），不持有网格外孤儿档（panelGap 10×uiScale 已退役）。设计基准 1920×1080：详情五卡完整可见不滚动——预算前提是 PFD 行高由 gaugeSize 宽度三档固定、不随右栏高度压缩，改 gaugeSize 分档或区间档位时必须重核这笔账（临界退 spaceLG(16)，勿用网格外值）。
 - 同锚点多 chip 必须收进 Row/RowLayout（不可见项自动跳位），禁止条件 margin 或互相锚定。
 - 窗口恒无边框（WM_NCCALCSIZE + DWMWA_BORDER_COLOR），仅保留 DWM 阴影与 Win11 圆角。
 
@@ -71,7 +73,7 @@ docs\            设计规格与可视化指南
 - **单一真相**：设置类持久化唯一归 main.qml 的 appSettings（经 store 属性注入子页面）；图传预设 videoPresetsJson、每机视频记忆 fleetVideoJson 均以 JSON 字符串存 QSettings，损坏回默认。
 - **契约测试模式**：tests\tst_mapqml.cpp 用"读 qrc 源码文本 + 断言关键行"锚定 UI 行为与动效预算。改 UI 结构时同步更新契约断言（含缩进敏感的断言）。
 - **新增 QML 组件**必须同步登记 `qml\components\qmldir` 与 `qml.qrc`，然后**重跑 qmake**（Makefile 的 qrc 文件清单有缓存）。
-- **qrc 内嵌 QML 改动后必须重建测试二进制**再跑测试，否则跑的是旧嵌入版本（假绿）。run-tests.ps1 默认全新构建即为此；全新构建会清掉手动拷入的 ffmpeg DLL，需从 `PlanMap\third_party\ffmpeg\bin` 重拷 7 个 DLL 到 `build-tests\release`。
+- **qrc 内嵌 QML 改动后必须重建测试二进制**再跑测试，否则跑的是旧嵌入版本（假绿）。run-tests.ps1 默认全新构建即为此；ffmpeg 运行时 DLL 由脚本在构建后自动从 `PlanMap\third_party\ffmpeg\bin` 重拷到 `build-tests\release`（2026-10-23 起，勿再手动补拷）。
 - 数据模型：ListModel 遍历 get(i) 不建立绑定依赖——"同数异文"刷新靠显式维护的键集合/计数器（参考 fatalAlarmKeys、missionRevision 模式）。
 - 高频刷新列表用**指纹 diff 守卫**（_lastFleetKey 模式）防止 model 重置重建 delegate。
 - 表单控件一律用 ThemeField / ThemeComboBox / ThemeCheckBox（全库裸 TextField/ComboBox/CheckBox 已清零；裸 CheckBox 走系统 palette，暗底文字实测不可读——impeccable polish 2026-10-20 补第三员）；checkable 状态开关用只读 checked 绑定 + onToggled 写 store（BND-2 坑，见下）。
