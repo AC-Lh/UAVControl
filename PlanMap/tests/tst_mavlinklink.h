@@ -21,6 +21,10 @@ private slots:
     void ipOnlyLockAcceptsAnySourcePortFromSameHost();
     void mavlinkPeerEnvVarLocksPeer();
     void stopClearsPeerLock();
+    // 来源白名单（2026-10-29 评审【中】项）：显式信任集限定"谁有资格建链"
+    void whitelistRejectsUnlistedSources();
+    void whitelistIgnoresInvalidEntries();
+    void lockedPeerTakesPrecedenceOverWhitelist();
     // 串口链路（2026-10-22）：feedBytes 字节流路径（串口 readAll 的
     // 解析复用层，不开真实 COM 口）+ 未编译串口形态的降级语义
     void serialByteStreamFeedsParser();

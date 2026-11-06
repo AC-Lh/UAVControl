@@ -237,6 +237,75 @@ void TestMavlinkLink::lockedPeerRejectsForeignSources()
     QCOMPARE(link.packetsReceived(), 1ULL);
 }
 
+// 来源白名单（2026-10-29 评审【中】项）：非空清单限定"谁有资格建链"——
+// 清单内来源照常学习 peer 并收包，清单外来源丢弃计入 packetsRejected；
+// 空清单回自动学习语义（SITL 对接便利，现状不收紧）
+void TestMavlinkLink::whitelistRejectsUnlistedSources()
+{
+    MavlinkLink link;
+    QSignalSpy spy(&link, &MavlinkLink::messageReceived);
+    link.setAllowedPeers(QStringList{QStringLiteral("192.168.1.20")});
+
+    // 清单内来源：照常学习 peer、报文进入解析
+    link.handleDatagram(makeVehicleHeartbeat(),
+                        QHostAddress(QStringLiteral("192.168.1.20")), 41000);
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(link.packetsRejected(), 0ULL);
+    QVERIFY(link.peerText().startsWith(QStringLiteral("192.168.1.20:")));
+
+    // 清单外来源：丢弃（不解析、不学习 peer、不产生消息）
+    link.handleDatagram(makeVehicleHeartbeat(),
+                        QHostAddress::LocalHost, 42000);
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(link.packetsRejected(), 1ULL);
+
+    // 清空白名单 = 自动学习：此前被拒的来源恢复接受
+    link.setAllowedPeers(QStringList());
+    link.handleDatagram(makeVehicleHeartbeat(),
+                        QHostAddress::LocalHost, 42000);
+    QCOMPARE(spy.count(), 2);
+    QCOMPARE(link.packetsRejected(), 1ULL);
+}
+
+// 无效地址项被忽略：白名单行为与仅含有效项时一致
+void TestMavlinkLink::whitelistIgnoresInvalidEntries()
+{
+    MavlinkLink link;
+    QSignalSpy spy(&link, &MavlinkLink::messageReceived);
+    link.setAllowedPeers(QStringList{QStringLiteral("not-an-ip"),
+                                     QStringLiteral("192.168.1.20")});
+
+    link.handleDatagram(makeVehicleHeartbeat(),
+                        QHostAddress(QStringLiteral("192.168.1.20")), 41000);
+    QCOMPARE(spy.count(), 1);
+    link.handleDatagram(makeVehicleHeartbeat(),
+                        QHostAddress::LocalHost, 42000);
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(link.packetsRejected(), 1ULL);
+}
+
+// 锁定模式优先于白名单：MAVLINK_PEER 已把来源收敛到单一地址（白名单
+// 的严格子集），锁定判定先于白名单执行——清单内但非锁定源照样被拒
+void TestMavlinkLink::lockedPeerTakesPrecedenceOverWhitelist()
+{
+    MavlinkLink link;
+    QSignalSpy spy(&link, &MavlinkLink::messageReceived);
+    link.setLockedPeer(QHostAddress::LocalHost, 41000);
+    link.setAllowedPeers(QStringList{QStringLiteral("192.168.1.20")});
+
+    // 白名单内但非锁定源：拒绝（锁定优先）
+    link.handleDatagram(makeVehicleHeartbeat(),
+                        QHostAddress(QStringLiteral("192.168.1.20")), 41000);
+    QCOMPARE(spy.count(), 0);
+    QCOMPARE(link.packetsRejected(), 1ULL);
+
+    // 锁定源：接受
+    link.handleDatagram(makeVehicleHeartbeat(),
+                        QHostAddress::LocalHost, 41000);
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(link.packetsRejected(), 1ULL);
+}
+
 // stop() 清除锁定：重新 start 后回到自动学习语义（SITL 兼容）
 void TestMavlinkLink::stopClearsPeerLock()
 {

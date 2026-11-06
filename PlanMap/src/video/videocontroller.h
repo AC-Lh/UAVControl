@@ -14,6 +14,7 @@
 class AvDecoder;
 class RtpSession;
 class SrtReceiver;
+class VideoRecorder;
 
 // 图传链路编排器：RTSP 信令 → RTP 收流 → 组帧 → 解码 → 帧信号，
 // 外加自动重连、流质量指标聚合与统一日志。
@@ -50,6 +51,8 @@ class VideoController : public QObject
     Q_PROPERTY(bool decoderAvailable READ decoderAvailable CONSTANT)
     // 统计是否已有 RTP 流数据（区分"信令通但无媒体"）
     Q_PROPERTY(bool rtpActive READ rtpActive NOTIFY statsChanged)
+    // 录像器（2026-10-27 视频回放）：QML 经 videoStream.recorder 消费
+    Q_PROPERTY(QObject *recorder READ recorder CONSTANT)
 
 public:
     explicit VideoController(QObject *parent = nullptr);
@@ -76,6 +79,8 @@ public:
     QImage frame() const;
     // 当前 URL 是否为 SRT 模式（srt:// 前缀）
     bool isSrtMode() const { return m_srtMode; }
+    // 实现在 cpp：前置声明类向上转型需完整类型（AGENTS 第 6 节坑）
+    QObject *recorder() const;
 
     // 连接 rtsp://[user:pass@]host[:554]/path。空参用 sourceUrl。
     Q_INVOKABLE void start(const QUrl &url = QUrl());
@@ -115,6 +120,9 @@ private:
     RtpDepacketizer *m_audioDepack = nullptr;
     AvDecoder *m_videoDecoder = nullptr;
     AvDecoder *m_audioDecoder = nullptr;
+    // 录像器（2026-10-27 视频回放功能）：组合于此而非独立 context
+    // property——帧流从本类两条接线（SRT/RTP）转发，stop/断流联动收口
+    VideoRecorder *m_recorder = nullptr;
 
     QUrl m_url;
     QString m_sourceUrl;

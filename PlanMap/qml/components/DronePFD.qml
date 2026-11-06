@@ -46,6 +46,10 @@ Item {
     // ---- 数据（调用方绑定真实遥测；valid=false 时各分区遮罩）----
     property bool attitudeValid: false
     property bool navigationValid: false
+    // 油门独立有效位（2026-10-29 THR 假读数修复）：throttle 唯一来源是
+    // VFR_HUD，navigationValid 会被 GLOBAL_POSITION_INT 单独点亮——
+    // 飞控不发 VFR_HUD 时 THR 区显示 "—"/隐藏指针，不伪装 0%
+    property bool throttleValid: false
     property bool positionValid: false
     property real roll: 0           // 度，右滚为正
     property real pitch: 0          // 度，抬头为正
@@ -91,7 +95,7 @@ Item {
             height: root.height
 
             Accessible.role: Accessible.Graphic
-            Accessible.name: root.navigationValid
+            Accessible.name: root.throttleValid
                 ? "油门 " + Math.round(root.throttle) + " %"
                 : "油门：无数据"
 
@@ -107,11 +111,11 @@ Item {
                 Text {
                     id: thrReadout
                     anchors { top: parent.top; topMargin: 2; horizontalCenter: parent.horizontalCenter }
-                    text: root.navigationValid ? Math.round(root.throttle) : "—"
+                    text: root.throttleValid ? Math.round(root.throttle) : "—"
                     font.pixelSize: Theme.fontGaugeTick
                     font.bold: true
                     font.family: Theme.fontFamilyMono
-                    color: root.navigationValid
+                    color: root.throttleValid
                            ? (root.throttle > 90 ? Theme.warning : Theme.gaugeTickPri)
                            : Theme.gaugeTickSec
                 }
@@ -158,7 +162,7 @@ Item {
                     }
                     // 当前油门：横线 + 右缘三角（参考件指针形态）
                     Rectangle {
-                        visible: root.navigationValid
+                        visible: root.throttleValid
                         x: 0
                         width: Math.max(0, thrScale.width - 7)
                         height: 2
@@ -166,7 +170,7 @@ Item {
                         color: root.throttle > 90 ? Theme.warning : Theme.info
                     }
                     Text {
-                        visible: root.navigationValid
+                        visible: root.throttleValid
                         x: thrScale.width - 7
                         y: Math.round(thrScale.yOf(root.throttle)) - height / 2
                         text: "▶"
@@ -187,27 +191,27 @@ Item {
                     radius: parent.radius - 1
                     color: "transparent"
                     border.width: 1
-                    border.color: "#2EFFFFFF"
+                    border.color: Theme.gaugeWellRim
                 }
                 Rectangle {
                     anchors { top: parent.top; topMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
                     height: 1
-                    color: "#3C000000"
+                    color: Theme.gaugeWellShadowTop
                 }
                 Rectangle {
                     anchors { left: parent.left; leftMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
                     width: 1
-                    color: "#28000000"
+                    color: Theme.gaugeWellShadowLeft
                 }
                 Rectangle {
                     anchors { bottom: parent.bottom; bottomMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
                     height: 1
-                    color: "#30FFFFFF"
+                    color: Theme.gaugeWellLightBottom
                 }
                 Rectangle {
                     anchors { right: parent.right; rightMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
                     width: 1
-                    color: "#1EFFFFFF"
+                    color: Theme.gaugeWellLightRight
                 }
             }
         }
@@ -336,27 +340,27 @@ Item {
                     radius: parent.radius - 1
                     color: "transparent"
                     border.width: 1
-                    border.color: "#2EFFFFFF"
+                    border.color: Theme.gaugeWellRim
                 }
                 Rectangle {
                     anchors { top: parent.top; topMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
                     height: 1
-                    color: "#3C000000"
+                    color: Theme.gaugeWellShadowTop
                 }
                 Rectangle {
                     anchors { left: parent.left; leftMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
                     width: 1
-                    color: "#28000000"
+                    color: Theme.gaugeWellShadowLeft
                 }
                 Rectangle {
                     anchors { bottom: parent.bottom; bottomMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
                     height: 1
-                    color: "#30FFFFFF"
+                    color: Theme.gaugeWellLightBottom
                 }
                 Rectangle {
                     anchors { right: parent.right; rightMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
                     width: 1
-                    color: "#1EFFFFFF"
+                    color: Theme.gaugeWellLightRight
                 }
             }
         }
@@ -437,7 +441,7 @@ Item {
                         visible: p !== 0
                         x: (attMover.width - width) / 2
                         y: attMover.height / 2 - height / 2 - p * adi.sens
-                        spacing: 3
+                        spacing: Theme.spaceXS
                         Text {
                             visible: parent.major
                             text: Math.abs(parent.p)
@@ -770,27 +774,27 @@ Item {
                     radius: parent.radius - 1
                     color: "transparent"
                     border.width: 1
-                    border.color: "#2EFFFFFF"
+                    border.color: Theme.gaugeWellRim
                 }
                 Rectangle {
                     anchors { top: parent.top; topMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
                     height: 1
-                    color: "#3C000000"
+                    color: Theme.gaugeWellShadowTop
                 }
                 Rectangle {
                     anchors { left: parent.left; leftMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
                     width: 1
-                    color: "#28000000"
+                    color: Theme.gaugeWellShadowLeft
                 }
                 Rectangle {
                     anchors { bottom: parent.bottom; bottomMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
                     height: 1
-                    color: "#30FFFFFF"
+                    color: Theme.gaugeWellLightBottom
                 }
                 Rectangle {
                     anchors { right: parent.right; rightMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
                     width: 1
-                    color: "#1EFFFFFF"
+                    color: Theme.gaugeWellLightRight
                 }
             }
         }
@@ -905,27 +909,27 @@ Item {
                     radius: parent.radius - 1
                     color: "transparent"
                     border.width: 1
-                    border.color: "#2EFFFFFF"
+                    border.color: Theme.gaugeWellRim
                 }
                 Rectangle {
                     anchors { top: parent.top; topMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
                     height: 1
-                    color: "#3C000000"
+                    color: Theme.gaugeWellShadowTop
                 }
                 Rectangle {
                     anchors { left: parent.left; leftMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
                     width: 1
-                    color: "#28000000"
+                    color: Theme.gaugeWellShadowLeft
                 }
                 Rectangle {
                     anchors { bottom: parent.bottom; bottomMargin: 2; left: parent.left; leftMargin: 3; right: parent.right; rightMargin: 3 }
                     height: 1
-                    color: "#30FFFFFF"
+                    color: Theme.gaugeWellLightBottom
                 }
                 Rectangle {
                     anchors { right: parent.right; rightMargin: 2; top: parent.top; topMargin: 3; bottom: parent.bottom; bottomMargin: 3 }
                     width: 1
-                    color: "#1EFFFFFF"
+                    color: Theme.gaugeWellLightRight
                 }
             }
         }

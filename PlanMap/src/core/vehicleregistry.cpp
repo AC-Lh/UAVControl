@@ -73,6 +73,12 @@ VehicleState *VehicleRegistry::vehicle(quint8 sysid) const
     return m_vehicles.value(sysid, nullptr);
 }
 
+QObject *VehicleRegistry::qmlVehicle(int sysid) const
+{
+    if (sysid < 0 || sysid > 255) return nullptr;
+    return vehicle(static_cast<quint8>(sysid));
+}
+
 void VehicleRegistry::expireStaleData()
 {
     for (VehicleState *state : m_vehicles) {
@@ -176,14 +182,13 @@ void VehicleRegistry::handleMessage(const mavlink_message_t &msg,
         emit vehiclesChanged();
     }
 
-    // 路由绑定（路线 B）：优先记来源链路；单参形态保留既有绑定不覆盖
+    // 路由绑定（路线 B）：优先记来源链路；单参形态保留既有绑定不覆盖。
+    // 绑定建立统一走 ensureLinkBinding（含链路销毁守卫）
     MavlinkLink *requestVia = from;
     if (from) {
-        if (m_vehicleLinks.value(msg.sysid) != from) {
-            m_vehicleLinks.insert(msg.sysid, from);
-        }
+        ensureLinkBinding(msg.sysid, from);
     } else if (!m_vehicleLinks.contains(msg.sysid) && m_link) {
-        m_vehicleLinks.insert(msg.sysid, m_link);
+        ensureLinkBinding(msg.sysid, m_link);
     }
 
     // 注册沿索取 AUTOPILOT_VERSION（仅新注册一次）：该消息飞控不自发，
@@ -206,6 +211,34 @@ void VehicleRegistry::handleMessage(const mavlink_message_t &msg,
 MavlinkLink *VehicleRegistry::linkForSysid(quint8 sysid) const
 {
     return m_vehicleLinks.value(sysid, nullptr);
+}
+
+// 路由绑定 + 链路生命周期守卫（2026-10-27 评审高危修复）。
+// LinkManager 销毁链路（设置页删除 / restartAll 回滚 / ~LinkManager）
+// 后，m_vehicleLinks 里指向它的绑定若不摘除，宽限窗口内
+// linkForSysid()/sendToSysid() 会解引用已释放对象（UAF）。
+// 自连 destroyed：信号发出时对象已不可再解引用，只能按值匹配移除；
+// 摘除后该机下一帧报文经 handleMessage 自然重建到新链路，QML 门禁
+// 降级为"目标机链路未连接"（真实状态优先）。连接随链路析构自动断开。
+void VehicleRegistry::ensureLinkBinding(quint8 sysid, MavlinkLink *link)
+{
+    if (m_vehicleLinks.value(sysid) == link) {
+        return;   // 幂等：同绑定不重插不重连
+    }
+    m_vehicleLinks.insert(sysid, link);
+    if (!m_linkLifeGuarded.contains(link)) {
+        m_linkLifeGuarded.insert(link);
+        connect(link, &QObject::destroyed, this, [this, link]() {
+            m_linkLifeGuarded.remove(link);
+            for (auto it = m_vehicleLinks.begin(); it != m_vehicleLinks.end();) {
+                if (it.value() == link) {
+                    it = m_vehicleLinks.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        });
+    }
 }
 
 bool VehicleRegistry::sendToSysid(quint8 sysid, const mavlink_message_t &msg)

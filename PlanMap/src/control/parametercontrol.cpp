@@ -98,14 +98,20 @@ QString ParameterControl::blockReason() const
     if (m_busy) {
         return QStringLiteral("参数传输仍在进行中");
     }
-    // 链路判定需目标机 sysid（linkForSysid），故放在"没有当前飞机"之后
-    if (!m_registry || !m_registry->current()) {
+    // 双层链路判定（路线 B）：聚合级（无 sysid 依赖，恢复单链路时代的
+    // 首查语义）→ 目标机绑定级（需 current 的 sysid，后置）。旧实现只有
+    // 绑定级却报聚合级文案"MAVLink 链路未连接"，操作员无法区分
+    // "整条链路断了"与"目标机绑定链路断了"（2026-10-27 评审 R4 同构）
+    if (!m_registry || m_links->linkState() != MavlinkLink::Connected) {
+        return QStringLiteral("MAVLink 链路未连接");
+    }
+    if (!m_registry->current()) {
         return QStringLiteral("没有当前飞机");
     }
     MavlinkLink *l = m_registry->linkForSysid(
         static_cast<quint8>(m_registry->current()->sysid()));
     if (!l || l->linkState() != MavlinkLink::Connected) {
-        return QStringLiteral("MAVLink 链路未连接");
+        return QStringLiteral("目标机链路未连接");
     }
     if (!m_registry->current()->heartbeatValid()) {
         return QStringLiteral("当前飞机心跳无效");

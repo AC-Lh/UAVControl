@@ -75,4 +75,28 @@ private slots:
     // 采样字段（无效存 null 断线）、图选择行第四钮、详情行接线、
     // CSV 导出列、配置弹窗分组——数据链路不静默丢失。
     void vibrationTelemetryContractIsPresent();
+    // 多机地图契约（2026-10-27）：地图显示全机队（其他机小标记，位置无效
+    // 不伪装）+ 单击切机链路（switchToFleetVehicle）+ 多机识别色板
+    //（Theme.droneColor 单一真相，三处同源）+ 航线双层描边。
+    void fleetMapMarkersContractIsPresent();
+    // 航线双线与多机同屏契约（2026-10-31）：飞控任务线快照（上传/下载成功
+    // 沿 + 清除任务挂起标记 + 切机清空）+ 他机草稿航线（在线机过滤、识别色
+    // 虚线、文件只读）+ 图例接线。
+    void missionRoutesContractIsPresent();
+    // 坐标基准契约（2026-11-04）：高德瓦片 GCJ-02 ↔ 业务数据 WGS84。
+    // 投影边界必须转换（机标/航点/航线/轨迹/取点），否则国内系统性偏移
+    // 数百米。含 Coords.js 运行时探针（正向值/逆解回归/境外恒等）。
+    void mapCoordDatumContractIsPresent();
+    // P0 操作增强契约（2026-11-04）：起飞前检查卡 / Esc 逐层退出 /
+    // 上传后切 AUTO 引导 / 传输失败重试 / 全屏安全条 RTL·LAND 快钮。
+    void p0OperationsContractIsPresent();
+    // P1 操作增强契约（2026-11-04）：航点撤销重做 / 中点插入 / 选中居中 /
+    // 下载差异预览 / 机群复制航线 / QGC .plan 互操作 / F·S·Ctrl+S 快捷键 /
+    // 控制页模式快钮。
+    void p1OperationsContractIsPresent();
+    // QGC 式地图模式契约（2026-11-05）：多底图源（mapSource + 基准分支
+    // tileIsGcj 入口 + URL 工厂）/ 地图旋转（mapRotation + 旋转容器 +
+    // 标记层内嵌旋转）/ 手势（PinchArea 捏合 + 双击缩放 + 单击延时派发）/
+    // 测距工具 + 比例尺 / 工具按钮 checkable 三态。
+    void mapModesContractIsPresent();
 };

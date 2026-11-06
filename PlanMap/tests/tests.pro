@@ -2,8 +2,9 @@
 # QT += gui：视频链路测试需要 QImage（AvDecoder/VideoController 输出）。
 # QT += qml：P2 双主题的 Theme 运行时探针用 QQmlComponent 真实例化
 # 单例（文本契约测试抓不住 Behavior/Qt.color 的运行时错误）。
-# QQuickImageProvider（需要 QtQuick 模块）不编进测试工程。
-QT += core gui network testlib qml
+# QT += quick：PlaybackController 的帧供给器要实现 QQuickImageProvider
+#（QtQuick 模块）。测试进程仍走 offscreen，不创建窗口，只为链接符号。
+QT += core gui network testlib qml quick
 CONFIG += console c++14
 CONFIG -= app_bundle
 TEMPLATE = app
@@ -14,8 +15,9 @@ INCLUDEPATH += $$PWD/../src/link
 INCLUDEPATH += $$PWD/../src/core
 INCLUDEPATH += $$PWD/../src/control
 INCLUDEPATH += $$PWD/../src/map
-INCLUDEPATH += $$PWD/../src/link/mavlink
+INCLUDEPATH += $$PWD/../src/mission
 INCLUDEPATH += $$PWD/../src/video
+INCLUDEPATH += $$PWD/../src/link/mavlink
 
 # FFmpeg —— 与 PlanMap.pro 同款探测；缺失时 AvDecoder 走桩分支，
 # 解码用例自动 QSKIP，协议栈用例照常执行。
@@ -36,6 +38,7 @@ HEADERS += \
     tst_mapqml.h \
     tst_flightcontrol.h \
     tst_missioncontrol.h \
+    tst_missionfile.h \
     tst_parametercontrol.h \
     tst_compasscalibration.h \
     tst_linkmanager.h \
@@ -47,6 +50,7 @@ HEADERS += \
     tst_avdecoder.h \
     tst_videocontroller.h \
     tst_srtreceiver.h \
+    tst_videorecorder.h \
     rtspservermock.h \
     ../src/link/mavlinkchannel.h \
     ../src/link/mavlinklink.h \
@@ -56,6 +60,7 @@ HEADERS += \
     ../src/core/chartexporter.h \
     ../src/control/flightcontrol.h \
     ../src/control/missioncontrol.h \
+    ../src/mission/missionfile.h \
     ../src/control/parametercontrol.h \
     ../src/control/compasscalibration.h \
     ../src/map/tiledownloader.h \
@@ -64,7 +69,9 @@ HEADERS += \
     ../src/video/rtpsession.h \
     ../src/video/rtspclient.h \
     ../src/video/srtreceiver.h \
-    ../src/video/videocontroller.h
+    ../src/video/videocontroller.h \
+    ../src/video/videorecorder.h \
+    ../src/video/playbackcontroller.h
 
 SOURCES += \
     main.cpp \
@@ -75,6 +82,7 @@ SOURCES += \
     tst_mapqml.cpp \
     tst_flightcontrol.cpp \
     tst_missioncontrol.cpp \
+    tst_missionfile.cpp \
     tst_parametercontrol.cpp \
     tst_compasscalibration.cpp \
     tst_linkmanager.cpp \
@@ -86,6 +94,7 @@ SOURCES += \
     tst_avdecoder.cpp \
     tst_videocontroller.cpp \
     tst_srtreceiver.cpp \
+    tst_videorecorder.cpp \
     ../src/link/mavlinklink.cpp \
     ../src/link/linkmanager.cpp \
     ../src/core/vehiclestate.cpp \
@@ -93,6 +102,7 @@ SOURCES += \
     ../src/core/chartexporter.cpp \
     ../src/control/flightcontrol.cpp \
     ../src/control/missioncontrol.cpp \
+    ../src/mission/missionfile.cpp \
     ../src/control/parametercontrol.cpp \
     ../src/control/compasscalibration.cpp \
     ../src/map/tiledownloader.cpp \
@@ -101,6 +111,8 @@ SOURCES += \
     ../src/video/rtpsession.cpp \
     ../src/video/rtspclient.cpp \
     ../src/video/srtreceiver.cpp \
-    ../src/video/videocontroller.cpp
+    ../src/video/videocontroller.cpp \
+    ../src/video/videorecorder.cpp \
+    ../src/video/playbackcontroller.cpp
 
 RESOURCES += ../qml.qrc

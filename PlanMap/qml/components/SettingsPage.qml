@@ -13,7 +13,7 @@ import QtQuick.Layouts 1.12
 //     杜绝"改了但忘了点应用"的歧义（QGC 同款语义）。
 //
 // 持久化：store（main.qml 注入的 Qt.labs.settings 对象）是唯一落盘真相，
-// 与曲线配置/视频地址等既有键同库同惯例；运行态值（satelliteMode 等）
+// 与曲线配置/视频地址等既有键同库同惯例；运行态值（mapSource 等）
 // 仍归 main.qml 所有，本页通过信号请求修改，保证单一数据源。
 //
 // 表单词汇：输入框/下拉框统一走 ThemeField/ThemeComboBox（与按钮同一套
@@ -46,21 +46,26 @@ Rectangle {
     onVisibleChanged: if (visible) pageEnter.restart()
     ParallelAnimation {
         id: pageEnter
-        NumberAnimation { target: root; property: "opacity"; from: 0; to: 1.0; duration: 240; easing.type: Easing.OutCubic }
-        NumberAnimation { target: pageEnterShift; property: "y"; from: Math.round(16 * root.uiScaleValue); to: 0; duration: 240; easing.type: Easing.OutCubic }
+        // 减少动效档：入场瞬时（本页是全窗层，动效最大，优先响应无障碍偏好）
+        NumberAnimation { target: root; property: "opacity"; from: 0; to: 1.0; duration: Theme.reduceMotion ? 0 : 240; easing.type: Easing.OutCubic }
+        NumberAnimation { target: pageEnterShift; property: "y"; from: Math.round(16 * root.uiScaleValue); to: 0; duration: Theme.reduceMotion ? 0 : 240; easing.type: Easing.OutCubic }
     }
 
     // ---- 注入（实例化处绑定）----
     property var store: null              // Qt.labs.settings 对象（落盘真相）
     property var currentVehicle: null     // 当前在控飞机（main.qml 注入，传感器兼容面板只读）
-    property bool satelliteMode: false    // 运行态回显（main.qml 绑定）
+    property string mapSource: "gaode_road"  // 运行态回显（main.qml 绑定，QGC 式多源）
     property real uiScaleValue: 1.0       // 界面缩放展示（main.qml 绑定 uiScale）
     // 图传预设：数据与落盘函数归 main.qml（单一真相），本页只做管理 UI。
     // 默认值 []/null 保证测试探针不注入也能安全实例化
     property var videoPresets: []
     property var saveVideoPresets: null
-    // 请求主窗口修改运行态：底图切换。运行态归 main.qml，跨文件走信号。
-    signal setSatelliteModeRequested(bool satellite)
+    // 视频回放（2026-10-27）：录像器（列表/删除）与回放控制器（播放/seek），
+    // 同为 null 保测试探针安全
+    property var recorder: null
+    property var playback: null
+    // 请求主窗口修改运行态：底图源（QGC 式多源）。运行态归 main.qml，跨文件走信号。
+    signal setMapSourceRequested(string source)
     // 请求打开离线包对话框（对话框本体在 main.qml）
     signal requestOfflinePack()
     signal backRequested()
@@ -72,9 +77,28 @@ Rectangle {
 
     function openPage() {
         refreshCacheSize()
+        refreshRecordings()   // 回放列表：进设置页时按当前录像目录刷新
         visible = true
         categoryList.currentIndex = 0
         categoryList.forceActiveFocus()
+    }
+
+    // 录像列表（视频回放分类）：recorder.listRecordings() 是 Q_INVOKABLE
+    // 非属性，不自动刷新——进页/删除后显式重载（与 missionListModel 同惯例）。
+    // 函数定义在 root 层（openPage 与页内共用），不放 replayCol——作用域
+    // 分裂会让 openPage 调不到（ReferenceError 中断后续 visible=true）
+    ListModel { id: recordingModel }
+    function refreshRecordings() {
+        recordingModel.clear()
+        if (!recorder) return
+        var list = recorder.listRecordings()
+        for (var i = 0; i < list.length; ++i)
+            recordingModel.append(list[i])
+    }
+    // 回放时间显示 m:ss（mono 字体，数据载体惯例）
+    function fmtMs(ms) {
+        var s = Math.max(0, Math.round(ms / 1000))
+        return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2)
     }
 
     function refreshCacheSize() {
@@ -151,14 +175,44 @@ Rectangle {
         }
     }
 
+    // mavlinkSourceWhitelistJson 读写（2026-10-29 来源白名单；单一真相
+    // 在 main.qml 的 appSettings/store）：JSON 数组如 ["192.168.1.20"]；
+    // "" 未配置（自动学习）/ 损坏 JSON 回 []（不卡设置页）
+    function readWhitelist() {
+        var raw = store && store.mavlinkSourceWhitelistJson
+                  ? store.mavlinkSourceWhitelistJson : ""
+        try {
+            var arr = JSON.parse(raw !== "" ? raw : "[]")
+            if (!Array.isArray(arr)) return []
+            var out = []
+            for (var i = 0; i < arr.length; ++i) {
+                if (typeof arr[i] === "string" && arr[i] !== "") out.push(arr[i])
+            }
+            return out
+        } catch (e) {
+            return []
+        }
+    }
+    // 空表存 ""（未配置语义）；C++ 已归一校验，这里存"有效集"而非原始输入
+    function writeWhitelist(addrs) {
+        if (store)
+            store.mavlinkSourceWhitelistJson =
+                addrs.length > 0 ? JSON.stringify(addrs) : ""
+    }
+
     // ---- 分类定义（sidebar 与内容页共用一份顺序）----
     readonly property var categories: [
         { key: "general", name: "通用",   desc: "外观与显示" },
         { key: "map",     name: "地图",   desc: "底图与缓存" },
         { key: "video",   name: "图传",   desc: "RTSP/SRT 视频接入" },
+        { key: "replay",  name: "视频回放", desc: "图传录像与回放" },
         { key: "link",    name: "数传链路", desc: "UDP/串口多链路管理" },
         { key: "sensor",  name: "传感器", desc: "罗盘与校准" },
         { key: "params",  name: "飞控参数", desc: "读取与写入飞控参数" },
+        // 快捷键一览（2026-11-05）：全库 11 组全局快捷键此前没有任何
+        // 界面入口，操作员只能靠记忆或翻文档。只读展示——改键位要动
+        // main.qml 的 Shortcut 声明，超出设置页职责。
+        { key: "shortcut", name: "快捷键", desc: "键盘操作一览" },
         { key: "about",   name: "关于",   desc: "版本与部署信息" }
     ]
 
@@ -296,7 +350,7 @@ Rectangle {
             onCurrentIndexChanged: categoryFade.restart()
             SequentialAnimation {
                 id: categoryFade
-                NumberAnimation { target: contentStack; property: "opacity"; from: 0; to: 1.0; duration: 150; easing.type: Easing.OutCubic }
+                NumberAnimation { target: contentStack; property: "opacity"; from: 0; to: 1.0; duration: Theme.reduceMotion ? 0 : 150; easing.type: Easing.OutCubic }
             }
 
             // ================= 通用 =================
@@ -393,7 +447,7 @@ Rectangle {
                             Item { Layout.fillWidth: true }
                         }
                         Text {
-                            text: "自动档按屏幕尺寸判定：2K/4K（界面缩放 ≥ 1.2）或触摸屏自动开启，所有可点元素热区抬升到 44px；手动开启/关闭将永久压过自动判定。当前界面缩放 "
+                            text: "自动档按屏幕尺寸判定：2K/4K（界面缩放 ≥ 1.2）或触摸屏自动开启，主要操作区热区抬升到 44px（顶栏受 32px 高度约束保持紧凑，命中区仍为 28px 桌面下限）；手动开启/关闭将永久压过自动判定。当前界面缩放 "
                                   + (uiScaleValue >= 1.2
                                      ? uiScaleValue + "，触摸档已自动开启"
                                      : uiScaleValue + "，未达触摸档阈值") + "。"
@@ -438,6 +492,34 @@ Rectangle {
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
+                        // 减少动效（无障碍）：关闭入场/切换/抽屉/归位过渡，
+                        // 告警呼吸、仪表平滑与颜色反馈保留（状态传达不可去）。
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "减少动效"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            ActionButton {
+                                text: store && store.reduceMotion ? "已开启" : "已关闭"
+                                checkable: true
+                                checked: store ? store.reduceMotion : false
+                                implicitHeight: Math.round(28 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(84 * Theme.screenScale)
+                                baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                                checkedColor: Theme.accentDeep
+                                onToggled: store.reduceMotion = checked
+                                Accessible.name: "减少动效"
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        Text {
+                            text: "开启后页面入场、页签切换、机群列展开与视频归位瞬时完成；告警呼吸、仪表平滑等状态提示仍保留。弱性能设备或对动效敏感时建议开启。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
                         // 窗口分辨率档（2026-10-16）：写入 store.windowResolution
                         // 即落盘；main.qml 的 onWindowResolutionChanged 立即把
                         // 尺寸应用到窗口——与触摸模式/字号档同一条
@@ -474,6 +556,48 @@ Rectangle {
                         }
                         Text {
                             text: "选择后窗口大小立即改变并记住（重启保持）。固定分辨率档会同时下调界面缩放避免组件溢出；「自适应/铺满」按屏幕分辨率自动缩放。屏幕小于所选分辨率时自动收缩，不会超出桌面。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                        // ---- 地图占屏比例（2026-11-05 布局可配）----
+                        // 三档即时生效并持久化：main.qml 两列宽度直接读
+                        // appSettings.mapWidthRatio，改这里即全局重排。
+                        // 默认「对半」= 2026-10-15 机群改版的定稿行为不变。
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "地图占比"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            RowLayout {
+                                spacing: Theme.spacePill
+                                Repeater {
+                                    model: [
+                                        { label: "对半", value: 0.5 },
+                                        { label: "地图略大", value: 0.6 },
+                                        { label: "地图优先", value: 0.66 }
+                                    ]
+                                    delegate: ActionButton {
+                                        text: modelData.label
+                                        implicitHeight: Math.round(28 * Theme.screenScale)
+                                        font.pixelSize: Theme.fontBody
+                                        Layout.preferredWidth: Math.round(88 * Theme.screenScale)
+                                        // real 值比较留 0.001 容差，避免
+                                        // QSettings 往返的浮点误差导致无选中态
+                                        checked: store
+                                                 ? Math.abs(store.mapWidthRatio - modelData.value) < 0.001
+                                                 : false
+                                        baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                                        checkedColor: Theme.accentDeep
+                                        onClicked: store.mapWidthRatio = modelData.value
+                                    }
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        Text {
+                            text: "地图与右侧工作区的宽度分配。地图放大后右栏变窄，详情区五卡会自动回流成两列（需上下滚动才能看全）；宽屏建议「地图略大」以上。全屏与互换态各自独占，不受本项影响。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -558,30 +682,73 @@ Rectangle {
                             Text { text: "图源"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
                                    Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            RowLayout {
+                            // 五源用 Flow 自动折行：640px 内容区放不下五个时
+                            // 第二行续排，窄窗口也不挤压（AGENTS：同锚点多 chip
+                            // 必须收进能跳位的容器）
+                            Flow {
+                                Layout.fillWidth: true
                                 spacing: Theme.spacePill
                                 Repeater {
+                                    // QGC 式多源（2026-11-05；2026-11-06 加天地图）：
+                                    // 高德两源为 GCJ-02 瓦片，天地图与 OSM 为
+                                     // WGS84 瓦片（与飞控同基准，无国内偏移）
                                     model: [
-                                        { label: "街道", value: false },
-                                        { label: "卫星", value: true }
+                                        { label: "高德街道",   value: "gaode_road" },
+                                        { label: "高德卫星",   value: "gaode_sat" },
+                                        { label: "天地图路网", value: "tianditu_road" },
+                                        { label: "天地图影像", value: "tianditu_sat" },
+                                        { label: "OSM",       value: "osm" }
                                     ]
                                     delegate: ActionButton {
                                         text: modelData.label
                                         implicitHeight: Math.round(28 * Theme.screenScale)
                                         font.pixelSize: Theme.fontBody
-                                        Layout.preferredWidth: Math.round(60 * Theme.screenScale)
-                                        checked: root.satelliteMode === modelData.value
+                                        Layout.preferredWidth: Math.round(98 * Theme.screenScale)
+                                        checked: root.mapSource === modelData.value
                                         baseColor: Theme.border; pressedColor: Theme.surfacePressed
                                         checkedColor: Theme.accentDeep
-                                        onClicked: root.setSatelliteModeRequested(modelData.value)
+                                        onClicked: root.setMapSourceRequested(modelData.value)
                                     }
                                 }
                             }
-                            Item { Layout.fillWidth: true }
                         }
                         Text {
-                            text: "启动时恢复上次使用的图源；地图右栏「切换卫星/切换地图」按钮与本项实时联动。"
+                            text: "启动时恢复上次使用的图源；地图工具列「底图源」按钮与 S 键与本项实时联动。高德为 GCJ-02 瓦片（由投影边界自动换算）；天地图与 OSM 为 WGS84 瓦片，与飞控遥测同基准，航点无偏移。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                        // ---- 天地图访问令牌（2026-11-06）----
+                        // 仅当前图源需要 tk 时显示，避免给不用天地图的用户
+                        // 增加无关表单负担（主页控件减负原则）
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            visible: root.mapSource === "tianditu_road"
+                                     || root.mapSource === "tianditu_sat"
+                            Text { text: "天地图 tk"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            ThemeField {
+                                Layout.fillWidth: true
+                                placeholderText: "在 tianditu.gov.cn 免费申请后粘贴到这里"
+                                // store 在测试探针里是 stub（无该属性时返回
+                                // undefined，直接赋 QString 会报绑定警告），
+                                // 必须经 undefined 判断 + String() 归一
+                                text: (store && store.tiandituToken !== undefined)
+                                      ? String(store.tiandituToken) : ""
+                                onEditingFinished: if (store) store.tiandituToken = text.trim()
+                            }
+                        }
+                        Text {
+                            visible: root.mapSource === "tianditu_road"
+                                     || root.mapSource === "tianditu_sat"
+                            text: store && store.tiandituToken === ""
+                                  ? "未填写 tk：天地图瓦片不会加载（地图空白），填好后即时生效。"
+                                  : "tk 已配置。天地图官方服务，境内访问速度优于 OSM。"
+                            font.pixelSize: Theme.fontLabel
+                            color: store && store.tiandituToken === ""
+                                   ? Theme.warning : Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
@@ -950,6 +1117,214 @@ Rectangle {
                 }
             }
 
+            // ================= 视频回放 =================
+            // 录像列表 + 内嵌播放器。录像由主界面视频区右上「录制」按钮
+            // 产生（TS 格式，断电安全）；本页负责回放与删除管理。
+            Flickable {
+                clip: true
+                contentWidth: width
+                contentHeight: replayCol.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { }
+
+                ColumnLayout {
+                    id: replayCol
+                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
+                    spacing: Theme.spaceXL
+                    // ---- 播放器（选中录像后展开）----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: playback ? playback.open : false
+                        spacing: Theme.spaceSM
+
+                        Text {
+                            text: "正在回放：" + (playback ? playback.fileName : "")
+                            font.pixelSize: Theme.fontEmphasis; font.bold: true
+                            color: Theme.textPrimary
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                        }
+
+                        Rectangle {
+                            id: replayScreen
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: width * 9 / 16
+                            color: Theme.bgDeep
+                            radius: Theme.radiusControl
+                            clip: true
+                            border.width: 1
+                            border.color: Theme.borderStrong
+
+                            Image {
+                                anchors.fill: parent
+                                fillMode: Image.PreserveAspectFit
+                                cache: false
+                                source: playback && playback.frameId > 0
+                                        ? "image://playback/" + playback.frameId : ""
+                            }
+                            Text {
+                                anchors.centerIn: parent
+                                visible: !playback || playback.frameId === 0
+                                text: "点击「播放」开始回放"
+                                font.pixelSize: Theme.fontBody
+                                color: Theme.textSecondary
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+
+                            ActionButton {
+                                text: playback && playback.playing ? "暂停" : "播放"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(64 * Theme.screenScale)
+                                baseColor: Theme.accentDeep
+                                // Boolean 归一（AGENTS 第 6 节）：playback 为
+                                // null/undefined 时裸 && 会把 undefined 漏给
+                                // bool 属性报 "Unable to assign [undefined]"
+                                enabled: Boolean(playback && playback.open)
+                                onClicked: if (playback) playback.togglePlayPause()
+                            }
+                            Slider {
+                                id: replaySlider
+                                Layout.fillWidth: true
+                                from: 0
+                                to: playback && playback.durationMs > 0
+                                    ? playback.durationMs : 1
+                                // 不用声明式 value 绑定：用户拖动会命令式改写
+                                // value 并断开绑定，之后播放进度就再无更新通道
+                                //（Qt 5.12 的 Slider 也没有 released 信号）。
+                                // 改由 positionChanged 在"非按下"态推值：拖动中
+                                // 显示拖动位置，松手 seek 后进度继续跟随。
+                                value: 0
+                                enabled: Boolean(playback && playback.open
+                                                 && playback.durationMs > 0)
+                                Connections {
+                                    target: playback
+                                    onPositionChanged: {
+                                        if (!replaySlider.pressed && playback)
+                                            replaySlider.value = playback.positionMs
+                                    }
+                                }
+                                // 拖动中只更新视觉位置，松手才 seek——
+                                // 每次 seek 都要重定位解码器，逐像素触发
+                                // 会卡。Qt 5.12 的 Slider 没有 released
+                                // 信号（探针加载即裁决）：松手兜底用
+                                // pressedChanged，键盘调值走 moved 的
+                                // 非 pressed 分支
+                                onMoved: if (!pressed && playback)
+                                             playback.seekMs(value)
+                                onPressedChanged: if (!pressed && playback)
+                                                      playback.seekMs(value)
+                            }
+                            Text {
+                                text: fmtMs(playback ? playback.positionMs : 0)
+                                      + " / " + fmtMs(playback ? playback.durationMs : 0)
+                                font.pixelSize: Theme.fontCaption
+                                font.family: Theme.fontFamilyMono
+                                color: Theme.textSecondary
+                            }
+                        }
+                        Text {
+                            text: playback ? playback.statusText : ""
+                            font.pixelSize: Theme.fontCaption
+                            color: Theme.textSecondary
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    // ---- 录像文件列表 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text {
+                            text: "录像文件"
+                            font.pixelSize: Theme.fontHeading; font.bold: true
+                            color: Theme.textPrimary
+                        }
+                        Text {
+                            text: "录像由主界面视频区右上「录制」按钮产生。TS 格式："
+                                  + "异常断电的文件仍可播放到中断处。保存于 "
+                                  + (recorder ? recorder.recordingsRoot() : "视频库")
+                                  + "。录像总量超过 2 GB 时，新一次录制开始前会自动清理最旧文件。"
+                            font.pixelSize: Theme.fontLabel
+                            color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+
+                        // 空态：引导去录制（不留白板）
+                        Text {
+                            visible: recordingModel.count === 0
+                            text: "暂无录像 —— 连接图传后点视频区右上「录制」开始"
+                            font.pixelSize: Theme.fontBody
+                            color: Theme.textSecondary
+                            Layout.fillWidth: true
+                        }
+
+                        Repeater {
+                            model: recordingModel
+
+                            delegate: RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+
+                                ColumnLayout {
+                                    spacing: 0
+                                    Layout.fillWidth: true
+                                    Text {
+                                        text: model.name
+                                        font.pixelSize: Theme.fontBody
+                                        font.family: Theme.fontFamilyMono
+                                        color: Theme.textPrimary
+                                        elide: Text.ElideMiddle
+                                        Layout.fillWidth: true
+                                    }
+                                    Text {
+                                        text: model.sizeText + " · " + model.modifiedText
+                                        font.pixelSize: Theme.fontCaption
+                                        color: Theme.textSecondary
+                                    }
+                                }
+                                ActionButton {
+                                    text: "回放"
+                                    implicitHeight: Math.round(28 * Theme.screenScale)
+                                    font.pixelSize: Theme.fontBody
+                                    Layout.preferredWidth: Math.round(64 * Theme.screenScale)
+                                    baseColor: Theme.border
+                                    pressedColor: Theme.surfacePressed
+                                    enabled: playback ? !playback.playing : true
+                                    onClicked: {
+                                        if (!playback) return
+                                        if (playback.open(model.name))
+                                            refreshRecordings()
+                                    }
+                                }
+                                ActionButton {
+                                    text: "删除"
+                                    implicitHeight: Math.round(28 * Theme.screenScale)
+                                    font.pixelSize: Theme.fontBody
+                                    Layout.preferredWidth: Math.round(64 * Theme.screenScale)
+                                    baseColor: Theme.dangerDeep
+                                    pressedColor: Theme.dangerDeepPressed
+                                    onClicked: {
+                                        if (!recorder) return
+                                        if (recorder.removeRecording(model.name))
+                                            refreshRecordings()
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Item { Layout.fillHeight: true }
+                }
+            }
+
             // ================= 数传链路 =================
             Flickable {
                 clip: true
@@ -1118,7 +1493,7 @@ Rectangle {
                                                 var port = parseInt(
                                                     String(modelData.id).split(":")[1], 10)
                                                 if (modelData.transport === "udp" && port > 0)
-                                                    linkSection.removeUdpPortFromStore(port)
+                                                    removeUdpPortFromStore(port)
                                                 linkManager.removeLink(modelData.id)
                                                 linkSection.refreshLinkCards()
                                             }
@@ -1171,7 +1546,11 @@ Rectangle {
                                         return
                                     }
                                     if (linkManager.addUdpLink(port)) {
-                                        linkSection.addUdpPortToStore(port)
+                                        // 根层函数走作用域链非限定调用
+                                        //（2026-10-31 实证：linkSection. 前缀
+                                        // 是 TypeError——根层函数不是该对象
+                                        // 成员，qmllint/探针全查不出）
+                                        addUdpPortToStore(port)
                                         udpPortInput.text = ""
                                         portHint.text = ""
                                     } else {
@@ -1195,6 +1574,64 @@ Rectangle {
                                 store.mavlinkAutoConnect = checked
                                 linkManager.autoConnectEnabled = checked
                             }
+                        }
+                        // ---- 来源白名单（2026-10-29 评审【中】项）----
+                        // 未配 MAVLINK_PEER 时，任何同网段主机发心跳都能成为
+                        // 指令目标；白名单把"谁有资格建链"收敛到显式信任集。
+                        // 空表 = 自动学习（SITL 对接便利）；MAVLINK_PEER 环
+                        // 境变量是更严的单源锁定，同时存在时以锁定为准。
+                        // C++ setUdpSourceWhitelist 归一校验（无效项忽略），
+                        // 返回有效集——回显与持久化都存"有效集"。
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Component.onCompleted: {
+                                whitelistInput.text =
+                                    readWhitelist().join(", ")
+                            }
+
+                            Text { text: "来源白名单"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            ThemeField {
+                                id: whitelistInput
+                                Layout.fillWidth: true
+                                placeholderText: "如 192.168.1.20，逗号分隔，留空不限制"
+                                font.family: Theme.fontFamilyMono
+                            }
+                            ActionButton {
+                                text: "应用"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(72 * Theme.screenScale)
+                                baseColor: Theme.accentDeep; pressedColor: Theme.accent
+                                onClicked: {
+                                    var tokens = whitelistInput.text.split(/[,;\s]+/)
+                                        .filter(function(t) { return t !== "" })
+                                    var accepted =
+                                        linkManager.setUdpSourceWhitelist(tokens)
+                                    writeWhitelist(accepted)
+                                    whitelistInput.text = accepted.join(", ")
+                                    var ignored = tokens.length - accepted.length
+                                    whitelistHint.text =
+                                        accepted.length === 0
+                                        ? "已清空：自动学习模式（任意来源可建立链路）"
+                                        : "已应用 " + accepted.length + " 项：仅这些来源可建立链路"
+                                          + (ignored > 0
+                                             ? "（忽略 " + ignored + " 项无效地址）" : "")
+                                }
+                            }
+                        }
+                        Text {
+                            id: whitelistHint
+                            text: ""
+                            font.pixelSize: Theme.fontLabel
+                            color: Theme.textSecondary
+                            opacity: text !== "" ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
                         }
                         // ---- 串口链路：端口 + 波特率（数传电台/机载电脑直连）----
                         // 2026-10-26 路线 B 多链路：串口与 UDP 并存建链不替换，
@@ -1306,7 +1743,7 @@ Rectangle {
                             Layout.fillWidth: true
                         }
                         Text {
-                            text: "UDP：飞控/数传把心跳发往本机端口即建立链路（SITL 仿真通常 14550），可添加多条并行监听。串口：数传电台/机载电脑直连，固定 8N1 无流控，与 UDP 并存。增删即时生效并持久化。"
+                            text: "UDP：飞控/数传把心跳发往本机端口即建立链路（SITL 仿真通常 14550），可添加多条并行监听。串口：数传电台/机载电脑直连，固定 8N1 无流控，与 UDP 并存。增删即时生效并持久化。来源白名单：限定哪些主机有资格与本站建立 UDP 链路（多机/中继场景填多个来源，逗号分隔），留空不限制；环境变量 MAVLINK_PEER 的单源锁定优先于白名单。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -1509,6 +1946,96 @@ Rectangle {
             // ParamPanel 自管滚动（内部 ListView）+ 填满内容区；
             // parameterControl 是全局 context property，面板内直接读写
             ParamPanel {
+            }
+
+            // ================= 快捷键 =================
+            // 只读一览（2026-11-05）。键位与 main.qml 的 Shortcut 声明
+            // 一一对应，改动任一侧都要同步：这是"操作员可发现性"的唯一
+            // 界面入口，漏同步比没有更糟。
+            Flickable {
+                clip: true
+                contentWidth: width
+                contentHeight: shortcutCol.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { }
+
+                ColumnLayout {
+                    id: shortcutCol
+                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
+                    spacing: Theme.spaceXL
+
+                    Repeater {
+                        model: [
+                            { group: "视图与地图", items: [
+                                { keys: "F",   desc: "切换全屏（按当前布局：地图全屏 / 视频全屏）" },
+                                { keys: "S",   desc: "底图源循环：高德路网 → 高德卫星 → OSM" },
+                                { keys: "M",   desc: "测距工具开关（再次按下结束并清空测距点）" },
+                                { keys: "Esc", desc: "逐层退出：弹层 → 视频全屏 → 地图全屏 → 互换 → 测距 → 航线编辑" }
+                            ]},
+                            { group: "航线编辑", items: [
+                                { keys: "Ctrl+S", desc: "保存当前航线" },
+                                { keys: "Ctrl+Z", desc: "撤销上一步航点编辑" },
+                                { keys: "Ctrl+Shift+Z / Ctrl+Y", desc: "重做" },
+                                { keys: "Delete / Backspace", desc: "删除选中的航点" },
+                                { keys: "Ctrl+方向键", desc: "选中航点微调 1 米（↑↓ 纬度 / ←→ 经度）" },
+                                { keys: "Ctrl+Shift+方向键", desc: "选中航点微调 10 米" }
+                            ]}
+                        ]
+
+                        delegate: ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+
+                            Text {
+                                text: modelData.group
+                                font.pixelSize: Theme.fontHeading
+                                font.bold: true
+                                color: Theme.textPrimary
+                            }
+
+                            Repeater {
+                                model: modelData.items
+                                delegate: RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spaceMD
+
+                                    // 键位 chip：等宽字体 + 输入框下陷底，
+                                    // 与正文行区分开（读作"按键"而非"说明"）
+                                    Rectangle {
+                                        Layout.preferredWidth: Math.round(170 * Theme.screenScale)
+                                        Layout.preferredHeight: Math.round(26 * Theme.screenScale)
+                                        radius: Theme.radiusControl
+                                        color: Theme.fieldBg
+                                        border.width: 1
+                                        border.color: Theme.border
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.keys
+                                            font.pixelSize: Theme.fontLabel
+                                            font.family: Theme.fontFamilyMono
+                                            color: Theme.textPrimary
+                                        }
+                                    }
+                                    Text {
+                                        text: modelData.desc
+                                        font.pixelSize: Theme.fontBody
+                                        color: Theme.textSecondary
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.WordWrap
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "以上快捷键仅在主界面生效：设置页、对话框或任何下拉弹层打开时不会拦截按键，避免在输入框里打字误触地图动作。"
+                        font.pixelSize: Theme.fontLabel
+                        color: Theme.textSecondary
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                }
             }
 
             // ================= 关于 =================

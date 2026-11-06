@@ -3,6 +3,7 @@
 #include "avdecoder.h"
 #include "rtpsession.h"
 #include "srtreceiver.h"
+#include "videorecorder.h"
 
 #include <QDebug>
 #include <QDateTime>
@@ -27,12 +28,16 @@ VideoController::VideoController(QObject *parent)
     m_audioDepack->setCodec(RtpDepacketizer::AAC);
     m_videoDecoder = new AvDecoder(this);
     m_audioDecoder = new AvDecoder(this);
+    m_recorder = new VideoRecorder(this);
 
     // SRT 拉流通道：srt:// URL 时替代 RTSP/RTP 整条链，
     // TS 包（Annex-B）直接喂 AvDecoder
     m_srt = new SrtReceiver(this);
     connect(m_srt, &SrtReceiver::frameReady, this,
             [this](QByteArray frame, qint64 pts) {
+        // 录像（2026-10-27）：SRT 链路的 frame 是 TS 包，直写模式
+        if (m_recorder->recording())
+            m_recorder->onTsPacket(frame);
         if (m_videoDecoder->isOpen())
             m_videoDecoder->feed(frame, quint32(pts));
     });
@@ -194,6 +199,13 @@ VideoController::VideoController(QObject *parent)
     // ---- 组帧 → 解码 ----
     connect(m_videoDepack, &RtpDepacketizer::frameReady, this,
             [this](QByteArray frame, quint32 timestamp) {
+        // 录像（2026-10-27）：RTP 链路是 Annex-B，mux 模式（等 IDR 起录）
+        if (m_recorder->recording()) {
+            m_recorder->onFrame(
+                m_videoCodec == RtpDepacketizer::H265
+                    ? VideoRecorder::CodecH265 : VideoRecorder::CodecH264,
+                frame, timestamp);
+        }
         m_videoDecoder->feed(frame, timestamp);
     });
     connect(m_videoDepack, &RtpDepacketizer::malformed, this,
@@ -235,6 +247,12 @@ VideoController::~VideoController()
 {
     m_userStopped = true; // 析构不触发重连
     m_rtsp->abortConnection();
+    m_recorder->stop();   // 录像随流收口（stop 幂等）
+}
+
+QObject *VideoController::recorder() const
+{
+    return m_recorder;
 }
 
 void VideoController::setSourceUrl(const QString &url)
@@ -401,6 +419,10 @@ void VideoController::clearFrame()
 
 void VideoController::resetPipeline()
 {
+    // 流断开/重连联动录像收口（2026-10-27）：录制会话跟随流生命周期，
+    // 不跨断流续录——TS 逐包直写/逐帧 mux 在断流处天然截断，续录会
+    // 产生时间戳断裂的新会话，交给操作员重新点录制更清晰
+    m_recorder->stop();
     m_rtp->resetStats();
     m_videoDepack->reset();
     m_audioDepack->reset();

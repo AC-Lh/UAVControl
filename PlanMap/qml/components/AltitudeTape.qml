@@ -113,7 +113,7 @@ Item {
         Column {
             anchors.centerIn: parent
             visible: !root.valid
-            spacing: 2
+            spacing: Theme.spaceTight
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: "ALT"

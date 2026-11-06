@@ -33,6 +33,10 @@ MavlinkLink *LinkManager::createLink(const QString &id)
     auto *link = new MavlinkLink(this);
     LinkEntry entry{id, link};
     m_links.append(entry);
+    // UDP 白名单继承（setUdpSourceWhitelist 之后的建链也套同一信任集）
+    if (id.startsWith(QStringLiteral("udp:")) && !m_udpWhitelist.isEmpty()) {
+        link->setAllowedPeers(m_udpWhitelist);
+    }
     // 聚合转发：报文带来源链路（Registry 做 sysid→链路绑定）
     connect(link, &MavlinkLink::messageReceived, this,
             [this, link](const mavlink_message_t &msg) {
@@ -110,6 +114,12 @@ bool LinkManager::startSerialLink(const QString &portName, int baudRate)
         destroyLink(id);
         return false;
     }
+    // 记住波特率供 restartAll 原地重开（MavlinkLink::stop 会清掉自身记录）
+    for (LinkEntry &entry : m_links) {
+        if (entry.id == id) {
+            entry.serialBaud = baudRate;
+        }
+    }
     link->setAutoConnectEnabled(m_autoConnect);
     emit linkStatesChanged();
     return true;
@@ -120,8 +130,9 @@ void LinkManager::restartAll()
     for (const LinkEntry &entry : m_links) {
         entry.link->stop();
     }
-    // 原地重开：UDP 链路回到各自端口；串口链路 stop 后需显式重开
-    //（MavlinkLink 的串口 stop 不自动重连，见 mavlinklink.cpp onSerialError 注释）
+    // 原地重开：UDP 链路回到各自端口；串口链路按记忆的波特率重开。
+    // 串口重开失败也不能移除条目——那是用户配置的链路，静默消失会让
+    // "点击重启"变成"断开连接"；保留卡片（Disconnected）由用户显式重连。
     QList<LinkEntry> reopened;
     for (const LinkEntry &entry : m_links) {
         bool ok = false;
@@ -129,7 +140,16 @@ void LinkManager::restartAll()
             const quint16 port = entry.id.mid(4).toUShort();
             ok = entry.link->start(port);
         } else if (entry.id.startsWith(QStringLiteral("serial:"))) {
-            ok = false;   // 串口链路重启需用户意图（换口/换波特率），不自动
+            const QString portName = entry.id.mid(7);
+            if (entry.serialBaud > 0) {
+                ok = entry.link->startSerial(portName, entry.serialBaud);
+            }
+            if (!ok) {
+                qWarning() << "[Links] serial restart failed (kept disconnected):"
+                           << entry.id << "-- reconnect explicitly in settings";
+            }
+            reopened.append(entry);   // 串口条目永不因重启失败而删除
+            continue;
         }
         if (ok) {
             reopened.append(entry);
@@ -141,6 +161,32 @@ void LinkManager::restartAll()
     }
     m_links = reopened;
     emit linkStatesChanged();
+}
+
+QVariantList LinkManager::setUdpSourceWhitelist(const QStringList &addrs)
+{
+    // 归一去重（保持输入顺序）：MavlinkLink 侧还会忽略无效项，但无效项
+    // 不应进入持久化与回显——这里先按 QHostAddress 过滤
+    QStringList normalized;
+    for (const QString &text : addrs) {
+        const QHostAddress addr(text.trimmed());
+        if (addr.isNull() || normalized.contains(addr.toString())) {
+            continue;
+        }
+        normalized.append(addr.toString());
+    }
+    m_udpWhitelist = normalized;
+    for (const LinkEntry &entry : m_links) {
+        if (entry.id.startsWith(QStringLiteral("udp:"))) {
+            entry.link->setAllowedPeers(m_udpWhitelist);
+        }
+    }
+    QVariantList out;
+    out.reserve(normalized.size());
+    for (const QString &addr : normalized) {
+        out.append(addr);
+    }
+    return out;
 }
 
 int LinkManager::linkState() const

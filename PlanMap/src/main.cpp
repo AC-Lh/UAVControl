@@ -30,6 +30,7 @@
 #include "map/tiledownloader.h"
 #include "mission/geometryfilehandler.h"
 #include "mission/missionfile.h"
+#include "video/playbackcontroller.h"
 #include "video/videocontroller.h"
 #include "video/videoimageprovider.h"
 
@@ -213,8 +214,17 @@ int main(int argc, char *argv[])
     //     的矩形，非轴向直边在 0 sample 下硬边锯齿 + 滚转时闪烁爬行。
     // 8x MSAA 在桌面 GPU 上开销可忽略（整窗一块多重采样 FBO，非逐元素）。
     // 必须在 QGuiApplication 构造前设置默认格式才生效。
+    // 现场核显/4K 可经 PLANMAP_MSAA=0/2/4 降档（0 = 关闭）——降档只会让
+    // Shapes/旋转图元边缘略硬，不改变任何布局或功能。
     QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
-    fmt.setSamples(8);
+    int msaaSamples = 8;
+    bool msaaOk = false;
+    const int envSamples = qEnvironmentVariableIntValue("PLANMAP_MSAA", &msaaOk);
+    if (msaaOk && (envSamples == 0 || envSamples == 2
+                   || envSamples == 4 || envSamples == 8)) {
+        msaaSamples = envSamples;
+    }
+    fmt.setSamples(msaaSamples);
     QSurfaceFormat::setDefaultFormat(fmt);
 
     // QSettings（Qt.labs.settings 持久化）的标识：不设这两个值，
@@ -280,6 +290,14 @@ int main(int argc, char *argv[])
     engine.addImageProvider(QStringLiteral("video"),
                             new VideoImageProvider(&videoStream));
     engine.rootContext()->setContextProperty("videoStream", &videoStream);
+
+    // 录像回放（2026-10-27 视频回放功能）：录制器组合在 videoStream
+    // 里（videoStream.recorder），回放控制器独立装配（隔离原则：
+    // 回放链路故障不影响实时图传）
+    PlaybackController playback;
+    engine.rootContext()->setContextProperty("playback", &playback);
+    engine.addImageProvider(QStringLiteral("playback"),
+                            playback.createImageProvider());
 
     GeometryFileHandler fileHandler;
     engine.rootContext()->setContextProperty("geometryFileHandler", &fileHandler);

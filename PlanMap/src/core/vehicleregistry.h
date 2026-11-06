@@ -6,6 +6,7 @@
 #include <QList>
 #include <QMap>
 #include <QObject>
+#include <QSet>
 
 class MavlinkLink;
 class VehicleState;
@@ -49,6 +50,12 @@ public:
     int vehicleCount() const { return m_vehicles.size(); }
     VehicleState *vehicle(quint8 sysid) const;
     VehicleState *vehicleForSysid(quint8 sysid) const { return vehicle(sysid); }
+    // QML 多机标记数据链（2026-10-27）：按 sysid 取每机 VehicleState。
+    // 返回基类指针——QML 引擎只认 QObject* 元类型，Q_INVOKABLE 返回
+    // 前置声明的派生指针会报 "Unknown method return type"（冒烟实测）。
+    // 越界/未注册返回 nullptr，QML 侧以 _posOk 的 Boolean 归一守卫。
+    // 实现在 cpp：向上转型需要完整类型，前置声明下头文件内联编译不过。
+    Q_INVOKABLE QObject *qmlVehicle(int sysid) const;
 
     // ---- 机群面板（QML FleetDrawer）----
     // 手动切换"当前飞机"：机群面板点行即切监控对象。未知 sysid 返回 false
@@ -69,6 +76,10 @@ signals:
 
 private:
     bool accepts(quint8 sysid) const;
+    // 路由绑定 + 链路生命周期守卫（2026-10-27 评审高危修复）：链路被
+    // LinkManager 销毁时摘除指向它的全部绑定，防 linkForSysid/sendToSysid
+    // UAF。幂等；实现见 cpp 注释。
+    void ensureLinkBinding(quint8 sysid, MavlinkLink *link);
     void removeSilentVehicles();
     void removeVehicle(quint8 sysid);
     void requestAutopilotVersion(MavlinkLink *via, quint8 sysid, quint8 compid);
@@ -77,6 +88,8 @@ private:
     QHash<quint8, VehicleState *> m_vehicles;
     // sysid → 来源链路绑定（路线 B）：首次注册建立，换链路来包即更新
     QMap<quint8, MavlinkLink *> m_vehicleLinks;
+    // 已挂 destroyed 生命周期守卫的链路（防同一链路漂移重绑时重复 connect）
+    QSet<MavlinkLink *> m_linkLifeGuarded;
     VehicleState *m_current = nullptr;
     int m_removalTimeoutMs = 30000;
     MavlinkLink *m_link = nullptr;   // 默认链路（单参形态回退用）

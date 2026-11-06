@@ -23,10 +23,21 @@ Rectangle {
     id: root
 
     signal switchRequested(int sysid)
+    // 复制航线（P1 2026-11-04）：把当前编辑的航线存为该机的草稿
+    //（任务归属仍按机隔离，不碰目标机飞控任务）。
+    signal copyRouteRequested(int sysid)
 
     property bool open: false
     property var model: null
     property int currentSysid: 0
+    // 复制结果短提示（main 注入文案；4s 后自动消失，不长期占用视线）
+    property string notice: ""
+    Timer {
+        interval: 4000
+        repeat: false
+        running: root.notice !== ""
+        onTriggered: root.notice = ""
+    }
     // 每机视频地址查询（main.qml 注入 fleetVideoUrl，避免组件直读设置库）
     property var videoUrlFor: function(sysid) { return "" }
     property bool touchMode: false
@@ -37,7 +48,11 @@ Rectangle {
     // 列宽动画（Behavior 不能挂 readonly——既有教训）。RowLayout 取
     // implicitWidth 为首选宽，逐帧回流即可让右列让位/回填，无跳变。
     property int shownW: open ? expandedW : railW
-    Behavior on shownW { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+    // 减少动效档：列宽瞬时切换（布局仍逐帧回流，只去掉缓动过程）
+    Behavior on shownW {
+        enabled: !Theme.reduceMotion
+        NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
+    }
     implicitWidth: shownW
 
     clip: true
@@ -155,10 +170,11 @@ Rectangle {
                             anchors.rightMargin: Theme.spaceSM
                             spacing: Theme.spacePill
 
-                            // 识别色块：与顶栏/地图机标同色源（三处一致承诺）
+                            // 识别色块：sysid 固定映射（Theme.droneColor 单一
+                            // 真相），与地图机标/详情页三处一致——色彩编码成立
                             Rectangle {
                                 width: 10; height: 10; radius: 2
-                                color: model.online ? Theme.accent : Theme.borderStrong
+                                color: model.online ? Theme.droneColor(model.sysid) : Theme.borderStrong
                             }
                             ColumnLayout {
                                 spacing: 0
@@ -189,6 +205,19 @@ Rectangle {
                                 font.pixelSize: Theme.fontEmphasis
                                 color: Theme.info
                             }
+                            // 复制航线：把当前编辑中的航线存为该机草稿。
+                            // 只在在线机展示（离线机复制没有可恢复的语义）。
+                            ActionButton {
+                                visible: model.online && model.sysid !== root.currentSysid
+                                text: "复制"
+                                implicitHeight: root.touchMode ? 28 : 22
+                                font.pixelSize: Theme.fontCaption
+                                Layout.preferredWidth: root.touchMode ? 48 : 40
+                                baseColor: Theme.border
+                                pressedColor: Theme.surfacePressed
+                                Accessible.name: "复制当前航线到飞机 " + model.sysid + " 的草稿"
+                                onClicked: root.copyRouteRequested(model.sysid)
+                            }
                         }
                         HoverHandler { id: rowHover }
                         TapHandler {
@@ -201,6 +230,18 @@ Rectangle {
                     }
                 }
             }
+        }
+
+        // 复制结果短提示（4s 自动消失，见 notice/Timer）
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceSM
+            Layout.rightMargin: Theme.spaceSM
+            visible: root.notice !== ""
+            text: root.notice
+            font.pixelSize: Theme.fontCaption
+            color: Theme.success
+            wrapMode: Text.WordWrap
         }
 
         // 底部说明：视频标记语义（一行，克制）

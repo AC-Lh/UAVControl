@@ -187,6 +187,42 @@ bool MissionControl::downloadMission()
     return true;
 }
 
+// 机群任务轮询：按指定 sysid 读取，与 downloadMission 共用状态机。
+// 与 downloadMission 的两点差异：
+//   ① 目标来自入参而非 registry->current()（不改变"当前选中机"语义）；
+//   ② 门禁不走 blockReason —— blockReason 按当前机判定（含"目标机链路
+//      未连接"），用它会把"扫他机"误拒。这里只查 SITL 开关 + busy + 该机
+//      链路绑定，失败静默返回 false（机群扫描是后台动作，不写主状态行）。
+bool MissionControl::downloadMissionFor(int sysid)
+{
+    if (sysid <= 0) return false;
+    if (!m_enabled || m_busy) return false;
+    const quint8 target = static_cast<quint8>(sysid);
+    if (!m_registry || !m_registry->linkForSysid(target)) return false;
+    VehicleState *v = m_registry->vehicle(target);
+    if (!v) return false;
+
+    m_targetSysid = target;
+    m_targetComponent = static_cast<quint8>(
+        v->componentId() > 0 ? v->componentId() : 1);
+    m_fleetScanSysid = sysid;
+
+    m_downloaded.clear();
+    m_progressReceived = 0;
+    m_downloadTotal = 0;
+    m_downloadSeq = 0;
+    m_downloadAwaitingAck = false;
+    m_retries = 0;
+    m_busy = true;
+    m_direction = Direction::Download;
+    m_downloadState = Downloading;
+    m_statusText = QStringLiteral("读取飞机 %1 的任务").arg(sysid);
+    emit stateChanged();
+
+    sendRequestList();
+    return true;
+}
+
 // 清除：MISSION_CLEAR_ALL 消息 + 等 MISSION_ACK(ACCEPTED)。只清飞控侧。
 bool MissionControl::clearMission()
 {
@@ -747,6 +783,9 @@ void MissionControl::finishFailure(const QString &message)
     }
     m_direction = Direction::None;
     m_statusText = message;
+    // 失败/取消一律清机群扫描上下文：否则下一次"从飞控下载"成功后
+    // 仍会错走 fleetMissionReceived 分支（本地航线不会被刷新）
+    m_fleetScanSysid = 0;
     emit stateChanged();
 }
 
@@ -768,8 +807,14 @@ void MissionControl::finishDownloadSuccess(const QString &message,
     m_downloadState = DownloadSucceeded;
     m_direction = Direction::None;
     m_statusText = message;
+    const int fleetSysid = m_fleetScanSysid;
+    m_fleetScanSysid = 0;
     emit stateChanged();
-    emit missionDownloaded(waypoints);
+    // 机群扫描分流：走独立信号，绝不触发"覆盖本地航线"的主流程
+    if (fleetSysid > 0)
+        emit fleetMissionReceived(fleetSysid, waypoints);
+    else
+        emit missionDownloaded(waypoints);
 }
 
 QString MissionControl::missionAckText(uint8_t type) const

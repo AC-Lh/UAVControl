@@ -48,6 +48,12 @@ public:
     // 顶栏一键重启：全部链路原地重开
     Q_INVOKABLE void restartAll();
 
+    // UDP 来源白名单（2026-10-27 评审【中】项，MavlinkLink::setAllowedPeers
+    // 的聚合入口）：对当前全部 UDP 链路即时生效，此后新建的 UDP 链路
+    //（设置页加端口）自动继承。无效地址项被忽略；返回实际生效的地址
+    // 串（QML 据此回显与提示，并持久化"有效集"而非原始输入）。
+    Q_INVOKABLE QVariantList setUdpSourceWhitelist(const QStringList &addrs);
+
     int linkState() const;
     bool serialAvailable() const;
     bool autoConnectEnabled() const;
@@ -91,7 +97,13 @@ private:
     struct LinkEntry {
         QString id;
         MavlinkLink *link = nullptr;
+        // 串口链路重开记忆（0 = 未知）：一键重启/MavlinkLink 内部 stop 都会
+        // 清掉端口名与波特率，编排层必须自己记住，否则"重启链路"会把串口
+        // 连接永久丢掉（用户只能去设置页重连或重启程序）。
+        int serialBaud = 0;
     };
     QList<LinkEntry> m_links;
     bool m_autoConnect = false;
+    // UDP 来源白名单原值（createLink 时套用到新链路；串口链路不适用）
+    QStringList m_udpWhitelist;
 };

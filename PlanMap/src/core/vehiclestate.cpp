@@ -205,6 +205,14 @@ void VehicleState::handleMessage(const mavlink_message_t &msg)
             m_navigationValid = true;
             emit navigationValidChanged();
         }
+        // 油门有效位独立于 navigationValid：GLOBAL_POSITION_INT 只点
+        // 导航位，油门唯一来源是 VFR_HUD——飞控不发 HUD 时油门柱必须
+        // 显示"无数据"而非假 0%（真实状态优先）
+        m_throttleAge.start();
+        if (!m_throttleValid) {
+            m_throttleValid = true;
+            emit throttleValidChanged();
+        }
         emit navigationChanged();
         break;
     }
@@ -828,6 +836,11 @@ void VehicleState::expireStaleData()
         m_navigationValid = false;
         emit navigationValidChanged();
         emit navigationChanged();
+    }
+    if (m_throttleValid && m_throttleAge.isValid()
+        && m_throttleAge.elapsed() > m_staleTimeoutMs) {
+        m_throttleValid = false;
+        emit throttleValidChanged();
     }
     if (m_missionCurrentValid && m_missionCurrentAge.isValid()
         && m_missionCurrentAge.elapsed() > m_staleTimeoutMs) {

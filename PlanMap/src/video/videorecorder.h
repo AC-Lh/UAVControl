@@ -1,0 +1,102 @@
+#pragma once
+
+#include <QByteArray>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QObject>
+#include <QString>
+#include <QVariantList>
+
+// 前置声明隔离 FFmpeg 头（同 AvDecoder 模式：FFmpeg 只出现在 .cpp 的
+// HAVE_FFMPEG 分支内，头文件可被无 FFmpeg 环境的测试工程直接编译）
+struct AVFormatContext;
+
+// 图传录像器：把视频码流录制为 MPEG-TS 文件（零重编码）。
+//
+// 为什么选 TS 而不是 MP4：TS 是自同步流格式，参数集（SPS/PPS）随流内
+// 关键帧携带、无全局头——断电/崩溃截断的文件仍可播放到中断处；MP4 的
+// moov 尾箱在正常 close 前不存在，异常退出 = 整个文件报废。现场录像
+// 恰恰最需要在异常情况下保住已录内容。
+//
+// 两种入口对应两条采集链路（由 VideoController 转发）：
+//   onTsPacket —— SRT 链路：feed 的 frame 本就是 188B TS 包，直写模式
+//                 （TS 包原样拼接即合法文件，零 mux 开销）；
+//   onFrame    —— RTP 链路：Annex-B 裸流，mux 模式（FFmpeg 封装）。
+//                 H264/H265 等到含关键帧（IDR）的帧才开始写——从 P 帧
+//                 起录，直到下个 IDR 之前都解不出来，整段花屏。
+//                 其他编码（测试用 mpeg4 等，无法 NAL 扫描）首帧即写。
+//
+// 状态语义：start() 后 recording=true；mux 模式下 waitingKey=true 表示
+// 还没等到关键帧（文件尚未创建）。流断开时 VideoController 联动 stop：
+// 未写出任何数据的会话不落空文件。
+//
+// 线程模型：全部入口在主线程（VideoController 的帧信号同线程），无锁。
+// 文件写入走 QFile 缓冲（不逐包 flush，stop 时统一落盘）。
+class VideoRecorder : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool recording READ recording NOTIFY stateChanged)
+    Q_PROPERTY(bool waitingKey READ waitingKey NOTIFY stateChanged)
+    Q_PROPERTY(QString filePath READ filePath NOTIFY stateChanged)
+    Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
+    Q_PROPERTY(int elapsedSec READ elapsedSec NOTIFY stateChanged)
+
+public:
+    // 码流类型（onFrame 的 codec 参数；决定 mux 模式是否等待关键帧）
+    enum StreamCodec { CodecH264 = 0, CodecH265 = 1, CodecOther = 2 };
+    Q_ENUM(StreamCodec)
+
+    explicit VideoRecorder(QObject *parent = nullptr);
+    ~VideoRecorder() override;
+
+    bool recording() const { return m_recording; }
+    bool waitingKey() const { return m_waitingKey; }
+    QString filePath() const { return m_filePath; }
+    QString statusText() const { return m_statusText; }
+    int elapsedSec() const;
+
+    // 开始录制（无参：编码类型由首帧携带）。重复 start 幂等返回 true。
+    Q_INVOKABLE bool start();
+    Q_INVOKABLE void stop();
+
+    // 录像根目录（视频/PlanMap/recordings）
+    Q_INVOKABLE QString recordingsRoot() const;
+    // 录像列表：[{name, sizeBytes, modifiedText}]，按修改时间降序
+    Q_INVOKABLE QVariantList listRecordings() const;
+    // 删除录像：fileName 仅允许文件名字符（拒绝路径分隔符防穿越）
+    Q_INVOKABLE bool removeRecording(const QString &fileName);
+    // 容量清理：按修改时间从最旧删起，直到录像总量 ≤ maxBytes。
+    // 返回删除的文件数。start() 每次按 2GB 预算自动调用（长航时录制
+    // 不会吃满现场磁盘）；设置页也可手动调用。
+    Q_INVOKABLE int pruneRecordings(qint64 maxBytes);
+
+    // ---- 帧流入口（VideoController 转发）----
+    // SRT：TS 包直写
+    void onTsPacket(const QByteArray &packet);
+    // RTP：Annex-B 裸流 mux
+    void onFrame(int codec, const QByteArray &annexb, qint64 timestamp);
+
+signals:
+    void stateChanged();
+
+private:
+    void setStatus(const QString &text);
+    void finishSilently();
+    // Annex-B 里是否有关键帧 NAL（H264 type 5；H265 type 19/20）
+    static bool annexbHasKeyFrame(const QByteArray &data, bool h265);
+
+    bool m_recording = false;
+    bool m_waitingKey = false;
+    bool m_directMode = false;         // true=TS 直写（SRT），false=mux（RTP）
+    QString m_filePath;
+    QString m_statusText;
+    QElapsedTimer m_elapsed;
+    bool m_elapsedValid = false;
+
+    QFile m_directFile;                // 直写模式的输出文件
+    // FFmpeg mux 上下文（HAVE_FFMPEG 下有效；无 FFmpeg 时录制退化为
+    // 空操作并提示"解码库未启用"，与 AvDecoder 同一桩纪律）
+    AVFormatContext *m_fmt = nullptr;
+    qint64 m_baseTimestamp = -1;       // mux 模式首帧基准（pts 归零）
+    qint64 m_bytesWritten = 0;
+};

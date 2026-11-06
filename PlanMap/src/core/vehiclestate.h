@@ -41,6 +41,11 @@ class VehicleState : public QObject
     // 空速卡按本位门控显示 "—"，不把无数据伪装成 0 m/s（真实状态优先）。
     Q_PROPERTY(bool airspeedValid READ airspeedValid NOTIFY sysStatusChanged)
     Q_PROPERTY(double throttle READ throttle NOTIFY navigationChanged)
+    // 油门有效性（真实状态优先）：throttle 唯一来源是 VFR_HUD，navigationValid
+    // 会被 GLOBAL_POSITION_INT 单独点亮——不区分的话，飞控不发 VFR_HUD 时
+    // 油门柱显示假 0% 而非"无数据"。独立 valid 位 + 独立 stale 计时
+    //（同 radioStatusValid 模式）。
+    Q_PROPERTY(bool throttleValid READ throttleValid NOTIFY throttleValidChanged)
     Q_PROPERTY(double climbRate READ climbRate NOTIFY navigationChanged)
     Q_PROPERTY(double altitude READ altitude NOTIFY navigationChanged)
     Q_PROPERTY(bool navigationValid READ navigationValid NOTIFY navigationValidChanged)
@@ -182,6 +187,7 @@ public:
     double airspeed() const { return m_airspeed; }
     bool airspeedValid() const { return m_airspeedValid; }
     double throttle() const { return m_throttle; }
+    bool throttleValid() const { return m_throttleValid; }
     double climbRate() const { return m_climbRate; }
     double altitude() const { return m_altitude; }
     bool navigationValid() const { return m_navigationValid; }
@@ -271,6 +277,7 @@ signals:
     void attitudeValidChanged();
     void navigationChanged();
     void navigationValidChanged();
+    void throttleValidChanged();
     void missionChanged();
     void navigationTargetChanged();
     void homeNavigationChanged();
@@ -360,6 +367,8 @@ private:
     double m_airspeed = 0.0;
     bool m_airspeedValid = false;
     double m_throttle = 0.0;
+    bool m_throttleValid = false;
+    QElapsedTimer m_throttleAge;
     double m_climbRate = 0.0;
     double m_altitude = 0.0;
     bool m_navigationValid = false;

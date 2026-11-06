@@ -4,10 +4,13 @@
 
 #include <QElapsedTimer>
 #include <QHostAddress>
+#include <QHostInfo>
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QVariant>
 #include <QVariantList>
+#include <QVector>
 
 class QUdpSocket;
 class QTimer;
@@ -139,6 +142,15 @@ public:
     //            精确端口锁定会误杀；此形态下端口从该 IP 的首包学习）。
     void setLockedPeer(const QHostAddress &addr, quint16 port);
 
+    // UDP 来源白名单（2026-10-27 评审【中】项：无 MAVLINK_PEER 时指令
+    // 目标可被同网段任意主机抢占——把"谁有资格成为指令目标"收敛到
+    // 用户显式信任集）。空表 = 自动学习（SITL 对接便利，现状语义）；
+    // 非空 = 仅接受清单内来源的数据报，其余丢弃计入 packetsRejected。
+    // 仅 UDP 传输有意义（handleDatagram 是 UDP 专用入口，串口不经过）；
+    // 锁定模式（MAVLINK_PEER）比白名单更严，同时配置时锁定优先。
+    // 无效地址项被忽略；重复项去重由调用方（LinkManager）负责。
+    void setAllowedPeers(const QStringList &addrs);
+
     // 已学到的 peer 的本地端口（测试用）
     quint16 localPort() const;
 
@@ -167,6 +179,9 @@ signals:
 
 private slots:
     void onReadyRead();
+    // MAVLINK_PEER 主机名形态的异步解析回调（fromName 同步 DNS 会卡
+    // 主线程，见 applyConfiguredPeer 注释）
+    void onPeerHostResolved(const QHostInfo &info);
 #ifdef HAVE_SERIALPORT
     void onSerialReadyRead();
     // Qt 5.12 枚举名是 SerialPortError（Qt 6 改名 SerialError）
@@ -219,6 +234,10 @@ private:
     bool m_hasPeer = false;
     bool m_peerLocked = false;
     quint16 m_lockPort = 0;   // 锁定时配置的端口；0 = 仅按 IP 锁定（源端口不限）
+    // 来源白名单（setAllowedPeers）：解析后的信任来源集，空 = 不限制
+    QVector<QHostAddress> m_allowedPeers;
+    // MAVLINK_PEER 主机名异步解析期间挂起的端口（解析完成配对锁定）
+    quint16 m_pendingPeerPort = 0;
     quint16 m_listenPort = 0; // 当前监听端口（0 = 未监听）；start 成功时记录
     Transport m_transport = Udp;
     LinkState m_state = Disconnected;

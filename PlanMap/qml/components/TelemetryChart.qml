@@ -1,4 +1,5 @@
 import QtQuick 2.12
+import QtQuick.Window 2.12
 
 // 遥测趋势图（Canvas 自绘双轴折线图）。
 //
@@ -44,9 +45,12 @@ Item {
     // QML 的实例级 handler 会覆盖组件级同名 handler（单一定义语义），
     // 曾经把"抽列+重绘"挂在调用方侧，任何人加一个实例 handler 就会
     // 静默吞掉整条重绘链。
-    onSamplesChanged: refresh()
+    onSamplesChanged: if (visible) refresh()
     onFieldsChanged: refresh()
     Component.onCompleted: refresh()
+    // 页签不可见时不做抽列（1800 点 × 字段的复制在四张图上每 2Hz 白做）；
+    // 重新可见时补一次，保证切回图表页数据是最新的
+    onVisibleChanged: if (visible) refresh()
     onWidthChanged: canvas.requestPaint()
     onHeightChanged: canvas.requestPaint()
     // 主题过渡（P2 双主题）：绘图区底/网格/参考线直接读 Theme token，
@@ -140,14 +144,24 @@ Item {
         anchors.fill: parent
         antialiasing: true
         onAvailableChanged: requestPaint()
+        // 高 DPI 锐化（Qt 5.12 的 Canvas 不感知 devicePixelRatio）：
+        // 画布按物理像素分配，onPaint 里用绝对变换缩回逻辑坐标绘制——
+        // 否则 Windows 150%/200% 缩放下整张曲线图会被纹理放大成软边。
+        readonly property real dpr: Screen.devicePixelRatio > 0
+                                    ? Screen.devicePixelRatio : 1
+        canvasSize: Qt.size(Math.max(1, Math.round(width * dpr)),
+                            Math.max(1, Math.round(height * dpr)))
 
         onPaint: {
             var ctx = getContext("2d")
             var w = width, h = height
+            // setTransform 是绝对值（不是 scale 叠加）：跨帧状态累积不生效
+            ctx.setTransform(1, 0, 0, 1, 0, 0)
+            ctx.clearRect(0, 0, canvasSize.width, canvasSize.height)
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
             var plotL = root.padL, plotR = w - root.padR
             var plotT = root.padT, plotB = h - root.padB
             var plotW = plotR - plotL, plotH = plotB - plotT
-            ctx.clearRect(0, 0, w, h)
             if (plotW < 40 || plotH < 30) return
 
             // 绘图区底：纯色随主题（深色暗板 / 浅色白板）——轴刻度文字走

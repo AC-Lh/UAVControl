@@ -29,5 +29,6 @@ ThemeField 1.0 ThemeField.qml
 ThemeComboBox 1.0 ThemeComboBox.qml
 ThemeCheckBox 1.0 ThemeCheckBox.qml
 FleetPanel 1.0 FleetPanel.qml
+VehicleIcon 1.0 VehicleIcon.qml
 PopupEnterTransition 1.0 PopupEnterTransition.qml
 PopupExitTransition 1.0 PopupExitTransition.qml

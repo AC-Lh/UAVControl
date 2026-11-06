@@ -75,12 +75,14 @@ HEADERS += \
     src/mission/geometryfilehandler.h \
     src/mission/missionfile.h \
     src/video/avdecoder.h \
+    src/video/playbackcontroller.h \
     src/video/rtpdepacketizer.h \
     src/video/rtpsession.h \
     src/video/rtspclient.h \
     src/video/srtreceiver.h \
     src/video/videocontroller.h \
-    src/video/videoimageprovider.h
+    src/video/videoimageprovider.h \
+    src/video/videorecorder.h
 
 SOURCES += \
     src/main.cpp \
@@ -99,12 +101,14 @@ SOURCES += \
     src/mission/geometryfilehandler.cpp \
     src/mission/missionfile.cpp \
     src/video/avdecoder.cpp \
+    src/video/playbackcontroller.cpp \
     src/video/rtpdepacketizer.cpp \
     src/video/rtpsession.cpp \
     src/video/rtspclient.cpp \
     src/video/srtreceiver.cpp \
     src/video/videocontroller.cpp \
-    src/video/videoimageprovider.cpp
+    src/video/videoimageprovider.cpp \
+    src/video/videorecorder.cpp
 
 RESOURCES += qml.qrc
 

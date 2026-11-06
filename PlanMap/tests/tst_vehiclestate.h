@@ -38,6 +38,8 @@ private slots:
     void systemSensorsDistinguishHealthStates();
     // 空速有效性 = SYS_STATUS 差压位三有（无传感器时 VFR_HUD 恒报 0 不可信）
     void airspeedValidFollowsDifferentialPressureBits();
+    // 油门独立有效位（2026-10-29 THR 假读数修复）：仅 VFR_HUD 点亮 + 独立过期
+    void throttleValidTracksVfrHudOnly();
     void sysStatusBecomesStaleMarksSensorsUnknown();
     void ekfFlagsBecomeStale();
     void flightInformationUsesTakeoffTime();

@@ -2,6 +2,7 @@
 
 #include "core/vehicleregistry.h"
 #include "core/vehiclestate.h"
+#include "link/mavlinklink.h"
 #include "mavlinkchannel.h"
 
 #include <QPointer>
@@ -213,4 +214,25 @@ void TestVehicleRegistry::fleetSnapshotListsAllVehiclesSorted()
         QVERIFY(row.contains("heartbeatValid"));
         QVERIFY(row.value("heartbeatValid").toBool());
     }
+}
+
+void TestVehicleRegistry::linkDestroyedClearsRouteBinding()
+{
+    // 链路销毁守卫契约（2026-10-27 评审高危修复）：LinkManager 销毁链路
+    //（deleteLater/delete 均发 destroyed）后，Registry 摘除指向它的绑定
+    // —— linkForSysid 返回 nullptr、sendToSysid 明确失败（宽限窗口内
+    // 不再 UAF）；该机下一帧报文经新链路自然重建绑定。
+    VehicleRegistry registry;
+    auto *link = new MavlinkLink();   // 不 start：无网络副作用
+    registry.handleMessage(heartbeat(1), link);
+    QCOMPARE(registry.linkForSysid(1), link);
+
+    delete link;   // destroyed → 守卫摘绑定（此时对象已不可解引用）
+    QVERIFY(registry.linkForSysid(1) == nullptr);
+    QVERIFY(!registry.sendToSysid(1, heartbeat(1)));
+
+    // 下一帧报文换新链路来：绑定自然重建（摘除 ≠ 永久失联）
+    MavlinkLink rebound;
+    registry.handleMessage(heartbeat(1), &rebound);
+    QCOMPARE(registry.linkForSysid(1), &rebound);
 }

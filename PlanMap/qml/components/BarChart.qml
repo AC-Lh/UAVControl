@@ -1,4 +1,5 @@
 import QtQuick 2.12
+import QtQuick.Window 2.12
 
 // 对比柱状图（Canvas 自绘）——组内横向对比场景（多电池剩余电量等）。
 //
@@ -64,11 +65,18 @@ Item {
         anchors.fill: parent
         antialiasing: true
         onAvailableChanged: requestPaint()
+        // 高 DPI 锐化（同 TelemetryChart）：物理像素画布 + 绝对变换缩回逻辑坐标
+        readonly property real dpr: Screen.devicePixelRatio > 0
+                                    ? Screen.devicePixelRatio : 1
+        canvasSize: Qt.size(Math.max(1, Math.round(width * dpr)),
+                            Math.max(1, Math.round(height * dpr)))
 
         onPaint: {
             var ctx = getContext("2d")
             var w = width, h = height
-            ctx.clearRect(0, 0, w, h)
+            ctx.setTransform(1, 0, 0, 1, 0, 0)
+            ctx.clearRect(0, 0, canvasSize.width, canvasSize.height)
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
             var effMax = root._effMax()
 
             // 左内边距按轴刻度文字宽度自适应：固定 padX=10 时右对齐于 padX-2

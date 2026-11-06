@@ -115,7 +115,7 @@ Item {
             radius: width / 2
             color: "transparent"
             border.width: 1
-            border.color: "#2EFFFFFF"
+            border.color: Theme.gaugeWellRim
         }
     }
 

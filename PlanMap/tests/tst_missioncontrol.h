@@ -34,6 +34,10 @@ private slots:
     void rejectedAckFailsDownload();
     void linkLossAbortsDownload();
     void downloadRejectsWhileUploading();
+    // 机群任务轮询（2026-11-06）：按 sysid 下载的门禁 —— 未绑定链路的
+    // sysid 必须直接拒绝且不占 busy（否则会卡死后续扫描队列），
+    // 非法的 sysid<=0 同理。
+    void fleetDownloadRejectsUnboundSysid();
 
     // 步骤 6：清除任务与设置当前航点（COMMAND_LONG + COMMAND_ACK）
     void clearRejectsWithoutConnectedVehicle();

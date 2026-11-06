@@ -286,6 +286,37 @@ quint16 MavlinkLink::localPort() const
     return m_socket->localPort();
 }
 
+void MavlinkLink::setAllowedPeers(const QStringList &addrs)
+{
+    m_allowedPeers.clear();
+    for (const QString &text : addrs) {
+        const QHostAddress addr(text.trimmed());
+        if (addr.isNull()) {
+            qWarning() << "[MAVLink] whitelist ignores invalid address:"
+                       << text;
+            continue;
+        }
+        m_allowedPeers.append(addr);
+    }
+    qInfo() << "[MAVLink] udp source whitelist ->"
+            << m_allowedPeers.size() << "entries"
+            << (m_allowedPeers.isEmpty()
+                    ? "(empty = auto-learn, no restriction)"
+                    : "(only listed sources accepted)");
+}
+
+void MavlinkLink::onPeerHostResolved(const QHostInfo &info)
+{
+    if (info.error() != QHostInfo::NoError || info.addresses().isEmpty()) {
+        // lookupId 兜底标识本次解析（QHostInfo 不回带查询名）
+        qWarning() << "[MAVLink] cannot resolve MAVLINK_PEER host:"
+                   << "lookup" << info.lookupId()
+                   << "-" << info.errorString();
+        return;
+    }
+    setLockedPeer(info.addresses().first(), m_pendingPeerPort);
+}
+
 QString MavlinkLink::peerText() const
 {
 #ifdef HAVE_SERIALPORT
@@ -607,6 +638,24 @@ void MavlinkLink::handleDatagram(const QByteArray &data,
         return;
     }
 
+    // 来源白名单（未锁定 peer 时的第二道闸，2026-10-29 评审【中】项）：
+    // 仅用户显式信任的来源有资格成为指令目标；锁定模式下不重复判定
+    //（锁定已把来源收敛到单一地址，语义上是白名单的严格子集）。
+    if (!m_peerLocked && !m_allowedPeers.isEmpty()) {
+        bool allowed = false;
+        for (const QHostAddress &addr : m_allowedPeers) {
+            if (addr == sender) {
+                allowed = true;
+                break;
+            }
+        }
+        if (!allowed) {
+            ++m_packetsRejected;
+            emit statisticsChanged();
+            return;
+        }
+    }
+
     rememberPeer(sender, senderPort);
 
     feedBytes(data);
@@ -817,13 +866,14 @@ void MavlinkLink::applyConfiguredPeer()
 
     QHostAddress address(hostText);
     if (address.isNull()) {
-        const QHostInfo info = QHostInfo::fromName(hostText);
-        if (!info.addresses().isEmpty()) {
-            address = info.addresses().first();
-        }
-    }
-    if (address.isNull()) {
-        qWarning() << "[MAVLink] cannot resolve MAVLINK_PEER:" << value;
+        // 主机名形态走异步解析（2026-10-27 评审【低】项）：fromName 是
+        // 同步 DNS，主线程最长可卡数秒（无 DNS 服务器时等超时）。端口
+        // 存挂起成员，结果经 onPeerHostResolved 回主线程后再锁定。
+        // lookupHost 只排任务，构造期（事件循环未启动）调用安全。
+        m_pendingPeerPort = port;
+        qInfo() << "[MAVLink] resolving MAVLINK_PEER host async:" << hostText;
+        QHostInfo::lookupHost(hostText, this,
+                              SLOT(onPeerHostResolved(QHostInfo)));
         return;
     }
     // 显式配置对端 = 语义升级为"锁定"：既预配置指令目标（带端口时），

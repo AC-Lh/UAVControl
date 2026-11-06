@@ -42,28 +42,28 @@ CompassCalibration::CompassCalibration(LinkManager *links,
 
 bool CompassCalibration::canControl() const
 {
-    // 目标机绑定链路判定（多链路形态）：需要 current 才有 sysid 可查——
-    // 无 current 时与"链路未就绪"同判 false
-    if (!m_enabled || !m_registry || !m_registry->current()) {
-        return false;
-    }
-    MavlinkLink *l = m_registry->linkForSysid(
-        static_cast<quint8>(m_registry->current()->sysid()));
-    return l && l->linkState() == MavlinkLink::Connected;
+    return blockReason().isEmpty();
 }
 
 QString CompassCalibration::blockReason() const
 {
     if (!m_enabled) {
-        return QStringLiteral("控制功能未启用，仅限 SITL：请设置 PLANMAP_SITL_CONTROLS=1");
+        return QStringLiteral("控制功能未启用，仅限 SITL");
     }
-    // 与 canControl 等价判定：查目标机绑定链路（需 current 提供 sysid）
-    MavlinkLink *l = (m_registry && m_registry->current())
-        ? m_registry->linkForSysid(
-              static_cast<quint8>(m_registry->current()->sysid()))
-        : nullptr;
+    // 双层链路判定（路线 B）：聚合级（无 sysid 依赖，恢复单链路时代的
+    // 首查语义）→ 目标机绑定级（需 current 的 sysid，后置）。档位与文案
+    // 同 FlightControl/MissionControl 四档同构（2026-10-27 评审 R4：
+    // 旧实现只有绑定级且文案"MAVLink 链路未就绪"与姊妹类措辞漂移）
+    if (!m_registry || m_links->linkState() != MavlinkLink::Connected) {
+        return QStringLiteral("MAVLink 链路未连接");
+    }
+    if (!m_registry->current()) {
+        return QStringLiteral("没有当前飞机");
+    }
+    MavlinkLink *l = m_registry->linkForSysid(
+        static_cast<quint8>(m_registry->current()->sysid()));
     if (!l || l->linkState() != MavlinkLink::Connected) {
-        return QStringLiteral("MAVLink 链路未就绪");
+        return QStringLiteral("目标机链路未连接");
     }
     return QString();
 }

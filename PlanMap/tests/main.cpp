@@ -12,6 +12,7 @@
 #include "tst_mapqml.h"
 #include "tst_flightcontrol.h"
 #include "tst_missioncontrol.h"
+#include "tst_missionfile.h"
 #include "tst_parametercontrol.h"
 #include "tst_compasscalibration.h"
 #include "tst_linkmanager.h"
@@ -23,6 +24,7 @@
 #include "tst_avdecoder.h"
 #include "tst_videocontroller.h"
 #include "tst_srtreceiver.h"
+#include "tst_videorecorder.h"
 
 namespace {
 
@@ -62,6 +64,7 @@ int main(int argc, char *argv[])
     runClass<TestMapQml>("TestMapQml", argc, argv);
     runClass<TestFlightControl>("TestFlightControl", argc, argv);
     runClass<TestMissionControl>("TestMissionControl", argc, argv);
+    runClass<TestMissionFile>("TestMissionFile", argc, argv);
     runClass<TestParameterControl>("TestParameterControl", argc, argv);
     runClass<TestCompassCalibration>("TestCompassCalibration", argc, argv);
     runClass<TestLinkManager>("TestLinkManager", argc, argv);
@@ -73,6 +76,7 @@ int main(int argc, char *argv[])
     runClass<TestAvDecoder>("TestAvDecoder", argc, argv);
     runClass<TestVideoController>("TestVideoController", argc, argv);
     runClass<TestSrtReceiver>("TestSrtReceiver", argc, argv);
+    runClass<TestVideoRecorder>("TestVideoRecorder", argc, argv);
 
     if (!g_wantClass.isEmpty() && g_matched == 0) {
         std::fprintf(stderr,

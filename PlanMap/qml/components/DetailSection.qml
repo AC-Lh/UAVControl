@@ -31,9 +31,15 @@ Rectangle {
     // true 时给每行 Layout.fillHeight，bodyCol 撑满卡高。仪表行文本卡
     // 固定高不撑（保持 false）。
     property bool stretchRows: false
+    // 撑高模式的单行高度上限（2026-11-05 impeccable layout）：
+    // fillHeight 无上限时，高度富余会把 7 行摊到 50-70px 行距——数据散成
+    // 一片、扫读变慢（density 与内容类型失配）。1080P 基准下实际行高约
+    // 24px，本上限不触发；4K/竖向大窗口时封顶，多余空间留在卡片底部。
+    property int maxRowHeight: 9999
     onCompactRowsChanged: _applyRowStyles()
     onDividersChanged: _applyRowStyles()
     onStretchRowsChanged: _applyRowStyles()
+    onMaxRowHeightChanged: _applyRowStyles()
     onChildrenChanged: _applyRowStyles()
     Component.onCompleted: _applyRowStyles()
     function _applyRowStyles() {
@@ -51,6 +57,8 @@ Rectangle {
                 item.divider = section.dividers && !state.first
                 state.first = false
                 item.Layout.fillHeight = section.stretchRows
+                item.Layout.maximumHeight = section.stretchRows
+                                             ? section.maxRowHeight : -1
                 continue
             }
             var sub = item.children

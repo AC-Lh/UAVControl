@@ -827,6 +827,34 @@ void TestVehicleState::airspeedValidFollowsDifferentialPressureBits()
     QVERIFY(!state.airspeedValid());            // 未安装 → 无效
 }
 
+// 油门独立有效位（2026-10-29 THR 假读数修复）：throttle 唯一来源是
+// VFR_HUD——GLOBAL_POSITION_INT 点亮 navigationValid 时不得连带点亮
+// 油门位（否则飞控不发 HUD 时油门柱伪装 0%）；HUD 断流后独立过期。
+void TestVehicleState::throttleValidTracksVfrHudOnly()
+{
+    VehicleState state;
+    QVERIFY(!state.property("throttleValid").toBool());
+
+    // 只有 GLOBAL_POSITION_INT：导航位亮、油门位保持灭（回归核心）
+    state.handleMessage(positionMessage());
+    QVERIFY(state.property("navigationValid").toBool());
+    QVERIFY(!state.property("throttleValid").toBool());
+
+    // VFR_HUD 到达：油门位点亮且读数为包内原值（navigationMessage throttle=30）
+    state.handleMessage(navigationMessage());
+    QVERIFY(state.property("throttleValid").toBool());
+    QCOMPARE(state.property("throttle").toDouble(), 30.0);
+
+    // HUD 断流：独立 stale 计时过期（同 radioStatusValid 模式）
+    VehicleState hudOnly;
+    hudOnly.setStaleTimeoutMs(20);
+    hudOnly.handleMessage(navigationMessage());
+    QVERIFY(hudOnly.property("throttleValid").toBool());
+    QTest::qWait(60);
+    hudOnly.expireStaleData();
+    QVERIFY(!hudOnly.property("throttleValid").toBool());
+}
+
 void TestVehicleState::systemSensorsDistinguishHealthStates()
 {
     const quint32 gyro = MAV_SYS_STATUS_SENSOR_3D_GYRO;
