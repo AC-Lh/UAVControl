@@ -31,6 +31,8 @@ ColumnLayout {
     property bool packVoltageValid: false
     property real packCurrent: 0
     property int batteryRemaining: -1     // -1 = 未上报
+    // 低电阈值（与设置页/告警同一真相，main 注入）
+    property int lowPct: 20
 
     // 四电机身份色（Theme 令牌：info/success/violet/warning，随 UI 主题）
     readonly property var motorColors: [Theme.info, Theme.success, Theme.violet, Theme.warning]
@@ -87,8 +89,8 @@ ColumnLayout {
             text: batteryRemaining >= 0 ? batteryRemaining + "%" : "—"
             font.pixelSize: Theme.fontBody
             font.family: Theme.fontFamilyMono
-            color: batteryRemaining >= 0 && batteryRemaining <= 20
-                   ? Theme.warning : Theme.textSoft
+            color: batteryRemaining >= 0
+                   ? Theme.batteryTierColor(batteryRemaining, lowPct) : Theme.textSoft
         }
 
         Item { Layout.fillWidth: true }

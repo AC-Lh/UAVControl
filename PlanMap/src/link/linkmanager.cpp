@@ -31,6 +31,10 @@ void LinkManager::setupUdpLinks(const QList<quint16> &ports)
 MavlinkLink *LinkManager::createLink(const QString &id)
 {
     auto *link = new MavlinkLink(this);
+    // objectName = 链路 id：VehicleRegistry::linkIdForSysid 经 objectName()
+    // 回报"当前机绑定链路 id"（Registry 只持链路指针，id 由 Manager 唯一
+    // 分配——写进 objectName 让绑定查询不需要 Registry 反向依赖 Manager）
+    link->setObjectName(id);
     LinkEntry entry{id, link};
     m_links.append(entry);
     // UDP 白名单继承（setUdpSourceWhitelist 之后的建链也套同一信任集）

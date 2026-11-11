@@ -424,6 +424,21 @@ QtObject {
     function droneColor(sysid) {
         return droneColors[sysid % droneColors.length]
     }
+
+    // ---- 电量分档（2026-11-06 单一真相）----
+    // 低电阈值可配（appSettings.fleetLowBatteryPct，默认 20；C++/设置页夹紧
+    // 10~40），中电量固定 50。展示层（徽章/电池卡/电机页/预检/仪表）一律走
+    // 这两个函数，禁止再写 20/50 字面量——阈值曾散落 5 处，设置页改了低电
+    // 阈值后各处表现不一致。
+    //   0 低电（< lowPct）  1 中等（< 50）  2 正常
+    readonly property int batteryMidPct: 50
+    function batteryTier(pct, lowPct) {
+        return pct < lowPct ? 0 : pct < batteryMidPct ? 1 : 2
+    }
+    function batteryTierColor(pct, lowPct) {
+        var tier = batteryTier(pct, lowPct)
+        return tier === 0 ? danger : tier === 1 ? warning : success
+    }
     // 规划航线双层描边的外层（内层 = mapRoute）：固定深色把 2px 亮航线
     // 从亮/暗影像底图里"抠"出来——单层细线压卫星影像会糊。与 markerEdge
     // 同属地图叠层固定组，不随主题翻转。
@@ -441,8 +456,9 @@ QtObject {
     // 仍固定不随主题的行业编码：hudSky/hudGround/hudHorizonGreen（天地）、
     // hudNeedle 三件（罗盘红箭头）、hudGold（机身参考）、hudWarning（ADI
     // 俯仰限位）、hudPointerDark（亮天滚转指针）、hudCyan（ADI 指针/读数
-    // 框描边——压在固定天地色上）。库内备用组件（AttitudeIndicator/
-    // SpeedTape/AltitudeTape/竖条族）仍消费 hud* 旧令牌不动。
+    // 框描边——压在固定天地色上）。旧备用组件（AttitudeIndicator/
+    // SpeedTape/AltitudeTape/竖条族）已于 2026-11-06 删除，hud* 令牌
+    // 现由 DronePFD/CompassGauge 等固定编码件消费。
     readonly property color gaugePanel: _tok("gaugePanel")
     readonly property color gaugeBezel: _tok("gaugeBezel")
     readonly property color gaugeTickPri: _tok("gaugeTickPri")
@@ -573,7 +589,7 @@ QtObject {
     // 后：caption 12 恰为 CJK 舒适下限，body 14 对齐浏览器正文惯例，
     // heading 17 与 body 拉开 3px 保持分节层级。
     // 代价：五档全部 +1px 会抬高所有文本行高，右栏详情区在 1080P
-    // 基准下的"五卡不滚动"预算需重新核算（已随本轮截图复核）。
+    // 基准下的"详情卡不滚动"预算需重新核算（已随本轮截图复核）。
     // 紧凑档（0.9）：11/12/13/14/15；大字档（1.15）：14/15/16/17/20。
     //   caption 角标/时间戳 → label 标签/单位 → body 遥测值/正文
     //   → emphasis 告警/小标题 → heading 分节标题

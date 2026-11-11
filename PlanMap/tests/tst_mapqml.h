@@ -77,16 +77,21 @@ private slots:
     void vibrationTelemetryContractIsPresent();
     // 多机地图契约（2026-10-27）：地图显示全机队（其他机小标记，位置无效
     // 不伪装）+ 单击切机链路（switchToFleetVehicle）+ 多机识别色板
-    //（Theme.droneColor 单一真相，三处同源）+ 航线双层描边。
+    //（Theme.droneColor 单一真相，三处同源）+ 航线单层纯色（2026-11-11）。
     void fleetMapMarkersContractIsPresent();
-    // 航线双线与多机同屏契约（2026-10-31）：飞控任务线快照（上传/下载成功
-    // 沿 + 清除任务挂起标记 + 切机清空）+ 他机草稿航线（在线机过滤、识别色
-    // 虚线、文件只读）+ 图例接线。
+    // 航线双线与多机同屏契约（2026-10-31；2026-11-11 单层纯色化）：飞控任务线
+    // 快照（上传/下载成功沿 + 清除任务挂起标记 + 切机清空）+ 他机草稿航线
+    //（在线机过滤、识别色实线、文件只读）+ 图例接线。
     void missionRoutesContractIsPresent();
     // 坐标基准契约（2026-11-04）：高德瓦片 GCJ-02 ↔ 业务数据 WGS84。
     // 投影边界必须转换（机标/航点/航线/轨迹/取点），否则国内系统性偏移
     // 数百米。含 Coords.js 运行时探针（正向值/逆解回归/境外恒等）。
     void mapCoordDatumContractIsPresent();
+    // 链路页"多链路总览"契约（2026-11-11 路线 B 实况）：LinkPanel 只读
+    // 总览卡（状态/主徽标/当前机绑定标识/收丢包）+ main.qml 快照接线
+    //（linksSnapshot 指纹 diff + 1s 节流，页签可见门控）+ C++ 绑定查询
+    //（linkIdForSysid 由 tst_vehicleregistry 覆盖）。
+    void linkOverviewContractIsPresent();
     // P0 操作增强契约（2026-11-04）：起飞前检查卡 / Esc 逐层退出 /
     // 上传后切 AUTO 引导 / 传输失败重试 / 全屏安全条 RTL·LAND 快钮。
     void p0OperationsContractIsPresent();
@@ -99,4 +104,13 @@ private slots:
     // 标记层内嵌旋转）/ 手势（PinchArea 捏合 + 双击缩放 + 单击延时派发）/
     // 测距工具 + 比例尺 / 工具按钮 checkable 三态。
     void mapModesContractIsPresent();
+    // 设置页 P0 完善契约（2026-11-06）：飞控参数备份/恢复（导出·恢复·仅显示
+    // 已修改）+ 录像容量预算/目录/清理 + 呼号离线可编辑（合并列表）。
+    void settingsBackupAndStorageContractIsPresent();
+    // 着陆监控契约（2026-11-06）：低空读数卡 + 硬着陆致命告警 + 接地收尾摘要
+    // + 中止降落快钮 + 全屏安全条读数。
+    void landingMonitorContractIsPresent();
+    // 电量分档单一真相契约（2026-11-06）：Theme.batteryTierColor 是唯一判据，
+    // 徽章/电池卡/电机页/预检全部消费它，禁止再散落 20/50 字面量。
+    void batteryTierSingleTruthContractIsPresent();
 };

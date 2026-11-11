@@ -39,7 +39,9 @@ Item {
     // 断开，只能由外部显式驱动。
     property bool compact: false
     readonly property int _effLabelWidth: compact ? 60 : labelWidth
-    readonly property int _effUnitWidth: compact ? 20 : unitWidth
+    // 紧凑档单位列 28：12px mono 下 "mAh" 约 22px，原 20 在窄列（视频区
+    // 电池余量块 144px 内容宽）会把第三个字母裁出边界（2026-11-10 实测）
+    readonly property int _effUnitWidth: compact ? 28 : unitWidth
 
     // 迷你量级条（2026-10-21 typeset 可视化）：0~1 填充比，<0 不显示
     //（默认纯文字行零侵入）。条横跨行底、紧贴分隔线上方，量程由调用方

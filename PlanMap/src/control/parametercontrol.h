@@ -38,6 +38,10 @@ class ParameterControl : public QObject
     Q_PROPERTY(int progressReceived READ progressReceived NOTIFY stateChanged)
     Q_PROPERTY(int paramCount READ paramCount NOTIFY stateChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
+    // 批量恢复（参数文件 → 飞控）：状态/进度（2026-11-06 设置页参数备份）
+    Q_PROPERTY(int restoreState READ restoreState NOTIFY stateChanged)
+    Q_PROPERTY(int restoreDone READ restoreDone NOTIFY stateChanged)
+    Q_PROPERTY(int restoreTotal READ restoreTotal NOTIFY stateChanged)
 
 public:
     // 读取全部（流式收值）状态
@@ -58,6 +62,15 @@ public:
     };
     Q_ENUM(SingleState)
 
+    // 批量恢复状态（设置页「导出/恢复参数」）
+    enum RestoreState {
+        RestoreIdle = 0,
+        RestoreRunning,
+        RestoreSucceeded,
+        RestoreFailed
+    };
+    Q_ENUM(RestoreState)
+
     ParameterControl(LinkManager *links, VehicleRegistry *registry,
                      bool enabled, QObject *parent = nullptr);
 
@@ -70,6 +83,9 @@ public:
     int progressReceived() const { return m_progressReceived; }
     int paramCount() const { return m_params.size(); }
     QString statusText() const { return m_statusText; }
+    int restoreState() const { return m_restoreState; }
+    int restoreDone() const { return m_restoreDone; }
+    int restoreTotal() const { return m_restoreTotal; }
 
     void setQuietTimeoutMs(int timeoutMs);
     void setStepTimeoutMs(int timeoutMs);
@@ -77,9 +93,23 @@ public:
     Q_INVOKABLE bool requestAll();
     Q_INVOKABLE bool requestRead(const QString &name);
     Q_INVOKABLE bool setParam(const QString &name, double value);
-    // 按名称升序 + 子串过滤（大小写不敏感），每项 {name, value, type}
+    // 按名称升序 + 子串过滤（大小写不敏感），每项 {name, value, type, modified}
+    // modified = 与最近一次"读取全部"得到的基线值不同（用于"仅显示已修改"）
     Q_INVOKABLE QVariantList paramList(const QString &filter) const;
     Q_INVOKABLE double paramValue(const QString &name) const;
+
+    // ---- 参数文件备份/恢复（2026-11-06）----
+    // 目录：文档/PlanMap/params（与任务目录同一惯例：给人拷贝、传同事）
+    Q_INVOKABLE QString paramsRoot() const;
+    // [{name, sizeBytes, sizeText, modifiedText}]，按修改时间降序
+    Q_INVOKABLE QVariantList listParamFiles() const;
+    // 把当前缓存的参数导出为 NAME,VALUE 文本文件（无需链路）
+    Q_INVOKABLE bool exportParams(const QString &fileName);
+    // 解析文件并逐条 PARAM_SET（顺序写入、逐条等飞控确认）：
+    //   · 只写缓存里存在的参数（类型与名称以外的一律跳过，不盲目发 SET）
+    //   · 与飞控当前值一致的跳过（窄带链路少发无意义报文）
+    Q_INVOKABLE bool startRestore(const QString &fileName);
+    Q_INVOKABLE void cancelRestore();
 
 signals:
     void stateChanged();
@@ -96,7 +126,8 @@ private:
         None,
         BulkRead,
         ReadOne,
-        WriteOne
+        WriteOne,
+        WriteBatch
     };
 
     struct ParamRecord {
@@ -113,6 +144,9 @@ private:
     void finishBulkFailure(const QString &message);
     void finishSingleSuccess();
     void finishSingleFailure(const QString &message);
+    void writeNextRestore();
+    void finishRestoreSuccess();
+    void finishRestoreFailure(const QString &message);
     void watchCurrentVehicle();
 
     LinkManager *m_links = nullptr;
@@ -142,6 +176,22 @@ private:
     int m_stepRetries = 0;
 
     QHash<QString, ParamRecord> m_params;
+    // "读取全部"完成时的基线值（仅值，不含类型）：paramList 的 modified
+    // 依据；切机/清缓存时同步清空
+    QHash<QString, double> m_baseline;
+
+    // 批量恢复队列（顺序写入，逐条等确认）
+    struct RestoreItem {
+        QString name;
+        double value = 0.0;
+    };
+    QList<RestoreItem> m_restoreQueue;
+    int m_restoreIndex = 0;   // 当前在途项下标（0 基）
+    int m_restoreState = RestoreIdle;
+    int m_restoreDone = 0;
+    int m_restoreTotal = 0;
+    int m_restoreSkippedSame = 0;
+    int m_restoreSkippedUnknown = 0;
 
     quint8 m_targetSysid = 0;
     quint8 m_targetComponent = 1;

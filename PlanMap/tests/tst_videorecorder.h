@@ -19,4 +19,7 @@ private slots:
     void playbackReceivesDecodedFrames();
     // 容量清理：按修改时间从最旧删起，保留最新录像（长航时录制不吃满磁盘）
     void pruneKeepsNewestWithinBudget();
+    // 录像容量预算可配（2026-11-06 设置页）：默认 2048、夹紧、起录前按预算清理
+    void budgetMbIsConfigurableAndClamped();
+    void startPrunesByConfiguredBudget();
 };

@@ -57,6 +57,13 @@ public:
     // 实现在 cpp：向上转型需要完整类型，前置声明下头文件内联编译不过。
     Q_INVOKABLE QObject *qmlVehicle(int sysid) const;
 
+    // 当前机绑定链路 id（2026-11-11 链路页"多链路总览"卡）：返回该机
+    // 绑定链路的 id（"udp:14550"/"serial:COM5"）；无绑定/链路未命名
+    // 返回空串。Q_INVOKABLE 不建绑定依赖——QML 用节流 Timer 命令式刷新
+    //（与 linksSnapshot 同一套惯例）。实现在 cpp：objectName() 经链路
+    // 指针调用，需完整类型。
+    Q_INVOKABLE QString linkIdForSysid(int sysid) const;
+
     // ---- 机群面板（QML FleetDrawer）----
     // 手动切换"当前飞机"：机群面板点行即切监控对象。未知 sysid 返回 false
     // 不动 current；切换成功发 currentChanged（下游 root.vehicle/控制类

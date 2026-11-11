@@ -31,8 +31,8 @@ QML 只做呈现，禁止在 UI 层发明派生数据（地面站估算除外，
 
 | 数据维度 | C++ 来源（Q_PROPERTY） | 展示组件 | 所在位置 |
 |---|---|---|---|
-| 姿态 roll/pitch/yaw | `attitudeValid` 门控 | AttitudeIndicator（军标玻璃 HUD） | 图传区、看板 |
-| 航向 | `navigationValid` 门控 | CompassGauge + AltitudeTape | 图传区、看板 |
+| 姿态 roll/pitch/yaw | `attitudeValid` 门控 | DronePFD 内建姿态区（旧 AttitudeIndicator 已于 2026-11-06 删除） | 右栏仪表簇 |
+| 航向 | `navigationValid` 门控 | CompassGauge（高度由 DronePFD 高度带承载） | 右栏仪表簇 |
 | 位置/轨迹 | lat/lon/flightTrail | 地图标记 + 橙色轨迹线 + 蓝色航线 | 地图 |
 | 高度/地速/升降/电压/剩余/RSSI 趋势 | UI 层 2Hz 采样缓冲（1800 点 = 15 分钟） | TelemetryChart（Canvas 双轴折线） | 曲线页、看板缩略 |
 | 传感器健康四态 | sensorHealth（SYS_STATUS） | PieChart 占比 + 详情列表 | 看板、详情 |
@@ -116,7 +116,7 @@ QML 只做呈现，禁止在 UI 层发明派生数据（地面站估算除外，
 1. Theme.qml 全部令牌加 light 分支（约 35 个令牌 × 2 值）
 2. main.qml 40 种硬编码色值逐一收敛到 Theme 令牌（先 grep `#[0-9A-Fa-f]{6}` 盘点）
 3. TelemetryChart/PieChart/BarChart 的 rgba 底色改为 Theme.overlay 类令牌
-4. HUD 组件（AttitudeIndicator/CompassGauge/AltitudeTape）**保持深色不变**（军标识别性）
+4. HUD 组件（CompassGauge/DronePFD）**保持深色不变**（军标识别性；旧 AttitudeIndicator/AltitudeTape/SpeedTape 已于 2026-11-06 删除）
 5. 增加切换按钮 + QSettings 记忆；用视觉代理截图逐一页签核对
 6. 契约测试加"禁止新增硬编码色值"守护（grep 断言）
 

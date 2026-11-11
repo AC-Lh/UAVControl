@@ -79,6 +79,17 @@ QObject *VehicleRegistry::qmlVehicle(int sysid) const
     return vehicle(static_cast<quint8>(sysid));
 }
 
+// 当前机绑定链路 id（2026-11-11 链路页"多链路总览"卡）：经链路指针的
+// objectName() 回报 id（LinkManager::createLink 写入）。无绑定返回空串；
+// 链路销毁摘绑定后同样空串（destroyed 清理路径覆盖，宽限窗口内 UI 显示
+// "未绑定"，下一帧报文自然重绑刷新）。
+QString VehicleRegistry::linkIdForSysid(int sysid) const
+{
+    if (sysid < 0 || sysid > 255) return QString();
+    MavlinkLink *link = m_vehicleLinks.value(static_cast<quint8>(sysid));
+    return link ? link->objectName() : QString();
+}
+
 void VehicleRegistry::expireStaleData()
 {
     for (VehicleState *state : m_vehicles) {

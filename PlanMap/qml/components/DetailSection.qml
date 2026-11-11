@@ -13,11 +13,10 @@ Rectangle {
     id: section
 
     property string title: ""
-    // 标题旁英文缩写（2026-10-19 设计图对齐：仪表簇文本卡与详情分节
-    // 标题统一"中文 + EN"双语文案，如"导航 NAV"）。空 = 不显示。
-    property string subtitle: ""
-    // 标题行右端身份状态点（2026-10-20 设计图：详情五卡/仪表文本卡标题
-    // 带彩色圆点做分节身份）。空 = 不显示；颜色一律由消费方传 Theme 令牌。
+    // 标题行右端状态灯（2026-11-10 用户要求：原"中文+EN"的英文缩写退役，
+    // 彩色身份点改为红黄绿健康指示灯）。空 = 不显示；颜色由消费方按真实
+    // 数据状态传 Theme 令牌（success/warning/danger；无数据用 borderStrong
+    // 灰灯——无数据不伪装正常，PRODUCT.md 真实状态优先）。
     property string dotColor: ""
     // 行紧凑模式转发（2026-10-20 详情 5 列）：true 时遍历把 bodyCol 内
     // 所有 TelemetryRow.compact 置 true（caption 字号 + 窄列）。集中转发
@@ -91,8 +90,8 @@ Rectangle {
         anchors.margins: Theme.spaceMD
         spacing: Theme.spaceSM
 
-        // 标题行：中文名 + 英文缩写（同排 RowLayout，不可见项自动跳位；
-        // 禁止条件 margin/互相锚定）。缩写走 caption 档次亮色弱化层级。
+        // 标题行：中文名 + 右端状态灯（同排 RowLayout，不可见项自动跳位；
+        // 禁止条件 margin/互相锚定）。
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spaceSM
@@ -104,18 +103,12 @@ Rectangle {
                 color: Theme.textSecondary
                 Layout.fillWidth: true
             }
-            Text {
-                visible: section.subtitle !== ""
-                text: section.subtitle
-                font.pixelSize: Theme.fontCaption
-                font.family: Theme.fontFamilyMono
-                color: Theme.textSoft
-            }
-            // 身份状态点（同锚点多元素收进 RowLayout，不可见自动跳位）
+            // 状态灯（同锚点多元素收进 RowLayout，不可见自动跳位）：
+            // 10px 圆灯比原 7px 身份点大一档，红黄绿一眼可判
             Rectangle {
                 visible: section.dotColor !== ""
                 Layout.alignment: Qt.AlignVCenter
-                width: 7; height: 7; radius: 3.5
+                width: 10; height: 10; radius: 5
                 color: section.dotColor
             }
         }

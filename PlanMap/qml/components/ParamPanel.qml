@@ -29,14 +29,30 @@ ColumnLayout {
     spacing: _gap
 
     property var paramModel: []
+    // "仅显示已修改"（2026-11-06）：只列与最近一次读取全部时的基线不同的
+    // 参数；基线来自 C++（paramList 的 modified 角色），切机后自动清空。
+    property bool modifiedOnly: false
+    // 参数备份文件列表（恢复对话框数据源；Q_INVOKABLE，打开时手动刷新）
+    property var paramFileModel: []
+    function refreshParamFiles() {
+        paramFileModel = parameterControl.listParamFiles()
+    }
     function refreshParams() {
         // model 整体替换会把 ListView 拉回顶部：
         // 单条写入触发的刷新不能打断用户浏览，
         // 保存并恢复浏览位置（首次无内容时是 0，无副作用）
         const savedY = paramListView.contentY
         const savedIndex = paramListView.currentIndex
-        paramModel = parameterControl.paramList(
-            paramFilterField.text)
+        var list = parameterControl.paramList(paramFilterField.text)
+        if (modifiedOnly) {
+            var filtered = []
+            for (var i = 0; i < list.length; ++i) {
+                if (list[i].modified === true)
+                    filtered.push(list[i])
+            }
+            list = filtered
+        }
+        paramModel = list
         paramListView.currentIndex = savedIndex
         paramListView.contentY = savedY
     }
@@ -102,6 +118,37 @@ ColumnLayout {
                 }
             }
 
+            // 参数备份/恢复（2026-11-06）：导出仅需本地缓存（离线可用）；
+            // 恢复走逐条 PARAM_SET + 回读确认，受同一 canControl 门禁
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spacePill
+                ActionButton {
+                    text: "导出到文件"
+                    implicitHeight: root._btnHeight
+                    font.pixelSize: Theme.fontEmphasis
+                    Layout.fillWidth: true
+                    enabled: parameterControl.paramCount > 0
+                    baseColor: Theme.border
+                    pressedColor: Theme.surfacePressed
+                    onClicked: exportDialog.open()
+                }
+                ActionButton {
+                    text: "从文件恢复"
+                    implicitHeight: root._btnHeight
+                    font.pixelSize: Theme.fontEmphasis
+                    Layout.fillWidth: true
+                    enabled: parameterControl.canControl
+                              && parameterControl.paramCount > 0
+                    baseColor: Theme.border
+                    pressedColor: Theme.surfacePressed
+                    onClicked: {
+                        root.refreshParamFiles()
+                        restoreDialog.open()
+                    }
+                }
+            }
+
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Theme.spaceSM
@@ -113,19 +160,192 @@ ColumnLayout {
                     placeholderText: "按名称过滤（大小写不敏感）"
                     onTextChanged: root.refreshParams()
                 }
+                ThemeCheckBox {
+                    text: "仅显示已修改"
+                    checked: root.modifiedOnly
+                    onToggled: {
+                        root.modifiedOnly = checked
+                        root.refreshParams()
+                    }
+                }
             }
 
             // 状态行：传输中 / 完成文案（失败红字）
             Text {
                 visible: parameterControl.bulkState !== 0
                          || parameterControl.singleState !== 0
+                         || parameterControl.restoreState !== 0
                 text: parameterControl.statusText
                 font.pixelSize: Theme.fontLabel
                 color: (parameterControl.bulkState === 3
-                        || parameterControl.singleState === 3)
+                        || parameterControl.singleState === 3
+                        || parameterControl.restoreState === 3)
                        ? Theme.danger : Theme.textSecondary
                 Layout.fillWidth: true
                 elide: Text.ElideRight
+            }
+        }
+    }
+
+    // ---- 导出对话框：只填文件名，文件落在 params 目录（与任务同惯例）----
+    Dialog {
+        id: exportDialog
+        anchors.centerIn: parent
+        modal: true
+        width: Math.round(420 * Theme.screenScale)
+        // 显式高度：Dialog 自适应高度会与 contentItem 的 wrap 文本
+        // 构成 implicitHeight 绑定环（探针实测加载即报），固定高度规避
+        height: Math.round(228 * Theme.screenScale)
+        padding: Theme.spaceMD
+        enter: PopupEnterTransition { }
+        exit: PopupExitTransition { }
+        background: Rectangle {
+            color: Theme.surfaceRaised
+            radius: Theme.radiusCard
+            border.width: 1
+            border.color: Theme.borderStrong
+        }
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceSM
+            Text {
+                text: "导出参数备份"
+                font.pixelSize: Theme.fontHeading; font.bold: true
+                color: Theme.textPrimary
+            }
+            Text {
+                text: "保存为文本文件（每行 NAME,VALUE），目录："
+                      + parameterControl.paramsRoot()
+                font.pixelSize: Theme.fontLabel
+                color: Theme.textSecondary
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            ThemeField {
+                id: exportNameField
+                Layout.fillWidth: true
+                placeholderText: "备份名称（如 机型-日期）"
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSM
+                Item { Layout.fillWidth: true }
+                ActionButton {
+                    text: "取消"
+                    implicitHeight: root._btnHeight
+                    font.pixelSize: Theme.fontBody
+                    Layout.preferredWidth: Math.round(80 * Theme.screenScale)
+                    baseColor: Theme.border
+                    pressedColor: Theme.surfacePressed
+                    onClicked: exportDialog.close()
+                }
+                ActionButton {
+                    text: "导出"
+                    implicitHeight: root._btnHeight
+                    font.pixelSize: Theme.fontBody
+                    Layout.preferredWidth: Math.round(80 * Theme.screenScale)
+                    baseColor: Theme.accentDeep
+                    pressedColor: Theme.accent
+                    onClicked: {
+                        if (parameterControl.exportParams(exportNameField.text))
+                            exportDialog.close()
+                    }
+                }
+            }
+        }
+        onOpened: exportNameField.text = ""
+    }
+
+    // ---- 恢复对话框：选文件 → 逐条写入（失败即停，文案含进度）----
+    Dialog {
+        id: restoreDialog
+        anchors.centerIn: parent
+        modal: true
+        width: Math.round(480 * Theme.screenScale)
+        height: Math.round(420 * Theme.screenScale)
+        padding: Theme.spaceMD
+        enter: PopupEnterTransition { }
+        exit: PopupExitTransition { }
+        background: Rectangle {
+            color: Theme.surfaceRaised
+            radius: Theme.radiusCard
+            border.width: 1
+            border.color: Theme.borderStrong
+        }
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceSM
+            Text {
+                text: "从文件恢复参数"
+                font.pixelSize: Theme.fontHeading; font.bold: true
+                color: Theme.textPrimary
+            }
+            Text {
+                text: "逐条写入飞控并等待回读确认；与飞控现值一致或不在参数表中的行会跳过。"
+                      + "中途失败会立即停下并显示已写入数量。"
+                font.pixelSize: Theme.fontLabel
+                color: Theme.textSecondary
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            Text {
+                visible: root.paramFileModel.length === 0
+                text: "params 目录下暂无 .param 备份文件"
+                font.pixelSize: Theme.fontBody
+                color: Theme.textSecondary
+                Layout.fillWidth: true
+            }
+            // 文件列表自滚动（备份多时不撑高对话框）
+            ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: root.paramFileModel
+                boundsBehavior: Flickable.StopAtBounds
+                spacing: Theme.spacePill
+                ScrollBar.vertical: ScrollBar { }
+
+                delegate: RowLayout {
+                    width: ListView.view.width
+                    spacing: Theme.spaceSM
+                    Text {
+                        text: modelData.name
+                        font.pixelSize: Theme.fontLabel
+                        font.family: Theme.fontFamilyMono
+                        color: Theme.textPrimary
+                        elide: Text.ElideMiddle
+                        Layout.fillWidth: true
+                    }
+                    Text {
+                        text: modelData.sizeText + " · " + modelData.modifiedText
+                        font.pixelSize: Theme.fontCaption
+                        color: Theme.textSecondary
+                    }
+                    ActionButton {
+                        text: "恢复"
+                        implicitHeight: root._szSmall
+                        font.pixelSize: Theme.fontCaption
+                        Layout.preferredWidth: Math.round(64 * Theme.screenScale)
+                        baseColor: Theme.cautionDeep
+                        pressedColor: Theme.cautionDeepPressed
+                        onClicked: {
+                            parameterControl.startRestore(modelData.name)
+                            restoreDialog.close()
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSM
+                Item { Layout.fillWidth: true }
+                ActionButton {
+                    text: "关闭"
+                    implicitHeight: root._btnHeight
+                    font.pixelSize: Theme.fontBody
+                    Layout.preferredWidth: Math.round(80 * Theme.screenScale)
+                    baseColor: Theme.border
+                    pressedColor: Theme.surfacePressed
+                    onClicked: restoreDialog.close()
+                }
             }
         }
     }

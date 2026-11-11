@@ -236,3 +236,30 @@ void TestVehicleRegistry::linkDestroyedClearsRouteBinding()
     registry.handleMessage(heartbeat(1), &rebound);
     QCOMPARE(registry.linkForSysid(1), &rebound);
 }
+
+void TestVehicleRegistry::linkIdForSysidReturnsBoundLinkId()
+{
+    // 绑定链路 id 查询（2026-11-11 链路页"多链路总览"卡）：id 来自
+    // LinkManager::createLink 写入的 objectName；无绑定返回空串；链路
+    // 销毁摘绑定后同样空串（与 linkDestroyedClearsRouteBinding 同路径）。
+    VehicleRegistry registry;
+    // 无绑定：空串（含越界/未注册机）
+    QCOMPARE(registry.linkIdForSysid(1), QString());
+    QCOMPARE(registry.linkIdForSysid(-1), QString());
+    QCOMPARE(registry.linkIdForSysid(300), QString());
+
+    MavlinkLink named;
+    named.setObjectName("udp:14550");
+    registry.handleMessage(heartbeat(1), &named);
+    QCOMPARE(registry.linkIdForSysid(1), QStringLiteral("udp:14550"));
+
+    // 换链路来包 → 绑定随动，id 更新（路线 B：sendToSysid 路由跟着变）
+    auto *other = new MavlinkLink();
+    other->setObjectName("serial:COM5");
+    registry.handleMessage(heartbeat(1), other);
+    QCOMPARE(registry.linkIdForSysid(1), QStringLiteral("serial:COM5"));
+
+    // 链路销毁 → 绑定摘除 → id 回落空串
+    delete other;
+    QCOMPARE(registry.linkIdForSysid(1), QString());
+}

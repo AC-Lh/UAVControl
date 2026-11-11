@@ -40,6 +40,9 @@ class VideoRecorder : public QObject
     Q_PROPERTY(QString filePath READ filePath NOTIFY stateChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
     Q_PROPERTY(int elapsedSec READ elapsedSec NOTIFY stateChanged)
+    // 录像容量预算（MB，2026-11-06 设置页可配）：每次起录前按它清理最旧
+    // 录像，避免长航时录制把现场磁盘吃满。默认 2048（沿用原硬编码）。
+    Q_PROPERTY(int budgetMb READ budgetMb WRITE setBudgetMb NOTIFY budgetChanged)
 
 public:
     // 码流类型（onFrame 的 codec 参数；决定 mux 模式是否等待关键帧）
@@ -54,6 +57,10 @@ public:
     QString filePath() const { return m_filePath; }
     QString statusText() const { return m_statusText; }
     int elapsedSec() const;
+    int budgetMb() const { return m_budgetMb; }
+    // 夹紧到现场可用范围（64 MB ~ 32 GB）：0/负值/超大值一律归位，
+    // 不让一个坏设置变成"每次起录清空全部录像"或"永不清理"。
+    void setBudgetMb(int mb);
 
     // 开始录制（无参：编码类型由首帧携带）。重复 start 幂等返回 true。
     Q_INVOKABLE bool start();
@@ -78,6 +85,7 @@ public:
 
 signals:
     void stateChanged();
+    void budgetChanged();
 
 private:
     void setStatus(const QString &text);
@@ -99,4 +107,5 @@ private:
     AVFormatContext *m_fmt = nullptr;
     qint64 m_baseTimestamp = -1;       // mux 模式首帧基准（pts 归零）
     qint64 m_bytesWritten = 0;
+    int m_budgetMb = 2048;             // 录像容量预算（设置页可配）
 };

@@ -26,16 +26,17 @@ Item {
     // batteryValid / batteryRemaining（-1 = 未报告哨兵，与 BatteryBadge 一致）
     property bool valid: false
     property int percent: -1
+    // 低电阈值（与设置页/告警同一真相，main 注入）
+    property int lowPct: 20
 
     readonly property bool known: valid && percent >= 0
-    // 分档即色：>50 绿 / 20~50 黄 / ≤20 红（<20 即 fatal 低电告警阈值，
-    // 与 BatteryBadge/告警条同源同语义；文字是主编码，颜色辅助）
+    // 分档即色：统一走 Theme.batteryTierColor（低电阈值可配 / 中等 50），
+    // 与徽章/告警/电机页同源；文字是主编码，颜色辅助
     readonly property color levelColor:
         !known             ? Theme.textSecondary
-        : percent < 20     ? Theme.danger
-        : percent < 50     ? Theme.warning
-        :                  Theme.success
-    readonly property bool low: known && percent < 20
+        :                  Theme.batteryTierColor(percent, lowPct)
+    readonly property bool low:
+        known && Theme.batteryTier(percent, lowPct) === 0
     // 点亮格数：10 格满量程；保底 1 格让低电呼吸始终可见（0% 极罕见，
     // 真实枯竭态由红色状态语与 fatal 告警承担）
     property int litCount: known ? Math.max(1, Math.round(percent / 10)) : 0
@@ -162,7 +163,7 @@ Item {
             text: !root.valid ? "无数据"
                 : !root.known ? "余量未报告"
                 : root.low ? "电量低"
-                : root.percent < 50 ? "电量中等"
+                : Theme.batteryTier(root.percent, root.lowPct) === 1 ? "电量中等"
                 : "电量充足"
             font.pixelSize: Theme.fontCaption
             color: root.levelColor

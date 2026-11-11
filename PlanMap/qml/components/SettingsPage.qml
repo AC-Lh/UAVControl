@@ -60,6 +60,13 @@ Rectangle {
     // 默认值 []/null 保证测试探针不注入也能安全实例化
     property var videoPresets: []
     property var saveVideoPresets: null
+    // 机群分类（2026-11-06）：机队快照模型（每行带 sysid/alias 角色）+
+    // 呼号落盘函数，同为 main.qml 注入；null/空默认保证探针安全实例化
+    property var fleetModel: null
+    property var saveFleetAlias: null
+    // 机队内容指纹（main 注入 _lastFleetKey）：呼号合并列表的重算依赖
+    //（ListModel 遍历/get() 不建立绑定，必须显式读指纹）
+    property string fleetRevision: ""
     // 视频回放（2026-10-27）：录像器（列表/删除）与回放控制器（播放/seek），
     // 同为 null 保测试探针安全
     property var recorder: null
@@ -74,6 +81,21 @@ Rectangle {
     // 不做绑定——遍历缓存目录是全目录 IO，绑到属性会高频重算。
     property int cacheSizeMb: 0
     readonly property int cacheLimitMb: 2048
+
+    // ---- 录像存储（2026-11-06 设置页可配）----
+    // 目录与占用在刷新录像列表时一并计算（全目录 IO 不绑属性）；
+    // 容量预算持久化在 store.videoRecordBudgetMb，录像器只执行
+    property string recordingsRootText: ""
+    property double recordingsTotalMb: 0
+    property string recordCleanupNotice: ""
+
+    // 启动即把持久化的容量预算推给录像器，并把越界旧值归一（C++ 夹紧后回写）
+    Component.onCompleted: {
+        if (recorder && store) {
+            recorder.budgetMb = store.videoRecordBudgetMb
+            store.videoRecordBudgetMb = recorder.budgetMb
+        }
+    }
 
     function openPage() {
         refreshCacheSize()
@@ -90,10 +112,19 @@ Rectangle {
     ListModel { id: recordingModel }
     function refreshRecordings() {
         recordingModel.clear()
-        if (!recorder) return
+        recordingsTotalMb = 0
+        if (!recorder) {
+            recordingsRootText = ""
+            return
+        }
+        recordingsRootText = recorder.recordingsRoot()
         var list = recorder.listRecordings()
-        for (var i = 0; i < list.length; ++i)
+        var total = 0
+        for (var i = 0; i < list.length; ++i) {
             recordingModel.append(list[i])
+            total += Number(list[i].sizeBytes)
+        }
+        recordingsTotalMb = Math.round(total / (1024 * 1024) * 10) / 10
     }
     // 回放时间显示 m:ss（mono 字体，数据载体惯例）
     function fmtMs(ms) {
@@ -103,6 +134,54 @@ Rectangle {
 
     function refreshCacheSize() {
         cacheSizeMb = tileDownloader.cacheSizeMB()
+    }
+
+    // 呼号合并列表（2026-11-06）：在册飞机 + 已配置但不在册的 sysid。
+    // 飞机静默 30s 会被 Registry 回收，若只列在册机，离线机的呼号将永远
+    // 无法编辑/删除；合并列表让"先命名、后接入"与"断链后改名"都成立。
+    // 依赖：fleetRevision（在册内容变化）、store.fleetCallsignsJson（改名）、
+    // fleetModel.count（上下线）；缺任一个绑定都不会重算。
+    readonly property var fleetAliasRows: aliasRows()
+    function aliasRows() {
+        var rev = root.fleetRevision
+        var configured = {}
+        if (store && store.fleetCallsignsJson !== "") {
+            try {
+                var parsed = JSON.parse(store.fleetCallsignsJson)
+                if (parsed !== null && typeof parsed === "object")
+                    configured = parsed
+            } catch (e) { configured = {} }
+        }
+        var rows = []
+        var seen = {}
+        if (root.fleetModel) {
+            for (var i = 0; i < root.fleetModel.count; ++i) {
+                var row = root.fleetModel.get(i)
+                var sid = Number(row.sysid)
+                seen[String(sid)] = true
+                // 已保存的 JSON 比模型角色更新（保存后模型要 120ms 才重建）：
+                // 有配置值时优先取 JSON，避免编辑后闪现旧呼号
+                var stored = configured[String(sid)]
+                rows.push({
+                    sysid: sid,
+                    alias: (stored !== undefined)
+                           ? String(stored)
+                           : ((row.alias !== undefined && row.alias !== null)
+                              ? String(row.alias) : ""),
+                    online: Boolean(row.online),
+                    inFleet: true
+                })
+            }
+        }
+        for (var key in configured) {
+            if (seen[key]) continue
+            var n = parseInt(key, 10)
+            if (!(n > 0) || n > 255) continue
+            rows.push({ sysid: n, alias: String(configured[key]),
+                        online: false, inFleet: false })
+        }
+        rows.sort(function(a, b) { return a.sysid - b.sysid })
+        return rows
     }
 
     // 主题应用：与 main.qml 启动逻辑同一套语义（手动档直用含柔雾，
@@ -208,6 +287,10 @@ Rectangle {
         { key: "replay",  name: "视频回放", desc: "图传录像与回放" },
         { key: "link",    name: "数传链路", desc: "UDP/串口多链路管理" },
         { key: "sensor",  name: "传感器", desc: "罗盘与校准" },
+        // 机群（2026-11-06）：呼号表/低电阈值/轮询间隔/面板显示字段。
+        // 机群相关设置此前全部散在代码里（阈值 20 硬编码、轮询 60s 硬编码、
+        // 面板只能显示固定内容），本分类是这些参数的唯一入口
+        { key: "fleet",   name: "机群",   desc: "呼号与机群显示" },
         { key: "params",  name: "飞控参数", desc: "读取与写入飞控参数" },
         // 快捷键一览（2026-11-05）：全库 11 组全局快捷键此前没有任何
         // 界面入口，操作员只能靠记忆或翻文档。只读展示——改键位要动
@@ -597,7 +680,7 @@ Rectangle {
                             Item { Layout.fillWidth: true }
                         }
                         Text {
-                            text: "地图与右侧工作区的宽度分配。地图放大后右栏变窄，详情区五卡会自动回流成两列（需上下滚动才能看全）；宽屏建议「地图略大」以上。全屏与互换态各自独占，不受本项影响。"
+                            text: "地图与右侧工作区的宽度分配。地图放大后右栏变窄，详情区四卡会自动回流成两列（需上下滚动才能看全）；宽屏建议「地图略大」以上。全屏与互换态各自独占，不受本项影响。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -689,15 +772,20 @@ Rectangle {
                                 Layout.fillWidth: true
                                 spacing: Theme.spacePill
                                 Repeater {
-                                    // QGC 式多源（2026-11-05；2026-11-06 加天地图）：
-                                    // 高德两源为 GCJ-02 瓦片，天地图与 OSM 为
-                                     // WGS84 瓦片（与飞控同基准，无国内偏移）
+                                    // QGC 式多源（2026-11-05；2026-11-06 加天地图；
+                                    // 2026-11-11 加 Bing/Google）：高德两源为 GCJ-02
+                                    // 瓦片，天地图/OSM/Bing/Google 为 WGS84 瓦片
+                                    //（与飞控同基准，无国内偏移）
                                     model: [
                                         { label: "高德街道",   value: "gaode_road" },
                                         { label: "高德卫星",   value: "gaode_sat" },
                                         { label: "天地图路网", value: "tianditu_road" },
                                         { label: "天地图影像", value: "tianditu_sat" },
-                                        { label: "OSM",       value: "osm" }
+                                        { label: "OSM",       value: "osm" },
+                                        { label: "Google街道", value: "google_road" },
+                                        { label: "Google卫星", value: "google_sat" },
+                                        { label: "Bing街道",  value: "bing_road" },
+                                        { label: "Bing卫星",  value: "bing_sat" }
                                     ]
                                     delegate: ActionButton {
                                         text: modelData.label
@@ -713,7 +801,7 @@ Rectangle {
                             }
                         }
                         Text {
-                            text: "启动时恢复上次使用的图源；地图工具列「底图源」按钮与 S 键与本项实时联动。高德为 GCJ-02 瓦片（由投影边界自动换算）；天地图与 OSM 为 WGS84 瓦片，与飞控遥测同基准，航点无偏移。"
+                            text: "启动时恢复上次使用的图源；地图工具列「底图源」按钮与 S 键与本项实时联动。高德为 GCJ-02 瓦片（由投影边界自动换算）；天地图、OSM、Bing、Google 为 WGS84 瓦片，与飞控遥测同基准，航点无偏移。Bing 中国节点境内一般直连可用；Google 境内通常需代理网络。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -1236,6 +1324,108 @@ Rectangle {
                         }
                     }
 
+                    // ---- 录像存储（2026-11-06）：目录/占用/容量预算 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text {
+                            text: "录像存储"
+                            font.pixelSize: Theme.fontHeading; font.bold: true
+                            color: Theme.textPrimary
+                        }
+                        Text {
+                            text: "目录：" + (recordingsRootText !== ""
+                                             ? recordingsRootText : "—")
+                            font.pixelSize: Theme.fontLabel
+                            font.family: Theme.fontFamilyMono
+                            color: Theme.textSecondary
+                            wrapMode: Text.WrapAnywhere
+                            Layout.fillWidth: true
+                        }
+                        Text {
+                            text: "共 " + recordingModel.count + " 段 · 占用 "
+                                  + recordingsTotalMb.toFixed(1) + " MB / 预算 "
+                                  + (store ? store.videoRecordBudgetMb : 2048) + " MB"
+                            font.pixelSize: Theme.fontBody
+                            color: Theme.textSecondary
+                            Layout.fillWidth: true
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "容量预算"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            ThemeField {
+                                id: recordBudgetField
+                                Layout.preferredWidth: Math.round(110 * Theme.screenScale)
+                                validator: IntValidator { bottom: 256; top: 8192 }
+                                font.family: Theme.fontFamilyMono
+                                horizontalAlignment: TextInput.AlignHCenter
+                                text: store ? store.videoRecordBudgetMb : 2048
+                                onEditingFinished: {
+                                    if (!store) return
+                                    var v = parseInt(text, 10)
+                                    if (!(v >= 256 && v <= 8192))
+                                        v = store.videoRecordBudgetMb
+                                    store.videoRecordBudgetMb = v
+                                    if (recorder) recorder.budgetMb = v
+                                    text = v
+                                }
+                            }
+                            Text {
+                                text: "MB（256~8192）：每次起录前自动清理最旧录像"
+                                font.pixelSize: Theme.fontBody
+                                color: Theme.textSecondary
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            ActionButton {
+                                text: "打开目录"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(96 * Theme.screenScale)
+                                baseColor: Theme.border
+                                pressedColor: Theme.surfacePressed
+                                enabled: recordingsRootText !== ""
+                                onClicked: if (recordingsRootText !== "")
+                                    Qt.openUrlExternally(
+                                        encodeURI("file:///" + recordingsRootText))
+                            }
+                            ActionButton {
+                                text: "按预算清理旧录像"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(154 * Theme.screenScale)
+                                baseColor: Theme.cautionDeep
+                                pressedColor: Theme.cautionDeepPressed
+                                enabled: Boolean(recorder) && Boolean(store)
+                                onClicked: {
+                                    if (!recorder || !store) return
+                                    var n = recorder.pruneRecordings(
+                                        store.videoRecordBudgetMb * 1024 * 1024)
+                                    recordCleanupNotice = n > 0
+                                        ? "已清理 " + n + " 个旧录像"
+                                        : "未超出预算，无需清理"
+                                    refreshRecordings()
+                                }
+                            }
+                            Text {
+                                visible: recordCleanupNotice !== ""
+                                text: recordCleanupNotice
+                                font.pixelSize: Theme.fontBody
+                                color: Theme.textSecondary
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+
                     // ---- 录像文件列表 ----
                     ColumnLayout {
                         Layout.fillWidth: true
@@ -1248,9 +1438,8 @@ Rectangle {
                         }
                         Text {
                             text: "录像由主界面视频区右上「录制」按钮产生。TS 格式："
-                                  + "异常断电的文件仍可播放到中断处。保存于 "
-                                  + (recorder ? recorder.recordingsRoot() : "视频库")
-                                  + "。录像总量超过 2 GB 时，新一次录制开始前会自动清理最旧文件。"
+                                  + "异常断电的文件仍可播放到中断处。"
+                                  + "总量超过容量预算时，新一次录制开始前自动清理最旧文件。"
                             font.pixelSize: Theme.fontLabel
                             color: Theme.textSecondary
                             wrapMode: Text.WordWrap
@@ -1942,6 +2131,231 @@ Rectangle {
                 }
             }
 
+            // ================= 机群 =================
+            // 2026-11-06 新增：机群相关参数此前全部硬编码在 main.qml
+            //（低电阈值 20、任务轮询 60s、面板固定显示），本分类是唯一入口。
+            // 呼号/阈值/间隔/字段开关全部即时生效 + 即时持久化（无应用按钮）。
+            Flickable {
+                clip: true
+                contentWidth: width
+                contentHeight: fleetCol.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { }
+
+                ColumnLayout {
+                    id: fleetCol
+                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
+                    spacing: Theme.spaceXL
+
+                    // ---- 每机呼号 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "每机呼号"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
+
+                        Text {
+                            text: "呼号只替换界面显示（机群面板 / 地图机标 / 顶栏）；"
+                                  + "任务目录仍按数字 sysid 保存——改名不会让历史航线失联。"
+                                  + "飞机断开后仍在此列出，可继续改名或删除。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+
+                        Text {
+                            text: "暂无飞机。建立 MAVLink 链路后，各机在此列出即可命名。"
+                            font.pixelSize: Theme.fontBody; color: Theme.textSecondary
+                            visible: root.fleetAliasRows.length === 0
+                            Layout.fillWidth: true
+                        }
+
+                        Repeater {
+                            model: root.fleetAliasRows
+
+                            delegate: RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+
+                                // 识别色块：与机群面板/地图机标同一编码
+                                Rectangle {
+                                    Layout.alignment: Qt.AlignVCenter
+                                    width: 10; height: 10; radius: 2
+                                    color: modelData.online ? Theme.droneColor(modelData.sysid)
+                                                            : Theme.borderStrong
+                                }
+                                Text {
+                                    text: "飞机 " + modelData.sysid
+                                          + (modelData.inFleet ? "" : "（离线）")
+                                    font.pixelSize: Theme.fontBody
+                                    color: Theme.textSecondary
+                                    Layout.preferredWidth: Math.round(110 * Theme.screenScale)
+                                    elide: Text.ElideRight
+                                }
+                                ThemeField {
+                                    Layout.fillWidth: true
+                                    maximumLength: 16
+                                    placeholderText: "未命名（显示 飞机 " + modelData.sysid + "）"
+                                    // 别名来自合并行（在册机取模型角色，离线机取
+                                    // 已存 JSON）；保存后靠指纹 + JSON 重算刷新
+                                    text: modelData.alias
+                                    onEditingFinished: {
+                                        if (root.saveFleetAlias)
+                                            root.saveFleetAlias(modelData.sysid, text)
+                                    }
+                                }
+                                // 删除 = 清掉该机呼号（回退为"飞机 N"显示）；
+                                // 仅对已配置的行显示，避免空行误触
+                                ActionButton {
+                                    text: "删除"
+                                    implicitHeight: Math.round(28 * Theme.screenScale)
+                                    font.pixelSize: Theme.fontBody
+                                    Layout.preferredWidth: Math.round(64 * Theme.screenScale)
+                                    baseColor: Theme.dangerDeep
+                                    pressedColor: Theme.dangerDeepPressed
+                                    visible: modelData.alias !== ""
+                                    onClicked: if (root.saveFleetAlias)
+                                        root.saveFleetAlias(modelData.sysid, "")
+                                }
+                            }
+                        }
+                    }
+
+                    // ---- 低电告警阈值 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "低电告警阈值"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
+
+                        Text {
+                            text: "剩余电量低于该值时触发「电池剩余电量低」致命告警，"
+                                  + "电池余量盘同步转红。飞控未上报剩余电量时不告警（没有数据不推结论）。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "阈值"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            ThemeField {
+                                id: fleetLowBatteryField
+                                Layout.preferredWidth: Math.round(100 * Theme.screenScale)
+                                validator: IntValidator { bottom: 10; top: 40 }
+                                font.family: Theme.fontFamilyMono
+                                horizontalAlignment: TextInput.AlignHCenter
+                                text: store ? store.fleetLowBatteryPct : 20
+                                onEditingFinished: {
+                                    if (!store) return
+                                    var v = parseInt(text, 10)
+                                    if (!(v >= 10 && v <= 40))
+                                        v = store.fleetLowBatteryPct
+                                    store.fleetLowBatteryPct = v
+                                    text = v
+                                }
+                            }
+                            Text { text: "%（10~40）"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textSecondary }
+                            Item { Layout.fillWidth: true }
+                        }
+                    }
+
+                    // ---- 他机任务轮询间隔 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "他机任务轮询"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
+
+                        Text {
+                            text: "存在其他在线飞机时，按此周期读回各机飞控里装的任务（地图虚线/实线依据）。"
+                                  + "任务不是高频变化量，周期过短只增加链路负担。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "间隔"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            ThemeField {
+                                id: fleetScanField
+                                Layout.preferredWidth: Math.round(100 * Theme.screenScale)
+                                validator: IntValidator { bottom: 15; top: 300 }
+                                font.family: Theme.fontFamilyMono
+                                horizontalAlignment: TextInput.AlignHCenter
+                                text: store ? store.fleetScanIntervalSec : 60
+                                onEditingFinished: {
+                                    if (!store) return
+                                    var v = parseInt(text, 10)
+                                    if (!(v >= 15 && v <= 300))
+                                        v = store.fleetScanIntervalSec
+                                    store.fleetScanIntervalSec = v
+                                    text = v
+                                }
+                            }
+                            Text { text: "秒（15~300）"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textSecondary }
+                            Item { Layout.fillWidth: true }
+                        }
+                    }
+
+                    // ---- 机群面板显示字段 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "机群面板显示字段"; font.pixelSize: Theme.fontHeading
+                               font.bold: true; color: Theme.textPrimary }
+
+                        Text {
+                            text: "机群列展开时每行的遥测读数。面板只有 280px 宽，建议不超过三项；"
+                                  + "飞控未上报的字段显示「—」，不伪装读数。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+
+                        // BND-2 惯例：checked 只读绑定 store，onToggled 只写 store
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceMD
+                            ThemeCheckBox {
+                                text: "电压"
+                                checked: store ? store.fleetShowVoltage : true
+                                onToggled: if (store) store.fleetShowVoltage = checked
+                            }
+                            ThemeCheckBox {
+                                text: "相对高度"
+                                checked: store ? store.fleetShowAlt : true
+                                onToggled: if (store) store.fleetShowAlt = checked
+                            }
+                            ThemeCheckBox {
+                                text: "距 Home"
+                                checked: store ? store.fleetShowHome : true
+                                onToggled: if (store) store.fleetShowHome = checked
+                            }
+                            ThemeCheckBox {
+                                text: "链路质量"
+                                checked: store ? store.fleetShowRadio : false
+                                onToggled: if (store) store.fleetShowRadio = checked
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                    }
+                }
+            }
+
             // ================= 飞控参数 =================
             // ParamPanel 自管滚动（内部 ListView）+ 填满内容区；
             // parameterControl 是全局 context property，面板内直接读写
@@ -1968,7 +2382,7 @@ Rectangle {
                         model: [
                             { group: "视图与地图", items: [
                                 { keys: "F",   desc: "切换全屏（按当前布局：地图全屏 / 视频全屏）" },
-                                { keys: "S",   desc: "底图源循环：高德路网 → 高德卫星 → OSM" },
+                                { keys: "S",   desc: "底图源循环：高德 → 天地图 → OSM → Google → Bing" },
                                 { keys: "M",   desc: "测距工具开关（再次按下结束并清空测距点）" },
                                 { keys: "Esc", desc: "逐层退出：弹层 → 视频全屏 → 地图全屏 → 互换 → 测距 → 航线编辑" }
                             ]},

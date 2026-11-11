@@ -2,14 +2,13 @@
     <qresource prefix="/">
         <file>qml/main.qml</file>
         <file>qml/components/ActionButton.qml</file>
-        <file>qml/components/AltitudeTape.qml</file>
-        <file>qml/components/SpeedTape.qml</file>
         <file>qml/components/DronePFD.qml</file>
-        <file>qml/components/AttitudeIndicator.qml</file>
         <file>qml/components/RingGauge.qml</file>
-        <file>qml/components/ZoneBarGauge.qml</file>
+        <file>qml/components/AltitudeStrip.qml</file>
+        <file>qml/components/SpeedArc.qml</file>
+        <file>qml/components/SegmentedRing.qml</file>
+        <file>qml/components/DistanceBar.qml</file>
         <file>qml/shaders/ring.frag</file>
-        <file>qml/components/VerticalBarGauge.qml</file>
         <file>qml/components/TelemetryRow.qml</file>
         <file>qml/components/TelemetryCard.qml</file>
         <file>qml/components/TelemetryChart.qml</file>

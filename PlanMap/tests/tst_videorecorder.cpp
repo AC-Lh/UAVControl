@@ -248,3 +248,43 @@ void TestVideoRecorder::pruneKeepsNewestWithinBudget()
 
     QDir(root).removeRecursively();
 }
+
+void TestVideoRecorder::startPrunesByConfiguredBudget()
+{
+    QStandardPaths::setTestModeEnabled(true);
+    VideoRecorder rec;
+    const QString root = rec.recordingsRoot();
+    QDir(root).removeRecursively();
+    QDir().mkpath(root);
+    // 预算调到 64 MB 下限，造一个 65 MB 的旧录像（resize 走稀疏文件，
+    // 不真占磁盘）——起录前必须被按预算清掉
+    rec.setBudgetMb(64);
+    const QString oldPath = root + QStringLiteral("/rec_old.ts");
+    {
+        QFile f(oldPath);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QVERIFY(f.resize(65LL * 1024 * 1024));
+    }
+    QVERIFY(rec.start());
+    QVERIFY(!QFile::exists(oldPath));
+    QVERIFY(rec.statusText().contains(QStringLiteral("已清理")));
+    rec.stop();
+    QDir(root).removeRecursively();
+}
+
+void TestVideoRecorder::budgetMbIsConfigurableAndClamped()
+{
+    VideoRecorder rec;
+    QCOMPARE(rec.budgetMb(), 2048);   // 默认沿用原 2GB 硬编码
+    QSignalSpy spy(&rec, &VideoRecorder::budgetChanged);
+    rec.setBudgetMb(512);
+    QCOMPARE(rec.budgetMb(), 512);
+    QCOMPARE(spy.count(), 1);
+    rec.setBudgetMb(0);               // 下限夹紧
+    QCOMPARE(rec.budgetMb(), 64);
+    rec.setBudgetMb(-5);              // 已在下限：不再发信号
+    QCOMPARE(rec.budgetMb(), 64);
+    QCOMPARE(spy.count(), 2);
+    rec.setBudgetMb(999999);          // 上限夹紧
+    QCOMPARE(rec.budgetMb(), 32768);
+}

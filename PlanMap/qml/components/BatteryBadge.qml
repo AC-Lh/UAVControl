@@ -12,8 +12,8 @@ import QtQuick.Layouts 1.12
 //   电压有效性按 >0 判定（不引入 C++ 新属性，0 不是可信电压）；
 //   剩余 <0 视为未报告（与 VehicleState 哨兵一致），此时只显示电压、
 //   颜色用中性 —— 没有数据不能推出"电量好"。
-// 颜色语义（有剩余读数时）：>50% 绿 / 20~50% 黄 / <20% 红；
-// 文字是主编码，颜色辅助（色盲/强光可读）。
+// 颜色语义（有剩余读数时）：走 Theme.batteryTierColor（低电阈值可配 /
+// 中等 50，单一真相）；文字是主编码，颜色辅助（色盲/强光可读）。
 Rectangle {
     id: root
     implicitWidth: contentRow.implicitWidth + 16
@@ -22,20 +22,21 @@ Rectangle {
     property bool valid: false
     property real voltage: 0
     property int remaining: -1        // -1 = 未报告（哨兵，与 VehicleState 一致）
+    // 低电阈值（与设置页/告警同一真相，main 注入 appSettings.fleetLowBatteryPct）
+    property int lowPct: 20
     // S2 压降速率（V/min，负 = 下降）。由调用方从采样缓冲做 80s 差分。
     // ≤ -0.1 V/min 视为压降异常先兆（单节故障/大电流），徽章橙色示警。
     property real drainRate: 0
+
     readonly property bool drainAlarming: drainRate <= -0.1
 
     readonly property bool voltageKnown: valid && voltage > 0
     readonly property bool remainingKnown: valid && remaining >= 0
 
-    // 状态色：无数据灰；有剩余按阈值；只有电压时中性亮色（不作好坏判断）
+    // 状态色：无数据灰；有剩余走统一分档；只有电压时中性亮色（不作好坏判断）
     readonly property color levelColor:
         !valid              ? Theme.textSecondary
-        : remainingKnown    ? (remaining < 20 ? Theme.danger
-                              : remaining < 50 ? Theme.warning
-                              : Theme.success)
+        : remainingKnown    ? Theme.batteryTierColor(remaining, lowPct)
         : voltageKnown      ? Theme.textPrimary
         : Theme.textSecondary
 
@@ -43,11 +44,12 @@ Rectangle {
     color: Theme.bgDeep
     border.width: 1
     // 边框随状态：压降异常先兆 = 橙（比剩余色阶优先——趋势比瞬时值更早暴露问题）；
-    // <20% 暗红；其余中性。状态切换 150ms 过渡：平滑传达"进入告警态"，
+    // 低电档暗红；其余中性。状态切换 150ms 过渡：平滑传达"进入告警态"，
     // 色变本身的注意力引导保留（不是装饰）
     Behavior on border.color { ColorAnimation { duration: 150 } }
     border.color: drainAlarming ? Theme.warningDeep
-                  : remainingKnown && remaining < 20 ? Theme.alarmEdge : Theme.border
+                  : remainingKnown && Theme.batteryTier(remaining, lowPct) === 0
+                    ? Theme.alarmEdge : Theme.border
 
     RowLayout {
         id: contentRow

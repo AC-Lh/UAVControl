@@ -14,9 +14,12 @@ import QtQuick.Layouts 1.12
 //   · 全屏态（地图/视频全屏）整列隐藏，布局忽略不可见项，空间全额让出。
 //
 // 数据契约（与 main.qml 接线、tst_mapqml 锚定一致）：
-//   model = droneModel（sysid/callsign/armed/online 四角色，机队单一事实）
+//   model = droneModel（sysid/callsign/alias/armed/online 角色，机队单一事实；
+//   callsign 是历史命名的**飞行模式名**，alias 才是每机呼号）
 //   currentSysid = root.activeDroneSysid（0 = 未连接，无行高亮）
 //   videoUrlFor(sysid) = 每机记忆的视频地址（"" = 无记忆）→ 行内 ▣ 标记
+//   aliasFor(sysid) = 每机呼号（"" = 未配置 → 显示"飞机 N"）
+//   vehicleFor(sysid) = 该机 VehicleState（遥测指标行取实时值；null = 不可达）
 //   点行 → switchRequested(sysid)（main 切 current + 按需重连视频）
 //   空态必须引导接入（"无飞机在线"），不留白板。
 Rectangle {
@@ -40,6 +43,36 @@ Rectangle {
     }
     // 每机视频地址查询（main.qml 注入 fleetVideoUrl，避免组件直读设置库）
     property var videoUrlFor: function(sysid) { return "" }
+    // 每机呼号查询（main.qml 注入 fleetAlias；"" = 未配置）
+    property var aliasFor: function(sysid) { return "" }
+    // 每机遥测对象查询（main.qml 注入 vehicleRegistry.qmlVehicle；
+    // 对象回收竞态下可能是 null/undefined——消费一律经 Boolean 归一）
+    property var vehicleFor: function(sysid) { return null }
+    // 指标行字段开关（设置页「机群」分类，main.qml 注入 appSettings）
+    property bool showVoltage: true
+    property bool showAlt: true
+    property bool showHome: true
+    property bool showRadio: false
+    readonly property bool metricsEnabled:
+        showVoltage || showAlt || showHome || showRadio
+    // 指标行文本：启用字段按固定顺序拼接，无效读数显式 "—"（真实状态
+    // 优先，不伪装正常读数）。短标签压 280px 列宽（全称在设置页勾选项）。
+    function metricsText(vs) {
+        if (!vs) return ""
+        var parts = []
+        if (root.showVoltage)
+            parts.push("电" + (vs.batteryValid && vs.batteryRemaining >= 0
+                               ? vs.batteryRemaining + "%" : "—"))
+        if (root.showAlt)
+            parts.push("高" + (vs.positionValid
+                               ? Math.round(vs.altRel) + "m" : "—"))
+        if (root.showHome)
+            parts.push("距" + (vs.homeNavigationValid
+                               ? Math.round(vs.homeDistance) + "m" : "—"))
+        if (root.showRadio)
+            parts.push("信" + (vs.radioStatusValid ? vs.radioRssi : "—"))
+        return parts.join(" · ")
+    }
     property bool touchMode: false
 
     readonly property int railW: 26
@@ -142,7 +175,23 @@ Rectangle {
 
                     delegate: Rectangle {
                         Layout.fillWidth: true
-                        implicitHeight: root.touchMode ? 44 : 42
+                        // 呼号显示名：别名优先，未配置回"飞机 N"（唯一入口）。
+                        // 绑定依赖 fleetCallsignsJson（aliasFor 内部读到），
+                        // 设置页改呼号即时刷新，不必等模型重建
+                        readonly property string displayName: {
+                            var a = root.aliasFor(model.sysid)
+                            return (a && a !== "") ? a : "飞机 " + model.sysid
+                        }
+                        // 每机遥测对象：指标行取实时值（位置/电量/Home/电台
+                        // 各自 NOTIFY 直连本行，不走 ListModel 静态快照）
+                        readonly property var vs: root.vehicleFor(model.sysid)
+                        // 指标行只在在线机显示：离线机的"无数据"已在副行
+                        // 明示，再铺一行 "—" 只是噪声
+                        readonly property bool metricsVisible:
+                            model.online && root.metricsEnabled
+                        // 行高随指标行增长（内容驱动，触摸档下限 44 不变）
+                        implicitHeight: Math.max(root.touchMode ? 44 : 42,
+                                                 infoCol.implicitHeight + Theme.spaceXS * 2)
                         radius: 8
                         // 选中/悬停底色过渡 90ms（与 ActionButton/DetailTabButton
                         // 同一惯例——状态切换不闪烁）
@@ -158,7 +207,7 @@ Rectangle {
                         Keys.onReturnPressed: root.switchRequested(model.sysid)
                         Keys.onEnterPressed: root.switchRequested(model.sysid)
                         Accessible.role: Accessible.ListItem
-                        Accessible.name: "飞机 " + model.sysid + "，"
+                        Accessible.name: displayName + "，"
                             + (model.online ? (model.armed ? "已解锁" : "已上锁")
                                             : "无数据")
                             + (model.sysid === root.currentSysid
@@ -177,10 +226,11 @@ Rectangle {
                                 color: model.online ? Theme.droneColor(model.sysid) : Theme.borderStrong
                             }
                             ColumnLayout {
+                                id: infoCol
                                 spacing: 0
                                 Layout.fillWidth: true
                                 Text {
-                                    text: "飞机 " + model.sysid
+                                    text: displayName
                                           + (model.sysid === root.currentSysid ? "  ·  当前" : "")
                                     font.pixelSize: Theme.fontBody
                                     font.bold: model.sysid === root.currentSysid
@@ -194,6 +244,17 @@ Rectangle {
                                           : "无数据"
                                     font.pixelSize: Theme.fontCaption
                                     color: model.armed && model.online ? Theme.danger : Theme.textSecondary
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                                // 遥测指标行（设置页勾选显示哪些字段）；
+                                // 等宽字体 + mono 数据惯例，无效读数显式 "—"
+                                Text {
+                                    visible: metricsVisible
+                                    text: root.metricsText(vs)
+                                    font.pixelSize: Theme.fontCaption
+                                    font.family: Theme.fontFamilyMono
+                                    color: Theme.textSecondary
                                     elide: Text.ElideRight
                                     Layout.fillWidth: true
                                 }

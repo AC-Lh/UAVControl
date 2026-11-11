@@ -78,15 +78,28 @@ QString VideoRecorder::recordingsRoot() const
     return recordingsDir();
 }
 
+void VideoRecorder::setBudgetMb(int mb)
+{
+    // 64 MB 下限：低于一次性录制时长的预算会导致刚录就删；
+    // 32 GB 上限：再大就不是"预算"而是等同永不清理。
+    const int clamped = qBound(64, mb, 32768);
+    if (clamped == m_budgetMb) {
+        return;
+    }
+    m_budgetMb = clamped;
+    emit budgetChanged();
+}
+
 bool VideoRecorder::start()
 {
     if (m_recording) {
         return true;   // 幂等
     }
 #ifdef HAVE_FFMPEG
-    // 长航时录制不能把现场磁盘吃满：每次起录先按 2GB 预算清理最旧录像。
-    // 清理动作在状态行可见（删了几个文件），不是静默删除。
-    const qint64 budget = 2LL * 1024 * 1024 * 1024;
+    // 长航时录制不能把现场磁盘吃满：每次起录先按预算（设置页可配，
+    // 默认 2GB）清理最旧录像。清理动作在状态行可见（删了几个文件），
+    // 不是静默删除。
+    const qint64 budget = static_cast<qint64>(m_budgetMb) * 1024 * 1024;
     const int pruned = pruneRecordings(budget);
     const QString stamp = QDateTime::currentDateTime()
                               .toString(QStringLiteral("yyyyMMdd_hhmmss"));

@@ -146,9 +146,9 @@ void TestMapQml::telemetryDataBindingsContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("root.vehicle.flightTimeValid")));
     QVERIFY(source.contains(QStringLiteral("root.vehicle.flightTimeSeconds")));
 
-    // 电池（2026-10-20 设计图：动力电池卡固定七行，已耗电量取首包
-    // consumedMah）；HDOP 缺失值（哨兵）显示 "—"（顶栏 GPS 徽章）
-    QVERIFY(source.contains(QStringLiteral("root.vehicle.batteries[0].consumedValid")));
+    // 电池（2026-11-10 动力电池卡删除、电池余量块只留电池条：功率/电流/
+    // 耗电量明细行退役）；HDOP 缺失值（哨兵）显示 "—"（顶栏 GPS 徽章）
+    QVERIFY(source.contains(QStringLiteral("id: batteryBlock")));
     QVERIFY(source.contains(QStringLiteral("root.vehicle.hdopValid")));
 
     // GPS 状态徽章：定位质量提升到全局状态栏，fix/星数/HDOP 由徽章直绑
@@ -169,10 +169,9 @@ void TestMapQml::instrumentValidityContractIsPresent()
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
     QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
 
-    const QString attitude = qmlSource(QStringLiteral(":/qml/components/AttitudeIndicator.qml"));
-    QVERIFY2(!attitude.isEmpty(), "AttitudeIndicator.qml must be available to the test");
-    QVERIFY(attitude.contains(QStringLiteral("property bool valid")));
-    QVERIFY(attitude.contains(QStringLiteral("等待姿态")));
+    // 姿态仪组件已退役（2026-11-06 清理未实例化仪表）：主界面姿态由
+    // DronePFD 承载；组件文件不再随包分发，空源即"已删除"守护（防复活）
+    QVERIFY(qmlSource(QStringLiteral(":/qml/components/AttitudeIndicator.qml")).isEmpty());
 
     const QString compass = qmlSource(QStringLiteral(":/qml/components/CompassGauge.qml"));
     QVERIFY2(!compass.isEmpty(), "CompassGauge.qml must be available to the test");
@@ -199,16 +198,15 @@ void TestMapQml::instrumentValidityContractIsPresent()
     // ADI/V-S/ALT）整体退场，收进单一 DronePFD 组件（内建刻度带/滑尺/
     // 姿态仪）；竖条/带类/姿态仪组件保留在库中（组件级契约仍锚定文件），
     // 主界面不再实例化——计数归零守护防复活。
-    const QString vbar = qmlSource(QStringLiteral(":/qml/components/VerticalBarGauge.qml"));
-    QVERIFY2(!vbar.isEmpty(), "VerticalBarGauge.qml must be available to the test");
-    QVERIFY(vbar.contains(QStringLiteral("property bool valid")));
-    QVERIFY(vbar.contains(QStringLiteral("无数据")));
-    QVERIFY(vbar.contains(QStringLiteral("Accessible.name: valid")));
-    QVERIFY(vbar.contains(QStringLiteral("property bool bipolar")));
+    // 竖条/带类/姿态仪组件已于 2026-11-06 删除（长期未实例化的库内死代码，
+    // 约 886 行）：实例计数归零 + 组件文件不再分发，双重防复活。
     QVERIFY(source.count(QStringLiteral("VerticalBarGauge {")) == 0);
     QVERIFY(source.count(QStringLiteral("SpeedTape {")) == 0);
     QVERIFY(source.count(QStringLiteral("AltitudeTape {")) == 0);
     QVERIFY(source.count(QStringLiteral("AttitudeIndicator {")) == 0);
+    QVERIFY(qmlSource(QStringLiteral(":/qml/components/VerticalBarGauge.qml")).isEmpty());
+    QVERIFY(qmlSource(QStringLiteral(":/qml/components/SpeedTape.qml")).isEmpty());
+    QVERIFY(qmlSource(QStringLiteral(":/qml/components/AltitudeTape.qml")).isEmpty());
     // 移植件：结构照参考件（THR/空速/姿态/高度/V-S 五区），视觉合规改造
     //（纯色天地、无 Canvas/无 Shapes、字体走 Theme 令牌）。渐变/发光禁令
     // 已于 2026-10-22 解除（用户决策，AGENTS.md 同步）：!DropShadow/!Gradient
@@ -235,30 +233,77 @@ void TestMapQml::instrumentValidityContractIsPresent()
     // 形态按数据性质分配——竖条=线性量（电池/链路），环=百分比/进度
     //（剩余飞行/返航余量/任务进度）。环用 ShaderEffect 弧零 Canvas，
     // 两组件同守 valid 遮罩 + Accessible 契约。
-    // 计数 5（2026-10-22 同步 a86282c）：决策行 3 环退役 2（返航/任务
-    // 上移为 PFD 竖条）剩 1，视频区两侧仪表簇加入 4 环（高度/地速/
-    // 电池/Home）。
-    // 2026-10-22 表盘换版（用户参考外部 CircularGauge 定稿）：极简细环
-    // → 完整表盘——弧仍 ShaderEffect+ring.frag，新增光晕弧（第二
-    // ShaderEffect）/刻度线数字/小刻度/指针/端点珠/轴帽/中心 title；
-    // min/max/tickInterval 刻度量程 API；数值动画禁入（遥测数值不动）。
-    // 计数 4（2026-10-22 再同步）：导航/能量决策行退役，剩余飞行时间环
-    // 删除（PFD 行返航/任务竖条 + 视频区 4 环不变）
-    QVERIFY(source.count(QStringLiteral("RingGauge {")) == 4);
-    // 计数 0（2026-10-22 用户要求）：PFD 行返航余量/任务进度竖条删除，
-    // 下游耗电估算链（drainSampleTimer/returnEstimable/missionKnown）
-    // 一并退役——归零守护防复活；视频区 4 环不变
-    QVERIFY(source.count(QStringLiteral("ZoneBarGauge {")) == 0);
+    // 2026-11-06 仪表语义形态派（用户要求"不要过于同质化"）：视频区原
+    // 4 个同款 3/4 圆环按语义拆成专属形态——相对高度 AltitudeStrip
+    //（竖向标尺）、地速 SpeedArc（半圆表）、Home 距离 DistanceBar（横向
+    // 里程尺）。电池余量 2026-11-10 用户要求改用详情卡同款 DroneBattery
+    // 条状电池（原 SegmentedRing 环灯退役，组件本体仍供链路页消费）。
+    // RingGauge 退居动力页电机转速专用（实例在 MotorPanel 组件内），
+    // main.qml 的 RingGauge 实例计数归零；arcSpan/arcStart 的 4 处同参
+    // 调用随之消失。
+    QVERIFY(source.count(QStringLiteral("RingGauge {")) == 0);
+    QVERIFY(source.count(QStringLiteral("AltitudeStrip {")) == 1);
+    QVERIFY(source.count(QStringLiteral("SpeedArc {")) == 1);
+    QVERIFY(source.count(QStringLiteral("SegmentedRing {")) == 0);
+    QVERIFY(source.count(QStringLiteral("DroneBattery {")) == 1);
+    QVERIFY(source.count(QStringLiteral("DistanceBar {")) == 1);
+    QVERIFY(source.count(QStringLiteral("arcSpan: 0.75")) == 0);
+    QVERIFY(source.count(QStringLiteral("arcStart: 0.625")) == 0);
+    // 四件登记齐备（qmldir + qml.qrc；缺一即探针/冒烟加载失败，文本测不到）
+    const QString qmlDir = qmlSource(QStringLiteral(":/qml/components/qmldir"));
+    QVERIFY(qmlDir.contains(QStringLiteral("AltitudeStrip 1.0 AltitudeStrip.qml")));
+    QVERIFY(qmlDir.contains(QStringLiteral("SpeedArc 1.0 SpeedArc.qml")));
+    QVERIFY(qmlDir.contains(QStringLiteral("SegmentedRing 1.0 SegmentedRing.qml")));
+    QVERIFY(qmlDir.contains(QStringLiteral("DistanceBar 1.0 DistanceBar.qml")));
+    // 新仪表契约：显式 valid（不伪装读数）、Accessible、"等待数据"占位、
+    // 字体单一真相、遥测数值不动（禁 NumberAnimation）、无 Canvas
+    const QString altStrip = qmlSource(QStringLiteral(":/qml/components/AltitudeStrip.qml"));
+    QVERIFY2(!altStrip.isEmpty(), "AltitudeStrip.qml must be available to the test");
+    QVERIFY(altStrip.contains(QStringLiteral("property bool valid")));
+    QVERIFY(altStrip.contains(QStringLiteral("Accessible.name")));
+    QVERIFY(altStrip.contains(QStringLiteral("等待数据")));
+    QVERIFY(altStrip.contains(QStringLiteral("Theme.fontFamilyMono")));
+    QVERIFY(!altStrip.contains(QStringLiteral("NumberAnimation")));
+    QVERIFY(!altStrip.contains(QStringLiteral("Canvas {")));
+    QVERIFY(!altStrip.contains(QStringLiteral("Consolas")));
+    const QString speedArc = qmlSource(QStringLiteral(":/qml/components/SpeedArc.qml"));
+    QVERIFY2(!speedArc.isEmpty(), "SpeedArc.qml must be available to the test");
+    QVERIFY(speedArc.contains(QStringLiteral("property bool valid")));
+    QVERIFY(speedArc.contains(QStringLiteral("Accessible.name")));
+    QVERIFY(speedArc.contains(QStringLiteral("等待数据")));
+    // 复用既有 ring.frag（零新着色器）；半圆 = uStart 0.75 + span 0.5
+    QVERIFY(speedArc.contains(QStringLiteral("qrc:/qml/shaders/ring.frag")));
+    QVERIFY(speedArc.contains(QStringLiteral("property real span: 0.5")));
+    QVERIFY(speedArc.contains(QStringLiteral("property real uStart: 0.75")));
+    QVERIFY(!speedArc.contains(QStringLiteral("NumberAnimation")));
+    QVERIFY(!speedArc.contains(QStringLiteral("Consolas")));
+    const QString segRing = qmlSource(QStringLiteral(":/qml/components/SegmentedRing.qml"));
+    QVERIFY2(!segRing.isEmpty(), "SegmentedRing.qml must be available to the test");
+    QVERIFY(segRing.contains(QStringLiteral("property bool valid")));
+    QVERIFY(segRing.contains(QStringLiteral("Accessible.name")));
+    QVERIFY(segRing.contains(QStringLiteral("等待数据")));
+    // 分段灯复用 ring.frag（段宽/gap 由 segments 推导）
+    QVERIFY(segRing.contains(QStringLiteral("qrc:/qml/shaders/ring.frag")));
+    QVERIFY(segRing.contains(QStringLiteral("property int segments: 10")));
+    QVERIFY(!segRing.contains(QStringLiteral("NumberAnimation")));
+    QVERIFY(!segRing.contains(QStringLiteral("Consolas")));
+    const QString distBar = qmlSource(QStringLiteral(":/qml/components/DistanceBar.qml"));
+    QVERIFY2(!distBar.isEmpty(), "DistanceBar.qml must be available to the test");
+    QVERIFY(distBar.contains(QStringLiteral("property bool valid")));
+    QVERIFY(distBar.contains(QStringLiteral("Accessible.name")));
+    QVERIFY(distBar.contains(QStringLiteral("等待数据")));
+    QVERIFY(distBar.contains(QStringLiteral("Theme.fontFamilyMono")));
+    QVERIFY(!distBar.contains(QStringLiteral("NumberAnimation")));
+    QVERIFY(!distBar.contains(QStringLiteral("Consolas")));
+    // RingGauge 组件本体仍在库中（动力页电机转速唯一消费方）
     const QString ring = qmlSource(QStringLiteral(":/qml/components/RingGauge.qml"));
     QVERIFY2(!ring.isEmpty(), "RingGauge.qml must be available to the test");
     QVERIFY(ring.contains(QStringLiteral("ShaderEffect")));
     QVERIFY(ring.contains(QStringLiteral("qrc:/qml/shaders/ring.frag")));
     QVERIFY(ring.contains(QStringLiteral("Accessible.name")));
     QVERIFY(ring.contains(QStringLiteral("等待数据")));
-    // 3/4 圆环（2026-10-22 用户要求，缺口朝下）：环表簇 4 件
-    // arcSpan 0.75 + arcStart 0.625、行高自适应 96..128（随 rightCardRow
-    // 高度均分）；shader 带 span 弧跨度、uStart 起始角与 uCenter 圆心
-    // 偏移 uniform；决策行剩余飞行环保持全环（不加 arcSpan，默认 1.0）
+    // 3/4 圆环形态保留在组件内（动力页电机转速唯一消费方，实例在
+    // MotorPanel 内）：arcSpan/arcStart API 与 shader uniform 不变
     QVERIFY(ring.contains(QStringLiteral("property real arcSpan")));
     QVERIFY(ring.contains(QStringLiteral("property real arcStart")));
     // 表盘换版（2026-10-22）新增：刻度量程 API + 仪表刻度字号令牌；
@@ -279,18 +324,12 @@ void TestMapQml::instrumentValidityContractIsPresent()
     QVERIFY(ringFrag.contains(QStringLiteral("uniform float span")));
     QVERIFY(ringFrag.contains(QStringLiteral("uniform float uStart")));
     QVERIFY(ringFrag.contains(QStringLiteral("uniform vec2  uCenter")));
-    QVERIFY(source.count(QStringLiteral("arcSpan: 0.75")) == 4);
-    QVERIFY(source.count(QStringLiteral("arcStart: 0.625")) == 4);
+    // ZoneBarGauge 已退役删除（2026-11-06）：实例计数归零 + 文件空源
+    QVERIFY(source.count(QStringLiteral("ZoneBarGauge {")) == 0);
     const QString zbar = qmlSource(QStringLiteral(":/qml/components/ZoneBarGauge.qml"));
-    QVERIFY2(!zbar.isEmpty(), "ZoneBarGauge.qml must be available to the test");
-    QVERIFY(zbar.contains(QStringLiteral("Accessible.name")));
-    QVERIFY(zbar.contains(QStringLiteral("无数据")));
-    // 姿态仪纯色换版（2026-10-21 用户参考图定稿）：天地纯色令牌 + 绿地平线带，
-    // 滚转弧去 Canvas（全组件零 Canvas 声明）
-    QVERIFY(attitude.contains(QStringLiteral("Theme.hudSky")));
-    QVERIFY(attitude.contains(QStringLiteral("Theme.hudHorizonGreen")));
-    QVERIFY(!attitude.contains(QStringLiteral("Canvas {")));
+    QVERIFY2(zbar.isEmpty(), "ZoneBarGauge.qml must stay retired (file removed)");
 }
+
 
 // 详情区布局契约：导航/健康/电池详情在面板内部裁剪滚动；飞控控制移入"控制"页签；
 // 关键值容器保留 1 列回流断点；告警覆盖姿态失效、链路与电池低于 20%。
@@ -304,31 +343,31 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("clip: true")));
     QVERIFY(source.contains(QStringLiteral("ScrollBar.vertical")));
 
-    // 详情 5 列（2026-10-20 最终设计图）：宽栏（内容宽 >860）五节并排
-    // 一眼全览，窄行 TelemetryRow 自动紧凑字号；中栏 2 列/窄栏 1 列回流。
-    // 五卡按稿改名（导航坐标/动力电池/飞控核心/传感器健康/通讯射频），
-    // 机队节已删（详情仅五卡，多机切换由机群列承载）。
-    // 高卡契约（"该框的就要框"）：五卡均 dividers 行分隔线 + stretchRows
+    // 详情 4 列（2026-11-10 用户要求：动力电池卡删除，电量条并入视频区
+    // 右列「电池余量」块、明细行退役，详情由五卡减为四卡）：宽栏（内容宽
+    // >860）四节并排一眼全览，窄行 TelemetryRow 自动紧凑字号；中栏 2 列/
+    // 窄栏 1 列回流。四卡=导航坐标/飞控核心/传感器健康/通讯射频；机队节已删。
+    // 高卡契约（"该框的就要框"）：四卡均 dividers 行分隔线 + stretchRows
     // 均布撑高 + Layout.fillHeight，网格至少撑满视口（detailCol.height）。
-    // dividers 共 7 处 = 详情五卡 + 仪表行 ATT/WIND 两文本卡
     QVERIFY(source.contains(
-        QStringLiteral("columns: detailFlick.width > 860 ? 5 : detailFlick.width > 580 ? 2 : 1")));
+        QStringLiteral("columns: detailFlick.width > 860 ? 4 : detailFlick.width > 580 ? 2 : 1")));
     QVERIFY(source.contains(QStringLiteral("title: \"导航坐标\"")));
-    QVERIFY(source.contains(QStringLiteral("title: \"动力电池\"")));
+    QVERIFY2(!source.contains(QStringLiteral("title: \"动力电池\"")),
+             "battery card must stay merged into the video-side battery block (2026-11-10)");
     QVERIFY(source.contains(QStringLiteral("title: \"飞控核心\"")));
     QVERIFY(source.contains(QStringLiteral("title: \"传感器健康\"")));
     QVERIFY(source.contains(QStringLiteral("title: \"通讯射频\"")));
     QVERIFY2(!source.contains(QStringLiteral("title: \"机队\"")),
              "fleet section must stay retired (2026-10-20 design)");
-    QVERIFY(source.count(QStringLiteral("stretchRows: true")) == 5);
-    // dividers 共 5 处 = 详情五卡（仪表行 ATT/WIND 文本卡已退役，
+    QVERIFY(source.count(QStringLiteral("stretchRows: true")) == 4);
+    // dividers 共 4 处 = 详情四卡（仪表行 ATT/WIND 文本卡已退役，
     // 2026-10-21 纯图形行）
-    QVERIFY(source.count(QStringLiteral("dividers: true")) == 5);
+    QVERIFY(source.count(QStringLiteral("dividers: true")) == 4);
     // 大屏行距封顶（2026-11-05 impeccable layout）：stretchRows 的
     // Layout.fillHeight 无上限时，高度富余会把 7 行摊到 50-70px（密度与
-    // 数据内容失配、扫读变慢）。DetailSection 引入 maxRowHeight，详情五卡
+    // 数据内容失配、扫读变慢）。DetailSection 引入 maxRowHeight，详情四卡
     // 统一封顶 40（1080P 实际行高约 24，不触发；只在大窗口兜底）。
-    QVERIFY(source.count(QStringLiteral("maxRowHeight: 40")) == 5);
+    QVERIFY(source.count(QStringLiteral("maxRowHeight: 40")) == 4);
     const QString detailSec = qmlSource(
         QStringLiteral(":/qml/components/DetailSection.qml"));
     QVERIFY2(!detailSec.isEmpty(), "DetailSection.qml must be available to the test");
@@ -366,12 +405,9 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     // "导航/能量决策行"领队位（[罗盘][电池][三环][链路]圆形件一行）
     QVERIFY(source.contains(QStringLiteral("CompassGauge {")));
     QVERIFY(!source.contains(QStringLiteral("HeadingTape {")));
-    // 地速带组件契约保留（GND -- 遮罩不伪装 0，与 ALT -- 同铁律）——
-    // 实例已收进 DronePFD（空速带），组件文件仍为库成员
-    const QString spdTape = qmlSource(QStringLiteral(":/qml/components/SpeedTape.qml"));
-    QVERIFY2(!spdTape.isEmpty(), "SpeedTape.qml must be available to the test");
-    QVERIFY(spdTape.contains(QStringLiteral("property bool valid")));
-    QVERIFY(spdTape.contains(QStringLiteral("GND")));
+    // 地速带组件已退役删除（2026-11-06）：GND 读法由 DronePFD 内建空速带
+    // 承载；组件文件不再分发（空源守护防复活）
+    QVERIFY(qmlSource(QStringLiteral(":/qml/components/SpeedTape.qml")).isEmpty());
     // 行高钳制遗留断言：preferredHeight 计 0 处（PFD 行返航/任务竖条
     // 2026-10-22 用户要求删除，DronePFD 高度走 1.25 倍公式；原六格 5 处
     // 已随移植退场）；文本卡已退役，maximumHeight/compactRows 归零（count 防回归）
@@ -455,7 +491,7 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("readonly property bool touchMode:")));
     QVERIFY(source.contains(QStringLiteral("touchMode ? 44 : 22")));
     QVERIFY(source.contains(QStringLiteral("touchMode ? 44 : 20")));
-    QVERIFY(source.count(QStringLiteral("root.touchMode ? 72 :")) >= 1);
+    QVERIFY(source.count(QStringLiteral("root.touchMode ? 88 :")) >= 1);
     QVERIFY(source.contains(QStringLiteral("toolScale: root.touchMode ? Math.max(1.375, root.uiScale) : root.uiScale")));
     QVERIFY(chart2.contains(QStringLiteral("property bool touchHints")));
     QVERIFY(chart2.contains(QStringLiteral("root.touchHints ? -10 : -4")));
@@ -465,12 +501,21 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("property int tileFailCount: 0")));
     QVERIFY(source.contains(QStringLiteral("块瓦片加载失败")));
     QVERIFY(source.contains(QStringLiteral("tileDownloader.clearTileCache()")));
+    // 切图源必须整屏刷新（2026-11-10 修复）：重试经 retrying 参与 source
+    // 声明绑定，任何命令式 img.source 赋值都会永久打断绑定 —— 某图源整屏
+    // 失败后切回别的源会不再跟随 tileUrl（地图空白、失败角标停在旧值）
+    QVERIFY(source.contains(QStringLiteral("property bool retrying: false")));
+    QVERIFY(!source.contains(QStringLiteral("img.source =")));
+    QVERIFY(source.contains(QStringLiteral("!inView || retrying")));
 
-    // 告警覆盖：电池 <20%、MAVLink 链路丢失、姿态失效超时
+    // 告警覆盖：电池低于可配阈值（默认 20%，设置页「机群」可调）、
+    // MAVLink 链路丢失、姿态失效超时
     QVERIFY(source.contains(QStringLiteral("电池剩余电量低")));
     QVERIFY(source.contains(QStringLiteral("MAVLink 链路丢失")));
     QVERIFY(source.contains(QStringLiteral("姿态数据超时")));
-    QVERIFY(source.contains(QStringLiteral("v.batteryRemaining < 20")));
+    QVERIFY(source.contains(QStringLiteral("var lowPct = appSettings.fleetLowBatteryPct")));
+    QVERIFY(source.contains(QStringLiteral("v.batteryRemaining >= 0 && v.batteryRemaining < lowPct")));
+    QVERIFY(source.contains(QStringLiteral("batt.remainingValid && batt.remaining < lowPct")));
     QVERIFY(source.contains(QStringLiteral("v.attitudeReceived && !v.attitudeValid")));
 
     // 遥测曲线：TelemetryChart 组件 + "曲线"页签 + 采样定时器缺一不可。
@@ -565,15 +610,10 @@ void TestMapQml::visualizationMidTermContractsPresent()
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
     QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
 
-    // ---- M1：高度带接入（valid 三元，vehicle null 必须 false）----
-    // 2026-10-22 移植 DronePFD：高度带实例收进 PFD 组件，三元绑定改由
-    // 组件属性 positionValid 接收；组件文件契约不变。
-    const QString tape = qmlSource(QStringLiteral(":/qml/components/AltitudeTape.qml"));
-    QVERIFY2(!tape.isEmpty(), "AltitudeTape.qml must be available to the test");
-    QVERIFY(tape.contains(QStringLiteral("property real altitude")));
-    QVERIFY(tape.contains(QStringLiteral("property bool valid")));
-    // 遮罩文案：无效时不画刻度只画 ALT --
-    QVERIFY(tape.contains(QStringLiteral("ALT")));
+    // ---- M1：高度读数（组件已退役删除，2026-11-06）----
+    // 高度带实例收进 PFD 组件（DronePFD 内建高度带）；独立 AltitudeTape
+    // 作为未实例化死代码已移除，主界面绑定断言保留
+    QVERIFY(qmlSource(QStringLiteral(":/qml/components/AltitudeTape.qml")).isEmpty());
     QVERIFY(source.contains(QStringLiteral("DronePFD {")));
     QVERIFY(source.contains(
         QStringLiteral("positionValid: root.vehicle ? root.vehicle.positionValid : false")));
@@ -634,10 +674,13 @@ void TestMapQml::visualizationDashboardContractsPresent()
     // 参数页 2026-10-23 迁入设置页（协议层 ParameterControl 闭环不变）：
     // 面板持 paramModel 命令式刷新（Q_INVOKABLE 不可当绑定源）、
     // bulk 读取按钮与行内写入按钮走 canControl 门禁
+    //（2026-11-06 起刷新先取列表再按"仅显示已修改"过滤）
     const QString paramPanel = qmlSource(
         QStringLiteral(":/qml/components/ParamPanel.qml"));
     QVERIFY2(!paramPanel.isEmpty(), "ParamPanel.qml must be available to the test");
-    QVERIFY(paramPanel.contains(QStringLiteral("paramModel = parameterControl.paramList(")));
+    QVERIFY(paramPanel.contains(
+        QStringLiteral("var list = parameterControl.paramList(paramFilterField.text)")));
+    QVERIFY(paramPanel.contains(QStringLiteral("paramModel = list")));
     QVERIFY(paramPanel.contains(QStringLiteral("onClicked: parameterControl.requestAll()")));
     QVERIFY(paramPanel.contains(QStringLiteral("onClicked: parameterControl.setParam(")));
     QVERIFY(paramPanel.contains(QStringLiteral("enabled: parameterControl.canControl")));
@@ -656,10 +699,10 @@ void TestMapQml::visualizationDashboardContractsPresent()
     QVERIFY2(!source.contains(QStringLiteral("DashboardPage {")),
              "DashboardPage must not be re-instantiated");
     // 多机列表由机群列承载（复用同一 droneModel 单一真相）；详情页机队
-    // 分节已删（2026-10-20 设计图定稿：详情仅五卡）
+    // 分节已删（2026-10-20 设计图定稿：详情仅四卡）
     QVERIFY(source.contains(QStringLiteral("model: droneModel")));
-    // 电池对比条迁入详情动力节（≥2 电池才显示，单电池无比较语义；
-    // 显示偏好 AND 门控——两条件缺一不可）
+    // 电池对比条 2026-11-10 随电池卡删除迁入动力页（≥2 电池才显示，单电池
+    // 无比较语义；显示偏好 AND 门控——两条件缺一不可）
     QVERIFY(source.contains(QStringLiteral("function batteryBars()")));
     QVERIFY(source.contains(QStringLiteral("series: root.batteryBars()")));
     QVERIFY(source.contains(QStringLiteral("batteries.length >= 2")));
@@ -1044,9 +1087,11 @@ void TestMapQml::settingsPageContractIsPresent()
     QVERIFY(page.contains(
         QStringLiteral("setMapSourceRequested(modelData.value)")));
     QVERIFY(source.contains(
-        QStringLiteral("onSetMapSourceRequested: root.mapSource = source")));
+        QStringLiteral("onSetMapSourceRequested: root.switchMapSource(source)")));
+    QVERIFY(source.contains(QStringLiteral("function switchMapSource(src)")));
+    QVERIFY(source.contains(QStringLiteral("onMapSourceChanged: {")));
     QVERIFY(source.contains(
-        QStringLiteral("onMapSourceChanged: appSettings.mapSource = mapSource")));
+        QStringLiteral("appSettings.mapSource = mapSource")));
     // 数传链路（2026-10-26 路线 B 多链路）：添加 UDP 链路（Q_INVOKABLE）+
     // 绑定失败反馈
     QVERIFY(page.contains(QStringLiteral("linkManager.addUdpLink(port)")));
@@ -1098,7 +1143,7 @@ void TestMapQml::settingsPageContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("onRequestOfflinePack:")));
 
     // ---- 详情页模块显示偏好（P-distill 迁移模块的可见性开关；
-    // showFleetSection 已退役——2026-10-20 设计图详情仅五卡）----
+    // showFleetSection 已退役——2026-10-20 设计图详情仅四卡）----
     QVERIFY(source.contains(QStringLiteral("property bool showBatteryBars: true")));
     QVERIFY(source.contains(QStringLiteral("property bool showEkfMatrix: true")));
     QVERIFY(page.contains(QStringLiteral("showBatteryBars")));
@@ -1153,6 +1198,17 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "    property bool reduceMotion: false\n"
         "    property bool showBatteryBars: true\n"
         "    property bool showEkfMatrix: true\n"
+        // 机群分类（2026-11-06）：呼号/低电阈值/轮询间隔/面板字段开关。
+        // 与 main.qml 的 Settings 键一一对应——缺一个绑定即 undefined 警告
+        "    property string fleetCallsignsJson: \"\"\n"
+        "    property int fleetLowBatteryPct: 20\n"
+        "    property int fleetScanIntervalSec: 60\n"
+        "    property bool fleetShowVoltage: true\n"
+        "    property bool fleetShowAlt: true\n"
+        "    property bool fleetShowHome: true\n"
+        "    property bool fleetShowRadio: false\n"
+        // 录像容量预算（2026-11-06）：设置页读写，录像器执行
+        "    property int videoRecordBudgetMb: 2048\n"
         "  }\n"
         "  property QtObject tileDownloader: QtObject {\n"
         "    objectName: \"tileDownloader\"\n"
@@ -1229,6 +1285,12 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "    property var paramList: function(f) { return [] }\n"
         "    property var requestAll: function() { }\n"
         "    property var setParam: function(n, v) { }\n"
+        // 参数备份/恢复（2026-11-06 设置页）：Q_INVOKABLE 用函数桩模拟
+        "    property int restoreState: 0\n"
+        "    property var paramsRoot: function() { return \"C:/stub/params\" }\n"
+        "    property var listParamFiles: function() { return [] }\n"
+        "    property var exportParams: function(n) { return true }\n"
+        "    property var startRestore: function(n) { return false }\n"
         "  }\n"
         "  property QtObject systemTheme: QtObject {\n"
         "    objectName: \"systemTheme\"\n"
@@ -1273,11 +1335,19 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "  property bool themeAfterFrappe: false\n"
         "  property int pageCacheSizeMb: 0\n"
         "  property bool pageOpened: false\n"
+        // 机群分类（2026-11-06）：非空机队模型让呼号行 delegate 真实
+        // 实例化（ThemeField 绑 model.alias / 指标行分支都要求求值一次）
+        "  ListModel {\n"
+        "    id: fleetProbe\n"
+        "    ListElement { sysid: 1; callsign: \"Loiter\"; alias: \"测绘A\";"
+        " armed: true; online: true }\n"
+        "  }\n"
         "  SettingsPage {\n"
         "    id: page\n"
         "    store: appSettings\n"
         "    mapSource: \"gaode_road\"\n"
         "    uiScaleValue: 1.0\n"
+        "    fleetModel: fleetProbe\n"
         "    onSetMapSourceRequested: {\n"
         "      probe.satelliteSignalArrived = true\n"
         "      probe.satelliteSignalPayload = source\n"
@@ -1424,11 +1494,8 @@ void TestMapQml::p1SafetyPresentationContractIsPresent()
         "                     && !root.videoFullscreen")));
 
     // ---- P1-3：Canvas 读屏语义 ----
-    const QString attitude = qmlSource(
-        QStringLiteral(":/qml/components/AttitudeIndicator.qml"));
-    QVERIFY(attitude.contains(QStringLiteral("Accessible.name: valid")));
-    // invalid 遮罩态读数必须可感知（"等待姿态数据"，与绘制遮罩语义一致）
-    QVERIFY(attitude.contains(QStringLiteral(": \"姿态指示器：等待姿态数据\"")));
+    // 姿态仪组件已退役（2026-11-06）：读屏契约由 DronePFD（内建姿态区）
+    // 的 Accessible 断言承担（见 instrumentValidityContractIsPresent）
     const QString compass = qmlSource(
         QStringLiteral(":/qml/components/CompassGauge.qml"));
     QVERIFY(compass.contains(QStringLiteral("Accessible.name: valid")));
@@ -1514,8 +1581,6 @@ void TestMapQml::typesetTokenContractIsPresent()
 {
     const QString theme = qmlSource(QStringLiteral(":/qml/components/Theme.qml"));
     QVERIFY2(!theme.isEmpty(), "Theme.qml must be available to the test");
-    const QString tape = qmlSource(QStringLiteral(":/qml/components/AltitudeTape.qml"));
-    const QString attitude = qmlSource(QStringLiteral(":/qml/components/AttitudeIndicator.qml"));
 
     // ---- Theme：五档语义令牌 + 双输入 ----
     QVERIFY(theme.contains(QStringLiteral("property real screenScale: 1.0")));
@@ -1541,9 +1606,8 @@ void TestMapQml::typesetTokenContractIsPresent()
     QVERIFY(theme.contains(QStringLiteral("fontGaugeTick:    Math.round(10 * screenScale)")));
     QVERIFY(theme.contains(QStringLiteral("fontGaugeReadout: Math.round(12 * screenScale)")));
     QVERIFY(theme.contains(QStringLiteral("fontRingValue:    Math.round(22 * screenScale * dataScale)")));
-    // 仪表组件字号令牌化：刻度/读数禁止散落字面量（typeset 单一真相）
-    QVERIFY(!tape.contains(QStringLiteral("font.pixelSize: 10")));
-    QVERIFY(!attitude.contains(QStringLiteral("font.pixelSize: 11")));
+    // 仪表组件字号令牌化：刻度/读数禁止散落字面量（typeset 单一真相）。
+    // 旧竖条/高度带已于 2026-11-06 删除，契约由 DronePFD 的令牌断言承担
 
     // ---- main.qml：持久化 + 接线 ----
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
@@ -1674,6 +1738,39 @@ void TestMapQml::fleetDrawerContractIsPresent()
     QVERIFY(page2.contains(QStringLiteral("{ key: \"shortcut\", name: \"快捷键\"")));
     QVERIFY(page2.contains(QStringLiteral("// ================= 快捷键 =================")));
     QVERIFY(page2.contains(QStringLiteral("Ctrl+Shift+方向键")));
+
+    // ---- 机群设置分类（2026-11-06 设置完善）----
+    // 呼号 / 低电阈值 / 他机轮询间隔 / 面板字段开关的唯一入口，
+    // 与 main.qml 的 appSettings 键同源（单一真相）
+    QVERIFY(page2.contains(QStringLiteral("{ key: \"fleet\",   name: \"机群\"")));
+    QVERIFY(page2.contains(QStringLiteral("// ================= 机群 =================")));
+    QVERIFY(page2.contains(QStringLiteral("store.fleetLowBatteryPct = v")));
+    QVERIFY(page2.contains(QStringLiteral("store.fleetScanIntervalSec = v")));
+    QVERIFY(page2.contains(QStringLiteral("store.fleetShowVoltage = checked")));
+    QVERIFY(page2.contains(QStringLiteral("store.fleetShowRadio = checked")));
+
+    // main.qml：呼号读写（JSON 每机映射）+ 指纹拼 alias + 三处显示同源
+    QVERIFY(source.contains(QStringLiteral("property string fleetCallsignsJson: \"\"")));
+    QVERIFY(source.contains(QStringLiteral("function fleetAlias(sysid)")));
+    QVERIFY(source.contains(QStringLiteral("function fleetAliasOr(sysid)")));
+    QVERIFY(source.contains(QStringLiteral("function saveFleetAlias(sysid, alias)")));
+    // 别名必须进机队指纹（否则 diff 守卫挡住重建、面板显示旧呼号）
+    QVERIFY(source.contains(QStringLiteral("+ \"|\" + alias + \";\"")));
+    // 顶栏 / 地图他机机标（Accessible 同源）走 fleetAliasOr
+    QVERIFY(source.contains(QStringLiteral("root.fleetAliasOr(vehicle.sysid)")));
+    QVERIFY(source.contains(QStringLiteral("root.fleetAliasOr(model.sysid)")));
+    // 低电阈值与轮询间隔消费点（不再是硬编码 20 / 60000）
+    QVERIFY(source.contains(QStringLiteral("appSettings.fleetLowBatteryPct")));
+    QVERIFY(source.contains(
+        QStringLiteral("interval: Math.max(15, appSettings.fleetScanIntervalSec) * 1000")));
+
+    // FleetPanel：呼号显示 + 每机遥测对象 + 字段开关驱动的指标行
+    QVERIFY(panel.contains(QStringLiteral("property var aliasFor:")));
+    QVERIFY(panel.contains(QStringLiteral("property var vehicleFor:")));
+    QVERIFY(panel.contains(QStringLiteral("property bool showVoltage: true")));
+    QVERIFY(panel.contains(QStringLiteral("Math.round(vs.altRel)")));
+    QVERIFY(panel.contains(QStringLiteral("vs.homeNavigationValid")));
+    QVERIFY(panel.contains(QStringLiteral("vs.radioStatusValid")));
 }
 
 // 动效契约（impeccable animate，2026-10-15）：动效只传达状态、全部
@@ -1913,10 +2010,10 @@ void TestMapQml::linkPanelContractIsPresent()
     // 五格信号条与双环
     QVERIFY(panel.contains(QStringLiteral("barCount")));
     QVERIFY(panel.contains(QStringLiteral("remoteRssiRaw")));
-    // 双环 3/4 环缺口朝下（2026-10-23 与动力环同步）：读数进底部缺口，
-    // 指针不穿中央 title/数值
-    QVERIFY(panel.contains(QStringLiteral("arcSpan: 0.75")));
-    QVERIFY(panel.contains(QStringLiteral("arcStart: 0.625")));
+    // 双表 2026-11-06 改分段环灯（与视频区电池盘同"健康度"语言）：
+    // 不再是 3/4 连续弧 + 指针；两处实例、各自 valid 门控与读屏语义
+    QVERIFY(panel.count(QStringLiteral("SegmentedRing {")) == 2);
+    QVERIFY(panel.count(QStringLiteral("RingGauge {")) == 0);
     // 无源项零呈现（参考件的编造数据面不得回流——锚定字符串字面量，
     // 头注释的合规说明不算回流）
     QVERIFY2(!panel.contains(QStringLiteral("\"dBm\"")),
@@ -1937,9 +2034,9 @@ void TestMapQml::droneBatteryContractIsPresent()
         QStringLiteral(":/qml/components/DroneBattery.qml"));
     QVERIFY2(!comp.isEmpty(), "DroneBattery.qml must be available to the test");
     // 数据语义：-1 未报告哨兵（与 VehicleState/BatteryBadge 一致）+
-    // 分档对齐告警阈值（<20 danger，与低电 fatal 告警同源）
+    // 分档统一走 Theme.batteryTierColor（低电阈值可配，2026-11-06）
     QVERIFY(comp.contains(QStringLiteral("property int percent: -1")));
-    QVERIFY(comp.contains(QStringLiteral("percent < 20")));
+    QVERIFY(comp.contains(QStringLiteral("Theme.batteryTierColor(percent, lowPct)")));
     // 真实状态优先：余量未报告显示 "—" 不伪装 0%；invalid 走占位读数 +
     // 状态行单份"无数据"（2026-10-24 用户决策去整件遮罩——遮罩曾与状态
     // 行形成同屏双份提示；禁遮罩回流）
@@ -2019,7 +2116,7 @@ void TestMapQml::vibrationTelemetryContractIsPresent()
 
 void TestMapQml::fleetMapMarkersContractIsPresent()
 {
-    // ---- main.qml：多机标记层 + 切机链路 + 识别色接线 + 双层描边 ----
+    // ---- main.qml：多机标记层 + 切机链路 + 识别色接线 + 单层纯色航线 ----
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
     QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
 
@@ -2048,9 +2145,10 @@ void TestMapQml::fleetMapMarkersContractIsPresent()
     QVERIFY(source.contains(
         QStringLiteral("Theme.droneColor(activeDroneSysid)")));
 
-    // 规划航线双层描边：深色外圈 5px + 亮线 2px（压卫星影像不糊）
-    QVERIFY(source.contains(QStringLiteral("Theme.mapRouteEdge")));
-    QVERIFY(source.contains(QStringLiteral("ctx.lineWidth = 5")));
+    // 规划航线单层纯色（2026-11-11 用户决策：双层描边退役，颜色即身份）
+    // ——蓝线 mapRoute 3px；mapRouteEdge 暗圈仅存于测距线（分析叠加）
+    QVERIFY(source.contains(QStringLiteral("ctx.strokeStyle = Theme.mapRoute")));
+    QVERIFY(source.contains(QStringLiteral("ctx.lineWidth = 3")));
 
     // ---- Theme.qml：识别色板 + 映射单一真相 + 描边令牌 ----
     const QString theme = qmlSource(QStringLiteral(":/qml/components/Theme.qml"));
@@ -2091,11 +2189,12 @@ void TestMapQml::fleetMapMarkersContractIsPresent()
         "? String(vehicle.sysid) : \"unassigned\"")));
 }
 
-// 航线双线与多机同屏契约（2026-10-31）：飞控任务线（绿实线 = 上次上传/
-// 下载时刻的飞控实况快照）+ 本地草稿线（蓝实线）——两线分叉即"未上传的
-// 修改"直接可见；他机草稿航线（在线机过滤 + 识别色虚线）与他机飞行轨迹
-// （识别色实线，2026-11-05）同屏。锚定快照沿（上传/下载/清除/切机）与
-// 刷新触发（vehiclesChanged/启动/1Hz 他机轨迹 Timer），防重构时静默丢失语义。
+// 航线双线与多机同屏契约（2026-10-31；2026-11-11 单层纯色化）：飞控任务线
+//（绿实线 = 上次上传/下载时刻的飞控实况快照）+ 本地草稿线（蓝实线）——
+// 两线分叉即"未上传的修改"直接可见；他机草稿航线（在线机过滤 + 识别色
+// 实线）与他机飞行轨迹（识别色实线，2026-11-05）同屏，全线单层纯色、
+// 颜色即身份。锚定快照沿（上传/下载/清除/切机）与刷新触发
+//（vehiclesChanged/启动/1Hz 他机轨迹 Timer），防重构时静默丢失语义。
 void TestMapQml::missionRoutesContractIsPresent()
 {
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
@@ -2141,13 +2240,14 @@ void TestMapQml::missionRoutesContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("onOtherRoutesRevChanged:")));
     QVERIFY(!source.contains(QStringLiteral("on_FcRouteRevChanged")));
     QVERIFY(!source.contains(QStringLiteral("on_OtherRoutesRevChanged")));
-    // 他机航线虚线（Canvas 2D setLineDash）+ 识别色同源
-    QVERIFY(source.contains(QStringLiteral("ctx.setLineDash([6, 4])")));
+    // 他机航线识别色同源；虚线已退役（2026-11-11 单层纯色决策——每机
+    // 最多一条线，靠颜色区分，反断言防虚线回潮）
     QVERIFY(source.contains(
         QStringLiteral("Theme.droneColor(route.sysid)")));
+    QVERIFY(!source.contains(QStringLiteral("ctx.setLineDash([6, 4])")));
     // 飞控线绿色 = Theme.success（与草稿 mapRoute 蓝区分）
     QVERIFY(source.contains(QStringLiteral("ctx.strokeStyle = Theme.success")));
-    // 绘制顺序：他机虚线 → 飞控线 → 草稿线（草稿在最上，重合时遮住飞控线）
+    // 绘制顺序：他机航线 → 飞控线 → 草稿线（草稿在最上，重合时遮住飞控线）
     const int otherPos = source.indexOf(QStringLiteral("if (root._otherRoutes.length > 0)"));
     const int fcPos = source.indexOf(QStringLiteral("if (root._fcRoute.length > 1)"));
     const int draftPos = source.indexOf(
@@ -2155,9 +2255,11 @@ void TestMapQml::missionRoutesContractIsPresent()
     QVERIFY2(otherPos > 0 && fcPos > otherPos && draftPos > fcPos,
              "route draw order must be: other routes -> fc line -> draft line");
 
-    // ---- 图例（航线页签）：色样与绘制同源，三线型可分辨 ----
+    // ---- 图例（航线页签）：色样与绘制同源；他机样 = 识别色实线条
+    //（2026-11-11 虚线退役，三段虚线样已换两条识别色条）----
     QVERIFY(source.contains(QStringLiteral("Rectangle { width: 14; height: 3; radius: 1; color: Theme.mapRoute }")));
     QVERIFY(source.contains(QStringLiteral("Rectangle { width: 14; height: 3; radius: 1; color: Theme.success }")));
+    QVERIFY(source.contains(QStringLiteral("Rectangle { width: 14; height: 3; radius: 1; color: Theme.droneColor(1) }")));
     QVERIFY(source.contains(QStringLiteral("text: \"他机（识别色）\"")));
 
     // ---- 他机飞行轨迹同屏（2026-11-05 机群多机同屏）----
@@ -2171,8 +2273,9 @@ void TestMapQml::missionRoutesContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("var ov = vehicleRegistry.qmlVehicle(osys)")));
     QVERIFY(source.contains(QStringLiteral("if (!om.online || osys === 0 || osys === root.activeDroneSysid)")));
     QVERIFY(source.contains(QStringLiteral("var otrail = ov.flightTrail")));
-    // 他机轨迹线宽弱于当前机（3/1.5 vs 5/2），识别色与机标同源
-    QVERIFY(source.contains(QStringLiteral("ctx.lineWidth = 1.5")));
+    // 他机轨迹线宽弱于当前机（2px vs 3px 单层，2026-11-11 纯色化），
+    // 识别色与机标同源
+    QVERIFY(source.contains(QStringLiteral("ctx.lineWidth = 2")));
     QVERIFY(source.contains(QStringLiteral("ctx.strokeStyle = Theme.droneColor(osys)")));
 
     // ---- 他机飞控任务轮询（2026-11-06 机群）----
@@ -2192,10 +2295,54 @@ void TestMapQml::missionRoutesContractIsPresent()
     // 60 秒轮询 + 首次出现他机立即扫一轮；无他机零开销
     QVERIFY(source.contains(QStringLiteral("id: fleetScanTimer")));
     QVERIFY(source.contains(QStringLiteral("running: root.otherTrailActive")));
-    // 真实任务优先：已读回飞控任务的机不再画草稿虚线（避免同屏两条混淆）
+    // 真实任务优先：已读回飞控任务的机不再画草稿线（每机最多一条线，
+    // 颜色即身份，2026-11-11 单层纯色决策）
     QVERIFY(source.contains(QStringLiteral("if (root.fcRouteFor(route.sysid) !== null) continue")));
-    // 他机飞控任务用识别色实线（线型区分可信度：实线=飞控里就是这个）
+    // 他机飞控任务用识别色实线
     QVERIFY(source.contains(QStringLiteral("if (root._otherFcRoutes.length > 0) {")));
+}
+
+// 链路页"多链路总览"契约（2026-11-11 路线 B 实况）：与设置页链路卡同源
+// 快照（linksSnapshot 指纹 diff），只读监视形态 + 本卡灵魂"当前机绑定
+// 链路"标识（指令上行按"目标机所在链路"路由的第一现场）。C++ 查询接口
+// linkIdForSysid 的语义（绑定/换绑/销毁回落）由 tst_vehicleregistry 覆盖。
+void TestMapQml::linkOverviewContractIsPresent()
+{
+    // ---- LinkPanel.qml：总览卡（数据属性 + 行结构）----
+    const QString panel = qmlSource(QStringLiteral(":/qml/components/LinkPanel.qml"));
+    QVERIFY2(!panel.isEmpty(), "LinkPanel.qml must be available to the test");
+    QVERIFY(panel.contains(QStringLiteral("property var linksData: []")));
+    QVERIFY(panel.contains(QStringLiteral("property string boundLinkId: \"\"")));
+    QVERIFY(panel.contains(QStringLiteral("function linkStateColor(s)")));
+    QVERIFY(panel.contains(QStringLiteral("function linkStateLabel(s)")));
+    QVERIFY(panel.contains(QStringLiteral("text: \"链路总览\"")));
+    // 当前机绑定标识（可见性锚在 id 等值比较上——绑定即亮，摘除即隐）
+    QVERIFY(panel.contains(
+        QStringLiteral("visible: boundLinkId === String(modelData.id)")));
+    QVERIFY(panel.contains(QStringLiteral("text: \"当前机\"")));
+    // 收/丢包计数（通道层事实，不依赖 RADIO_STATUS）
+    QVERIFY(panel.contains(QStringLiteral("packetsDropped")));
+    // 空态明示（真实状态优先：无链路不装正常）
+    QVERIFY(panel.contains(QStringLiteral("无链路")));
+    // 主链路徽标（primary 兜底链路，样式与设置页同语言）
+    QVERIFY(panel.contains(QStringLiteral("visible: modelData.primary")));
+    QVERIFY(panel.contains(
+        QStringLiteral("Accessible.role: Accessible.List")));
+
+    // ---- main.qml：快照接线（置脏 + 节流 + 页签门控）----
+    const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
+    QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+    QVERIFY(source.contains(QStringLiteral("property var _linkRows: []")));
+    QVERIFY(source.contains(QStringLiteral("property string _boundLinkId: \"\"")));
+    QVERIFY(source.contains(QStringLiteral("function refreshLinkOverview()")));
+    QVERIFY(source.contains(
+        QStringLiteral("vehicleRegistry.linkIdForSysid(root.activeDroneSysid)")));
+    QVERIFY(source.contains(QStringLiteral("id: linkOverviewTimer")));
+    // 门控：只在详情页"链路"页签可见时轮询（不可见零开销）
+    QVERIFY(source.contains(
+        QStringLiteral("running: detailTabs.currentIndex === 2")));
+    QVERIFY(source.contains(QStringLiteral("linksData: root._linkRows")));
+    QVERIFY(source.contains(QStringLiteral("boundLinkId: root._boundLinkId")));
 }
 
 // 坐标基准契约（2026-11-04）：高德瓦片是 GCJ-02，业务数据（遥测/航点/
@@ -2377,11 +2524,12 @@ void TestMapQml::p1OperationsContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("model: [\"AUTO\", \"LOITER\", \"RTL\"]")));
     QVERIFY(source.contains(QStringLiteral("root.requestControl(\"mode\", modelData)")));
     QVERIFY(source.contains(QStringLiteral("enabled: root.controlActionEnabled(\"mode\")")));
-    QVERIFY(source.contains(QStringLiteral("text: \"模式快钮\"")));
+    QVERIFY(source.contains(QStringLiteral("text: \"常用模式\"")));
 }
 
-// QGC 式地图模式契约（2026-11-05）：四批地图能力增强的回归守护。
-//   1) 多底图源：mapSource 字符串单一真相（gaode_road/gaode_sat/osm）+
+// QGC 式地图模式契约（2026-11-05；2026-11-11 加 Bing/Google）：四批地图能力增强的回归守护。
+//   1) 多底图源：mapSource 字符串单一真相（gaode_road/gaode_sat/osm/
+//      tianditu_×2/google_×2/bing_×2）+
 //      瓦片基准分支唯一入口（tileIsGcj/wgsToTile/tileToWgs）+ URL 工厂；
 //   2) 地图旋转：mapRotation/mapLockHeading + 旋转容器（瓦片/画布）+
 //      标记层旋转内嵌（mapPoint 正变换 / containerToMapPoint 逆变换）；
@@ -2402,6 +2550,11 @@ void TestMapQml::mapModesContractIsPresent()
     QVERIFY(source.contains(
         QStringLiteral("mapSource === \"gaode_road\" || mapSource === \"gaode_sat\"")));
     QVERIFY(source.contains(QStringLiteral("function cycleMapSource()")));
+    QVERIFY(source.contains(QStringLiteral("function switchMapSource(src)")));
+    // 切源唯一入口：S 键循环与设置页请求都经 switchMapSource —— 中心点
+    // 在瓦片基准间换算（GCJ-02 ↔ WGS84），切图不跳视野
+    QVERIFY(source.contains(QStringLiteral("switchMapSource(next)")));
+    QVERIFY(source.contains(QStringLiteral("Coords.gcjToWgs(mapCenterLat, mapCenterLon)")));
     QVERIFY(source.contains(QStringLiteral("function tileSourceUrl(txNum, tyNum, zoom)")));
     QVERIFY(source.contains(QStringLiteral("tile.openstreetmap.org")));
     QVERIFY(source.contains(QStringLiteral("root.tileSourceUrl(realTx, ty, mapZoom)")));
@@ -2416,15 +2569,28 @@ void TestMapQml::mapModesContractIsPresent()
     // 缺 tk 必须明确提示（真实状态优先：空白地图不能不可解释）
     QVERIFY(source.contains(QStringLiteral("天地图需填 tk")));
     QVERIFY(page.contains(QStringLiteral("store.tiandituToken")));
+    // Bing/Google（2026-11-11）：WGS84 基准（同天地图/OSM，不进 tileIsGcj）；
+    // Bing quadkey 寻址（MSDN 算法）+ Google 标准 XYZ
+    QVERIFY(source.contains(QStringLiteral("\"google_road\"")));
+    QVERIFY(source.contains(QStringLiteral("\"google_sat\"")));
+    QVERIFY(source.contains(QStringLiteral("\"bing_road\"")));
+    QVERIFY(source.contains(QStringLiteral("\"bing_sat\"")));
+    QVERIFY(source.contains(QStringLiteral("function tileQuadKey(tx, ty, zoom)")));
+    QVERIFY(source.contains(QStringLiteral("virtualearth.net")));
+    QVERIFY(source.contains(QStringLiteral("mt\" + gsub + \".google.com/vt/lyrs=\"")));
+    QVERIFY(source.contains(QStringLiteral("\"google_road\"   ? \"Google\"")));
+    QVERIFY(source.contains(QStringLiteral("\"bing_sat\"      ? \"Bing卫星\"")));
     // 基准分支唯一入口：投影边界必须经 wgsToTile/tileToWgs
     QVERIFY(source.contains(QStringLiteral("function wgsToTile(lat, lon)")));
     QVERIFY(source.contains(QStringLiteral("function tileToWgs(lat, lon)")));
     // 旧键迁移：mapSatellite 保留作一次性读源，不丢用户偏好
     QVERIFY(source.contains(QStringLiteral("property string mapSource: \"\"")));
     QVERIFY(source.contains(QStringLiteral("appSettings.mapSatellite ? \"gaode_sat\" : \"gaode_road\"")));
-    // 设置页三源按钮 + 跨文件信号
+    // 设置页九源按钮 + 跨文件信号
     QVERIFY(page.contains(QStringLiteral("property string mapSource: \"gaode_road\"")));
     QVERIFY(page.contains(QStringLiteral("value: \"osm\" }")));
+    QVERIFY(page.contains(QStringLiteral("value: \"google_sat\" }")));
+    QVERIFY(page.contains(QStringLiteral("value: \"bing_sat\" }")));
 
     // ---- 地图旋转 ----
     QVERIFY(source.contains(QStringLiteral("property real mapRotation: 0")));
@@ -2483,4 +2649,135 @@ void TestMapQml::mapModesContractIsPresent()
     QVERIFY(toolBtn.contains(QStringLiteral("property bool checked: false")));
     QVERIFY(toolBtn.contains(QStringLiteral("Theme.overlayBtnChecked")));
     QVERIFY(theme.contains(QStringLiteral("readonly property color overlayBtnChecked")));
+}
+
+// 设置页 P0 完善契约（2026-11-06）：
+//   1. 飞控参数备份/恢复：导出/恢复入口 + 文件接口 + 仅显示已修改；
+//   2. 录像存储：容量预算持久化 + 目录/占用 + 按预算清理；
+//   3. 呼号离线可编辑：合并列表（在册 + 已配置离线）与删除入口。
+void TestMapQml::settingsBackupAndStorageContractIsPresent()
+{
+    const QString mainSrc = qmlSource(QStringLiteral(":/qml/main.qml"));
+    QVERIFY2(!mainSrc.isEmpty(), "main.qml must be available to the test");
+    const QString settings = qmlSource(
+        QStringLiteral(":/qml/components/SettingsPage.qml"));
+    QVERIFY2(!settings.isEmpty(), "SettingsPage.qml must be available");
+    const QString paramPanel = qmlSource(
+        QStringLiteral(":/qml/components/ParamPanel.qml"));
+    QVERIFY2(!paramPanel.isEmpty(), "ParamPanel.qml must be available");
+
+    // ---- 参数备份/恢复 ----
+    QVERIFY(paramPanel.contains(QStringLiteral("导出到文件")));
+    QVERIFY(paramPanel.contains(QStringLiteral("从文件恢复")));
+    QVERIFY(paramPanel.contains(QStringLiteral("parameterControl.exportParams(")));
+    QVERIFY(paramPanel.contains(QStringLiteral("parameterControl.startRestore(")));
+    QVERIFY(paramPanel.contains(QStringLiteral("parameterControl.listParamFiles()")));
+    QVERIFY(paramPanel.contains(QStringLiteral("仅显示已修改")));
+    QVERIFY(paramPanel.contains(QStringLiteral("list[i].modified === true")));
+    // 状态行覆盖恢复态（进度/失败文案与既有 bulk/single 同源）
+    QVERIFY(paramPanel.contains(QStringLiteral("parameterControl.restoreState !== 0")));
+
+    // ---- 录像存储 ----
+    QVERIFY(mainSrc.contains(QStringLiteral("property int videoRecordBudgetMb: 2048")));
+    QVERIFY(settings.contains(QStringLiteral("store.videoRecordBudgetMb")));
+    QVERIFY(settings.contains(QStringLiteral("recorder.budgetMb = v")));
+    QVERIFY(settings.contains(QStringLiteral("recorder.pruneRecordings(")));
+    QVERIFY(settings.contains(QStringLiteral("Qt.openUrlExternally(")));
+    QVERIFY(settings.contains(QStringLiteral("encodeURI(\"file:///\"")));
+    QVERIFY(settings.contains(QStringLiteral("recordingsRootText")));
+    // 容量不再硬编码 2 GB（预算由设置页给出）
+    QVERIFY(!settings.contains(QStringLiteral("录像总量超过 2 GB")));
+
+    // ---- 呼号离线可编辑 ----
+    QVERIFY(mainSrc.contains(QStringLiteral("fleetRevision: root._lastFleetKey")));
+    QVERIFY(settings.contains(QStringLiteral("property string fleetRevision: \"\"")));
+    QVERIFY(settings.contains(
+        QStringLiteral("readonly property var fleetAliasRows: aliasRows()")));
+    QVERIFY(settings.contains(QStringLiteral("JSON.parse(store.fleetCallsignsJson)")));
+    QVERIFY(settings.contains(QStringLiteral("visible: modelData.alias !== \"\"")));
+}
+
+// 着陆监控契约（2026-11-06）：数据全部来自 VehicleState，无新链路依赖。
+//   1. 低空判据（≤15m + 已解锁 + 位置/导航有效）与硬着陆判据（<-2 m/s）；
+//   2. 控制页着陆卡（读数/中学生/中止→悬停）+ 全屏安全条读数；
+//   3. 告警双条目（下降率过大 fatal / 已着陆建议上锁 warn）；
+//   4. 接地收尾：LANDED_STATE=1 记录摘要（落点偏差/电量/时刻），
+//      离开地面态/换机清空（不把上一架的记录挂到新机）。
+void TestMapQml::landingMonitorContractIsPresent()
+{
+    const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
+    QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+
+    // ---- 判据与读数 ----
+    QVERIFY(source.contains(QStringLiteral("readonly property bool onGround:")));
+    QVERIFY(source.contains(QStringLiteral("readonly property bool landingPhase:")));
+    QVERIFY(source.contains(QStringLiteral("root.vehicle.altRel <= 15")));
+    QVERIFY(source.contains(QStringLiteral("readonly property bool hardDescent:")));
+    QVERIFY(source.contains(QStringLiteral("root.vehicle.climbRate < -2.0")));
+    QVERIFY(source.contains(QStringLiteral("function landingReadout(compact)")));
+    QVERIFY(source.contains(QStringLiteral("function recordLanding()")));
+    QVERIFY(source.contains(QStringLiteral("root.landingReadout(true)")));
+    QVERIFY(source.contains(QStringLiteral("root.landingReadout(false)")));
+
+    // ---- 告警双条目（fatal 走呼吸脉冲；已着陆仍解锁只提醒）----
+    QVERIFY(source.contains(
+        QStringLiteral("alarmRows.push({ text: \"着陆下降率过大\", level: \"fatal\" })")));
+    QVERIFY(source.contains(
+        QStringLiteral("alarmRows.push({ text: \"已着陆，建议上锁\", level: \"warn\" })")));
+
+    // ---- 接地收尾（LANDED_STATE 驱动 + 离地/换机清空）----
+    QVERIFY(source.contains(QStringLiteral("property bool _wasAirborne: false")));
+    QVERIFY(source.contains(QStringLiteral("root._wasAirborne = true")));
+    QVERIFY(source.contains(QStringLiteral("onLandedStateChanged:")));
+    QVERIFY(source.contains(QStringLiteral("root.recordLanding()")));
+    QVERIFY(source.contains(QStringLiteral("root.landingSummary = \"\"")));
+    QVERIFY(source.contains(QStringLiteral("\"接地记录：\" + root.landingSummary")));
+
+    // ---- 中止降落：同一门禁 + 同一确认链路（不绕过）----
+    QVERIFY(source.contains(QStringLiteral("text: \"中止 → 悬停\"")));
+    QVERIFY(source.contains(QStringLiteral("enabled: root.controlActionEnabled(\"mode\")")));
+    QVERIFY(source.contains(QStringLiteral("root.requestControl(\"mode\", \"LOITER\")")));
+
+    // ---- 安全条不被遮挡：读数在 fullscreenSafetyBar 的 safetyRow 内 ----
+    QVERIFY(source.contains(QStringLiteral("id: fullscreenSafetyBar")));
+    QVERIFY(source.contains(QStringLiteral("id: safetyRow")));
+    QVERIFY(source.contains(QStringLiteral("id: landingCardCol")));
+}
+
+// 电量分档单一真相契约（2026-11-06）：低电阈值可配后，曾散落 5 处的
+// 20/50 字面量必须全部收敛到 Theme.batteryTier/batteryTierColor。
+void TestMapQml::batteryTierSingleTruthContractIsPresent()
+{
+    const QString theme = qmlSource(QStringLiteral(":/qml/components/Theme.qml"));
+    QVERIFY2(!theme.isEmpty(), "Theme.qml must be available to the test");
+    QVERIFY(theme.contains(QStringLiteral("readonly property int batteryMidPct: 50")));
+    QVERIFY(theme.contains(QStringLiteral("function batteryTier(pct, lowPct)")));
+    QVERIFY(theme.contains(QStringLiteral("function batteryTierColor(pct, lowPct)")));
+
+    const QString badge = qmlSource(QStringLiteral(":/qml/components/BatteryBadge.qml"));
+    QVERIFY2(!badge.isEmpty(), "BatteryBadge.qml must be available");
+    QVERIFY(badge.contains(QStringLiteral("property int lowPct: 20")));
+    QVERIFY(badge.contains(QStringLiteral("Theme.batteryTierColor(remaining, lowPct)")));
+    QVERIFY(!badge.contains(QStringLiteral("remaining < 20")));
+    QVERIFY(!badge.contains(QStringLiteral("remaining < 50")));
+
+    const QString batteryCard = qmlSource(QStringLiteral(":/qml/components/DroneBattery.qml"));
+    QVERIFY(batteryCard.contains(QStringLiteral("property int lowPct: 20")));
+    QVERIFY(batteryCard.contains(QStringLiteral("Theme.batteryTierColor(percent, lowPct)")));
+    QVERIFY(!batteryCard.contains(QStringLiteral("percent < 20")));
+    QVERIFY(!batteryCard.contains(QStringLiteral("percent < 50")));
+
+    const QString motor = qmlSource(QStringLiteral(":/qml/components/MotorPanel.qml"));
+    QVERIFY(motor.contains(QStringLiteral("property int lowPct: 20")));
+    QVERIFY(motor.contains(QStringLiteral("Theme.batteryTierColor(batteryRemaining, lowPct)")));
+    QVERIFY(!motor.contains(QStringLiteral("batteryRemaining <= 20")));
+
+    const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
+    QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+    // 三处展示组件（顶栏徽章 / 电池余量条 / 动力页头部）共用同一阈值来源；
+    // 2026-11-10 电池卡删除后 main.qml 不再直接调 Theme.batteryTierColor，
+    // 分档判定全部下沉在展示组件内（组件契约见上方各段断言）
+    QVERIFY(source.count(QStringLiteral("lowPct: appSettings.fleetLowBatteryPct")) == 3);
+    QVERIFY(source.contains(QStringLiteral(
+        "v.batteryRemaining >= appSettings.fleetLowBatteryPct")));
 }
