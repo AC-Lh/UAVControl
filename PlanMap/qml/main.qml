@@ -187,36 +187,6 @@ ApplicationWindow {
     property bool videoFullscreen: false
     property bool contentSwapped: false
 
-    // ---- 单机模式（2026-11-12 feature/single-uav）----
-    // 唯一真相 = appSettings.singleUavMode（设置页「通用」可关）。开启时
-    // 只聚焦当前一架机：机群列、他机机标/轨迹/航线、他机任务轮询、机群
-    // 设置分类全部不参与；底层多机（VehicleRegistry）与多链路（LinkManager）
-    // 能力原样保留，关掉开关即恢复完整机群形态（不删代码、无分叉）。
-    readonly property bool singleUavMode: appSettings.singleUavMode
-    // 开关切回机群形态时立即重建他机航线层（单机期间该层已被清空，
-    // 不能等下一次 vehiclesChanged）；切到单机则由早退分支自行清空。
-    onSingleUavModeChanged: root.refreshOtherRoutes()
-
-    // ---- 机群多机同屏（2026-11-05）----
-    // 地图同时显示机群全部在线机：各自的飞行轨迹（识别色实线）+ 他机草稿
-    // 航线（识别色虚线，见 _otherRoutes）。当前机是主角，他机一律弱一档。
-    // otherTrailActive = 是否存在"非当前机的在线机"：他机轨迹无法用
-    // Connections 逐台绑定（在场机是动态集合），靠 1Hz Timer 兜底重绘；
-    // 本属性即该 Timer 的运行门控 —— 无他机时不做任何额外重绘。
-    // 遍历 ListModel.get() 不建立绑定依赖：显式读 _lastFleetKey（机队内容
-    // 指纹，refreshTelemetryModels 维护）让上/下线与内容变化驱动重算。
-    readonly property bool otherTrailActive: {
-        // 单机模式：机群列已隐藏，他机轨迹/航线只剩背景噪音——整层停用，
-        // 同时让 otherTrailTimer 与 fleetScanTimer 自然停摆（零额外开销）。
-        if (root.singleUavMode) return false
-        var rev = root._lastFleetKey
-        for (var i = 0; i < droneModel.count; ++i) {
-            var m = droneModel.get(i)
-            if (m.online && Number(m.sysid) !== root.activeDroneSysid) return true
-        }
-        return false
-    }
-
     // ---- 视频悬浮（2026-10-16 用户需求）----
     // 视频既可停靠右栏（videoHost），也可按住拖到地图上方悬浮，再拖回右栏
     // 投放区停靠。悬浮 = videoContainer 换父到 root.contentItem（z 序：地图
@@ -332,9 +302,8 @@ ApplicationWindow {
         vehicle && vehicle.heartbeatValid && linkManager.linkState === 2
     property color activeDroneColor:
         activeDroneOnline ? Theme.droneColor(activeDroneSysid) : Theme.borderStrong
-    // 呼号（每机别名）优先，未配置回"飞机 N"（fleetAliasOr 是唯一显示入口）
     property string activeDroneLabel:
-        activeDroneOnline ? root.fleetAliasOr(vehicle.sysid) : "— 未连接"
+        activeDroneOnline ? ("飞机 " + vehicle.sysid) : "— 未连接"
     // 2026-10-26 路线 B 多链路：聚合刻度 0 未连接 / 1 监听中 / 2 已连接 / 3 丢失
     property string activeDroneLink: {
         switch (linkManager.linkState) {
@@ -362,7 +331,7 @@ ApplicationWindow {
         (vehicle && vehicle.heartbeatValid && linkManager.linkState === 2)
         ? String(vehicle.sysid) : "unassigned"
     readonly property string currentDroneLabel:
-        activeDroneOnline ? root.fleetAliasOr(activeDroneSysid) : "未连接"
+        activeDroneOnline ? ("飞机 " + activeDroneSysid) : "未连接"
 
     function telemetryValue(valid, value, decimals) {
         if (!valid) return "—"
@@ -642,35 +611,8 @@ ApplicationWindow {
         // statusTelemetryModel 随之退役——不再有"数值刷新了、有效性忘更新"
         // 的模型同步问题。
 
-        // 机队列表：单一事实 = vehicleRegistry.fleetSnapshot（全机队，
-        // 非仅当前机）。diff 守卫——refreshTelemetryModels 随遥测信号
-        // 高频进入，指纹无变化不重建模型，Repeater 反复销毁重建既闪烁
-        // 又会打破面板行的悬停态。
-        var fleetKey = ""
-        var fleetRows = []
-        if (typeof vehicleRegistry !== "undefined") {
-            var snap = vehicleRegistry.fleetSnapshot()
-            for (var fi = 0; fi < snap.length; ++fi) {
-                var s = snap[fi]
-                // alias 是纯显示字段（每机呼号），callsign 仍是飞行模式名
-                // （历史命名，勿改——FleetPanel 与契约测试按此角色访问）。
-                var alias = root.fleetAlias(s.sysid)
-                fleetRows.push({ sysid: s.sysid, callsign: root.modeCn(s.flightMode),
-                                 alias: alias,
-                                 armed: s.armed, online: s.heartbeatValid })
-                // 别名必须进指纹：否则改呼号后 diff 守卫挡住重建，
-                // 面板仍显示旧名（ListModel 行是静态快照）
-                fleetKey += s.sysid + "|" + s.flightMode + "|"
-                            + (s.armed ? 1 : 0) + "|" + (s.heartbeatValid ? 1 : 0)
-                            + "|" + alias + ";"
-            }
-        }
-        if (fleetKey !== root._lastFleetKey) {
-            root._lastFleetKey = fleetKey
-            droneModel.clear()
-            for (var fj = 0; fj < fleetRows.length; ++fj)
-                droneModel.append(fleetRows[fj])
-        }
+        // 机队列表模型已随恒单机化删除（2026-11-12）：机群列/他机机标
+        // 退役后无消费者，机队指纹同批移除。
 
         // 告警模型：先在 JS 数组里收集，再按指纹决定是否重建 ListModel。
         // refreshTelemetryModels 随遥测信号最高 5Hz 进入；旧实现每次
@@ -692,7 +634,7 @@ ApplicationWindow {
         // 低电告警：便捷属性（主电池）与 batteries 列表（多电池）任一命中即告警。
         // BATTERY_STATUS 未报剩余 % 时（remainingValid=false）静默 —— 没有数据
         // 不能推出"不低"，但反复弹无依据的告警更糟。
-        // 阈值可配（设置页「机群」，默认 20%，10~40）：appSettings 是唯一真相。
+        // 阈值可配（设置页「通用」，默认 20%，10~40）：appSettings 是唯一真相。
         var lowPct = appSettings.fleetLowBatteryPct
         var lowBattery = hasBattery && v.batteryRemaining >= 0 && v.batteryRemaining < lowPct
         if (v) {
@@ -816,12 +758,8 @@ ApplicationWindow {
             root._wasAirborne = false
             root.landingSummary = ""
         }
-        // 机群功能：车辆上线/回收（心跳超宽限期）刷新机队列表。
-        // fleetSnapshot 只读不发信号，refresh 无循环风险。
         onVehiclesChanged: {
             root.refreshTelemetryModels()
-            // 新机上线 → 它的草稿航线进入他机航线层（下线即移除）
-            root.refreshOtherRoutes()
         }
     }
 
@@ -1421,28 +1359,10 @@ ApplicationWindow {
         // 连接图传时记到"当时的当前飞机"名下，机群面板切机时按它自动
         // 重连该机的流。"" = 无记忆（{}）；损坏 JSON 回空（不卡启动）
         property string fleetVideoJson: ""
-        // 每机呼号（机群，2026-11-06）：JSON 对象 {"3":"测绘机A"}，sysid → 别名。
-        // "" = 未配置（显示"飞机 N"）；损坏 JSON 静默回空不卡启动。
-        // 与 fleetVideoJson 同库同惯例（每机一份，跟着 sysid 走）。
-        property string fleetCallsignsJson: ""
-        // ---- 单机模式（2026-11-12 feature/single-uav）----
-        // 本分支默认开启：设置页「通用」可关，关掉即恢复完整机群形态
-        //（多机/多链路底层能力一直保留，开关只影响 UI 与他机轮询开销）。
-        property bool singleUavMode: true
         // ---- 机群设置（2026-11-06 设置页「机群」分类）----
         // 低电告警阈值（%）：低电 fatal 告警与电池余量盘红档共用本值
         //（范围 10~40，设置页 IntValidator 夹紧；损坏/越界按默认 20 走）。
         property int fleetLowBatteryPct: 20
-        // 他机任务轮询间隔（秒，15~300）：只在他机在线时运行，
-        // 回答"各机飞控里现在装的是什么"，不需要秒级。
-        property int fleetScanIntervalSec: 60
-        // 机群面板显示字段（默认电压/相对高度/距Home 开、链路质量关）：
-        // 面板只有 280px 宽，RSSI 又常因电台未上报而无效——默认只留
-        // 最有决策价值的三个读数，其余按需打开。
-        property bool fleetShowVoltage: true
-        property bool fleetShowAlt: true
-        property bool fleetShowHome: true
-        property bool fleetShowRadio: false
         // 录像容量预算（MB，2026-11-06 设置页「视频回放」）：录像器每次
         // 起录前按它清理最旧录像。默认 2048 沿用原硬编码；设置页写入后
         // 即时推到 recorder.budgetMb（C++ 侧夹紧 64~32768）。
@@ -1475,11 +1395,6 @@ ApplicationWindow {
         property real savedCenterLat: 39.9042
         property real savedCenterLon: 116.4074
         property int savedMapZoom: 15
-        // UDP 链路端口集（2026-10-26 路线 B 多链路）：JSON 数组如
-        // "[14550,14551]"，设置页增删 UDP 链路即同步写。"" = 未配置
-        //（沿用 main.cpp 启动默认端口，启动校正跳过）；"[]" = 用户明确
-        // 清空（同样只留启动默认，跳过增删）；损坏 JSON 静默回默认不卡启动
-        property string mavlinkUdpPortsJson: ""
         // 数传链路传输方式（2026-10-22 串口链路；路线 B 后串口与 UDP
         // 并存，本键仅作"上次使用串口"的启动恢复判据）：
         // 串口档记录端口名与波特率（8N1 无流控固定，不持久化进阶参数）
@@ -2002,185 +1917,6 @@ ApplicationWindow {
     // 成功是清除"（设置当前航点成功不得清飞控线）
     property bool _clearMissionPending: false
 
-    // ---- 其他在线机的草稿航线（2026-10-31 多机同屏）----
-    // 每架机一条虚线，颜色 = Theme.droneColor(sysid)（与机标识别色同源）。
-    // 数据源 = missions/<sysid>/_draft 草稿文件（只读快照，不碰飞控）——
-    // 该机作为当前机被编辑后切走时，接力落盘的草稿即此处内容。
-    // 仅在线机：离线机的陈旧草稿画出来会误导（不代表飞控实况）。
-    property var _otherRoutes: []
-    property int otherRoutesRev: 0
-    function refreshOtherRoutes() {
-        // 单机模式（2026-11-12）：不扫描他机草稿文件；旧快照清空并触发
-        // 一次重绘（切回机群模式后由 vehiclesChanged/切机沿重建）。
-        if (root.singleUavMode) {
-            if (root._otherRoutes.length > 0) {
-                root._otherRoutes = []
-                root.otherRoutesRev++
-            }
-            return
-        }
-        var routes = []
-        for (var i = 0; i < droneModel.count; ++i) {
-            var m = droneModel.get(i)
-            var sysid = Number(m.sysid)
-            if (!m.online || sysid === 0 || sysid === root.activeDroneSysid)
-                continue
-            var key = String(sysid)
-            if (!missionFile.hasDraft(key))
-                continue
-            var list = missionFile.loadWpl(key, "_draft")
-            var pts = []
-            for (var j = 0; j < list.length; ++j) {
-                var w = list[j]
-                if (Number(w.lat) !== 0 || Number(w.lon) !== 0)
-                    pts.push([Number(w.lon), Number(w.lat)])
-            }
-            if (pts.length >= 2)
-                routes.push({ sysid: sysid, points: pts })
-        }
-        root._otherRoutes = routes
-        root.otherRoutesRev++
-    }
-
-    // ---- 他机飞控任务快照（2026-11-06 机群）----
-    // 与上面的 _otherRoutes（本地草稿文件）是两回事：这份是**从各机飞控
-    // 实际读回来的任务内容**（MISSION_REQUEST_LIST 轮询，经
-    // MissionControl::downloadMissionFor → fleetMissionReceived）。
-    // 地图优先显示真实任务（识别色实线）；没有快照的机才退回草稿虚线。
-    // 一次只扫一台（MissionControl 状态机单套 + busy 互斥 + 应答过滤只认
-    // 单一 target sysid），因此用队列串行推进。
-    property var _otherFcRoutes: []      // [{ sysid, points: [[lon,lat]...] }]
-    property int otherFcRev: 0
-    property var _fleetScanQueue: []
-
-    function fcRouteFor(sysid) {
-        var rev = root.otherFcRev        // 显式读依赖（JS 数组不建绑定）
-        for (var i = 0; i < _otherFcRoutes.length; ++i)
-            if (_otherFcRoutes[i].sysid === sysid) return _otherFcRoutes[i]
-        return null
-    }
-
-    // 收到某机任务：写快照（航点少于 2 视为该机任务已清空，移除记录）。
-    // 坐标是 WGS84（与草稿同基准），绘制时统一走 mapPointUnrotated。
-    function upsertFcRoute(sysid, waypoints) {
-        var pts = []
-        for (var i = 0; i < waypoints.length; ++i) {
-            var w = waypoints[i]
-            var lat = Number(w.lat), lon = Number(w.lon)
-            if (lat === 0 && lon === 0) continue      // home 占位/坏项不画
-            pts.push([lon, lat])
-        }
-        var list = _otherFcRoutes.slice()
-        var found = -1
-        for (var j = 0; j < list.length; ++j)
-            if (list[j].sysid === sysid) { found = j; break }
-        if (pts.length >= 2) {
-            var rec = { sysid: sysid, points: pts }
-            if (found >= 0) list[found] = rec
-            else list.push(rec)
-        } else if (found >= 0) {
-            list.splice(found, 1)
-        }
-        _otherFcRoutes = list
-        otherFcRev++
-    }
-
-    // 扫描一轮：重建队列（在线且非当前机），并清掉已离线机的陈旧快照。
-    // 离线机的任务快照留着会被误读成"它还在按这个任务飞"。
-    function scanFleetMissions() {
-        if (typeof missionControl === "undefined") return
-        var alive = {}
-        var q = []
-        for (var i = 0; i < droneModel.count; ++i) {
-            var m = droneModel.get(i)
-            var sid = Number(m.sysid)
-            if (!m.online || sid <= 0) continue
-            if (sid === root.activeDroneSysid) continue
-            alive[sid] = true
-            q.push(sid)
-        }
-        // 清理离线机的快照
-        var kept = []
-        for (var k = 0; k < _otherFcRoutes.length; ++k)
-            if (alive[_otherFcRoutes[k].sysid]) kept.push(_otherFcRoutes[k])
-        if (kept.length !== _otherFcRoutes.length) {
-            _otherFcRoutes = kept
-            otherFcRev++
-        }
-        _fleetScanQueue = q
-        pumpFleetScan()
-    }
-
-    // 串行推进：MissionControl 忙就等 stateChanged 再回来（见下方 Connections）
-    function pumpFleetScan() {
-        if (_fleetScanQueue.length === 0) return
-        if (!missionControl || missionControl.busy) return
-        var sid = _fleetScanQueue[0]
-        _fleetScanQueue = _fleetScanQueue.slice(1)
-        // 该机不可达（链路未绑定/无状态对象）：跳过，继续下一台。
-        // Qt.callLater 避免在信号处理栈内深递归
-        if (!missionControl.downloadMissionFor(sid))
-            Qt.callLater(root.pumpFleetScan)
-    }
-
-    // 机群任务轮询接线（2026-11-06）：
-    //   fleetMissionReceived → 存该机快照；
-    //   stateChanged 且 busy 落回 false → 推进队列下一台。
-    // 轮询周期可配（设置页「机群」，默认 60 秒，15~300）：任务不是高频
-    // 变化量，轮询只为回答"现在各机飞的是什么"，不需要秒级。
-    // 只在存在他机时运行，无他机零开销；首次出现他机时立即扫一轮
-    //（不等第一个周期）。
-    Connections {
-        target: missionControl
-        ignoreUnknownSignals: true
-        onFleetMissionReceived: root.upsertFcRoute(sysid, waypoints)
-        onStateChanged: if (!missionControl.busy) root.pumpFleetScan()
-    }
-    Timer {
-        id: fleetScanTimer
-        interval: Math.max(15, appSettings.fleetScanIntervalSec) * 1000
-        repeat: true
-        running: root.otherTrailActive
-        onTriggered: root.scanFleetMissions()
-    }
-    onOtherTrailActiveChanged: {
-        if (otherTrailActive) root.scanFleetMissions()
-    }
-
-    // ---- 链路页"多链路总览"数据（2026-11-11 路线 B 实况）----
-    // 与设置页链路卡同源（linksSnapshot 指纹 diff）；当前机绑定链路经
-    // linkIdForSysid（Q_INVOKABLE 不建绑定依赖——与快照同一 Timer 命令式
-    // 刷新，照 SettingsPage 惯例）。刷新门控 = 详情页"链路"页签可见：
-    // 不可见零开销（快照只拼几条字符串，但空转也是浪费）。绑定换链路、
-    // 收包计数增长都落在 1s 轮询粒度——链路页是监视语境，足够。
-    property var _linkRows: []
-    property string _boundLinkId: ""
-    property string _lastLinkOverviewKey: ""
-    function refreshLinkOverview() {
-        var snap = linkManager.linksSnapshot()
-        var key = ""
-        for (var i = 0; i < snap.length; ++i) {
-            var l = snap[i]
-            key += l.id + "|" + l.state + "|" + l.primary + "|" + l.peerText
-                 + "|" + Number(l.packetsReceived)
-                 + "|" + Number(l.packetsDropped) + ";"
-        }
-        var bound = String(vehicleRegistry.linkIdForSysid(root.activeDroneSysid))
-        key += "bound=" + root.activeDroneSysid + "=" + bound
-        if (key !== root._lastLinkOverviewKey) {
-            root._lastLinkOverviewKey = key
-            root._linkRows = snap
-            root._boundLinkId = bound
-        }
-    }
-    Timer {
-        id: linkOverviewTimer
-        interval: 1000
-        repeat: true
-        running: detailTabs.currentIndex === 2
-        onTriggered: root.refreshLinkOverview()
-    }
-
     // 保存的公共实现：显式保存与草稿自动保存共用，
     // 避免两处各写一遍 Home 回退逻辑而分叉。
     // key 可选：切机接力要用旧 key 落盘，其余调用沿用当前 key
@@ -2196,17 +1932,6 @@ ApplicationWindow {
     function doSaveMission() {
         if (saveMissionAs(missionNameField.text))
             reloadMissionList()
-    }
-
-    // 机群复制航线（P1 2026-11-04）：把当前编辑的航线写成**目标机**的草稿
-    // 文件（切到该机即恢复），并重建他机虚线。只写草稿文件，不碰目标机飞控
-    // 任务——"复制"不等于"上传"，上传仍要切到该机后显式操作。
-    function copyRouteToFleetVehicle(sysid) {
-        if (sysid <= 0 || missionModel.count === 0) return
-        var n = missionModel.count
-        if (!saveMissionAs("_draft", String(sysid))) return
-        root.refreshOtherRoutes()
-        fleetPanel.notice = "已复制 " + n + " 个航点到 " + root.fleetAliasOr(sysid) + " 的草稿"
     }
 
     function doLoadMission(name) {
@@ -2316,12 +2041,10 @@ ApplicationWindow {
             missionRevision++
             selectedWaypoint = -1
         }
-        // 双线与多机航线的切机收尾（2026-10-31）：飞控线是按机的快照，
-        // 新机的飞控任务未知 → 清空待上传/下载重建；旧机草稿刚被接力
-        // 落盘（上方 saveDraftAs）→ 他机航线列表重建把这份新内容收进来
+        // 双线切机收尾：飞控线是按机的快照，新机的飞控任务未知
+        // → 清空待上传/下载重建
         root._fcRoute = []
         root.fcRouteRev++
-        root.refreshOtherRoutes()
         // 传输上下文随切机失效：旧机的"重试上传/下载"与 AUTO 引导不能带到新机
         root.lastMissionTransfer = ""
         root.uploadAutoPrompt = false
@@ -2380,39 +2103,6 @@ ApplicationWindow {
         windowResTimer.start()
     }
 
-    // 启动链路校正（2026-10-26 路线 B 多链路）：按 mavlinkUdpPortsJson
-    // 对齐 UDP 链路集合——快照里有而配置无的 UDP 链路移除（主链路永不
-    // 移除），配置里有而快照没有的补建。""（未配置）与 "[]"（明确清空，
-    // 只留启动默认）都跳过对比，语义与设置页写回闭环；损坏 JSON 静默
-    // 回默认，不让坏数据卡启动
-    function applyPersistedLinks() {
-        var raw = appSettings.mavlinkUdpPortsJson
-        if (raw === "" || raw === "[]") return
-        var ports
-        try {
-            ports = JSON.parse(raw)
-        } catch (e) {
-            return
-        }
-        if (!Array.isArray(ports)) return
-        var want = []
-        for (var i = 0; i < ports.length; ++i) {
-            var p = parseInt(ports[i], 10)
-            if (p >= 1024 && p <= 65535) want.push(p)
-        }
-        if (want.length === 0) return
-        var snap = linkManager.linksSnapshot()
-        for (var s = 0; s < snap.length; ++s) {
-            var l = snap[s]
-            if (l.transport !== "udp" || l.primary) continue
-            var port = parseInt(String(l.id).split(":")[1], 10)
-            if (want.indexOf(port) < 0)
-                linkManager.removeLink(l.id)
-        }
-        for (var w = 0; w < want.length; ++w)
-            linkManager.addUdpLink(want[w])
-    }
-
     // 根级唯一 Component.onCompleted（同一对象重复声明会致命，合并入口）
     Component.onCompleted: {
         // 主题初始化（P2 双主题 + 柔雾第三主题）：手动选过 → 用偏好
@@ -2448,15 +2138,10 @@ ApplicationWindow {
             mapCenterLat = dg[0]
             mapCenterLon = dg[1]
         }
-        // 数传链路（2026-10-26 路线 B 多链路）：UDP 链路由 main.cpp 启动时
-        // 建好且常驻，这里只做两件事——①按 mavlinkUdpPortsJson 校正 UDP
-        // 链路集合；②串口模式额外并存一条串口链路（QGC 式并存，不再
-        // "串口替换 UDP"，原"恢复失败回退重开 UDP"分支随之退役）。
-        // 自动识别开关即时生效（写入 C++ 探测状态机，不重启链路）
+        // 数传链路（UDP 主链路 + 串口并存）：UDP 链路由 main.cpp 启动时
+        // 建好且常驻，这里只开串口并存链路（QGC 式并存，不"串口替换
+        // UDP"）。自动识别开关即时生效（写入 C++ 探测状态机，不重启链路）
         linkManager.autoConnectEnabled = appSettings.mavlinkAutoConnect
-        root.applyPersistedLinks()
-        // 他机航线层启动初始化（此后 vehiclesChanged / 切机沿驱动重建）
-        root.refreshOtherRoutes()
         // UDP 来源白名单启动恢复（2026-10-29 评审【中】项落地）：交给
         // LinkManager 归一校验后套用全部 UDP 链路（无效项被忽略）
         if (appSettings.mavlinkSourceWhitelistJson !== "") {
@@ -2716,8 +2401,8 @@ ApplicationWindow {
                 }
 
                 // D5（2026-10-11）：原"机队在线 N"文字已删——与页签"机队 N"
-                // 计数同屏重复（同源 droneModel.count）。保留页签计数（导航
-                // 上下文），顶部状态栏以 GPS/电池徽章收尾。
+                // 计数同屏重复（同源机队模型计数，该模型已随恒单机化删除）。
+                // 顶部状态栏以 GPS/电池徽章收尾。
 
                 // ================= 状态 / 告警条（常驻，顶栏）=================
                 // 2026-10-20 用户要求迁入顶栏（与设置/退出同一条），右栏让出
@@ -3027,15 +2712,13 @@ ApplicationWindow {
             Layout.fillHeight: true
             // 视频/状态列的下限，窄屏时优先保地图
             Layout.minimumWidth: 340
-            // 与地图对半分后再让出机群列的宽度；上限 1100 必须是硬上限——
+            // 与地图对半分（机群列已随恒单机化删除，宽度不再让出）；上限 1100 必须是硬上限——
             // 只写 preferredWidth 时 RowLayout 的 fillWidth 仍会把超宽屏的
             // 余量摊给本列（注释里的"防超宽屏拉伸"实际不生效）
             // 2026-11-05：右栏取地图比例的补集，保证两列始终铺满窗口
             //（mapWidthRatio=0.5 时与原 0.5 等价，默认行为不变）
-            // 单机模式（2026-11-12）：机群列不参与布局，宽度全额让回本列。
             Layout.preferredWidth: Math.max(340,
-                Math.min(root.width * (1 - appSettings.mapWidthRatio), 1100)
-                - (appSettings.singleUavMode ? 0 : fleetPanel.width))
+                Math.min(root.width * (1 - appSettings.mapWidthRatio), 1100))
             Layout.maximumWidth: 1100
             spacing: 0
 
@@ -4065,10 +3748,7 @@ ApplicationWindow {
                                                      ? root.vehicle.radioFixedErrors : 0
                                         linkUp: root.activeDroneOnline
                                         linkStateText: root.activeDroneLink
-                                        // 多链路总览（2026-11-11）：1s 节流快照
-                                        //（linkOverviewTimer 命令式刷新，非绑定）
-                                        linksData: root._linkRows
-                                        boundLinkId: root._boundLinkId
+                                        // 多链路总览卡已随恒单机化删除（2026-11-12）
                                     }
                                 }
                             }
@@ -4364,18 +4044,6 @@ ApplicationWindow {
                                     Text { text: "草稿"; font.pixelSize: Theme.fontCaption; color: Theme.textSecondary }
                                     Rectangle { width: 14; height: 3; radius: 1; color: Theme.success }
                                     Text { text: "飞控"; font.pixelSize: Theme.fontCaption; color: Theme.textSecondary }
-                                    Row {
-                                        spacing: Theme.spaceTight
-                                        // 单机模式：他机图例随之隐藏（图层不画，图例不装）
-                                        visible: !root.singleUavMode
-                                        Rectangle { width: 14; height: 3; radius: 1; color: Theme.droneColor(1) }
-                                        Rectangle { width: 14; height: 3; radius: 1; color: Theme.droneColor(2) }
-                                    }
-                                    Text {
-                                        text: "他机（识别色）"; font.pixelSize: Theme.fontCaption
-                                        color: Theme.textSecondary
-                                        visible: !root.singleUavMode
-                                    }
                                     Item { Layout.fillWidth: true }
                                 }
                                 GridLayout {
@@ -5799,28 +5467,8 @@ exit: PopupExitTransition { }
             }
         }
 
-        // ============ 机群侧栏（布局第三列） ============
-        // 参与 RowLayout：展开 280 / 收纳 26 竖条，宽度动画期间右列逐帧
-        // 让位/回填——任何状态都不叠在按钮上（浮层方案已按用户反馈否决）。
-        // 全屏态整列隐藏（布局忽略不可见项，空间全额让给地图）。
-        FleetPanel {
-            id: fleetPanel
-            Layout.fillHeight: true
-            visible: !root.mapFullscreen && !root.videoFullscreen
-                     && !root.singleUavMode
-            model: droneModel
-            currentSysid: root.activeDroneSysid
-            touchMode: root.touchMode
-            videoUrlFor: root.fleetVideoUrl
-            aliasFor: root.fleetAlias
-            vehicleFor: function(sysid) { return vehicleRegistry.qmlVehicle(sysid) }
-            showVoltage: appSettings.fleetShowVoltage
-            showAlt: appSettings.fleetShowAlt
-            showHome: appSettings.fleetShowHome
-            showRadio: appSettings.fleetShowRadio
-            onSwitchRequested: root.switchToFleetVehicle(sysid)
-            onCopyRouteRequested: root.copyRouteToFleetVehicle(sysid)
-        }
+        // ============ 机群侧栏（布局第三列，已随恒单机化删除） ============
+        // 2026-11-12：第三列整体退役，右栏宽度全额让回（上限 1100 不变）。
     }
     }
 
@@ -6134,15 +5782,12 @@ exit: PopupExitTransition { }
                 onMapCenterLonChanged:    lineCanvas._trigger++
                 onMapZoomChanged:         lineCanvas._trigger++
                 onMissionRevisionChanged: lineCanvas._trigger++
-                // 飞控任务线/他机航线（2026-10-31 双线 + 多机同屏）。
+                // 飞控任务线（2026-10-31 双线；他机航线层已随恒单机化删除）。
                 // handler 必须写 onFcRouteRevChanged 形式（去下划线、首字母
                 // 大写）——"on_ 下划线保留 + 后续大写"的拼写在 Qt 5.12 加载
                 // 即失败（qmlscene 实证 non-existent property，命名归一化对
                 // 下划线开头属性不稳定，见 AGENTS 第 6 节）
                 onFcRouteRevChanged:     lineCanvas._trigger++
-                onOtherRoutesRevChanged: lineCanvas._trigger++
-                // 他机飞控任务快照（2026-11-06）：轮询回来一批就重绘一次
-                onOtherFcRevChanged:     lineCanvas._trigger++
                 // 测距工具（QGC 式）：加点/清点经 measureRev 驱动重绘
                 onMeasureRevChanged:     lineCanvas._trigger++
                 // 切机沿（评审中-1）：轨迹画的是当前机 flightTrail，切机后
@@ -6168,62 +5813,9 @@ exit: PopupExitTransition { }
             }
             on_TriggerChanged: lineRepaintTimer.restart()
 
-            // 他机轨迹低频刷新（2026-11-05 机群多机同屏）：Connections 只能挂
-            // 静态 target，而"在场他机"是动态集合 —— 每台机的 trailChanged
-            // 无法逐个绑定。用 1Hz Timer 兜底重绘：轨迹是历史事实，1 秒延迟
-            // 无感知；running 由 otherTrailActive 门控，无他机时零开销。
-            Timer {
-                id: otherTrailTimer
-                interval: 1000
-                repeat: true
-                running: root.otherTrailActive
-                onTriggered: lineCanvas._trigger++
-            }
-
             onPaint: {
                 var ctx = getContext("2d")
                 ctx.clearRect(0, 0, width, height)
-
-                // ---- 他机飞行轨迹（机群多机同屏，2026-11-05）----
-                // 机群里每台在线机各画自己的历史轨迹：识别色实线（与机标、
-                // 机群列表同源），比当前机轨迹细一档、压在其下 —— 当前机是
-                // 主角，他机是背景事实。单层纯色靠线宽分主次：他机 2px vs
-                // 当前机 3px（2026-11-11 用户决策：航线/轨迹全线去黑边去
-                // 虚线，颜色即身份）。离线机不画（与"他机航线只画在线机"
-                // 同一判据：离线机的陈旧轨迹会被误读成"它还在那儿飞"）。
-                // 数据每机独立（VehicleState.flightTrail，600 点环形上限）。
-                // 单机模式（2026-11-12）：机群列与机群设置已隐藏，他机轨迹
-                // 只剩背景噪音——整段跳过（otherTrailActive 门控同时归零）。
-                if (!root.singleUavMode) {
-                    for (var oi = 0; oi < droneModel.count; ++oi) {
-                        var om = droneModel.get(oi)
-                        var osys = Number(om.sysid)
-                        if (!om.online || osys === 0 || osys === root.activeDroneSysid)
-                            continue
-                        var ov = vehicleRegistry.qmlVehicle(osys)
-                        if (!ov) continue
-                        var otrail = ov.flightTrail
-                        if (!otrail || otrail.length < 2) continue
-                        var opts = []
-                        for (var ot = 0; ot < otrail.length; ++ot) {
-                            var otp = otrail[ot]
-                            opts.push(root.mapPointUnrotated(otp.lat, otp.lon))
-                        }
-                        // 末端补一点连到该机实时位置（同当前机轨迹的断点衔接）
-                        if (ov.positionValid)
-                            opts.push(root.mapPointUnrotated(ov.lat, ov.lon))
-                        ctx.lineJoin = "round"
-                        ctx.lineCap = "round"
-                        ctx.beginPath()
-                        for (var op = 0; op < opts.length; ++op) {
-                            if (op === 0) ctx.moveTo(opts[op][0], opts[op][1])
-                            else ctx.lineTo(opts[op][0], opts[op][1])
-                        }
-                        ctx.strokeStyle = Theme.droneColor(osys)
-                        ctx.lineWidth = 2
-                        ctx.stroke()
-                    }
-                }
 
                 // ---- 飞行轨迹（末端衔接机位，2026-10-29 完善）----
                 // 先画轨迹再画航线：航线是"计划"，视觉层级在已飞事实之上。
@@ -6261,58 +5853,8 @@ exit: PopupExitTransition { }
 
                 // ---- 规划航线（单层纯色）----
                 // 2026-11-11 用户决策：双层描边（2026-10-27 选型）退役——
-                // 航线/轨迹全线单层纯色，颜色即身份（当前机蓝 3px、绿线
-                // 3px、他机识别色 2px），去黑边去虚线保持多线同屏简洁。
-
-                // ---- 其他在线机草稿航线（识别色实线，只读快照）----
-                // 每架机一条：颜色 = 该机识别色（与机标同源）。数据是他机
-                // 草稿文件快照（不碰飞控），画在当前机两线之下、轨迹之上。
-                // 已有飞控任务快照的机跳过本层：真实任务（下面实线）优先，
-                // 同机不会同时画两条线（去重即"草稿 vs 飞控"的区分——
-                // 每机最多一条线，虚线/实线线型区分随之退役）。
-                if (!root.singleUavMode && root._otherRoutes.length > 0) {
-                    for (var r = 0; r < root._otherRoutes.length; ++r) {
-                        var route = root._otherRoutes[r]
-                        if (root.fcRouteFor(route.sysid) !== null) continue
-                        var rpts = route.points
-                        if (rpts.length < 2) continue
-                        ctx.lineJoin = "round"
-                        ctx.lineCap = "round"
-                        ctx.beginPath()
-                        for (var rp = 0; rp < rpts.length; ++rp) {
-                            // 文件里是 [lon, lat]（WGS84）→ mapPointUnrotated(point.lat, point.lon)
-                            var rpp = root.mapPointUnrotated(rpts[rp][1], rpts[rp][0])
-                            if (rp === 0) ctx.moveTo(rpp[0], rpp[1])
-                            else ctx.lineTo(rpp[0], rpp[1])
-                        }
-                        ctx.strokeStyle = Theme.droneColor(route.sysid)
-                        ctx.lineWidth = 2
-                        ctx.stroke()
-                    }
-                }
-
-                // ---- 其他在线机的飞控任务（识别色实线，2026-11-06）----
-                // 数据是 MISSION_REQUEST_LIST 轮询读回的**真实任务**，不是本地
-                // 草稿。与草稿线同识别色——草稿层在上方已跳过（每机最多一
-                // 条线，颜色即身份，2026-11-11 单层纯色决策）。
-                if (!root.singleUavMode && root._otherFcRoutes.length > 0) {
-                    for (var fr = 0; fr < root._otherFcRoutes.length; ++fr) {
-                        var froute = root._otherFcRoutes[fr]
-                        var fpts = froute.points
-                        if (fpts.length < 2) continue
-                        ctx.lineJoin = "round"
-                        ctx.lineCap = "round"
-                        ctx.beginPath()
-                        for (var fp = 0; fp < fpts.length; ++fp) {
-                            var fpp = root.mapPointUnrotated(fpts[fp][1], fpts[fp][0])
-                            if (fp === 0) ctx.moveTo(fpp[0], fpp[1])
-                            else ctx.lineTo(fpp[0], fpp[1])
-                        }
-                        ctx.strokeStyle = Theme.droneColor(froute.sysid)
-                        ctx.lineWidth = 2
-                        ctx.stroke()
-                    }
-                }
+                // 航线/轨迹全线单层纯色，颜色即身份，去黑边保持简洁。
+                // 他机草稿/飞控任务线已随恒单机化删除（2026-11-12）。
 
                 // ---- 飞控任务线（绿实线 = 上次上传/下载时刻的飞控实况）----
                 // 画在草稿线之下：两线重合时只见草稿蓝线（= 一致），草稿
@@ -6519,111 +6061,8 @@ exit: PopupExitTransition { }
             }
         }
 
-        // ============ 其他在线飞机标记（多机同屏，单击切换监控对象）============
-        // 数据链：droneModel（机队单一事实：sysid/armed/online 角色）×
-        // vehicleRegistry.vehicle(sysid)（每机位置/航向/位置有效性）。
-        // 当前机由下方 vehicleMarker 承担，本层只画非当前机——切换后两
-        // 标记显隐互换，标记体系统一。z 取 18：Home(15) 之上、当前机(20)
-        // 之下。心跳有效但位置无效时不画标记（真实状态优先：不伪装位置）。
-        Repeater {
-            model: droneModel
-
-            delegate: Item {
-                id: otherVehicleMarker
-                // vehicle() 是 Q_INVOKABLE 调用，绑定不依赖其内部状态——
-                // 显式读一次 vehicleCount，让上/下线（vehiclesChanged）驱动
-                // 重取对象；之后位置/航向随 _v 自身 NOTIFY 走。
-                // _v 可能在飞机掉线（对象回收）与 delegate 销毁的竞态窗口
-                // 变 null/undefined——所有消费都经 _posOk 的 Boolean 归一，
-                // 禁止裸读 _v.* 让 undefined 污染绑定（冒烟实测的
-                // "Unable to assign [undefined] to bool" 即此）。
-                readonly property var _v: {
-                    var regCount = vehicleRegistry.vehicleCount
-                    return vehicleRegistry.qmlVehicle(model.sysid)
-                }
-                readonly property bool _posOk: Boolean(_v && _v.positionValid)
-                readonly property bool _isCurrent:
-                    model.sysid === root.activeDroneSysid
-                visible: !root.singleUavMode && !_isCurrent && model.online && _posOk
-                width: 40; height: 40
-                z: 18
-
-                x: _posOk ? (root.mapX(_v.lat, _v.lon) - width / 2) : 0
-                y: _posOk ? (root.mapY(_v.lat, _v.lon) - height / 2) : 0
-
-                // 小号机形：与 vehicleMarker 同款 VehicleIcon 整体缩放
-                // 0.75（22px 档实测像"火苗"——剪影细节在 <26px 下不可读，
-                // 30px 起双翼可辨）。均匀缩放与旋转可交换，无 clip 不踩
-                // 裁剪旋转禁忌。识别色按 sysid 固定映射，与机群列表/详情
-                // 页三处同源。
-                Item {
-                    anchors.centerIn: parent
-                    width: 40; height: 40
-                    scale: 0.75
-                    // 机头朝向 = 航向 + 地图旋转（旋转层转走 mapRotation 后，
-                    // 屏幕上机头仍指真实航向；0°=正北惯例不变）
-                    rotation: _posOk ? _v.heading + root.mapRotation : 0
-
-                    VehicleIcon {
-                        anchors.fill: parent
-                        fillColor: Theme.droneColor(model.sysid)
-                        strokeColor: Theme.markerWhite
-                    }
-                }
-
-                // 标签 chip：与 vehicleLabel 同款暗玻璃（压影像固定组）
-                Rectangle {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.top: parent.bottom
-                    anchors.topMargin: -4
-                    width: otherVehicleLabel.implicitWidth + 10
-                    height: otherVehicleLabel.implicitHeight + 4
-                    radius: 3
-                    color: Theme.overlayDark
-                    border.width: 1
-                    border.color: Theme.markerWhite
-
-                    Text {
-                        id: otherVehicleLabel
-                        anchors.centerIn: parent
-                        text: root.fleetAliasOr(model.sysid)
-                        color: Theme.markerWhite
-                        font.pixelSize: Theme.fontCaption
-                        font.bold: true
-                    }
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    // 单击直接切换（2026-10-27 用户选型）：与机群面板同一
-                    // switchToFleetVehicle 链路——切监控对象 + 按需重连该机
-                    // 记忆视频。小热区不拦地图拖拽（40×40 仅机标局部）。
-                    // 拖动判定（评审中-2）：在机标上起手平移地图，松手不算
-                    // 点击——否则拖图即误切机（阈值与航点 wpMouse 同款 2px）
-                    property bool moved: false
-                    property real pressX: 0
-                    property real pressY: 0
-
-                    onPressed: {
-                        pressX = mouse.x; pressY = mouse.y
-                        moved = false
-                    }
-                    onPositionChanged: {
-                        if (pressed && (Math.abs(mouse.x - pressX) > 2
-                                        || Math.abs(mouse.y - pressY) > 2))
-                            moved = true
-                    }
-                    onClicked: if (!moved) root.switchToFleetVehicle(model.sysid)
-                }
-
-                Accessible.role: Accessible.Graphic
-                Accessible.name: root.fleetAliasOr(model.sysid) + "，点击切换监控"
-            }
-        }
-
         // ============ 当前飞机标记（真实遥测位置）============
+        // 他机机标 Repeater 已随恒单机化删除（2026-11-12）。
         // 位置来自 GLOBAL_POSITION_INT，航向来自 VFR_HUD。
         // 标记放在航点之上，但不拦截地图拖拽；地图仍由 mapInput 负责平移和编辑。
         Item {
@@ -7750,11 +7189,7 @@ exit: PopupExitTransition { }
         // 图传预设：数据与落盘函数都归 main.qml（单一真相），设置页只做管理 UI
         videoPresets: root.videoPresets()
         saveVideoPresets: root.saveVideoPresets
-        // 机群分类：机队快照模型 + 呼号读写（单一真相在 main.qml/appSettings）
-        fleetModel: droneModel
-        saveFleetAlias: root.saveFleetAlias
-        // 机队内容指纹：设置页呼号合并列表的重算依赖（含别名/上下线变化）
-        fleetRevision: root._lastFleetKey
+        // 机群分类已随恒单机化删除（2026-11-12）
         // 视频回放（2026-10-27）：录制器在 videoStream 组合内，回放独立装配
         recorder: videoStream.recorder
         playback: root.playbackController
@@ -7767,16 +7202,6 @@ exit: PopupExitTransition { }
             offlinePackDialog.open()
         }
         onBackRequested: settingsPage.visible = false
-    }
-
-    // 机群列展开期的低频心跳档：非当前机的模式/解锁态变化不经过
-    // root.vehicle 的 Connections（target 只挂当前机），1Hz 快照刷新兜底；
-    // diff 守卫保证无变化不重建模型。
-    Timer {
-        interval: 1000
-        running: fleetPanel.open && !root.singleUavMode
-        repeat: true
-        onTriggered: root.refreshTelemetryModels()
     }
 
     // ============ 数据与功能 ============
@@ -7959,7 +7384,7 @@ exit: PopupExitTransition { }
     property int _lastFlightStatusCode: 0
     // _lastListenPort 已随多链路退役（2026-10-26 路线 B）：一键重启统一
     // restartAll()，无需记忆"最后实际绑定端口"
-    property string _lastFleetKey: ""   // 机队快照指纹（diff 守卫，见 refreshTelemetryModels）
+    // _lastFleetKey 已随恒单机化删除（2026-11-12）：机队模型退役后无指纹可守
     property string _lastAlarmKey: ""   // 告警内容指纹（同上，避免告警弹层高频重建）
     // 飞控 statustext 已入时间线的文本集合（M5）：同文本重发去重，防
     // PreArm 重复消息把时间线刷屏
@@ -8002,8 +7427,7 @@ exit: PopupExitTransition { }
         root.ackedFatalKeys = root.fatalAlarmKeys.slice()
     }
 
-    // 机队注册表（>16 架）。M3 由 C++ 侧 DroneRegistry 填充，此处仅占位。
-    ListModel { id: droneModel }
+    // 机队注册表 ListModel 已随恒单机化删除（2026-11-12）。
 
     // 原 placePoint() 已删除。它只能生成"固定偏移的假航点链"
     // （每个点在上一个点基础上前移 lon+0.0011 / lat-0.0009），不是真实航点。
@@ -8255,61 +7679,8 @@ exit: PopupExitTransition { }
         appSettings.fleetVideoJson = JSON.stringify(map)
     }
 
-    // ---- 每机呼号（机群功能，2026-11-06）----
-    // 显示层唯一入口：别名非空时替换"飞机 N"，空则回原显示（不伪装）。
-    // 注意 droneModel 的 callsign 角色装的是飞行模式中文名（历史命名），
-    // 呼号是新增的独立概念 alias，两者不要混用。
-    // 别名是纯显示层数据：任务目录 currentDroneKey 仍按数字 sysid，
-    // 改名不迁移任务目录（否则历史任务会失联）。
-    function fleetAlias(sysid) {
-        if (appSettings.fleetCallsignsJson === "" || sysid <= 0) return ""
-        try {
-            var map = JSON.parse(appSettings.fleetCallsignsJson)
-            if (map !== null && typeof map === "object") {
-                var v = map[String(sysid)]
-                return (typeof v === "string") ? v : ""
-            }
-        } catch (e) { /* 损坏 JSON 回无别名 */ }
-        return ""
-    }
-    function fleetAliasOr(sysid) {
-        var a = root.fleetAlias(sysid)
-        return a !== "" ? a : ("飞机 " + sysid)
-    }
-    function saveFleetAlias(sysid, alias) {
-        if (sysid <= 0) return
-        var map = {}
-        if (appSettings.fleetCallsignsJson !== "") {
-            try {
-                var parsed = JSON.parse(appSettings.fleetCallsignsJson)
-                if (parsed !== null && typeof parsed === "object") map = parsed
-            } catch (e) { map = {} }
-        }
-        var key = String(sysid)
-        var name = String(alias).trim()
-        if (name === "") delete map[key]
-        else map[key] = name
-        appSettings.fleetCallsignsJson = JSON.stringify(map)
-        // 别名已拼进 _lastFleetKey：下一次重建即刷新面板/地图机标；
-        // 显式刷新保证设置页改完不必等 1Hz 心跳档
-        root.refreshTelemetryModels()
-    }
-
-    // ---- 机群面板：切换当前飞机（监控对象）----
-    // 1) vehicleRegistry.setCurrentSysid 切 current —— root.vehicle、
-    //    详情/曲线/控制全链路经 onCurrentChanged 随动；
-    // 2) 目标机有记忆视频地址且与当前流不同 → 自动重连（同址或无记忆
-    //    不动流——重复断流重连是操作员最反感的"切一下闪一下"）。
-    function switchToFleetVehicle(sysid) {
-        if (!vehicleRegistry.setCurrentSysid(sysid)) return
-        var url = root.fleetVideoUrl(sysid)
-        if (url !== "" && videoStream.sourceUrl !== url) {
-            videoStream.transport =
-                url.toLowerCase().indexOf("srt://") === 0 ? "srt"
-                : appSettings.videoLastTransport
-            videoStream.start(url)
-        }
-    }
+    // 每机呼号与机群切机入口已随恒单机化删除（2026-11-12）。
+    // 每机视频地址记忆（fleetVideoJson）保留。
 
     // ============ 视频连接对话框（M5 图传） ============
     // 树莓派/机载相机输出 RTSP 流（rtsp://[user:pass@]host[:554]/path），

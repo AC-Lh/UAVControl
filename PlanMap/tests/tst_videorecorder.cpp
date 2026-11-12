@@ -39,6 +39,9 @@ QByteArray keyFrame()
 
 void TestVideoRecorder::startStopWithoutDataLeavesNoFile()
 {
+#ifndef HAVE_FFMPEG
+    QSKIP("无 FFmpeg 环境：录像器走降级桩，start() 恒失败");
+#endif
     QStandardPaths::setTestModeEnabled(true);
     VideoRecorder rec;
     // 清场： MoviesLocation 的 qttest 目录跨测试运行共享，
@@ -57,6 +60,9 @@ void TestVideoRecorder::startStopWithoutDataLeavesNoFile()
 
 void TestVideoRecorder::directWriteAppendsPacketsAndManagesList()
 {
+#ifndef HAVE_FFMPEG
+    QSKIP("无 FFmpeg 环境：录像器走降级桩，start() 恒失败");
+#endif
     QStandardPaths::setTestModeEnabled(true);
     VideoRecorder rec;
     QDir(rec.recordingsRoot()).removeRecursively();   // 清场（同上）
@@ -99,6 +105,9 @@ void TestVideoRecorder::directWriteAppendsPacketsAndManagesList()
 
 void TestVideoRecorder::muxModeWaitsForKeyFrameThenWrites()
 {
+#ifndef HAVE_FFMPEG
+    QSKIP("无 FFmpeg 环境：录像器走降级桩，start() 恒失败");
+#endif
     QStandardPaths::setTestModeEnabled(true);
     VideoRecorder rec;
     QDir(rec.recordingsRoot()).removeRecursively();   // 清场（同上）
@@ -251,6 +260,9 @@ void TestVideoRecorder::pruneKeepsNewestWithinBudget()
 
 void TestVideoRecorder::startPrunesByConfiguredBudget()
 {
+#ifndef HAVE_FFMPEG
+    QSKIP("无 FFmpeg 环境：录像器走降级桩，start() 恒失败");
+#endif
     QStandardPaths::setTestModeEnabled(true);
     VideoRecorder rec;
     const QString root = rec.recordingsRoot();

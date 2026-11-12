@@ -66,16 +66,19 @@ try {
 # 默认全新构建会清空 build-tests\，手动拷入的 DLL 随之消失（实测 0xC0000135、
 # 无任何输出）——这里在每次构建后自动从 PlanMap\third_party\ffmpeg\bin 重拷，
 # 不再需要人工补拷。
+# 2026-11-12 起目录缺失不再硬性中止：与 tests.pro 的探测语义一致（缺失时
+# AvDecoder 走桩分支、解码用例自动 QSKIP），只警告继续跑。
 $ffmpegBin  = Join-Path $root 'PlanMap\third_party\ffmpeg\bin'
 $releaseDir = Join-Path $build 'release'
-if (-not (Test-Path -LiteralPath $ffmpegBin)) {
-    throw "缺少 ffmpeg 运行时目录：$ffmpegBin"
-}
 New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
-# 注意 -Path（非 -LiteralPath）：要拷的是 *.dll 通配符集合，LiteralPath
-# 不展开通配符会报"找不到路径"（2026-10-24 实测）。
-Copy-Item -Path (Join-Path $ffmpegBin '*.dll') -Destination $releaseDir -Force
-Write-Host "已重拷 ffmpeg 运行时 DLL 到 $releaseDir"
+if (Test-Path -LiteralPath $ffmpegBin) {
+    # 注意 -Path（非 -LiteralPath）：要拷的是 *.dll 通配符集合，LiteralPath
+    # 不展开通配符会报"找不到路径"（2026-10-24 实测）。
+    Copy-Item -Path (Join-Path $ffmpegBin '*.dll') -Destination $releaseDir -Force
+    Write-Host "已重拷 ffmpeg 运行时 DLL 到 $releaseDir"
+} else {
+    Write-Warning "未找到 $ffmpegBin —— 解码用例将 QSKIP（与 tests.pro 降级语义一致）"
+}
 
 $exe = Join-Path $build 'release\planmap_tests.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw "找不到测试可执行文件：$exe" }

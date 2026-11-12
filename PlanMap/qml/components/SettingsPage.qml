@@ -60,13 +60,6 @@ Rectangle {
     // 默认值 []/null 保证测试探针不注入也能安全实例化
     property var videoPresets: []
     property var saveVideoPresets: null
-    // 机群分类（2026-11-06）：机队快照模型（每行带 sysid/alias 角色）+
-    // 呼号落盘函数，同为 main.qml 注入；null/空默认保证探针安全实例化
-    property var fleetModel: null
-    property var saveFleetAlias: null
-    // 机队内容指纹（main 注入 _lastFleetKey）：呼号合并列表的重算依赖
-    //（ListModel 遍历/get() 不建立绑定，必须显式读指纹）
-    property string fleetRevision: ""
     // 视频回放（2026-10-27）：录像器（列表/删除）与回放控制器（播放/seek），
     // 同为 null 保测试探针安全
     property var recorder: null
@@ -136,54 +129,6 @@ Rectangle {
         cacheSizeMb = tileDownloader.cacheSizeMB()
     }
 
-    // 呼号合并列表（2026-11-06）：在册飞机 + 已配置但不在册的 sysid。
-    // 飞机静默 30s 会被 Registry 回收，若只列在册机，离线机的呼号将永远
-    // 无法编辑/删除；合并列表让"先命名、后接入"与"断链后改名"都成立。
-    // 依赖：fleetRevision（在册内容变化）、store.fleetCallsignsJson（改名）、
-    // fleetModel.count（上下线）；缺任一个绑定都不会重算。
-    readonly property var fleetAliasRows: aliasRows()
-    function aliasRows() {
-        var rev = root.fleetRevision
-        var configured = {}
-        if (store && store.fleetCallsignsJson !== "") {
-            try {
-                var parsed = JSON.parse(store.fleetCallsignsJson)
-                if (parsed !== null && typeof parsed === "object")
-                    configured = parsed
-            } catch (e) { configured = {} }
-        }
-        var rows = []
-        var seen = {}
-        if (root.fleetModel) {
-            for (var i = 0; i < root.fleetModel.count; ++i) {
-                var row = root.fleetModel.get(i)
-                var sid = Number(row.sysid)
-                seen[String(sid)] = true
-                // 已保存的 JSON 比模型角色更新（保存后模型要 120ms 才重建）：
-                // 有配置值时优先取 JSON，避免编辑后闪现旧呼号
-                var stored = configured[String(sid)]
-                rows.push({
-                    sysid: sid,
-                    alias: (stored !== undefined)
-                           ? String(stored)
-                           : ((row.alias !== undefined && row.alias !== null)
-                              ? String(row.alias) : ""),
-                    online: Boolean(row.online),
-                    inFleet: true
-                })
-            }
-        }
-        for (var key in configured) {
-            if (seen[key]) continue
-            var n = parseInt(key, 10)
-            if (!(n > 0) || n > 255) continue
-            rows.push({ sysid: n, alias: String(configured[key]),
-                        online: false, inFleet: false })
-        }
-        rows.sort(function(a, b) { return a.sysid - b.sysid })
-        return rows
-    }
-
     // 主题应用：与 main.qml 启动逻辑同一套语义（手动档直用含柔雾，
     // 跟随系统档读注册表探测、只映射深/浅）。放本页一份薄实现而非
     // 回调注入：几行逻辑不值得为 DRY 引入双向依赖。
@@ -211,47 +156,6 @@ Rectangle {
              : state === 3 ? Theme.danger
              : state === 1 ? Theme.warning
              : Theme.textSecondary
-    }
-
-    // mavlinkUdpPortsJson 读写（2026-10-26 路线 B 多链路；单一真相在
-    // main.qml 的 appSettings/store）：JSON 数组如 [14550,14551]；
-    // "" 未配置 / 损坏 JSON 回 []（不卡设置页）
-    function readUdpPorts() {
-        var raw = store && store.mavlinkUdpPortsJson
-                  ? store.mavlinkUdpPortsJson : ""
-        try {
-            var arr = JSON.parse(raw !== "" ? raw : "[]")
-            if (!Array.isArray(arr)) return []
-            var out = []
-            for (var i = 0; i < arr.length; ++i) {
-                var p = parseInt(arr[i], 10)
-                if (p >= 1024 && p <= 65535) out.push(p)
-            }
-            return out
-        } catch (e) {
-            return []
-        }
-    }
-    function writeUdpPorts(ports) {
-        if (store)
-            store.mavlinkUdpPortsJson = JSON.stringify(ports)
-    }
-    // 添加 UDP 链路成功后落盘（"" 未配置 → 首次写入即成为明确配置）
-    function addUdpPortToStore(port) {
-        var ports = readUdpPorts()
-        if (ports.indexOf(port) < 0) {
-            ports.push(port)
-            writeUdpPorts(ports)
-        }
-    }
-    // 断开 UDP 链路后从端口集移除（串口链路不入该键）
-    function removeUdpPortFromStore(port) {
-        var ports = readUdpPorts()
-        var idx = ports.indexOf(port)
-        if (idx >= 0) {
-            ports.splice(idx, 1)
-            writeUdpPorts(ports)
-        }
     }
 
     // mavlinkSourceWhitelistJson 读写（2026-10-29 来源白名单；单一真相
@@ -287,10 +191,6 @@ Rectangle {
         { key: "replay",  name: "视频回放", desc: "图传录像与回放" },
         { key: "link",    name: "数传链路", desc: "UDP/串口多链路管理" },
         { key: "sensor",  name: "传感器", desc: "罗盘与校准" },
-        // 机群（2026-11-06）：呼号表/低电阈值/轮询间隔/面板显示字段。
-        // 机群相关设置此前全部散在代码里（阈值 20 硬编码、轮询 60s 硬编码、
-        // 面板只能显示固定内容），本分类是这些参数的唯一入口
-        { key: "fleet",   name: "机群",   desc: "呼号与机群显示" },
         { key: "params",  name: "飞控参数", desc: "读取与写入飞控参数" },
         // 快捷键一览（2026-11-05）：全库 11 组全局快捷键此前没有任何
         // 界面入口，操作员只能靠记忆或翻文档。只读展示——改键位要动
@@ -298,25 +198,6 @@ Rectangle {
         { key: "shortcut", name: "快捷键", desc: "键盘操作一览" },
         { key: "about",   name: "关于",   desc: "版本与部署信息" }
     ]
-
-    // ---- 单机模式（2026-11-12 feature/single-uav）----
-    // 单机模式下「机群」分类整项隐藏：侧栏只渲染 visibleCategories，
-    // 但 StackLayout 页面顺序不变（内容页仍按 categories 全表排列）——
-    // 索引必须经 stackIndexFor 按 key 反查，直接拿可见下标会错页。
-    readonly property var visibleCategories: {
-        var out = []
-        var single = store ? Boolean(store.singleUavMode) : false
-        for (var i = 0; i < categories.length; ++i) {
-            if (single && categories[i].key === "fleet") continue
-            out.push(categories[i])
-        }
-        return out
-    }
-    function stackIndexFor(key) {
-        for (var i = 0; i < categories.length; ++i)
-            if (categories[i].key === key) return i
-        return 0
-    }
 
     // ============ 头部：返回 + 标题 ============
     // G-chrome 分层：设置页是全屏覆盖层，headerBar 与主界面顶栏同属
@@ -358,8 +239,8 @@ Rectangle {
             }
             Text {
                 // 当前分类的补充说明，帮助建立"在哪改什么"的心智地图
-                text: root.visibleCategories[categoryList.currentIndex]
-                      ? root.visibleCategories[categoryList.currentIndex].desc : ""
+                text: root.categories[categoryList.currentIndex]
+                      ? root.categories[categoryList.currentIndex].desc : ""
                 font.pixelSize: Theme.fontBody
                 color: Theme.textSecondary
             }
@@ -386,7 +267,7 @@ Rectangle {
             id: categoryList
             anchors.fill: parent
             anchors.margins: Theme.spaceSM
-            model: root.visibleCategories
+            model: root.categories
             currentIndex: 0
             spacing: Theme.spaceTight
             clip: true
@@ -445,12 +326,7 @@ Rectangle {
             id: contentStack
             anchors.fill: parent
             anchors.margins: Theme.spaceLG
-            // 页面索引按分类 key 反查（单机模式侧栏隐藏「机群」项后
-            // 可见下标与页面下标不再一一对应）
-            currentIndex: {
-                var c = root.visibleCategories[categoryList.currentIndex]
-                return c ? root.stackIndexFor(c.key) : 0
-            }
+            currentIndex: categoryList.currentIndex
 
             // 分类切换内容淡入（impeccable animate）：150ms OutCubic，
             // 传达"内容层已就位"，瞬时换页的生硬感消除；布局属性不动
@@ -622,37 +498,7 @@ Rectangle {
                             Item { Layout.fillWidth: true }
                         }
                         Text {
-                            text: "开启后页面入场、页签切换、机群列展开与视频归位瞬时完成；告警呼吸、仪表平滑等状态提示仍保留。弱性能设备或对动效敏感时建议开启。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                        // 单机模式（2026-11-12 feature/single-uav）：本分支默认
-                        // 开启；关掉即恢复机群形态（多机/多链路底层能力从未移除，
-                        // 开关只控制 UI 与轮询开销）。BND-2 惯例：checked 只读
-                        // 绑定 store，写入只走 onToggled。
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            Text { text: "单机模式"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            ActionButton {
-                                text: store && store.singleUavMode ? "已开启" : "已关闭"
-                                checkable: true
-                                checked: store ? Boolean(store.singleUavMode) : false
-                                implicitHeight: Math.round(28 * Theme.screenScale)
-                                font.pixelSize: Theme.fontBody
-                                Layout.preferredWidth: Math.round(84 * Theme.screenScale)
-                                baseColor: Theme.border; pressedColor: Theme.surfacePressed
-                                checkedColor: Theme.accentDeep
-                                onToggled: store.singleUavMode = checked
-                                Accessible.name: "单机模式"
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
-                        Text {
-                            text: "开启后只聚焦当前一架飞机：机群列、他机轨迹与航线、他机任务轮询、机群设置分类全部隐藏；关闭即恢复完整机群模式（多机与多链路能力始终保留）。"
+                            text: "开启后页面入场、页签切换、视频归位瞬时完成；告警呼吸、仪表平滑等状态提示仍保留。弱性能设备或对动效敏感时建议开启。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -785,6 +631,49 @@ Rectangle {
                                     Layout.fillWidth: true
                                 }
                             }
+                            Item { Layout.fillWidth: true }
+                        }
+                    }
+
+                    // ---- 低电告警阈值（2026-11-12 自「机群」分类迁入）----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "低电告警阈值"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
+
+                        Text {
+                            text: "剩余电量低于该值时触发「电池剩余电量低」致命告警，"
+                                  + "电池余量盘同步转红。飞控未上报剩余电量时不告警（没有数据不推结论）。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "阈值"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            ThemeField {
+                                Layout.preferredWidth: Math.round(100 * Theme.screenScale)
+                                validator: IntValidator { bottom: 10; top: 40 }
+                                font.family: Theme.fontFamilyMono
+                                horizontalAlignment: TextInput.AlignHCenter
+                                text: store ? store.fleetLowBatteryPct : 20
+                                onEditingFinished: {
+                                    if (!store) return
+                                    var v = parseInt(text, 10)
+                                    if (!(v >= 10 && v <= 40))
+                                        v = store.fleetLowBatteryPct
+                                    store.fleetLowBatteryPct = v
+                                    text = v
+                                }
+                            }
+                            Text { text: "%（10~40）"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textSecondary }
                             Item { Layout.fillWidth: true }
                         }
                     }
@@ -1595,7 +1484,7 @@ Rectangle {
                         // 下拉核对即丢失，2026-10-23 审查 D-2）
                         property string pendingSerialName: ""
                         // 链路卡数据源（2026-10-26 路线 B 多链路）：linksSnapshot
-                        // 拷贝 + 指纹 diff 守卫（_lastFleetKey 惯例），内容不变
+                        // 拷贝 + 指纹 diff 守卫（_lastLinkKey），内容不变
                         // 不重建 model，防 Repeater 整列重置闪烁
                         property var linkRows: []
                         property string _lastLinkKey: ""
@@ -1726,17 +1615,13 @@ Rectangle {
                                                  : modelData.state === 3 ? Theme.danger
                                                  : Theme.textPrimary
                                         }
-                                        // 断开：主链路不显示（UDP 同步移出持久化端口集）
+                                        // 断开：主链路不显示
                                         ActionButton {
                                             visible: !modelData.primary
                                             text: "断开"
                                             implicitHeight: Math.round(26 * Theme.screenScale)
                                             font.pixelSize: Theme.fontLabel
                                             onClicked: {
-                                                var port = parseInt(
-                                                    String(modelData.id).split(":")[1], 10)
-                                                if (modelData.transport === "udp" && port > 0)
-                                                    removeUdpPortFromStore(port)
                                                 linkManager.removeLink(modelData.id)
                                                 linkSection.refreshLinkCards()
                                             }
@@ -1760,50 +1645,6 @@ Rectangle {
                                     }
                                 }
                             }
-                        }
-                        // ---- 添加 UDP 链路（成功即落盘 mavlinkUdpPortsJson）----
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            Text { text: "添加 UDP"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            ThemeField {
-                                id: udpPortInput
-                                Layout.preferredWidth: Math.round(110 * Theme.screenScale)
-                                placeholderText: "端口"
-                                validator: IntValidator { bottom: 1024; top: 65535 }
-                                font.family: Theme.fontFamilyMono
-                                horizontalAlignment: TextInput.AlignHCenter
-                            }
-                            ActionButton {
-                                text: "添加"
-                                implicitHeight: Math.round(30 * Theme.screenScale)
-                                font.pixelSize: Theme.fontBody
-                                Layout.preferredWidth: Math.round(72 * Theme.screenScale)
-                                baseColor: Theme.accentDeep; pressedColor: Theme.accent
-                                onClicked: {
-                                    const port = parseInt(udpPortInput.text, 10)
-                                    if (!(port >= 1024 && port <= 65535)) {
-                                        portHint.text = "端口需在 1024-65535 之间"
-                                        return
-                                    }
-                                    if (linkManager.addUdpLink(port)) {
-                                        // 根层函数走作用域链非限定调用
-                                        //（2026-10-31 实证：linkSection. 前缀
-                                        // 是 TypeError——根层函数不是该对象
-                                        // 成员，qmllint/探针全查不出）
-                                        addUdpPortToStore(port)
-                                        udpPortInput.text = ""
-                                        portHint.text = ""
-                                    } else {
-                                        // 绑定失败（端口被占）不影响现有链路，文案提示
-                                        portHint.text = "端口绑定失败（可能被其它程序占用）"
-                                    }
-                                    linkSection.refreshLinkCards()
-                                }
-                            }
-                            Item { Layout.fillWidth: true }
                         }
                         // 自动识别开关（QGC autoconnect 惯例）：UDP 未连上
                         // 心跳时后台试探 USB 串口（排除蓝牙/被占用口，
@@ -1986,7 +1827,7 @@ Rectangle {
                             Layout.fillWidth: true
                         }
                         Text {
-                            text: "UDP：飞控/数传把心跳发往本机端口即建立链路（SITL 仿真通常 14550），可添加多条并行监听。串口：数传电台/机载电脑直连，固定 8N1 无流控，与 UDP 并存。增删即时生效并持久化。来源白名单：限定哪些主机有资格与本站建立 UDP 链路（多机/中继场景填多个来源，逗号分隔），留空不限制；环境变量 MAVLINK_PEER 的单源锁定优先于白名单。"
+                            text: "UDP：飞控/数传把心跳发往本机端口即建立链路（SITL 仿真通常 14550），主链路常驻。串口：数传电台/机载电脑直连，固定 8N1 无流控，与 UDP 并存。来源白名单：限定哪些主机有资格与本站建立 UDP 链路（多来源/中继场景填多个，逗号分隔），留空不限制；环境变量 MAVLINK_PEER 的单源锁定优先于白名单。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -2186,229 +2027,8 @@ Rectangle {
             }
 
             // ================= 机群 =================
-            // 2026-11-06 新增：机群相关参数此前全部硬编码在 main.qml
-            //（低电阈值 20、任务轮询 60s、面板固定显示），本分类是唯一入口。
-            // 呼号/阈值/间隔/字段开关全部即时生效 + 即时持久化（无应用按钮）。
-            Flickable {
-                clip: true
-                contentWidth: width
-                contentHeight: fleetCol.implicitHeight
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar { }
-
-                ColumnLayout {
-                    id: fleetCol
-                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
-                    spacing: Theme.spaceXL
-
-                    // ---- 每机呼号 ----
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.spaceSM
-
-                        Text { text: "每机呼号"; font.pixelSize: Theme.fontHeading; font.bold: true
-                               color: Theme.textPrimary }
-
-                        Text {
-                            text: "呼号只替换界面显示（机群面板 / 地图机标 / 顶栏）；"
-                                  + "任务目录仍按数字 sysid 保存——改名不会让历史航线失联。"
-                                  + "飞机断开后仍在此列出，可继续改名或删除。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-
-                        Text {
-                            text: "暂无飞机。建立 MAVLink 链路后，各机在此列出即可命名。"
-                            font.pixelSize: Theme.fontBody; color: Theme.textSecondary
-                            visible: root.fleetAliasRows.length === 0
-                            Layout.fillWidth: true
-                        }
-
-                        Repeater {
-                            model: root.fleetAliasRows
-
-                            delegate: RowLayout {
-                                Layout.fillWidth: true
-                                spacing: Theme.spaceSM
-
-                                // 识别色块：与机群面板/地图机标同一编码
-                                Rectangle {
-                                    Layout.alignment: Qt.AlignVCenter
-                                    width: 10; height: 10; radius: 2
-                                    color: modelData.online ? Theme.droneColor(modelData.sysid)
-                                                            : Theme.borderStrong
-                                }
-                                Text {
-                                    text: "飞机 " + modelData.sysid
-                                          + (modelData.inFleet ? "" : "（离线）")
-                                    font.pixelSize: Theme.fontBody
-                                    color: Theme.textSecondary
-                                    Layout.preferredWidth: Math.round(110 * Theme.screenScale)
-                                    elide: Text.ElideRight
-                                }
-                                ThemeField {
-                                    Layout.fillWidth: true
-                                    maximumLength: 16
-                                    placeholderText: "未命名（显示 飞机 " + modelData.sysid + "）"
-                                    // 别名来自合并行（在册机取模型角色，离线机取
-                                    // 已存 JSON）；保存后靠指纹 + JSON 重算刷新
-                                    text: modelData.alias
-                                    onEditingFinished: {
-                                        if (root.saveFleetAlias)
-                                            root.saveFleetAlias(modelData.sysid, text)
-                                    }
-                                }
-                                // 删除 = 清掉该机呼号（回退为"飞机 N"显示）；
-                                // 仅对已配置的行显示，避免空行误触
-                                ActionButton {
-                                    text: "删除"
-                                    implicitHeight: Math.round(28 * Theme.screenScale)
-                                    font.pixelSize: Theme.fontBody
-                                    Layout.preferredWidth: Math.round(64 * Theme.screenScale)
-                                    baseColor: Theme.dangerDeep
-                                    pressedColor: Theme.dangerDeepPressed
-                                    visible: modelData.alias !== ""
-                                    onClicked: if (root.saveFleetAlias)
-                                        root.saveFleetAlias(modelData.sysid, "")
-                                }
-                            }
-                        }
-                    }
-
-                    // ---- 低电告警阈值 ----
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.spaceSM
-
-                        Text { text: "低电告警阈值"; font.pixelSize: Theme.fontHeading; font.bold: true
-                               color: Theme.textPrimary }
-
-                        Text {
-                            text: "剩余电量低于该值时触发「电池剩余电量低」致命告警，"
-                                  + "电池余量盘同步转红。飞控未上报剩余电量时不告警（没有数据不推结论）。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            Text { text: "阈值"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            ThemeField {
-                                id: fleetLowBatteryField
-                                Layout.preferredWidth: Math.round(100 * Theme.screenScale)
-                                validator: IntValidator { bottom: 10; top: 40 }
-                                font.family: Theme.fontFamilyMono
-                                horizontalAlignment: TextInput.AlignHCenter
-                                text: store ? store.fleetLowBatteryPct : 20
-                                onEditingFinished: {
-                                    if (!store) return
-                                    var v = parseInt(text, 10)
-                                    if (!(v >= 10 && v <= 40))
-                                        v = store.fleetLowBatteryPct
-                                    store.fleetLowBatteryPct = v
-                                    text = v
-                                }
-                            }
-                            Text { text: "%（10~40）"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textSecondary }
-                            Item { Layout.fillWidth: true }
-                        }
-                    }
-
-                    // ---- 他机任务轮询间隔 ----
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.spaceSM
-
-                        Text { text: "他机任务轮询"; font.pixelSize: Theme.fontHeading; font.bold: true
-                               color: Theme.textPrimary }
-
-                        Text {
-                            text: "存在其他在线飞机时，按此周期读回各机飞控里装的任务（地图虚线/实线依据）。"
-                                  + "任务不是高频变化量，周期过短只增加链路负担。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            Text { text: "间隔"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            ThemeField {
-                                id: fleetScanField
-                                Layout.preferredWidth: Math.round(100 * Theme.screenScale)
-                                validator: IntValidator { bottom: 15; top: 300 }
-                                font.family: Theme.fontFamilyMono
-                                horizontalAlignment: TextInput.AlignHCenter
-                                text: store ? store.fleetScanIntervalSec : 60
-                                onEditingFinished: {
-                                    if (!store) return
-                                    var v = parseInt(text, 10)
-                                    if (!(v >= 15 && v <= 300))
-                                        v = store.fleetScanIntervalSec
-                                    store.fleetScanIntervalSec = v
-                                    text = v
-                                }
-                            }
-                            Text { text: "秒（15~300）"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textSecondary }
-                            Item { Layout.fillWidth: true }
-                        }
-                    }
-
-                    // ---- 机群面板显示字段 ----
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.spaceSM
-
-                        Text { text: "机群面板显示字段"; font.pixelSize: Theme.fontHeading
-                               font.bold: true; color: Theme.textPrimary }
-
-                        Text {
-                            text: "机群列展开时每行的遥测读数。面板只有 280px 宽，建议不超过三项；"
-                                  + "飞控未上报的字段显示「—」，不伪装读数。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-
-                        // BND-2 惯例：checked 只读绑定 store，onToggled 只写 store
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceMD
-                            ThemeCheckBox {
-                                text: "电压"
-                                checked: store ? store.fleetShowVoltage : true
-                                onToggled: if (store) store.fleetShowVoltage = checked
-                            }
-                            ThemeCheckBox {
-                                text: "相对高度"
-                                checked: store ? store.fleetShowAlt : true
-                                onToggled: if (store) store.fleetShowAlt = checked
-                            }
-                            ThemeCheckBox {
-                                text: "距 Home"
-                                checked: store ? store.fleetShowHome : true
-                                onToggled: if (store) store.fleetShowHome = checked
-                            }
-                            ThemeCheckBox {
-                                text: "链路质量"
-                                checked: store ? store.fleetShowRadio : false
-                                onToggled: if (store) store.fleetShowRadio = checked
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
-                    }
-                }
-            }
+            // 机群分类整节已随恒单机化删除（2026-11-12）：呼号表/轮询间隔/
+            // 面板字段开关随多机 UI 退役；低电告警阈值迁入「通用」分类。
 
             // ================= 飞控参数 =================
             // ParamPanel 自管滚动（内部 ListView）+ 填满内容区；

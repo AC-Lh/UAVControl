@@ -32,21 +32,12 @@ ColumnLayout {
     property bool linkUp: false          // MAVLink 链路已连接（linkState=2）
     property string linkStateText: "无链路"
 
-    // ---- 多链路总览数据（2026-11-11 路线 B 架构实况，只读监视）----
-    // linksSnapshot 的 QML 消费面（设置页链路卡同源快照）：每链路
-    // {id, transport, state, primary, peerText, packetsReceived,
-    //  packetsDropped, packetsRejected, lastMessageId}。main.qml 置脏 +
-    // 1s 节流刷新（context property 信号不建绑定，照 SettingsPage 惯例）。
-    property var linksData: []
-    // 当前机绑定链路 id（vehicleRegistry.linkIdForSysid）：空串 = 未绑定
-    //（含 SITL 探针链路未命名形态）。指令上行按"目标机所在链路"路由，
-    // 当前机绑在哪条链路上是排查控制失联的第一现场。
-    property string boundLinkId: ""
+    // 多链路总览卡已随恒单机化删除（2026-11-12）：单链路后状态行即全部实况。
 
     // 状态刻度与设置页 linkStateText/linkStateColor 同源同义：
     // 0 未连接（灰）/ 1 监听中（黄，端口已开尚无心跳）/ 2 已连接（绿）/
-    // 3 丢失（红）。"监听中"不得写成"已绑定"——会与"当前机绑定链路"
-    // 标识撞语义（实测混淆）。
+    // 3 丢失（红）。"监听中"不得写成"已绑定"——端口已开尚无心跳不等于
+    // 链路可用（实测混淆）。
     function linkStateColor(s) {
         return s === 2 ? Theme.success
              : s === 3 ? Theme.danger
@@ -367,153 +358,6 @@ ColumnLayout {
                             font.family: Theme.fontFamilyMono
                             color: fixedErrors > 0 ? Theme.warning : Theme.textPrimary
                         }
-                    }
-                }
-            }
-        }
-    }
-
-    // ---- 多链路总览（2026-11-11 路线 B 架构实况，只读监视）----
-    // 与设置页链路卡同源快照、不同形态：监视语境不做断开/添加（配置归
-    // 设置页），行密度更高，并增加"当前机绑定链路"标识——指令上行按
-    // "目标机所在链路"路由（sendToSysid），当前机绑在哪条链路上是排查
-    // 控制失联的第一现场。单链路时代语义（心跳来包即绑定）由 Registry
-    // 自动维护，无需用户干预。
-    Rectangle {
-        Layout.fillWidth: true
-        radius: Theme.radiusCard
-        color: Theme.surfaceRaised
-        border.width: 1
-        border.color: Theme.border
-        implicitHeight: linkOverviewCol.implicitHeight + Theme.spaceMD * 2
-
-        Accessible.role: Accessible.List
-        Accessible.name: "多链路总览，共 " + linksData.length + " 条链路"
-            + (boundLinkId !== "" ? "，当前机绑定在 " + boundLinkId : "，当前机未绑定链路")
-
-        ColumnLayout {
-            id: linkOverviewCol
-            x: Theme.spaceMD; y: Theme.spaceMD
-            width: parent.width - Theme.spaceMD * 2
-            spacing: Theme.spaceSM
-
-            RowLayout {
-                width: parent.width
-                spacing: Theme.spaceXS
-                Text {
-                    text: "链路总览"
-                    font.pixelSize: Theme.fontBody
-                    font.bold: true
-                    color: Theme.textPrimary
-                }
-                Text {
-                    // 数据源说明：RADIO_STATUS 只数传电台才发，本卡不依赖
-                    // 它——链路状态/计数是通道层事实，任何链路都有
-                    text: "通道层实况 · 当前机绑定标识"
-                    font.pixelSize: Theme.fontCaption
-                    color: Theme.textSecondary
-                    Layout.fillWidth: true
-                    elide: Text.ElideRight
-                }
-                Text {
-                    text: boundLinkId !== "" ? "当前机 · " + boundLinkId : "当前机未绑定"
-                    font.pixelSize: Theme.fontCaption
-                    font.family: Theme.fontFamilyMono
-                    color: boundLinkId !== "" ? Theme.textPrimary : Theme.textSecondary
-                }
-            }
-
-            // 空态：无链路（setupUdpLinks 失败/全部断开）——明确说，不装正常
-            Text {
-                visible: linksData.length === 0
-                text: "无链路：在设置页「数传链路」添加 UDP 端口或串口连接"
-                font.pixelSize: Theme.fontCaption
-                color: Theme.textSecondary
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-            }
-
-            Repeater {
-                model: linksData
-                delegate: ColumnLayout {
-                    width: linkOverviewCol.width
-                    spacing: Theme.spaceTight   // 行1/行2 紧贴（spaceTight=2 命名档，禁字面量）
-
-                    // 行 1：状态点 + 类型 + 名 + [主]徽标 + [当前机]徽标 + 状态
-                    RowLayout {
-                        width: parent.width
-                        spacing: Theme.spaceXS
-
-                        Rectangle {
-                            Layout.alignment: Qt.AlignVCenter
-                            width: 6; height: 6; radius: 3
-                            color: linkStateColor(modelData.state)
-                        }
-                        Text {
-                            text: modelData.transport === "udp" ? "UDP" : "串口"
-                            font.pixelSize: Theme.fontCaption
-                            font.family: Theme.fontFamilyMono
-                            color: Theme.textSecondary
-                        }
-                        Text {
-                            text: String(modelData.id).indexOf(":") >= 0
-                                  ? String(modelData.id).slice(
-                                        String(modelData.id).indexOf(":") + 1)
-                                  : String(modelData.id)
-                            font.pixelSize: Theme.fontBody
-                            font.bold: true
-                            font.family: Theme.fontFamilyMono
-                            color: Theme.textPrimary
-                            elide: Text.ElideRight
-                            Layout.maximumWidth: Math.round(140 * Theme.screenScale)
-                        }
-                        // 主链路徽标（primary 永不移除，兜底链路；样式同设置页）
-                        Rectangle {
-                            visible: modelData.primary
-                            implicitWidth: Math.round(18 * Theme.screenScale)
-                            implicitHeight: Math.round(16 * Theme.screenScale)
-                            radius: Theme.radiusChip
-                            color: Theme.accentDeep
-                            Text {
-                                anchors.centerIn: parent
-                                text: "主"
-                                font.pixelSize: Theme.fontLabel
-                                color: Theme.overlayForeground
-                            }
-                        }
-                        // 当前机绑定标识（本卡灵魂：指令上行路由的第一现场）
-                        Rectangle {
-                            visible: boundLinkId === String(modelData.id)
-                            implicitWidth: boundChipText.implicitWidth + Theme.spaceSM
-                            implicitHeight: Math.round(16 * Theme.screenScale)
-                            radius: Theme.radiusChip
-                            color: Theme.success
-                            Text {
-                                id: boundChipText
-                                anchors.centerIn: parent
-                                text: "当前机"
-                                font.pixelSize: Theme.fontLabel
-                                color: Theme.overlayForeground
-                            }
-                        }
-                        Item { Layout.fillWidth: true }
-                        Text {
-                            text: linkStateLabel(modelData.state)
-                            font.pixelSize: Theme.fontBody
-                            color: linkStateColor(modelData.state)
-                        }
-                    }
-                    // 行 2：对端 + 收/丢包计数（mono 弱色，监视密度）
-                    Text {
-                        width: parent.width
-                        text: (modelData.peerText !== "" && modelData.peerText !== "—"
-                               ? "对端 " + modelData.peerText + " · " : "")
-                              + "收包 " + Number(modelData.packetsReceived)
-                              + " · 丢包 " + Number(modelData.packetsDropped)
-                        font.pixelSize: Theme.fontCaption
-                        font.family: Theme.fontFamilyMono
-                        color: Theme.textSecondary
-                        elide: Text.ElideRight
                     }
                 }
             }
