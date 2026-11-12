@@ -113,4 +113,8 @@ private slots:
     // 电量分档单一真相契约（2026-11-06）：Theme.batteryTierColor 是唯一判据，
     // 徽章/电池卡/电机页/预检全部消费它，禁止再散落 20/50 字面量。
     void batteryTierSingleTruthContractIsPresent();
+    // 单机模式契约（2026-11-12 feature/single-uav）：appSettings 开关
+    // 默认开启 + 机群列/他机机标/他机轨迹航线/他机任务轮询/图例/机群
+    // 设置分类全部门控 + 设置页开关写回；多机分支（feature/dev）不受影响。
+    void singleUavModeContractIsPresent();
 };

@@ -187,6 +187,16 @@ ApplicationWindow {
     property bool videoFullscreen: false
     property bool contentSwapped: false
 
+    // ---- 单机模式（2026-11-12 feature/single-uav）----
+    // 唯一真相 = appSettings.singleUavMode（设置页「通用」可关）。开启时
+    // 只聚焦当前一架机：机群列、他机机标/轨迹/航线、他机任务轮询、机群
+    // 设置分类全部不参与；底层多机（VehicleRegistry）与多链路（LinkManager）
+    // 能力原样保留，关掉开关即恢复完整机群形态（不删代码、无分叉）。
+    readonly property bool singleUavMode: appSettings.singleUavMode
+    // 开关切回机群形态时立即重建他机航线层（单机期间该层已被清空，
+    // 不能等下一次 vehiclesChanged）；切到单机则由早退分支自行清空。
+    onSingleUavModeChanged: root.refreshOtherRoutes()
+
     // ---- 机群多机同屏（2026-11-05）----
     // 地图同时显示机群全部在线机：各自的飞行轨迹（识别色实线）+ 他机草稿
     // 航线（识别色虚线，见 _otherRoutes）。当前机是主角，他机一律弱一档。
@@ -196,6 +206,9 @@ ApplicationWindow {
     // 遍历 ListModel.get() 不建立绑定依赖：显式读 _lastFleetKey（机队内容
     // 指纹，refreshTelemetryModels 维护）让上/下线与内容变化驱动重算。
     readonly property bool otherTrailActive: {
+        // 单机模式：机群列已隐藏，他机轨迹/航线只剩背景噪音——整层停用，
+        // 同时让 otherTrailTimer 与 fleetScanTimer 自然停摆（零额外开销）。
+        if (root.singleUavMode) return false
         var rev = root._lastFleetKey
         for (var i = 0; i < droneModel.count; ++i) {
             var m = droneModel.get(i)
@@ -1412,6 +1425,10 @@ ApplicationWindow {
         // "" = 未配置（显示"飞机 N"）；损坏 JSON 静默回空不卡启动。
         // 与 fleetVideoJson 同库同惯例（每机一份，跟着 sysid 走）。
         property string fleetCallsignsJson: ""
+        // ---- 单机模式（2026-11-12 feature/single-uav）----
+        // 本分支默认开启：设置页「通用」可关，关掉即恢复完整机群形态
+        //（多机/多链路底层能力一直保留，开关只影响 UI 与他机轮询开销）。
+        property bool singleUavMode: true
         // ---- 机群设置（2026-11-06 设置页「机群」分类）----
         // 低电告警阈值（%）：低电 fatal 告警与电池余量盘红档共用本值
         //（范围 10~40，设置页 IntValidator 夹紧；损坏/越界按默认 20 走）。
@@ -1993,6 +2010,15 @@ ApplicationWindow {
     property var _otherRoutes: []
     property int otherRoutesRev: 0
     function refreshOtherRoutes() {
+        // 单机模式（2026-11-12）：不扫描他机草稿文件；旧快照清空并触发
+        // 一次重绘（切回机群模式后由 vehiclesChanged/切机沿重建）。
+        if (root.singleUavMode) {
+            if (root._otherRoutes.length > 0) {
+                root._otherRoutes = []
+                root.otherRoutesRev++
+            }
+            return
+        }
         var routes = []
         for (var i = 0; i < droneModel.count; ++i) {
             var m = droneModel.get(i)
@@ -3006,7 +3032,10 @@ ApplicationWindow {
             // 余量摊给本列（注释里的"防超宽屏拉伸"实际不生效）
             // 2026-11-05：右栏取地图比例的补集，保证两列始终铺满窗口
             //（mapWidthRatio=0.5 时与原 0.5 等价，默认行为不变）
-            Layout.preferredWidth: Math.max(340, Math.min(root.width * (1 - appSettings.mapWidthRatio), 1100) - fleetPanel.width)
+            // 单机模式（2026-11-12）：机群列不参与布局，宽度全额让回本列。
+            Layout.preferredWidth: Math.max(340,
+                Math.min(root.width * (1 - appSettings.mapWidthRatio), 1100)
+                - (appSettings.singleUavMode ? 0 : fleetPanel.width))
             Layout.maximumWidth: 1100
             spacing: 0
 
@@ -4337,10 +4366,16 @@ ApplicationWindow {
                                     Text { text: "飞控"; font.pixelSize: Theme.fontCaption; color: Theme.textSecondary }
                                     Row {
                                         spacing: Theme.spaceTight
+                                        // 单机模式：他机图例随之隐藏（图层不画，图例不装）
+                                        visible: !root.singleUavMode
                                         Rectangle { width: 14; height: 3; radius: 1; color: Theme.droneColor(1) }
                                         Rectangle { width: 14; height: 3; radius: 1; color: Theme.droneColor(2) }
                                     }
-                                    Text { text: "他机（识别色）"; font.pixelSize: Theme.fontCaption; color: Theme.textSecondary }
+                                    Text {
+                                        text: "他机（识别色）"; font.pixelSize: Theme.fontCaption
+                                        color: Theme.textSecondary
+                                        visible: !root.singleUavMode
+                                    }
                                     Item { Layout.fillWidth: true }
                                 }
                                 GridLayout {
@@ -5772,6 +5807,7 @@ exit: PopupExitTransition { }
             id: fleetPanel
             Layout.fillHeight: true
             visible: !root.mapFullscreen && !root.videoFullscreen
+                     && !root.singleUavMode
             model: droneModel
             currentSysid: root.activeDroneSysid
             touchMode: root.touchMode
@@ -6156,33 +6192,37 @@ exit: PopupExitTransition { }
                 // 虚线，颜色即身份）。离线机不画（与"他机航线只画在线机"
                 // 同一判据：离线机的陈旧轨迹会被误读成"它还在那儿飞"）。
                 // 数据每机独立（VehicleState.flightTrail，600 点环形上限）。
-                for (var oi = 0; oi < droneModel.count; ++oi) {
-                    var om = droneModel.get(oi)
-                    var osys = Number(om.sysid)
-                    if (!om.online || osys === 0 || osys === root.activeDroneSysid)
-                        continue
-                    var ov = vehicleRegistry.qmlVehicle(osys)
-                    if (!ov) continue
-                    var otrail = ov.flightTrail
-                    if (!otrail || otrail.length < 2) continue
-                    var opts = []
-                    for (var ot = 0; ot < otrail.length; ++ot) {
-                        var otp = otrail[ot]
-                        opts.push(root.mapPointUnrotated(otp.lat, otp.lon))
+                // 单机模式（2026-11-12）：机群列与机群设置已隐藏，他机轨迹
+                // 只剩背景噪音——整段跳过（otherTrailActive 门控同时归零）。
+                if (!root.singleUavMode) {
+                    for (var oi = 0; oi < droneModel.count; ++oi) {
+                        var om = droneModel.get(oi)
+                        var osys = Number(om.sysid)
+                        if (!om.online || osys === 0 || osys === root.activeDroneSysid)
+                            continue
+                        var ov = vehicleRegistry.qmlVehicle(osys)
+                        if (!ov) continue
+                        var otrail = ov.flightTrail
+                        if (!otrail || otrail.length < 2) continue
+                        var opts = []
+                        for (var ot = 0; ot < otrail.length; ++ot) {
+                            var otp = otrail[ot]
+                            opts.push(root.mapPointUnrotated(otp.lat, otp.lon))
+                        }
+                        // 末端补一点连到该机实时位置（同当前机轨迹的断点衔接）
+                        if (ov.positionValid)
+                            opts.push(root.mapPointUnrotated(ov.lat, ov.lon))
+                        ctx.lineJoin = "round"
+                        ctx.lineCap = "round"
+                        ctx.beginPath()
+                        for (var op = 0; op < opts.length; ++op) {
+                            if (op === 0) ctx.moveTo(opts[op][0], opts[op][1])
+                            else ctx.lineTo(opts[op][0], opts[op][1])
+                        }
+                        ctx.strokeStyle = Theme.droneColor(osys)
+                        ctx.lineWidth = 2
+                        ctx.stroke()
                     }
-                    // 末端补一点连到该机实时位置（同当前机轨迹的断点衔接）
-                    if (ov.positionValid)
-                        opts.push(root.mapPointUnrotated(ov.lat, ov.lon))
-                    ctx.lineJoin = "round"
-                    ctx.lineCap = "round"
-                    ctx.beginPath()
-                    for (var op = 0; op < opts.length; ++op) {
-                        if (op === 0) ctx.moveTo(opts[op][0], opts[op][1])
-                        else ctx.lineTo(opts[op][0], opts[op][1])
-                    }
-                    ctx.strokeStyle = Theme.droneColor(osys)
-                    ctx.lineWidth = 2
-                    ctx.stroke()
                 }
 
                 // ---- 飞行轨迹（末端衔接机位，2026-10-29 完善）----
@@ -6230,7 +6270,7 @@ exit: PopupExitTransition { }
                 // 已有飞控任务快照的机跳过本层：真实任务（下面实线）优先，
                 // 同机不会同时画两条线（去重即"草稿 vs 飞控"的区分——
                 // 每机最多一条线，虚线/实线线型区分随之退役）。
-                if (root._otherRoutes.length > 0) {
+                if (!root.singleUavMode && root._otherRoutes.length > 0) {
                     for (var r = 0; r < root._otherRoutes.length; ++r) {
                         var route = root._otherRoutes[r]
                         if (root.fcRouteFor(route.sysid) !== null) continue
@@ -6255,7 +6295,7 @@ exit: PopupExitTransition { }
                 // 数据是 MISSION_REQUEST_LIST 轮询读回的**真实任务**，不是本地
                 // 草稿。与草稿线同识别色——草稿层在上方已跳过（每机最多一
                 // 条线，颜色即身份，2026-11-11 单层纯色决策）。
-                if (root._otherFcRoutes.length > 0) {
+                if (!root.singleUavMode && root._otherFcRoutes.length > 0) {
                     for (var fr = 0; fr < root._otherFcRoutes.length; ++fr) {
                         var froute = root._otherFcRoutes[fr]
                         var fpts = froute.points
@@ -6504,7 +6544,7 @@ exit: PopupExitTransition { }
                 readonly property bool _posOk: Boolean(_v && _v.positionValid)
                 readonly property bool _isCurrent:
                     model.sysid === root.activeDroneSysid
-                visible: !_isCurrent && model.online && _posOk
+                visible: !root.singleUavMode && !_isCurrent && model.online && _posOk
                 width: 40; height: 40
                 z: 18
 
@@ -7734,7 +7774,7 @@ exit: PopupExitTransition { }
     // diff 守卫保证无变化不重建模型。
     Timer {
         interval: 1000
-        running: fleetPanel.open
+        running: fleetPanel.open && !root.singleUavMode
         repeat: true
         onTriggered: root.refreshTelemetryModels()
     }

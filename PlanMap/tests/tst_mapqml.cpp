@@ -1198,6 +1198,9 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "    property bool reduceMotion: false\n"
         "    property bool showBatteryBars: true\n"
         "    property bool showEkfMatrix: true\n"
+        // 单机模式（2026-11-12 feature/single-uav）：与 main.qml 的 Settings
+        // 键同名，缺省会让设置页开关绑定取到 undefined（探针要求零警告）
+        "    property bool singleUavMode: true\n"
         // 机群分类（2026-11-06）：呼号/低电阈值/轮询间隔/面板字段开关。
         // 与 main.qml 的 Settings 键一一对应——缺一个绑定即 undefined 警告
         "    property string fleetCallsignsJson: \"\"\n"
@@ -1718,8 +1721,9 @@ void TestMapQml::fleetDrawerContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("property string _lastFleetKey: \"\"")));
     // 布局列全屏态隐藏；右列 preferred 同步减去机群列宽（占比取补集）
     QVERIFY(source.contains(QStringLiteral("visible: !root.mapFullscreen && !root.videoFullscreen")));
+    // 单机模式（2026-11-12）：机群列不参与布局，减数归零
     QVERIFY(source.contains(
-        QStringLiteral("Math.max(340, Math.min(root.width * (1 - appSettings.mapWidthRatio), 1100) - fleetPanel.width)")));
+        QStringLiteral("appSettings.singleUavMode ? 0 : fleetPanel.width")));
 
     // ---- 地图显示占比（2026-11-05 起可配，默认 0.5 = 原对半定稿）----
     QVERIFY(source.contains(QStringLiteral("root.width * appSettings.mapWidthRatio")));
@@ -1728,9 +1732,10 @@ void TestMapQml::fleetDrawerContractIsPresent()
     QVERIFY(page2.contains(QStringLiteral("store.mapWidthRatio = modelData.value")));
     QVERIFY(page2.contains(QStringLiteral("Math.abs(store.mapWidthRatio - modelData.value) < 0.001")));
     // 机群抽屉宽度上限：1100 封顶后再减去机群列自身宽度（当前实现
-    // 比旧断言的裸表达式更精确——列互不挤压）
+    // 比旧断言的裸表达式更精确——列互不挤压）；单机模式下机群列不
+    // 参与布局（2026-11-12），减数归零
     QVERIFY(source.contains(
-        QStringLiteral("Math.max(340, Math.min(root.width * (1 - appSettings.mapWidthRatio), 1100) - fleetPanel.width)")));
+        QStringLiteral("appSettings.singleUavMode ? 0 : fleetPanel.width")));
 
     // ---- 快捷键一览分类（2026-11-05 设置完善）----
     // 全库 11 组快捷键此前无界面入口；本分类是唯一可发现性来源，
@@ -2248,7 +2253,8 @@ void TestMapQml::missionRoutesContractIsPresent()
     // 飞控线绿色 = Theme.success（与草稿 mapRoute 蓝区分）
     QVERIFY(source.contains(QStringLiteral("ctx.strokeStyle = Theme.success")));
     // 绘制顺序：他机航线 → 飞控线 → 草稿线（草稿在最上，重合时遮住飞控线）
-    const int otherPos = source.indexOf(QStringLiteral("if (root._otherRoutes.length > 0)"));
+    const int otherPos = source.indexOf(
+        QStringLiteral("if (!root.singleUavMode && root._otherRoutes.length > 0)"));
     const int fcPos = source.indexOf(QStringLiteral("if (root._fcRoute.length > 1)"));
     const int draftPos = source.indexOf(
         QStringLiteral("if (missionModel.count < 2) return"));
@@ -2299,7 +2305,8 @@ void TestMapQml::missionRoutesContractIsPresent()
     // 颜色即身份，2026-11-11 单层纯色决策）
     QVERIFY(source.contains(QStringLiteral("if (root.fcRouteFor(route.sysid) !== null) continue")));
     // 他机飞控任务用识别色实线
-    QVERIFY(source.contains(QStringLiteral("if (root._otherFcRoutes.length > 0) {")));
+    QVERIFY(source.contains(
+        QStringLiteral("if (!root.singleUavMode && root._otherFcRoutes.length > 0) {")));
 }
 
 // 链路页"多链路总览"契约（2026-11-11 路线 B 实况）：与设置页链路卡同源
@@ -2780,4 +2787,61 @@ void TestMapQml::batteryTierSingleTruthContractIsPresent()
     QVERIFY(source.count(QStringLiteral("lowPct: appSettings.fleetLowBatteryPct")) == 3);
     QVERIFY(source.contains(QStringLiteral(
         "v.batteryRemaining >= appSettings.fleetLowBatteryPct")));
+}
+
+// 单机模式契约（2026-11-12 feature/single-uav）：
+// 同一代码库双形态——feature/dev 保持完整机群，feature/single-uav 默认
+// singleUavMode=true。开关是运行时唯一判据（appSettings 落盘，设置页
+// 「通用」可关）；隐藏面 = 机群列（含右栏让宽）/他机机标/他机轨迹/他机
+// 航线/他机任务轮询/图例/机群设置分类。底层 VehicleRegistry/LinkManager
+// 多机多链路能力一律不删（关掉开关即恢复完整机群形态）。
+void TestMapQml::singleUavModeContractIsPresent()
+{
+    const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
+    QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+    const QString page = qmlSource(QStringLiteral(":/qml/components/SettingsPage.qml"));
+    QVERIFY2(!page.isEmpty(), "SettingsPage.qml must be available to the test");
+
+    // ---- 持久化键 + 根层唯一判据 ----
+    QVERIFY(source.contains(QStringLiteral("property bool singleUavMode: true")));
+    QVERIFY(source.contains(QStringLiteral(
+        "readonly property bool singleUavMode: appSettings.singleUavMode")));
+
+    // ---- 他机层停用 ----
+    // otherTrailActive 归零 → otherTrailTimer / fleetScanTimer 一并停摆；
+    // 草稿航线扫描早退；lineCanvas 他机轨迹整段跳过
+    QVERIFY(source.contains(QStringLiteral("if (root.singleUavMode) return false")));
+    QVERIFY(source.contains(QStringLiteral("if (root.singleUavMode) {")));
+    QVERIFY(source.contains(QStringLiteral(
+        "if (!root.singleUavMode && root._otherRoutes.length > 0)")));
+    QVERIFY(source.contains(QStringLiteral(
+        "if (!root.singleUavMode && root._otherFcRoutes.length > 0)")));
+    QVERIFY(source.contains(QStringLiteral("if (!root.singleUavMode) {")));
+
+    // ---- 机群列：隐藏 + 不参与右栏让宽 + 展开心跳停摆 ----
+    QVERIFY(source.contains(QStringLiteral(
+        "&& !root.singleUavMode\n            model: droneModel")));
+    QVERIFY(source.contains(QStringLiteral(
+        "appSettings.singleUavMode ? 0 : fleetPanel.width")));
+    QVERIFY(source.contains(QStringLiteral(
+        "running: fleetPanel.open && !root.singleUavMode")));
+
+    // ---- 地图他机机标 ----
+    QVERIFY(source.contains(QStringLiteral(
+        "visible: !root.singleUavMode && !_isCurrent && model.online && _posOk")));
+
+    // ---- 设置页：分类过滤 + 页面索引按 key 反查 + 开关写回 store ----
+    QVERIFY(page.contains(QStringLiteral("readonly property var visibleCategories:")));
+    QVERIFY(page.contains(QStringLiteral(
+        "if (single && categories[i].key === \"fleet\") continue")));
+    QVERIFY(page.contains(QStringLiteral("function stackIndexFor(key)")));
+    QVERIFY(page.contains(QStringLiteral("model: root.visibleCategories")));
+    QVERIFY(page.contains(QStringLiteral("onToggled: store.singleUavMode = checked")));
+
+    // ---- 多机分支不受影响：机群分类/设置项/切机链路仍完整存在 ----
+    QVERIFY(page.contains(QStringLiteral("{ key: \"fleet\",   name: \"机群\"")));
+    QVERIFY(page.contains(QStringLiteral(
+        "// ================= 机群 =================")));
+    QVERIFY(source.contains(QStringLiteral("vehicleRegistry.fleetSnapshot()")));
+    QVERIFY(source.contains(QStringLiteral("function switchToFleetVehicle(sysid)")));
 }

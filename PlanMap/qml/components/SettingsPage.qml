@@ -299,6 +299,25 @@ Rectangle {
         { key: "about",   name: "关于",   desc: "版本与部署信息" }
     ]
 
+    // ---- 单机模式（2026-11-12 feature/single-uav）----
+    // 单机模式下「机群」分类整项隐藏：侧栏只渲染 visibleCategories，
+    // 但 StackLayout 页面顺序不变（内容页仍按 categories 全表排列）——
+    // 索引必须经 stackIndexFor 按 key 反查，直接拿可见下标会错页。
+    readonly property var visibleCategories: {
+        var out = []
+        var single = store ? Boolean(store.singleUavMode) : false
+        for (var i = 0; i < categories.length; ++i) {
+            if (single && categories[i].key === "fleet") continue
+            out.push(categories[i])
+        }
+        return out
+    }
+    function stackIndexFor(key) {
+        for (var i = 0; i < categories.length; ++i)
+            if (categories[i].key === key) return i
+        return 0
+    }
+
     // ============ 头部：返回 + 标题 ============
     // G-chrome 分层：设置页是全屏覆盖层，headerBar 与主界面顶栏同属
     // "chrome 层"（全局导航），borderStrong 分隔线与工作区（surface）
@@ -339,8 +358,8 @@ Rectangle {
             }
             Text {
                 // 当前分类的补充说明，帮助建立"在哪改什么"的心智地图
-                text: root.categories[categoryList.currentIndex]
-                      ? root.categories[categoryList.currentIndex].desc : ""
+                text: root.visibleCategories[categoryList.currentIndex]
+                      ? root.visibleCategories[categoryList.currentIndex].desc : ""
                 font.pixelSize: Theme.fontBody
                 color: Theme.textSecondary
             }
@@ -367,7 +386,7 @@ Rectangle {
             id: categoryList
             anchors.fill: parent
             anchors.margins: Theme.spaceSM
-            model: root.categories
+            model: root.visibleCategories
             currentIndex: 0
             spacing: Theme.spaceTight
             clip: true
@@ -426,7 +445,12 @@ Rectangle {
             id: contentStack
             anchors.fill: parent
             anchors.margins: Theme.spaceLG
-            currentIndex: categoryList.currentIndex
+            // 页面索引按分类 key 反查（单机模式侧栏隐藏「机群」项后
+            // 可见下标与页面下标不再一一对应）
+            currentIndex: {
+                var c = root.visibleCategories[categoryList.currentIndex]
+                return c ? root.stackIndexFor(c.key) : 0
+            }
 
             // 分类切换内容淡入（impeccable animate）：150ms OutCubic，
             // 传达"内容层已就位"，瞬时换页的生硬感消除；布局属性不动
@@ -599,6 +623,36 @@ Rectangle {
                         }
                         Text {
                             text: "开启后页面入场、页签切换、机群列展开与视频归位瞬时完成；告警呼吸、仪表平滑等状态提示仍保留。弱性能设备或对动效敏感时建议开启。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                        // 单机模式（2026-11-12 feature/single-uav）：本分支默认
+                        // 开启；关掉即恢复机群形态（多机/多链路底层能力从未移除，
+                        // 开关只控制 UI 与轮询开销）。BND-2 惯例：checked 只读
+                        // 绑定 store，写入只走 onToggled。
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "单机模式"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            ActionButton {
+                                text: store && store.singleUavMode ? "已开启" : "已关闭"
+                                checkable: true
+                                checked: store ? Boolean(store.singleUavMode) : false
+                                implicitHeight: Math.round(28 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(84 * Theme.screenScale)
+                                baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                                checkedColor: Theme.accentDeep
+                                onToggled: store.singleUavMode = checked
+                                Accessible.name: "单机模式"
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        Text {
+                            text: "开启后只聚焦当前一架飞机：机群列、他机轨迹与航线、他机任务轮询、机群设置分类全部隐藏；关闭即恢复完整机群模式（多机与多链路能力始终保留）。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
