@@ -45,9 +45,8 @@ private slots:
     // P-typeset 排版令牌契约：Theme 语义字号五档 + 双输入缩放接线 +
     // 数据字号设置档 + 数据面板组件全面消费令牌——字号体系不回退到魔数。
     void typesetTokenContractIsPresent();
-    // 机群功能契约：右拉抽屉（把手/列表/空态/读屏）+ 每机视频地址记忆
-    // + 切换链路（setCurrentSysid → currentChanged 全链路随动）
-    // + 地图显示占比 1/2。
+    // 机群内容退役契约（2026-11-12 恒单机化）：机群 UI 防复活（组件/模型/
+    // 轮询/呼号零命中）+ 保留项守护（每机视频记忆 / 地图占比 / 快捷键分类）
     void fleetDrawerContractIsPresent();
     // 动效契约（impeccable animate，product 语域）：动效只传达状态
     // （层切换淡入 / 模态开合 / 选中反馈 / 告警色变），全部 ≤240ms
@@ -75,22 +74,18 @@ private slots:
     // 采样字段（无效存 null 断线）、图选择行第四钮、详情行接线、
     // CSV 导出列、配置弹窗分组——数据链路不静默丢失。
     void vibrationTelemetryContractIsPresent();
-    // 多机地图契约（2026-10-27）：地图显示全机队（其他机小标记，位置无效
-    // 不伪装）+ 单击切机链路（switchToFleetVehicle）+ 多机识别色板
-    //（Theme.droneColor 单一真相，三处同源）+ 航线单层纯色（2026-11-11）。
+    // 机标与识别色契约（2026-11-12 恒单机化收缩）：当前机识别色 +
+    // 单层纯色航线 + Theme 识别色板单一真相 + 他机标记层防复活。
     void fleetMapMarkersContractIsPresent();
-    // 航线双线与多机同屏契约（2026-10-31；2026-11-11 单层纯色化）：飞控任务线
-    // 快照（上传/下载成功沿 + 清除任务挂起标记 + 切机清空）+ 他机草稿航线
-    //（在线机过滤、识别色实线、文件只读）+ 图例接线。
+    // 航线双线契约（2026-10-31；2026-11-11 单层纯色化；2026-11-12 恒单机
+    // 化收缩）：飞控任务线快照沿 + 本地草稿线 + 他机层防复活 + 图例。
     void missionRoutesContractIsPresent();
     // 坐标基准契约（2026-11-04）：高德瓦片 GCJ-02 ↔ 业务数据 WGS84。
     // 投影边界必须转换（机标/航点/航线/轨迹/取点），否则国内系统性偏移
     // 数百米。含 Coords.js 运行时探针（正向值/逆解回归/境外恒等）。
     void mapCoordDatumContractIsPresent();
-    // 链路页"多链路总览"契约（2026-11-11 路线 B 实况）：LinkPanel 只读
-    // 总览卡（状态/主徽标/当前机绑定标识/收丢包）+ main.qml 快照接线
-    //（linksSnapshot 指纹 diff + 1s 节流，页签可见门控）+ C++ 绑定查询
-    //（linkIdForSysid 由 tst_vehicleregistry 覆盖）。
+    // 链路页契约（2026-11-12 恒单机化收缩）：单链路状态行 + 两张信号环卡
+    // +"监听中"文案锚；多链路总览卡/快照接线防复活。
     void linkOverviewContractIsPresent();
     // P0 操作增强契约（2026-11-04）：起飞前检查卡 / Esc 逐层退出 /
     // 上传后切 AUTO 引导 / 传输失败重试 / 全屏安全条 RTL·LAND 快钮。

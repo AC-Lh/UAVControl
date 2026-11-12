@@ -324,10 +324,10 @@ int main(int argc, char *argv[])
         ? static_cast<quint16>(configuredPort)
         : 14550;
 
-    // 多链路管理器（路线 B）：先建链再装配，primaryLink 才有值可注入
+    // 链路管理器（恒单机化 2026-11-12）：单 UDP 常驻链路，先建链再装配，
+    // primaryLink 才有值可注入
     LinkManager linkManager(&app);
-    linkManager.setupUdpLinks(QList<quint16>{ mavlinkPort });
-    if (!linkManager.primaryLink()) {
+    if (!linkManager.ensureUdpLink(mavlinkPort)) {
         qWarning() << "[MAVLink] UDP listener unavailable; telemetry disabled";
     }
     VehicleRegistry vehicleRegistry(&app);
@@ -340,7 +340,7 @@ int main(int argc, char *argv[])
         vehicleRegistry.handleMessage(msg, from);
     });
     // 注册沿索取 AUTOPILOT_VERSION（详情页固件识别数据源）：
-    // 主链路；setupUdpLinks 全失败时为空，守卫后再注入
+    // 主链路；ensureUdpLink 失败时为空，守卫后再注入
     if (MavlinkLink *primary = linkManager.primaryLink()) {
         vehicleRegistry.setLink(primary);
     }

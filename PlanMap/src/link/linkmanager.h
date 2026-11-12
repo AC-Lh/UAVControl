@@ -9,10 +9,10 @@
 
 class MavlinkLink;
 
-// 多链路管理器（2026-10-26 路线 B，QGC/MP 形态落地）：
-// 持有 N 条 MavlinkLink（UDP 多口 / 串口），聚合状态与统计对 QML 暴露；
-// 遥测报文带来源链路转发（VehicleRegistry 据此做 sysid→链路绑定），
-// 指令上行经 VehicleRegistry::sendToSysid 按"目标机所在链路"路由。
+// 链路管理器（2026-11-12 恒单机化：原多端口动态增删收敛为单 UDP 常驻 +
+// 串口并存）。持有 MavlinkLink（UDP 固定口 + 可选串口），聚合状态与统计
+// 对 QML 暴露；遥测报文带来源链路转发（VehicleRegistry 刷新单上行），
+// 指令上行经 VehicleRegistry::sendToSysid 路由。
 // 链路层保持"不知道 sysid 语义"——Manager 只做通道编排，不解析内容。
 //
 // 聚合状态刻度与 MavlinkLink::LinkState 同值：
@@ -35,12 +35,13 @@ public:
     explicit LinkManager(QObject *parent = nullptr);
     ~LinkManager() override;
 
-    // 按端口列表建 UDP 链路（顺序即优先级，首个为主链路）；
-    // 单口 bind 失败只告警不阻断其余链路
-    void setupUdpLinks(const QList<quint16> &ports);
+    // 确保 UDP 链路在指定端口上（幂等：已存在视为成功）；bind 失败告警
+    // 并返回 false。恒单机化后 UDP 链路启动建好常驻，此接口供装配与
+    // 重启用
+    bool ensureUdpLink(quint16 port);
 
-    // 设置页动态增删（Q_INVOKABLE）
-    Q_INVOKABLE bool addUdpLink(quint16 port);
+    // 设置页串口断开（Q_INVOKABLE）：仅串口链路会被显式移除，UDP 主链路
+    // 常驻不可移除（QML 侧断开按钮已按 primary 隐藏）
     Q_INVOKABLE void removeLink(const QString &id);
     // 串口链路：独立一条（不替换 UDP 链路，QGC 式并存）；已存在同端口
     // 串口链路则先移除。id = "serial:COM5"

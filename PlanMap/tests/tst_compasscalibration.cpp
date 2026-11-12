@@ -123,7 +123,7 @@ struct Harness
     CompassCalibration cal;
 
     explicit Harness()
-        : link(*[this]() { return links.addUdpLink(0) ? links.primaryLink()
+        : link(*[this]() { return links.ensureUdpLink(0) ? links.primaryLink()
                                                       : nullptr; }())
         , cal(&links, &registry, true)
     {

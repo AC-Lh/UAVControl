@@ -171,10 +171,10 @@ struct Harness
 
     explicit Harness(bool enabled = true)
         : link(*[this]() {
-              // addUdpLink(0)：端口系统分配；QVERIFY 不可用于初始化列表，
+              // ensureUdpLink(0)：端口系统分配；QVERIFY 不可用于初始化列表，
               // 失败时断言放在构造体内第一条（primaryLink 为空即崩，测试
               // 会立刻失败——正常路径恒非空）
-              return links.addUdpLink(0) ? links.primaryLink() : nullptr;
+              return links.ensureUdpLink(0) ? links.primaryLink() : nullptr;
           }())
         , control(&links, &registry, enabled)
     {

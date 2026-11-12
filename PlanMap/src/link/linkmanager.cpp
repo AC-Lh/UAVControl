@@ -18,22 +18,11 @@ LinkManager::~LinkManager()
     m_links.clear();
 }
 
-void LinkManager::setupUdpLinks(const QList<quint16> &ports)
-{
-    for (const quint16 port : ports) {
-        if (!addUdpLink(port)) {
-            qWarning() << "[Links] bind failed on udp port" << port
-                       << "-- telemetry on this port unavailable";
-        }
-    }
-}
-
 MavlinkLink *LinkManager::createLink(const QString &id)
 {
     auto *link = new MavlinkLink(this);
-    // objectName = 链路 id：VehicleRegistry::linkIdForSysid 经 objectName()
-    // 回报"当前机绑定链路 id"（Registry 只持链路指针，id 由 Manager 唯一
-    // 分配——写进 objectName 让绑定查询不需要 Registry 反向依赖 Manager）
+    // objectName = 链路 id：链路 id 由 Manager 唯一分配——写进 objectName
+    // 让上层按对象查 id 不需要反向依赖 Manager
     link->setObjectName(id);
     LinkEntry entry{id, link};
     m_links.append(entry);
@@ -70,20 +59,21 @@ void LinkManager::destroyLink(const QString &id)
     }
 }
 
-bool LinkManager::addUdpLink(quint16 port)
+bool LinkManager::ensureUdpLink(quint16 port)
 {
     const QString requestedId = udpId(port);
     if (linkById(requestedId)) {
-        qWarning() << "[Links] link already exists:" << requestedId;
-        return true;   // 幂等：重复添加视为成功
+        return true;   // 幂等：已存在视为成功
     }
     MavlinkLink *link = createLink(requestedId);
     if (!link->start(port)) {
         destroyLink(requestedId);
+        qWarning() << "[Links] bind failed on udp port" << port
+                   << "-- telemetry on this port unavailable";
         return false;
     }
     if (port == 0) {
-        // 系统分配端口：id 按实际端口重建——连续两次 addUdpLink(0) 的
+        // 系统分配端口：id 按实际端口重建——连续两次 ensureUdpLink(0) 的
         // 请求 id 都是 "udp:0"，不重建会互相冲突（测试实证）
         const QString actual = udpId(link->listenPort());
         if (linkById(actual)) {

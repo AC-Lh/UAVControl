@@ -223,7 +223,7 @@ struct Harness
     MissionControl mission;
 
     explicit Harness(bool enabled = true)
-        : link(*[this]() { return links.addUdpLink(0) ? links.primaryLink()
+        : link(*[this]() { return links.ensureUdpLink(0) ? links.primaryLink()
                                                       : nullptr; }())
         , mission(&links, &registry, enabled)
     {

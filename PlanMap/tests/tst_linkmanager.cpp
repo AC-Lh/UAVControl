@@ -38,52 +38,42 @@ void inject(MavlinkLink &link, const mavlink_message_t &message)
 void TestLinkManager::aggregateStateFollowsBestLink()
 {
     LinkManager links;
-    QVERIFY(links.addUdpLink(0));
-    QVERIFY(links.addUdpLink(0));
-    QCOMPARE(links.links().size(), 2);
-    MavlinkLink *first = links.links().at(0);
-    MavlinkLink *second = links.links().at(1);
-    first->setHeartbeatTimeoutMs(80);
-    second->setHeartbeatTimeoutMs(80);
+    QVERIFY(links.ensureUdpLink(0));
+    QCOMPARE(links.links().size(), 1);
+    MavlinkLink *only = links.links().at(0);
+    only->setHeartbeatTimeoutMs(80);
 
-    // 全 Bound → 聚合 Bound(1)
+    // Bound → 聚合 Bound(1)
     QCOMPARE(links.linkState(), static_cast<int>(MavlinkLink::Bound));
 
-    // 一条 Connected → 聚合 Connected(2)
-    inject(*first, heartbeat());
-    QCOMPARE(first->linkState(), MavlinkLink::Connected);
+    // 收到心跳 → Connected(2)
+    inject(*only, heartbeat());
+    QCOMPARE(only->linkState(), MavlinkLink::Connected);
     QCOMPARE(links.linkState(), static_cast<int>(MavlinkLink::Connected));
 
-    // 心跳超时 → 该链 Lost；另一条仍 Bound → 聚合 Bound（有活的报活的）
+    // 心跳超时 → Lost(3)：曾连上的链路丢光
     QTest::qWait(200);
-    QCOMPARE(first->linkState(), MavlinkLink::Lost);
-    QCOMPARE(links.linkState(), static_cast<int>(MavlinkLink::Bound));
-
-    // 两条都 Lost → 聚合 Lost(3)（丢失告警语义：曾连上的全丢）
-    inject(*second, heartbeat());
-    QCOMPARE(second->linkState(), MavlinkLink::Connected);
-    QTest::qWait(200);
-    QCOMPARE(first->linkState(), MavlinkLink::Lost);
-    QCOMPARE(second->linkState(), MavlinkLink::Lost);
+    QCOMPARE(only->linkState(), MavlinkLink::Lost);
     QCOMPARE(links.linkState(), static_cast<int>(MavlinkLink::Lost));
 }
 
 void TestLinkManager::addRemoveLinkDynamics()
 {
     LinkManager links;
-    QVERIFY(links.addUdpLink(0));
-    QVERIFY(links.addUdpLink(0));
-    QCOMPARE(links.links().size(), 2);
+    QVERIFY(links.ensureUdpLink(0));
+    QCOMPARE(links.links().size(), 1);
     const quint16 firstPort = links.primaryLink()->listenPort();
 
-    // 同端口重复添加幂等（不新增条目）
-    QVERIFY(links.addUdpLink(firstPort));
-    QCOMPARE(links.links().size(), 2);
+    // 同端口重复 ensureUdpLink 幂等（不新增条目）
+    QVERIFY(links.ensureUdpLink(firstPort));
+    QCOMPARE(links.links().size(), 1);
 
-    // 移除非主链路
-    const QString secondId = links.links().at(1)->listenPort() == firstPort
-        ? QStringLiteral("udp:%1").arg(links.links().at(0)->listenPort())
-        : QStringLiteral("udp:%1").arg(links.links().at(1)->listenPort());
+    // 第二个端口 → 第二条 UDP 链路（测试形态允许；生产装配只建一条）
+    QVERIFY(links.ensureUdpLink(0));
+    QCOMPARE(links.links().size(), 2);
+    // 串口断开语义：removeLink 生效
+    const QString secondId =
+        QStringLiteral("udp:%1").arg(links.links().at(1)->listenPort());
     links.removeLink(secondId);
     QCOMPARE(links.links().size(), 1);
     QCOMPARE(links.primaryLink()->listenPort(), firstPort);
@@ -92,8 +82,8 @@ void TestLinkManager::addRemoveLinkDynamics()
 void TestLinkManager::restartAllKeepsUdpEntries()
 {
     LinkManager links;
-    QVERIFY(links.addUdpLink(0));
-    QVERIFY(links.addUdpLink(0));
+    QVERIFY(links.ensureUdpLink(0));
+    QVERIFY(links.ensureUdpLink(0));
     QCOMPARE(links.links().size(), 2);
     const quint16 portA = links.links().at(0)->listenPort();
     const quint16 portB = links.links().at(1)->listenPort();
@@ -109,7 +99,7 @@ void TestLinkManager::restartAllKeepsUdpEntries()
 void TestLinkManager::serialLinkOpenFailureCleansUp()
 {
     LinkManager links;
-    QVERIFY(links.addUdpLink(0));
+    QVERIFY(links.ensureUdpLink(0));
     QCOMPARE(links.links().size(), 1);
 
     // 不存在的串口：open 失败 → startSerialLink false 且链路数不变
@@ -121,27 +111,18 @@ void TestLinkManager::serialLinkOpenFailureCleansUp()
 void TestLinkManager::registryBindingFollowsSourceLink()
 {
     LinkManager links;
-    QVERIFY(links.addUdpLink(0));
-    QVERIFY(links.addUdpLink(0));
+    QVERIFY(links.ensureUdpLink(0));
     VehicleRegistry registry;
-    MavlinkLink *first = links.links().at(0);
-    MavlinkLink *second = links.links().at(1);
+    MavlinkLink *only = links.links().at(0);
 
-    // 来自链路 1 的心跳：sysid 1 绑定到链路 1；先走 inject 让 first
-    // 学到 peer（sendToSysid 路由后的上行才有可发目标）
-    inject(*first, heartbeat());
-    registry.handleMessage(heartbeat(), first);
-    QCOMPARE(registry.linkForSysid(1), first);
+    // 来源链路来包：单上行刷新到该链路；先走 inject 让链路学到 peer
+    //（sendToSysid 路由后的上行才有可发目标）
+    inject(*only, heartbeat());
+    registry.handleMessage(heartbeat(), only);
+    QCOMPARE(registry.linkForSysid(1), only);
     QVERIFY(registry.sendToSysid(1, heartbeat()));   // 路由发送成功
 
-    // 换链路来包：绑定更新（mobile 换链路语义）；先走 inject 让 second
-    // 学到 peer（sendToSysid 路由后的上行才有可发目标）
-    inject(*second, heartbeat());
-    registry.handleMessage(heartbeat(), second);
-    QCOMPARE(registry.linkForSysid(1), second);
-
-    // 未注册 sysid：无绑定
+    // 未注册 sysid：不放行（目标机校验语义保留——恒单机化后仅当前机）
     QCOMPARE(registry.linkForSysid(9), static_cast<MavlinkLink *>(nullptr));
     QVERIFY(!registry.sendToSysid(9, heartbeat()));
 }
-

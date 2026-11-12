@@ -157,7 +157,7 @@ struct Harness
     ParameterControl params;
 
     explicit Harness(bool enabled = true)
-        : link(*[this]() { return links.addUdpLink(0) ? links.primaryLink()
+        : link(*[this]() { return links.ensureUdpLink(0) ? links.primaryLink()
                                                       : nullptr; }())
         , params(&links, &registry, enabled)
     {
