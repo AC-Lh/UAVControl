@@ -120,4 +120,7 @@ private slots:
     // 侦察区域 / 目标点契约（2026-11-12 需求 4 收尾）：地图工具互斥 +
     // WGS84 取点 + 蛇形覆盖航线生成 + 预览画布 + 统一走任务分配队列。
     void reconTargetContractIsPresent();
+    // 离线包按当前图源下载契约（2026-11-12 瓦片缓存修复）：图源家族接线
+    //（gaode/google/bing；天地图/OSM 已删除）+ URL 工厂两处逐字符一致。
+    void offlinePackSourceContractIsPresent();
 };

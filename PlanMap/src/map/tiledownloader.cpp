@@ -93,15 +93,50 @@ TileDownloader::TileRange TileDownloader::rangeForRadius(double lat, double lon,
     return range;
 }
 
-QUrl TileDownloader::tileUrl(int zoom, int x, int y, bool satellite) const
+QString TileDownloader::quadKeyFor(int x, int y, int zoom)
 {
-    // srv 子域轮换与显示层一致：(realTx + ty) % 4 + 1
+    // MSDN quadkey：每级 digit = 2*(y 位) + (x 位)，与 main.qml tileQuadKey 一致
+    QString q;
+    for (int i = zoom; i > 0; --i) {
+        int digit = 0;
+        const int mask = 1 << (i - 1);
+        if (x & mask) digit += 1;
+        if (y & mask) digit += 2;
+        q += QChar(static_cast<ushort>(0x30 + digit));
+    }
+    return q;
+}
+
+QUrl TileDownloader::tileUrlFor(int zoom, int x, int y, bool satellite,
+                                const QString &sourceFamily)
+{
+    // 与 main.qml tileSourceUrl 逐字符一致（缓存键 = 完整 URL）：
+    // 子域公式、参数顺序、扩展名、query 都不能差一个字符。
+    if (sourceFamily == QStringLiteral("google")) {
+        const int sub = (x + y) % 4;
+        const QString lyr = satellite ? QStringLiteral("s") : QStringLiteral("m");
+        return QUrl(QStringLiteral("https://mt%1.google.com/vt/lyrs=%2&x=%3&y=%4&z=%5")
+                        .arg(sub).arg(lyr).arg(x).arg(y).arg(zoom));
+    }
+    if (sourceFamily == QStringLiteral("bing")) {
+        const int sub = (x + y) % 4;
+        const QString kind = satellite ? QStringLiteral("a") : QStringLiteral("r");
+        const QString ext = satellite ? QStringLiteral("jpeg") : QStringLiteral("png");
+        return QUrl(QStringLiteral("https://ecn.t%1.tiles.virtualearth.net/tiles/%2%3.%4?g=1")
+                        .arg(sub).arg(kind, quadKeyFor(x, y, zoom), ext));
+    }
+    // gaode（默认）：srv 子域轮换与显示层一致
     const int srv = (x + y) % 4 + 1;
     return satellite
         ? QUrl(QStringLiteral("https://webst0%1.is.autonavi.com/appmaptile?style=6&x=%2&y=%3&z=%4")
                    .arg(srv).arg(x).arg(y).arg(zoom))
         : QUrl(QStringLiteral("https://webrd0%1.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x=%2&y=%3&z=%4")
                    .arg(srv).arg(x).arg(y).arg(zoom));
+}
+
+QUrl TileDownloader::tileUrl(int zoom, int x, int y, bool satellite) const
+{
+    return tileUrlFor(zoom, x, y, satellite, m_family);
 }
 
 int TileDownloader::estimateCount(double centerLat, double centerLon,
@@ -121,11 +156,16 @@ int TileDownloader::estimateCount(double centerLat, double centerLon,
 
 void TileDownloader::start(double centerLat, double centerLon,
                            int zoomMin, int zoomMax, double radiusKm,
-                           bool includeRoadmap, bool includeSatellite)
+                           bool includeRoadmap, bool includeSatellite,
+                           const QString &sourceFamily)
 {
     if (m_downloading) {
         return;
     }
+
+    // 图源家族落盘（本次下载全程不变）：URL 必须与显示层当前源一致，
+    // 否则预下载的是别的源的缓存，显示层永远读不到。
+    m_family = sourceFamily.isEmpty() ? QStringLiteral("gaode") : sourceFamily;
 
     m_queue.clear();
     m_index = 0;
@@ -186,8 +226,9 @@ bool TileDownloader::isTileContentOk(const QString &contentType, qint64 bytes)
     if (bytes <= 0) {
         return false;
     }
-    // 高德瓦片为 image/jpeg（路网/卫星）；错误页是 text/html 或 application/json。
-    // 只接受 image/*，其余一律视为服务端异常（限流/封禁/节点故障）。
+    // 各图源瓦片均为 image/*（路网/影像）；错误页是 text/html 或
+    // application/json。只接受 image/*，其余一律视为服务端异常
+    //（限流/封禁/节点故障）。
     return contentType.startsWith(QStringLiteral("image/"), Qt::CaseInsensitive);
 }
 

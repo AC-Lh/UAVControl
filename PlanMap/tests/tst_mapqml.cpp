@@ -1371,7 +1371,7 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "    probe.themeAfterFrappe =\n"
         "        (Theme.paletteIndex === 2 && Theme.isDark === true\n"
         "         && appSettings.themeMode === 2)\n"
-        "    page.setMapSourceRequested(\"osm\")\n"
+        "    page.setMapSourceRequested(\"google_road\")\n"
         "  }\n"
         "}\n";
 
@@ -1407,7 +1407,7 @@ void TestMapQml::settingsPageLoadsAndApplies()
     QVERIFY2(obj->property("satelliteSignalArrived").toBool(),
              "setMapSourceRequested must be emit-able from outside");
     QVERIFY2(obj->property("satelliteSignalPayload").toString()
-                 == QStringLiteral("osm"),
+                 == QStringLiteral("google_road"),
              "mapSource payload must be delivered");
     // 4. 全程零 QML 警告（绑定错误/未定义引用都会在这里现形）
     QVERIFY2(errors.isEmpty(),
@@ -2535,9 +2535,9 @@ void TestMapQml::p1OperationsContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("text: \"常用模式\"")));
 }
 
-// QGC 式地图模式契约（2026-11-05；2026-11-11 加 Bing/Google）：四批地图能力增强的回归守护。
-//   1) 多底图源：mapSource 字符串单一真相（gaode_road/gaode_sat/osm/
-//      tianditu_×2/google_×2/bing_×2）+
+// QGC 式地图模式契约（2026-11-05；2026-11-11 加 Bing/Google；
+// 2026-11-12 移除天地图/OSM）：四批地图能力增强的回归守护。
+//   1) 多底图源：mapSource 字符串单一真相（gaode_×2/google_×2/bing_×2）+
 //      瓦片基准分支唯一入口（tileIsGcj/wgsToTile/tileToWgs）+ URL 工厂；
 //   2) 地图旋转：mapRotation/mapLockHeading + 旋转容器（瓦片/画布）+
 //      标记层旋转内嵌（mapPoint 正变换 / containerToMapPoint 逆变换）；
@@ -2564,25 +2564,22 @@ void TestMapQml::mapModesContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("switchMapSource(next)")));
     QVERIFY(source.contains(QStringLiteral("Coords.gcjToWgs(mapCenterLat, mapCenterLon)")));
     QVERIFY(source.contains(QStringLiteral("function tileSourceUrl(txNum, tyNum, zoom)")));
-    QVERIFY(source.contains(QStringLiteral("tile.openstreetmap.org")));
     QVERIFY(source.contains(QStringLiteral("root.tileSourceUrl(realTx, ty, mapZoom)")));
-    // 天地图（2026-11-06）：WGS84 基准（与飞控同源，无国内偏移）+ tk 门控
-    QVERIFY(source.contains(QStringLiteral("\"tianditu_road\"")));
-    QVERIFY(source.contains(QStringLiteral("\"tianditu_sat\"")));
-    QVERIFY(source.contains(QStringLiteral("tianditu.gov.cn")));
-    QVERIFY(source.contains(QStringLiteral("property string tiandituToken: \"\"")));
-    // 缺 tk 时不发无效请求（返回空串 → Image source 置空，不污染缓存）
-    QVERIFY(source.contains(
-        QStringLiteral("if (appSettings.tiandituToken === \"\") return \"\"")));
-    // 缺 tk 必须明确提示（真实状态优先：空白地图不能不可解释）
-    QVERIFY(source.contains(QStringLiteral("天地图需填 tk")));
-    QVERIFY(page.contains(QStringLiteral("store.tiandituToken")));
-    // Bing/Google（2026-11-11）：WGS84 基准（同天地图/OSM，不进 tileIsGcj）；
+    // 天地图/OSM 已删除（2026-11-12）：URL 工厂、设置页选项、tk 键不得复活
+    QVERIFY(!source.contains(QStringLiteral("tile.openstreetmap.org")));
+    QVERIFY(!source.contains(QStringLiteral("tianditu.gov.cn")));
+    QVERIFY(!source.contains(QStringLiteral("tiandituToken")));
+    QVERIFY(!source.contains(QStringLiteral("mapSourceNeedsToken")));
+    QVERIFY(!page.contains(QStringLiteral("tianditu_road")));
+    QVERIFY(!page.contains(QStringLiteral("\"osm\"")));
+    // Bing/Google（2026-11-11）：WGS84 基准（不进 tileIsGcj）；
     // Bing quadkey 寻址（MSDN 算法）+ Google 标准 XYZ
     QVERIFY(source.contains(QStringLiteral("\"google_road\"")));
     QVERIFY(source.contains(QStringLiteral("\"google_sat\"")));
     QVERIFY(source.contains(QStringLiteral("\"bing_road\"")));
     QVERIFY(source.contains(QStringLiteral("\"bing_sat\"")));
+    // 旧设置里的已删除源必须归一到 gaode_road（迁移防线）
+    QVERIFY(source.contains(QStringLiteral("function normalizeMapSource(src)")));
     QVERIFY(source.contains(QStringLiteral("function tileQuadKey(tx, ty, zoom)")));
     QVERIFY(source.contains(QStringLiteral("virtualearth.net")));
     QVERIFY(source.contains(QStringLiteral("mt\" + gsub + \".google.com/vt/lyrs=\"")));
@@ -2594,11 +2591,12 @@ void TestMapQml::mapModesContractIsPresent()
     // 旧键迁移：mapSatellite 保留作一次性读源，不丢用户偏好
     QVERIFY(source.contains(QStringLiteral("property string mapSource: \"\"")));
     QVERIFY(source.contains(QStringLiteral("appSettings.mapSatellite ? \"gaode_sat\" : \"gaode_road\"")));
-    // 设置页九源按钮 + 跨文件信号
+    // 设置页六源按钮（2026-11-12 移除天地图/OSM）+ 跨文件信号
     QVERIFY(page.contains(QStringLiteral("property string mapSource: \"gaode_road\"")));
-    QVERIFY(page.contains(QStringLiteral("value: \"osm\" }")));
+    QVERIFY(page.contains(QStringLiteral("value: \"gaode_road\" }")));
     QVERIFY(page.contains(QStringLiteral("value: \"google_sat\" }")));
     QVERIFY(page.contains(QStringLiteral("value: \"bing_sat\" }")));
+    QVERIFY(!page.contains(QStringLiteral("value: \"osm\" }")));
 
     // ---- 地图旋转 ----
     QVERIFY(source.contains(QStringLiteral("property real mapRotation: 0")));
@@ -2902,4 +2900,26 @@ void TestMapQml::reconTargetContractIsPresent()
         "missionControl.uploadMissionFor(sid, root.taskAssignWaypoints)")));
     QVERIFY(source.contains(QStringLiteral(
         "text: \"任务来源：\" + root.taskAssignSourceText")));
+}
+
+// 离线包按当前图源下载契约（2026-11-12 瓦片缓存修复）：
+// 修复前 TileDownloader 硬编码只下高德，Bing/Google 预下载写的是别的源的
+// 缓存键，显示层永远读不到。现在 QML 传图源家族，C++ 用 tileUrlFor 生成
+// 与 tileSourceUrl 逐字符一致的 URL（tst_tiledownloader 验证）。
+void TestMapQml::offlinePackSourceContractIsPresent()
+{
+    const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
+    QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+
+    // 图源家族划分（新增图源必须同步这里 / tileSourceUrl / isTileHost）
+    QVERIFY(source.contains(QStringLiteral("readonly property string mapSourceFamily:")));
+    QVERIFY(source.contains(QStringLiteral("? \"google\"")));
+    QVERIFY(source.contains(QStringLiteral("? \"bing\"")));
+    // 天地图/OSM 已删除：家族与 tk 不得复活
+    QVERIFY(!source.contains(QStringLiteral("? \"tianditu\"")));
+    QVERIFY(!source.contains(QStringLiteral("offlinePackTokenMissing")));
+    QVERIFY(!source.contains(QStringLiteral("mapFamilyHasSatellite")));
+    // 下载调用必须带家族（URL 缓存键不匹配即白下载）
+    QVERIFY(source.contains(QStringLiteral("root.mapSourceFamily)")));
+    QVERIFY(source.contains(QStringLiteral("root.offlinePackSatellite,")));
 }

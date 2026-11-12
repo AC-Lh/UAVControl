@@ -44,8 +44,26 @@ namespace {
 // 不会回退网络而是直接报 ContentNotFoundError —— 首次浏览（缓存必然为空）时
 // 所有瓦片全部失败，地图永久全白；且失败路径不写缓存，永远无法自愈。
 // 实测复现：最小 QNAM 程序对同一高德 URL，AlwaysCache+空缓存 = ContentNotFoundError，
-// PreferCache = HTTP 200。故改为 PreferCache。
-// 只对高德域名启用，不影响将来可能加入的其它 HTTP 调用。
+// PreferCache = HTTP 200。故用 PreferCache。
+//
+// 2026-11-12 修复：原实现只对 autonavi.com 启用 PreferCache，Bing/Google
+// 落回默认 PreferNetwork —— 缓存条目过期后每次浏览都重新请求，断网就是
+// 空白。瓦片缓存必须逐源一致，故改为 isTileHost 白名单（天地图/OSM 已
+// 于 2026-11-12 移除）。**新增图源必须在此登记**，与 main.qml 的
+// tileIsGcj 逐源归类同一条纪律。
+bool isTileHost(const QUrl &url)
+{
+    const QString host = url.host();
+    return host.endsWith(QStringLiteral(".autonavi.com"))
+        || host == QStringLiteral("autonavi.com")
+        || host.endsWith(QStringLiteral(".google.com"))
+        || host == QStringLiteral("google.com")
+        || host.endsWith(QStringLiteral(".google.cn"))
+        || host == QStringLiteral("google.cn")
+        || host.endsWith(QStringLiteral(".virtualearth.net"))
+        || host == QStringLiteral("virtualearth.net");
+}
+
 class TileCacheAccessManager : public QNetworkAccessManager
 {
 public:
@@ -55,8 +73,7 @@ protected:
     QNetworkReply *createRequest(Operation op, const QNetworkRequest &originalRequest,
                                  QIODevice *outgoingData) override
     {
-        if (op == GetOperation
-            && originalRequest.url().host().contains(QStringLiteral("autonavi.com"))) {
+        if (op == GetOperation && isTileHost(originalRequest.url())) {
             QNetworkRequest req(originalRequest);
             req.setAttribute(QNetworkRequest::CacheLoadControlAttribute,
                              QNetworkRequest::PreferCache);

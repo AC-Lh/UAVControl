@@ -74,3 +74,37 @@ void TestTileDownloader::estimateSumsAcrossZooms()
              manual);
     QVERIFY(manual > 0);
 }
+
+// URL 工厂逐源校验（2026-11-12）：
+// 预下载与显示层共用同一个磁盘缓存，缓存键 = 完整 URL。任何字符差异
+//（子域公式/参数顺序/扩展名/quadkey）都会导致"下载完成但地图仍空白"。
+// 这组断言即是 main.qml tileSourceUrl 的镜像，改模板必须两处同步。
+// 天地图/OSM 已于 2026-11-12 移除，不再有对应分支。
+void TestTileDownloader::urlFactoryMatchesDisplayTemplates()
+{
+    const int z = 5, x = 26, y = 12;   // srv = (26+12)%4+1 = 3
+
+    // 高德路网 / 卫星（与既有实现逐字符一致）
+    QCOMPARE(TileDownloader::tileUrlFor(z, x, y, false,
+                                        QStringLiteral("gaode")).toString(),
+             QStringLiteral("https://webrd03.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x=26&y=12&z=5"));
+    QCOMPARE(TileDownloader::tileUrlFor(z, x, y, true,
+                                        QStringLiteral("gaode")).toString(),
+             QStringLiteral("https://webst03.is.autonavi.com/appmaptile?style=6&x=26&y=12&z=5"));
+
+    // Google：mt 子域 = (x+y)%4，lyrs=m/s
+    QCOMPARE(TileDownloader::tileUrlFor(z, x, y, false,
+                                        QStringLiteral("google")).toString(),
+             QStringLiteral("https://mt2.google.com/vt/lyrs=m&x=26&y=12&z=5"));
+    QCOMPARE(TileDownloader::tileUrlFor(z, x, y, true,
+                                        QStringLiteral("google")).toString(),
+             QStringLiteral("https://mt2.google.com/vt/lyrs=s&x=26&y=12&z=5"));
+
+    // Bing：quadkey(26,12,5) = 13210，路网 png / 影像 jpeg，固定 ?g=1
+    QCOMPARE(TileDownloader::tileUrlFor(z, x, y, false,
+                                        QStringLiteral("bing")).toString(),
+             QStringLiteral("https://ecn.t2.tiles.virtualearth.net/tiles/r13210.png?g=1"));
+    QCOMPARE(TileDownloader::tileUrlFor(z, x, y, true,
+                                        QStringLiteral("bing")).toString(),
+             QStringLiteral("https://ecn.t2.tiles.virtualearth.net/tiles/a13210.jpeg?g=1"));
+}

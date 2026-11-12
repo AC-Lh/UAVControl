@@ -14,12 +14,13 @@
 // 缩放级别的瓦片批量下载进共享磁盘缓存（与显示层同一个 QNetworkDiskCache），
 // 完成后该区域完全离线可用。
 //
-// 关键约束：URL 必须与 qml/main.qml 瓦片 delegate 的模板逐字符一致
-//（含 srv = (realTx + ty) % 4 + 1 子域轮换），否则缓存键不匹配，
-// 下载了显示层也读不到。改 URL 模板时两处必须同步。
+// 关键约束：URL 必须与 qml/main.qml 的 tileSourceUrl 逐字符一致
+//（含子域轮换与 quadkey），否则缓存键不匹配，下载了显示层也读不到。
+// 2026-11-12 起支持图源家族（gaode/google/bing；天地图与 OSM 已删除），
+// 由调用方按当前 mapSource 传入 sourceFamily；改 URL 模板时两处必须同步。
 //
-// 下载策略：串行 + 15ms 节流（避免打爆 DNS/连接池），失败不重试只计数
-//（重跑一遍即可补齐：已缓存的瓦片秒过）。
+// 下载策略：串行 + 120ms 节流（避免打爆 DNS/连接池与服务端限流），
+// 失败每瓦片重试 1 次后计数（重跑一遍即可补齐：已缓存的瓦片秒过）。
 class TileDownloader : public QObject
 {
     Q_OBJECT
@@ -47,9 +48,11 @@ public:
     int failed() const { return m_failed; }
 
     // 区域预下载。includeRoadmap/includeSatellite 对应普通与卫星两层。
+    // sourceFamily："gaode"/"google"/"bing"（默认 gaode）。
     Q_INVOKABLE void start(double centerLat, double centerLon,
                            int zoomMin, int zoomMax, double radiusKm,
-                           bool includeRoadmap, bool includeSatellite);
+                           bool includeRoadmap, bool includeSatellite,
+                           const QString &sourceFamily);
     Q_INVOKABLE void cancel();
 
     // 预估瓦片数（UI 显示用，与 start 同参数）
@@ -85,6 +88,12 @@ public:
     static TileRange rangeForRadius(double lat, double lon, int zoom,
                                     double radiusKm);
 
+    // URL 工厂（静态可测）：必须与 qml/main.qml tileSourceUrl 逐字符一致。
+    // 缓存键 = 完整 URL，两处任何差异（子域/参数顺序/大小写）都会让
+    // 预下载的瓦片显示层读不到。
+    static QUrl tileUrlFor(int zoom, int x, int y, bool satellite,
+                           const QString &sourceFamily);
+
 signals:
     void progressChanged();
     void finished(bool cancelled);
@@ -94,6 +103,8 @@ private slots:
 
 private:
     QUrl tileUrl(int zoom, int x, int y, bool satellite) const;
+    // Bing quadkey（MSDN 标准算法，与小写 qml tileQuadKey 一致）
+    static QString quadKeyFor(int x, int y, int zoom);
 
     QNetworkAccessManager m_nam;
     QTimer m_paceTimer;
@@ -114,4 +125,6 @@ private:
     bool m_downloading = false;
     bool m_retrying = false;   // 当前 job 已重试过一次（每瓦片最多重试 1 次）
     QString m_cacheDir;        // 共享缓存目录（构造时从 sharedCache 记录）
+    // 本次下载的图源家族（start 时写入，tileUrl 读取）
+    QString m_family = QStringLiteral("gaode");
 };

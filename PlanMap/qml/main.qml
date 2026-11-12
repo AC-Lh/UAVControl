@@ -82,54 +82,56 @@ ApplicationWindow {
     property int missionRevision: 0
     property real cursorLat: 39.9042   // WGS84（坐标读数/取点用）
     property real cursorLon: 116.4074  // WGS84
-    // mapCenter 的语义是"瓦片空间中心"（基准随底图源：高德=GCJ-02，OSM=WGS84，
-    // 见 tileIsGcj）：瓦片按各自基准切图，瓦片网格/平移/缩放全部在瓦片空间里
-    // 算才不漂；业务数据（机标/Home/航点/航线/轨迹）恒为 WGS84，只在投影
-    // 边界经 wgsToTile / tileToWgs 转换。
+    // mapCenter 的语义是"瓦片空间中心"（基准随底图源：高德=GCJ-02，
+    // Google/Bing=WGS84，见 tileIsGcj）：瓦片按各自基准切图，瓦片网格/
+    // 平移/缩放全部在瓦片空间里算才不漂；业务数据（机标/Home/航点/航线/
+    // 轨迹）恒为 WGS84，只在投影边界经 wgsToTile / tileToWgs 转换。
     property real mapCenterLat: 39.9042
     property real mapCenterLon: 116.4074
     property int mapZoom: 15
     property real tileSize: 256
-    // ---- 底图源（QGC 式多源，2026-11-05；2026-11-06 加天地图；2026-11-11 加 Bing/Google）----
-    // "gaode_road" 高德路网 / "gaode_sat" 高德卫星 / "tianditu_road" 天地图
-    // 路网 / "tianditu_sat" 天地图卫星 / "osm" OpenStreetMap /
+    // ---- 底图源（QGC 式多源，2026-11-05；2026-11-11 加 Bing/Google；
+    // 2026-11-12 移除天地图与 OSM）----
+    // "gaode_road" 高德路网 / "gaode_sat" 高德卫星 /
     // "google_road" Google 路网 / "google_sat" Google 卫星 /
     // "bing_road" Bing 路网 / "bing_sat" Bing 卫星。
-    // 基准差异：高德瓦片是 GCJ-02（必须经 Coords 换算）；天地图（CGCS2000
-    // ≈WGS84）、OSM、Bing、Google 都是 WGS84 —— 瓦片空间 = 业务空间，
-    // 投影边界恒等。
-    // 天地图的价值不只是"多一个源"：它与 MAVLink 遥测、任务航点同基准，
-    // 航点画在哪飞机就在哪，没有高德那套 150m/530m 的系统偏移（国内场景
-    // 任务规划准确性直接受益）。代价是需要在 tianditu.gov.cn 免费申请 tk。
+    // 基准差异：高德瓦片是 GCJ-02（必须经 Coords 换算）；Bing、Google 是
+    // WGS84 —— 瓦片空间 = 业务空间，投影边界恒等。
     // Bing 用 quadkey 寻址（virtualearth.net 经典免 key 端点），Google 用
     // 标准 XYZ；两者境内可达性不同——Bing 中国节点一般直连可用，Google
     // 境内通常需要代理网络，加载失败走瓦片重试显示空白格（真实状态）。
     property string mapSource: "gaode_road"
+    // 合法图源清单（2026-11-12 收敛为三族）：旧设置里残留的 tianditu_*/osm
+    // 一律归一到 gaode_road，避免启动后指向已删除的 URL 工厂分支。
+    readonly property var mapSourceOptions: [
+        "gaode_road", "gaode_sat",
+        "google_road", "google_sat",
+        "bing_road", "bing_sat"
+    ]
+    function normalizeMapSource(src) {
+        return mapSourceOptions.indexOf(src) >= 0 ? src : "gaode_road"
+    }
     // GCJ-02 基准判据：只有高德两个源需要偏移换算。新增图源时**必须**
     // 在这里明确归类——漏归类会让航点偏移数百米且界面看不出异常。
     readonly property bool tileIsGcj:
         mapSource === "gaode_road" || mapSource === "gaode_sat"
-    // 需要 tk 的源（缺 token 时 tileSourceUrl 返回空串，不发无效请求）
-    readonly property bool mapSourceNeedsToken:
-        mapSource === "tianditu_road" || mapSource === "tianditu_sat"
-    readonly property bool mapSourceReady:
-        !mapSourceNeedsToken || appSettings.tiandituToken !== ""
     readonly property string mapSourceName:
         mapSource === "gaode_sat"     ? "卫星"
-      : mapSource === "tianditu_road" ? "天地图"
-      : mapSource === "tianditu_sat"  ? "天地图卫星"
-      : mapSource === "osm"           ? "OSM"
       : mapSource === "google_road"   ? "Google"
       : mapSource === "google_sat"    ? "Google卫星"
       : mapSource === "bing_road"     ? "Bing"
       : mapSource === "bing_sat"      ? "Bing卫星"
       :                                 "普通"
+    // 图源家族（2026-11-12 离线包按源下载）：与 C++ TileDownloader::tileUrlFor
+    // 的家族划分一致；新增图源必须同步这里、tileSourceUrl 与 main.cpp
+    // isTileHost 三处。
+    readonly property string mapSourceFamily:
+        (mapSource === "google_road" || mapSource === "google_sat") ? "google"
+      : (mapSource === "bing_road" || mapSource === "bing_sat") ? "bing"
+      : "gaode"
     function cycleMapSource() {
         var next = mapSource === "gaode_road"     ? "gaode_sat"
-                 : mapSource === "gaode_sat"      ? "tianditu_road"
-                 : mapSource === "tianditu_road"  ? "tianditu_sat"
-                 : mapSource === "tianditu_sat"   ? "osm"
-                 : mapSource === "osm"            ? "google_road"
+                 : mapSource === "gaode_sat"      ? "google_road"
                  : mapSource === "google_road"    ? "google_sat"
                  : mapSource === "google_sat"     ? "bing_road"
                  : mapSource === "bing_road"      ? "bing_sat"
@@ -137,10 +139,11 @@ ApplicationWindow {
         switchMapSource(next)
     }
     // 切图源唯一入口（S 键循环 / 设置页请求都走这里）。
-    // 中心点数值依赖瓦片基准：高德是 GCJ-02，天地图/OSM 是 WGS84。直接
+    // 中心点数值依赖瓦片基准：高德是 GCJ-02，Google/Bing 是 WGS84。直接
     // 改 mapSource 会把旧基准的中心数值当成新基准解释（北京约 150m/530m
     // 系统性偏移）——先折回 WGS84，切源后再落到新基准，视野不跳。
     function switchMapSource(src) {
+        src = normalizeMapSource(src)
         if (src === mapSource) return
         var wgs = tileIsGcj ? Coords.gcjToWgs(mapCenterLat, mapCenterLon)
                             : [mapCenterLat, mapCenterLon]
@@ -1327,7 +1330,7 @@ ApplicationWindow {
 
     // ---- 投影边界（WGS84 ↔ 瓦片空间）----
     // 基准分支唯一入口（2026-11-05 多底图源）：高德瓦片 GCJ-02 走 Coords，
-    // OSM 瓦片 WGS84 恒等。业务坐标画到地图容器：先 WGS84→瓦片基准，再走
+    // Google/Bing 瓦片 WGS84 恒等。业务坐标画到地图容器：先 WGS84→瓦片基准，再走
     // Web Mercator + mapRotation 旋转矩阵。Canvas 热路径用 mapPointUnrotated
     // 一次算出画布坐标（画布挂在旋转容器内，坐标系是未旋转的地图空间）；
     // QML 绑定里标记 x/y 分开只能各算一次，航点/机标数量小可接受。
@@ -1393,14 +1396,11 @@ ApplicationWindow {
         mapCenterLat = pixelYToLat(ay - mdy, mapZoom)
     }
 
-    // ---- 底图瓦片 URL（QGC 式多源）----
-    // 高德路网/卫星四子域轮换；天地图 WMTS（vec_w 路网 / img_w 影像，tk 缺省
-    // 时返回空串=不发请求）；OSM 官方瓦片（真 WGS84，境内境外均无偏移）；
-    // Google 标准 XYZ（mt 子域，境内通常需代理）；Bing quadkey 寻址
-    //（virtualearth.net 经典免 key 端点，r=路网 png / a=影像 jpeg）。
+    // ---- 底图瓦片 URL（QGC 式多源；2026-11-12 移除天地图/OSM）----
+    // 高德路网/卫星四子域轮换；Google 标准 XYZ（mt 子域，境内通常需代理）；
+    // Bing quadkey 寻址（virtualearth.net 经典免 key 端点，
+    // r=路网 png / a=影像 jpeg）。
     // 瓦片坐标 tx/ty 已在各自基准空间内（各源自洽）。
-    // 注：天地图另有注记层（cva_w/cia_w），本项目单层渲染不叠加——作业场景
-    // 下注记文字会压住航线和机标，反而不利判读。
     // Bing quadkey：每级取 2*(ty奇)+ (tx奇) 拼接（MSDN 标准算法），JS 位运算
     // 32 位内安全（本项目 zoom ≤ 23）。
     function tileQuadKey(tx, ty, zoom) {
@@ -1415,8 +1415,6 @@ ApplicationWindow {
         return q
     }
     function tileSourceUrl(txNum, tyNum, zoom) {
-        if (mapSource === "osm")
-            return "https://tile.openstreetmap.org/" + txNum + "/" + tyNum + "/" + zoom + ".png"
         if (mapSource === "google_road" || mapSource === "google_sat") {
             var glyr = mapSource === "google_sat" ? "s" : "m"
             var gsub = (txNum + tyNum) % 4
@@ -1430,17 +1428,7 @@ ApplicationWindow {
             return "https://ecn.t" + bsub + ".tiles.virtualearth.net/tiles/"
                  + bkind + tileQuadKey(txNum, tyNum, zoom) + "." + bext + "?g=1"
         }
-        if (mapSourceNeedsToken) {
-            if (appSettings.tiandituToken === "") return ""   // 无 tk：不发无效请求
-            var lyr = mapSource === "tianditu_sat" ? "img" : "vec"
-            var tsub = (txNum + tyNum) % 8
-            return "https://t" + tsub + ".tianditu.gov.cn/" + lyr + "_w/wmts"
-                 + "?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0"
-                 + "&LAYER=" + lyr + "&STYLE=default&TILEMATRIXSET=w"
-                 + "&FORMAT=tiles"
-                 + "&TILEMATRIX=" + zoom + "&TILEROW=" + tyNum + "&TILECOL=" + txNum
-                 + "&tk=" + appSettings.tiandituToken
-        }
+        // 高德（默认；未知值已在 normalizeMapSource 归一）
         var srv = (txNum + tyNum) % 4 + 1
         if (mapSource === "gaode_sat")
             return "https://webst0" + srv + ".is.autonavi.com/appmaptile?style=6&x=" + txNum + "&y=" + tyNum + "&z=" + zoom
@@ -1624,7 +1612,8 @@ ApplicationWindow {
         // ---- 系统设置页新增（P4）：与 SettingsPage.qml 共用本对象 ----
         // 触摸模式覆盖：-1 自动 / 1 强制开 / 0 强制关（见 touchMode 注释）
         property int touchModeOverride: -1
-        // 默认底图源（QGC 式多源 2026-11-05）："gaode_road"/"gaode_sat"/"osm"。
+        // 默认底图源（QGC 式多源 2026-11-05；2026-11-12 收敛为六源）：
+        // 见 root.mapSourceOptions（gaode/google/bing 各两档）。
         // 运行态是 root.mapSource，本键只做启动恢复与持久化（onMapSourceChanged
         // 落盘）。旧键 mapSatellite（bool）保留声明作一次性迁移读源：mapSource
         // 为空（老版本用户）时按它回推，不丢偏好。
@@ -1635,10 +1624,6 @@ ApplicationWindow {
         // 只影响非全屏态的主布局两列宽度；全屏/互换态各自独占，不参与。
         // 写在设置页「通用」分类，改后即时生效（绑定自动重算）。
         property real mapWidthRatio: 0.5
-        // 天地图访问令牌（2026-11-06）：在 tianditu.gov.cn 免费申请后填这里。
-        // 空 = 未配置，切到天地图源时不发请求（瓦片空白），工具列与设置页
-        // 会给出"需要 tk"提示，不静默失败。
-        property string tiandituToken: ""
         // 记住地图位置：开启时拖动/缩放/跟随引起的视野变化防抖落盘，
         // 启动时恢复；关闭则每次回到默认视野
         property bool rememberMapView: true
@@ -2750,17 +2735,23 @@ ApplicationWindow {
                             && systemTheme.appUsesDarkTheme ? 0 : 1))
         // 底图源恢复（QGC 式多源 2026-11-05）：新键为空按旧键 mapSatellite
         // 迁移一次（老版本用户偏好不丢）；必须在视野恢复之前——瓦片基准
-        // 分支（tileIsGcj）决定 savedCenter 的换算路径。
-        mapSource = appSettings.mapSource !== ""
+        // 分支（tileIsGcj）决定 savedCenter 的换算路径。旧设置里的
+        // tianditu_*/osm（2026-11-12 已删除）经 normalize 归一到 gaode_road。
+        mapSource = normalizeMapSource(
+                    appSettings.mapSource !== ""
                     ? appSettings.mapSource
-                    : (appSettings.mapSatellite ? "gaode_sat" : "gaode_road")
+                    : (appSettings.mapSatellite ? "gaode_sat" : "gaode_road"))
+        // 归一结果可能等于运行态默认值（无 changed 信号 → onMapSourceChanged
+        // 不触发）——显式回写一次，把旧设置里的已删除源（tianditu_*/osm）
+        // 永久纠正，避免每次启动重复归一。
+        appSettings.mapSource = mapSource
         // 地图视野恢复（P4 设置页）：用户关闭"记住位置"时回默认视野。
         // zoom 先钳制——旧版本写进设置的花值不能带崩换算（lngToPixelX
         // 的 2^zoom 在 zoom>30 时溢出 double 语义无意义）
         if (appSettings.rememberMapView) {
             mapZoom = Math.max(3, Math.min(18, appSettings.savedMapZoom))
             // 设置里存的是 WGS84（人类可读/可迁移）；地图中心是瓦片空间，
-            // 基准随底图源（高德 GCJ-02 走 Coords，OSM 恒等）
+            // 基准随底图源（高德 GCJ-02 走 Coords，Google/Bing 恒等）
             var rg = root.tileIsGcj
                      ? Coords.wgsToGcj(appSettings.savedCenterLat,
                                        appSettings.savedCenterLon)
@@ -2821,7 +2812,7 @@ ApplicationWindow {
         onTriggered: {
             if (appSettings.rememberMapView) {
                 // 瓦片空间中心 → WGS84 再落盘（设置值语义始终是真实坐标；
-                // 基准随底图源：高德走 Coords 反解，OSM 恒等）
+                // 基准随底图源：高德走 Coords 反解，Google/Bing 恒等）
                 var sw = root.tileIsGcj ? Coords.gcjToWgs(mapCenterLat, mapCenterLon)
                                         : [mapCenterLat, mapCenterLon]
                 appSettings.savedCenterLat = sw[0]
@@ -2835,7 +2826,7 @@ ApplicationWindow {
     onMapZoomChanged: mapViewSaveTimer.restart()
     // 图源变化即持久化（与 tileSourceUrl 同一属性单一真相）；
     // 同时清零瓦片失败角标——计数语义是"当前图源、当前视野内"的失败数，
-    // 不清零会让上一图源（如 OSM 断网）的失败数挂在新图源上
+    // 不清零会让上一图源（如 Google 断网）的失败数挂在新图源上
     onMapSourceChanged: {
         appSettings.mapSource = mapSource
         tileFailCount = 0
@@ -6431,7 +6422,7 @@ exit: PopupExitTransition { }
                         failCounted = false
                     }
                     // URL 经 tileSourceUrl（多底图源单一真相，2026-11-05）：
-                    // 高德路网/卫星 GCJ-02、OSM WGS84，瓦片坐标已在各自基准空间。
+                    // 高德路网/卫星 GCJ-02、Google/Bing WGS84，瓦片坐标已在各自基准空间。
                     readonly property string tileUrl: root.tileSourceUrl(realTx, ty, mapZoom)
 
                     width: tileSize; height: tileSize
@@ -7187,28 +7178,11 @@ exit: PopupExitTransition { }
             anchors.leftMargin: Theme.spaceSM
             spacing: Theme.spaceSM
 
-            // 天地图缺 tk（2026-11-06）：切到天地图源但未填 token 时，
-            // 瓦片层故意不发请求 → 地图空白。必须明确说明原因（真实状态
-            // 优先：空白地图不能变成无法解释的现象）
-            Rectangle {
-                visible: !root.mapSourceReady
-                width: tkHintText.width + 16; height: tkHintText.height + 6
-                color: Theme.overlay; radius: 8
-                border.width: 1; border.color: Theme.warning
-                Text {
-                    id: tkHintText
-                    anchors.centerIn: parent
-                    text: "天地图需填 tk（设置 → 地图 → 天地图 tk），当前无底图"
-                    font.pixelSize: Theme.fontLabel
-                    color: Theme.warning
-                }
-            }
-
             // 瓦片加载失败角标：失败 >0 时显示，提示可能原因与自愈入口。
             // 区分三种场景：服务端无该级别数据（海洋/无人区 z17+）、
             // 网络受限（限流/断网未缓存）、坏缓存（清缓存按钮自愈）。
             Rectangle {
-                visible: root.mapSourceReady && root.tileFailCount > 0
+                visible: root.tileFailCount > 0
                 width: tileFailText.width + 16; height: tileFailText.height + 6
                 color: Theme.overlay; radius: 8
                 border.width: 1; border.color: Theme.warning
@@ -7383,15 +7357,13 @@ exit: PopupExitTransition { }
                 }
             }
             // 底图源循环切换（P-distill：自控制页迁入——地图操作归位地图工具列）：
-            // 高德街道 → 高德卫星 → 天地图路网 → 天地图影像 → OSM 五态循环，
-            // S 键同；设置页可选默认源。缺天地图 tk 时提示去设置页填写
-            //（真实状态优先：不让"一片空白的地图"变成无法解释的现象）
+            // 高德街道 → 高德卫星 → Google 路网 → Google 卫星 → Bing 路网 →
+            // Bing 卫星 六态循环（2026-11-12 移除天地图/OSM），S 键同；
+            // 设置页可选默认源。
             MapToolButton {
                 toolScale: root.touchMode ? Math.max(1.375, root.uiScale) : root.uiScale
                 glyph: "◉"
-                toolTip: "底图源：" + root.mapSourceName
-                         + (!root.mapSourceReady ? "（需在设置页填天地图 tk）" : "")
-                         + "（点击切换，S 键同）"
+                toolTip: "底图源：" + root.mapSourceName + "（点击切换，S 键同）"
                 onClicked: root.cycleMapSource()
             }
             // 地图随航向旋转（QGC 式，2026-11-05）：机头恒朝上，航空惯例。
@@ -8398,7 +8370,7 @@ exit: PopupExitTransition { }
                 root.mapFullscreen = !root.mapFullscreen
         }
     }
-    // S：底图源循环（高德路网 → 高德卫星 → OSM，与工具列按钮同链路）
+    // S：底图源循环（高德路网 → 高德卫星 → Google → Bing，与工具列按钮同链路）
     Shortcut {
         sequence: "S"
         enabled: root._windowShortcutEnabled
@@ -9464,6 +9436,15 @@ exit: PopupExitTransition { }
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
+            // 图源归属（2026-11-12）：离线包按当前图源下载，缓存键才与显示层
+            // 一致（Bing/Google 预下载后显示层能直接命中）。
+            Text {
+                Layout.fillWidth: true
+                text: "当前图源：" + root.mapSourceName + "（路网/影像按下方勾选）"
+                font.pixelSize: Theme.fontLabel
+                color: Theme.textPrimary
+                wrapMode: Text.WordWrap
+            }
 
             // 半径
             RowLayout {
@@ -9619,7 +9600,8 @@ exit: PopupExitTransition { }
                                              root.offlinePackZoomMax,
                                              root.offlinePackRadiusKm,
                                              root.offlinePackRoadmap,
-                                             root.offlinePackSatellite)
+                                             root.offlinePackSatellite,
+                                             root.mapSourceFamily)
                     }
                 }
             }

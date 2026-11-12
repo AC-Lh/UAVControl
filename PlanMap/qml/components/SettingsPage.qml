@@ -772,16 +772,13 @@ Rectangle {
                                 Layout.fillWidth: true
                                 spacing: Theme.spacePill
                                 Repeater {
-                                    // QGC 式多源（2026-11-05；2026-11-06 加天地图；
-                                    // 2026-11-11 加 Bing/Google）：高德两源为 GCJ-02
-                                    // 瓦片，天地图/OSM/Bing/Google 为 WGS84 瓦片
-                                    //（与飞控同基准，无国内偏移）
+                                    // QGC 式多源（2026-11-05；2026-11-11 加
+                                    // Bing/Google；2026-11-12 移除天地图/OSM）：
+                                    // 高德两源为 GCJ-02 瓦片，Bing/Google 为
+                                    // WGS84 瓦片（与飞控同基准，无国内偏移）
                                     model: [
                                         { label: "高德街道",   value: "gaode_road" },
                                         { label: "高德卫星",   value: "gaode_sat" },
-                                        { label: "天地图路网", value: "tianditu_road" },
-                                        { label: "天地图影像", value: "tianditu_sat" },
-                                        { label: "OSM",       value: "osm" },
                                         { label: "Google街道", value: "google_road" },
                                         { label: "Google卫星", value: "google_sat" },
                                         { label: "Bing街道",  value: "bing_road" },
@@ -801,42 +798,8 @@ Rectangle {
                             }
                         }
                         Text {
-                            text: "启动时恢复上次使用的图源；地图工具列「底图源」按钮与 S 键与本项实时联动。高德为 GCJ-02 瓦片（由投影边界自动换算）；天地图、OSM、Bing、Google 为 WGS84 瓦片，与飞控遥测同基准，航点无偏移。Bing 中国节点境内一般直连可用；Google 境内通常需代理网络。"
+                            text: "启动时恢复上次使用的图源；地图工具列「底图源」按钮与 S 键与本项实时联动。高德为 GCJ-02 瓦片（由投影边界自动换算）；Bing、Google 为 WGS84 瓦片，与飞控遥测同基准，航点无偏移。Bing 中国节点境内一般直连可用；Google 境内通常需代理网络。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                        // ---- 天地图访问令牌（2026-11-06）----
-                        // 仅当前图源需要 tk 时显示，避免给不用天地图的用户
-                        // 增加无关表单负担（主页控件减负原则）
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            visible: root.mapSource === "tianditu_road"
-                                     || root.mapSource === "tianditu_sat"
-                            Text { text: "天地图 tk"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            ThemeField {
-                                Layout.fillWidth: true
-                                placeholderText: "在 tianditu.gov.cn 免费申请后粘贴到这里"
-                                // store 在测试探针里是 stub（无该属性时返回
-                                // undefined，直接赋 QString 会报绑定警告），
-                                // 必须经 undefined 判断 + String() 归一
-                                text: (store && store.tiandituToken !== undefined)
-                                      ? String(store.tiandituToken) : ""
-                                onEditingFinished: if (store) store.tiandituToken = text.trim()
-                            }
-                        }
-                        Text {
-                            visible: root.mapSource === "tianditu_road"
-                                     || root.mapSource === "tianditu_sat"
-                            text: store && store.tiandituToken === ""
-                                  ? "未填写 tk：天地图瓦片不会加载（地图空白），填好后即时生效。"
-                                  : "tk 已配置。天地图官方服务，境内访问速度优于 OSM。"
-                            font.pixelSize: Theme.fontLabel
-                            color: store && store.tiandituToken === ""
-                                   ? Theme.warning : Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
@@ -2382,7 +2345,7 @@ Rectangle {
                         model: [
                             { group: "视图与地图", items: [
                                 { keys: "F",   desc: "切换全屏（按当前布局：地图全屏 / 视频全屏）" },
-                                { keys: "S",   desc: "底图源循环：高德 → 天地图 → OSM → Google → Bing" },
+                                { keys: "S",   desc: "底图源循环：高德 → Google → Bing" },
                                 { keys: "M",   desc: "测距工具开关（再次按下结束并清空测距点）" },
                                 { keys: "Esc", desc: "逐层退出：弹层 → 视频全屏 → 地图全屏 → 互换 → 测距 → 航线编辑" }
                             ]},
