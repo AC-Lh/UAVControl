@@ -1788,12 +1788,12 @@ void TestMapQml::motionContractIsPresent()
 {
     const QString mainSrc = qmlSource(QStringLiteral(":/qml/main.qml"));
     QVERIFY2(!mainSrc.isEmpty(), "main.qml must be available to the test");
-    // 模态层开合（critique 收敛后）：11 Dialog + 2 Popup 全部走共享
+    // 模态层开合（critique 收敛后）：13 Dialog + 2 Popup 全部走共享
     // PopupEnter/ExitTransition 组件（P1 2026-11-04 新增下载差异预览对话框；
-    // 2026-11-12 新增多机任务分配对话框；此前 10 组内联逐字节复制
-    //（约 60 行）已消灭，内联 Transition 在 main.qml 中应为零）
-    QVERIFY(mainSrc.count(QStringLiteral("enter: PopupEnterTransition")) == 13);
-    QVERIFY(mainSrc.count(QStringLiteral("exit: PopupExitTransition")) == 13);
+    // 2026-11-12 新增多机任务分配 + 目标点 + 侦察区域三个对话框；此前
+    // 10 组内联逐字节复制（约 60 行）已消灭，内联 Transition 应为零）
+    QVERIFY(mainSrc.count(QStringLiteral("enter: PopupEnterTransition")) == 15);
+    QVERIFY(mainSrc.count(QStringLiteral("exit: PopupExitTransition")) == 15);
     QVERIFY(mainSrc.count(QStringLiteral("enter: Transition")) == 0);
     QVERIFY(mainSrc.count(QStringLiteral("exit: Transition")) == 0);
     // 主界面页签切换淡入
@@ -2835,4 +2835,71 @@ void TestMapQml::fleetTaskAssignContractIsPresent()
     // ---- 失败继续下一架（不能因一架失败卡死整个队列）----
     QVERIFY(source.contains(QStringLiteral("root.taskAssignFailed++")));
     QVERIFY(source.contains(QStringLiteral("Qt.callLater(root.pumpTaskAssignQueue)")));
+}
+
+// 侦察区域 / 目标点契约（2026-11-12 需求 4 收尾）：
+//   1. 地图工具：目标点/侦察区域按钮 + 取点模式互斥 + Esc 退出；
+//   2. 目标点：WGS84 点选 → 单航点任务（cmd 16）→ 复用任务分配队列；
+//   3. 侦察区域：拖拽矩形（WGS84 角点）→ 蛇形覆盖航线生成 → 预览画布；
+//   4. 下发统一走 uploadMissionFor 串行队列（不新增第二条上传路径）。
+void TestMapQml::reconTargetContractIsPresent()
+{
+    const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
+    QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+
+    // ---- 模式互斥 + 工具入口 ----
+    QVERIFY(source.contains(QStringLiteral("function enterExclusiveMapMode(mode)")));
+    QVERIFY(source.contains(QStringLiteral("glyph: \"◎\"")));
+    QVERIFY(source.contains(QStringLiteral("glyph: \"▭\"")));
+    QVERIFY(source.contains(QStringLiteral("目标点 — 单击地图选取目标并分配给飞机")));
+    QVERIFY(source.contains(QStringLiteral("侦察区域 — 按住左键拖出矩形")));
+    QVERIFY(source.contains(QStringLiteral("else root.enterExclusiveMapMode(\"target\")")));
+    QVERIFY(source.contains(QStringLiteral("root.enterExclusiveMapMode(\"recon\")")));
+    QVERIFY(source.contains(QStringLiteral(
+        "if (checked) root.enterExclusiveMapMode(\"waypoint\")")));
+
+    // ---- 目标点：WGS84 取点 + 单航点任务 ----
+    QVERIFY(source.contains(QStringLiteral("function setTargetPoint(lat, lon)")));
+    QVERIFY(source.contains(QStringLiteral("root.setTargetPoint(tw[0], tw[1])")));
+    QVERIFY(source.contains(QStringLiteral("function assignTargetPoint()")));
+    QVERIFY(source.contains(QStringLiteral(
+        "{ seq: 1, cmd: 16, lat: targetLat, lon: targetLon,")));
+    QVERIFY(source.contains(QStringLiteral("id: targetPointDialog")));
+    QVERIFY(source.contains(QStringLiteral("id: targetMarker")));
+
+    // ---- 侦察区域：拖拽框选（WGS84 角点）----
+    QVERIFY(source.contains(QStringLiteral("property bool reconAreaMode: false")));
+    QVERIFY(source.contains(QStringLiteral("function reconRectCorners()")));
+    QVERIFY(source.contains(QStringLiteral("function reconSelectionValid()")));
+    QVERIFY(source.contains(QStringLiteral("function finishReconSelection()")));
+    QVERIFY(source.contains(QStringLiteral("root.reconSelecting = true")));
+    QVERIFY(source.contains(QStringLiteral("root.finishReconSelection()")));
+
+    // ---- 蛇形覆盖航线生成：WGS84 经纬度 + cmd 16 + 点数上限 ----
+    QVERIFY(source.contains(QStringLiteral(
+        "function generateReconRoute(latA, lonA, latB, lonB, spacingM, altM, northSouth)")));
+    QVERIFY(source.contains(QStringLiteral("var dLat = spacing / 111320.0")));
+    QVERIFY(source.contains(QStringLiteral("pts.length < 400")));
+    QVERIFY(source.contains(QStringLiteral("wps.push({ seq: i + 1, cmd: 16,")));
+    QVERIFY(source.contains(QStringLiteral("function assignReconRoute()")));
+    QVERIFY(source.contains(QStringLiteral("id: reconAreaDialog")));
+
+    // ---- 预览画布 + 重绘触发 ----
+    QVERIFY(source.contains(QStringLiteral(
+        "onReconPreviewRevChanged: lineCanvas._trigger++")));
+    QVERIFY(source.contains(QStringLiteral(
+        "if (root.reconSelecting || root.reconAreaValid) {")));
+    QVERIFY(source.contains(QStringLiteral(
+        "if (root.reconPreviewRoute.length > 1) {")));
+
+    // ---- 下发统一走任务分配队列 ----
+    QVERIFY(source.contains(QStringLiteral(
+        "function openTaskAssignDialogFor(waypoints, sourceText)")));
+    QVERIFY(source.contains(QStringLiteral("root.openTaskAssignDialogFor(wp,")));
+    QVERIFY(source.contains(QStringLiteral(
+        "root.openTaskAssignDialogFor(reconPreviewRoute.slice(),")));
+    QVERIFY(source.contains(QStringLiteral(
+        "missionControl.uploadMissionFor(sid, root.taskAssignWaypoints)")));
+    QVERIFY(source.contains(QStringLiteral(
+        "text: \"任务来源：\" + root.taskAssignSourceText")));
 }

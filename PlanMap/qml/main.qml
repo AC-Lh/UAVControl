@@ -183,6 +183,193 @@ ApplicationWindow {
                                measurePoints[i].lat, measurePoints[i].lon)
         return total
     }
+
+    // ---- 侦察区域 / 目标点（2026-11-12 需求 4 增量）----
+    // 目标点：地图点选一个 WGS84 点 → 生成单航点任务 → 走多机任务分配。
+    // 侦察区域：拖拽框出经纬度矩形 → 按间距生成蛇形覆盖航线 → 预览 → 分配。
+    // 两者都只产生"待分配航线"，真正下发统一走 uploadMissionFor 串行队列
+    //（同一门禁/进度/收口，不新增第二条上传路径）。
+    property bool targetPointMode: false
+    property bool targetPointSet: false
+    property real targetLat: 0
+    property real targetLon: 0
+    property int targetAltM: 50
+    function setTargetPoint(lat, lon) {
+        targetLat = lat
+        targetLon = lon
+        targetPointSet = true
+        targetPointMode = false
+        targetAltField.text = String(targetAltM)
+        targetPointDialog.open()
+    }
+    function clearTargetPoint() {
+        targetPointSet = false
+        targetPointMode = false
+    }
+
+    // 地图取点语义互斥（目标点/侦察区域/测距/航线编辑）：同一时刻只能有
+    // 一个模式，否则一次单击会同时被多个处理器消费。进入侦察区域清旧区域。
+    function enterExclusiveMapMode(mode) {
+        root.targetPointMode = (mode === "target")
+        root.reconAreaMode = (mode === "recon")
+        if (mode !== "measure" && root.measureMode) {
+            root.measureMode = false
+            root.clearMeasure()
+        }
+        if (mode !== "waypoint" && root.waypointEditMode) {
+            root.waypointEditMode = false
+            // ActionButton 的 checked 会被内部 setChecked 打破绑定（BND-2）：
+            // 被互斥模式顶掉时这里显式回落按钮态，否则界面仍显示"编辑中"
+            waypointEditButton.checked = false
+        }
+        if (mode === "recon") root.clearReconArea()
+    }
+
+    property bool reconAreaMode: false
+    property bool reconSelecting: false
+    property bool reconAreaValid: false
+    property real reconDragStartLat: 0
+    property real reconDragStartLon: 0
+    property real reconDragEndLat: 0
+    property real reconDragEndLon: 0
+    property real reconCornerLatA: 0
+    property real reconCornerLonA: 0
+    property real reconCornerLatB: 0
+    property real reconCornerLonB: 0
+    property real reconSpacingM: 50
+    property int reconAltM: 50
+    property bool reconNorthSouth: false
+    property var reconPreviewRoute: []
+    property int reconPreviewRev: 0
+    property string reconInfoText: ""
+
+    function clearReconArea() {
+        reconAreaValid = false
+        reconSelecting = false
+        reconPreviewRoute = []
+        reconInfoText = ""
+        reconPreviewRev++
+    }
+    // 框选中的实时矩形 / 已确认的矩形统一成一个取角函数（画布与尺寸计算共用）
+    function reconRectCorners() {
+        if (reconSelecting)
+            return [reconDragStartLat, reconDragStartLon,
+                    reconDragEndLat, reconDragEndLon]
+        return [reconCornerLatA, reconCornerLonA, reconCornerLatB, reconCornerLonB]
+    }
+    function reconSelectionValid() {
+        var c = reconRectCorners()
+        var midLat = (c[0] + c[2]) / 2
+        var midLon = (c[1] + c[3]) / 2
+        var w = distanceM(midLat, c[1], midLat, c[3])
+        var h = distanceM(c[0], midLon, c[2], midLon)
+        return w >= 10 && h >= 10
+    }
+    function reconAreaSizeText() {
+        var c = reconRectCorners()
+        var midLat = (c[0] + c[2]) / 2
+        var midLon = (c[1] + c[3]) / 2
+        var w = distanceM(midLat, c[1], midLat, c[3])
+        var h = distanceM(c[0], midLon, c[2], midLon)
+        return Math.round(w) + " m × " + Math.round(h) + " m"
+    }
+    // 蛇形（boustrophedon）覆盖航线：东西向 = 逐纬度扫、经度往返；
+    // 南北向 = 逐经度扫、纬度往返。间距夹紧 10~500 m，点数上限 400
+    //（超过时停止加线，避免误输间距把飞控任务撑爆）。
+    function generateReconRoute(latA, lonA, latB, lonB, spacingM, altM, northSouth) {
+        var latMin = Math.min(latA, latB), latMax = Math.max(latA, latB)
+        var lonMin = Math.min(lonA, lonB), lonMax = Math.max(lonA, lonB)
+        var spacing = Math.max(10, Math.min(500, Number(spacingM)))
+        var alt = Math.max(5, Math.min(500, Number(altM)))
+        var midLat = (latMin + latMax) / 2
+        var dLat = spacing / 111320.0
+        var dLon = spacing / (111320.0
+                   * Math.max(0.01, Math.cos(midLat * Math.PI / 180.0)))
+        var pts = []
+        var flip = false
+        if (!northSouth) {
+            var lat = latMin + dLat / 2
+            while (lat <= latMax && pts.length < 400) {
+                pts.push({ lat: lat, lon: flip ? lonMax : lonMin })
+                pts.push({ lat: lat, lon: flip ? lonMin : lonMax })
+                flip = !flip
+                lat += dLat
+            }
+            if (pts.length === 0) {          // 区域窄于一个间距：至少一条中线
+                var mid = (latMin + latMax) / 2
+                pts.push({ lat: mid, lon: lonMin })
+                pts.push({ lat: mid, lon: lonMax })
+            }
+        } else {
+            var lon = lonMin + dLon / 2
+            while (lon <= lonMax && pts.length < 400) {
+                pts.push({ lat: flip ? latMax : latMin, lon: lon })
+                pts.push({ lat: flip ? latMin : latMax, lon: lon })
+                flip = !flip
+                lon += dLon
+            }
+            if (pts.length === 0) {
+                var midLon2 = (lonMin + lonMax) / 2
+                pts.push({ lat: latMin, lon: midLon2 })
+                pts.push({ lat: latMax, lon: midLon2 })
+            }
+        }
+        var wps = []
+        for (var i = 0; i < pts.length; ++i)
+            wps.push({ seq: i + 1, cmd: 16,
+                       lat: pts[i].lat, lon: pts[i].lon, alt: alt })
+        return wps
+    }
+    function updateReconPreview() {
+        if (!reconAreaValid) return
+        var spacing = Number(reconSpacingField.text)
+        var alt = Number(reconAltField.text)
+        reconSpacingM = Math.max(10, Math.min(500, isFinite(spacing) ? spacing : 50))
+        reconAltM = Math.max(5, Math.min(500, isFinite(alt) ? alt : 50))
+        reconPreviewRoute = root.generateReconRoute(
+            reconCornerLatA, reconCornerLonA, reconCornerLatB, reconCornerLonB,
+            reconSpacingM, reconAltM, reconNorthSouth)
+        reconInfoText = "覆盖航线 " + reconPreviewRoute.length + " 点"
+        reconPreviewRev++
+    }
+    function finishReconSelection() {
+        // 先用"拖拽中"的角点判定（此时 reconSelecting 仍为 true），
+        // 通过后再落盘到确认角点并退出框选态
+        if (!root.reconSelectionValid()) {
+            reconSelecting = false
+            reconPreviewRev++                  // 清掉拖拽中的临时框
+            return                             // 区域太小：留在框选模式重拖
+        }
+        reconCornerLatA = reconDragStartLat
+        reconCornerLonA = reconDragStartLon
+        reconCornerLatB = reconDragEndLat
+        reconCornerLonB = reconDragEndLon
+        reconSelecting = false
+        reconAreaValid = true
+        reconAreaMode = false
+        // 参数栏回填上次使用的间距/高度（首次为默认 50/50）
+        reconSpacingField.text = String(reconSpacingM)
+        reconAltField.text = String(reconAltM)
+        root.updateReconPreview()
+        reconAreaDialog.open()
+    }
+    function assignTargetPoint() {
+        var alt = Number(targetAltField.text)
+        targetAltM = Math.max(5, Math.min(500, isFinite(alt) ? alt : 50))
+        var wp = [{ seq: 1, cmd: 16, lat: targetLat, lon: targetLon,
+                    alt: targetAltM }]
+        targetPointDialog.close()
+        root.openTaskAssignDialogFor(wp,
+            "目标点 " + targetLat.toFixed(6) + ", " + targetLon.toFixed(6))
+    }
+    function assignReconRoute() {
+        root.updateReconPreview()
+        if (reconPreviewRoute.length === 0) return
+        reconAreaDialog.close()
+        root.openTaskAssignDialogFor(reconPreviewRoute.slice(),
+            "侦察区域 " + root.reconAreaSizeText() + " · "
+            + reconPreviewRoute.length + " 点")
+    }
     property bool mapFullscreen: false
     property bool videoFullscreen: false
     property bool contentSwapped: false
@@ -1843,8 +2030,19 @@ ApplicationWindow {
             root.clearMeasure()
             return
         }
+        if (root.targetPointMode) {
+            root.targetPointMode = false
+            return
+        }
+        if (root.reconAreaMode) {
+            root.reconAreaMode = false
+            root.reconSelecting = false
+            root.reconPreviewRev++
+            return
+        }
         if (root.waypointEditMode) {
             root.waypointEditMode = false
+            waypointEditButton.checked = false
             root.selectedWaypoint = -1
         }
     }
@@ -2216,6 +2414,8 @@ ApplicationWindow {
     property int taskAssignFailed: 0
     property int taskAssignSelected: 0
     property string taskAssignStatusText: ""
+    // 任务来源文案（当前航线 / 目标点 / 侦察区域航线），对话框顶部展示
+    property string taskAssignSourceText: ""
 
     function taskAssignRowIndex(sysid) {
         for (var i = 0; i < taskAssignModel.count; ++i)
@@ -2255,6 +2455,17 @@ ApplicationWindow {
     }
 
     function openTaskAssignDialog() {
+        root.openTaskAssignDialogFor(root.missionToVariantList(),
+            root.currentDroneLabel + " 的当前航线 · "
+            + missionModel.count + " 航点")
+    }
+
+    // 通用入口：任务来源可以是当前航线、目标点或侦察区域生成的航线。
+    // 打开即快照 waypoints（对话框是模态的，期间不会改源，但快照让
+    // "关闭对话框后继续编辑"不影响已排队下发）。
+    function openTaskAssignDialogFor(waypoints, sourceText) {
+        root.taskAssignWaypoints = waypoints
+        root.taskAssignSourceText = sourceText
         root.taskAssignRunning = false
         root.taskAssignQueue = []
         root.taskAssignDone = 0
@@ -2268,8 +2479,8 @@ ApplicationWindow {
 
     function startTaskAssign() {
         if (root.taskAssignRunning) return
-        if (missionModel.count === 0) {
-            root.taskAssignStatusText = "当前航线为空，没有可分配的任务"
+        if (root.taskAssignWaypoints.length === 0) {
+            root.taskAssignStatusText = "没有可分配的任务"
             return
         }
         var targets = []
@@ -2284,8 +2495,6 @@ ApplicationWindow {
             root.taskAssignStatusText = "请先勾选目标飞机"
             return
         }
-        // 快照航线：传输期间操作员继续编辑本地航线不影响本次下发
-        root.taskAssignWaypoints = root.missionToVariantList()
         root.taskAssignRunning = true
         root.taskAssignQueue = targets
         root.taskAssignDone = 0
@@ -4507,6 +4716,7 @@ ApplicationWindow {
                                     // 即在该处追加航点。用模式而不是"每点一次加一个"是因为
                                     // 加点位置必须由用户在地图上指定，不能由程序猜。
                                     ActionButton {
+                                        id: waypointEditButton
                                         text: root.waypointEditMode ? "结束编辑" : "编辑航线"
                                         checkable: true
                                         implicitHeight: root.szTiny
@@ -4515,6 +4725,9 @@ ApplicationWindow {
                                         // 不把 checked 绑定到 waypointEditMode —— Button 会命令式
                                         // 改写 checked 破坏绑定；checked 即唯一模式来源
                                         onClicked: {
+                                            // 与目标点/侦察区域/测距互斥：进入编辑航线
+                                            // 前先退出其他取点模式
+                                            if (checked) root.enterExclusiveMapMode("waypoint")
                                             root.waypointEditMode = checked
                                             if (!checked) root.selectedWaypoint = -1
                                         }
@@ -6035,6 +6248,12 @@ exit: PopupExitTransition { }
                             var aw = root.containerToWgsPoint(mapInput.pendingClick.x,
                                                              mapInput.pendingClick.y)
                             root.addWaypointAt(aw[0], aw[1])
+                        } else if (root.targetPointMode) {
+                            // 目标点（2026-11-12）：同样落 WGS84，设为瞄准点
+                            // 后退出模式并弹分配对话框（一次性动作）
+                            var tw = root.containerToWgsPoint(mapInput.pendingClick.x,
+                                                             mapInput.pendingClick.y)
+                            root.setTargetPoint(tw[0], tw[1])
                         } else
                             root.selectedWaypoint = -1    // 空白处单击 = 取消选中
                     }
@@ -6045,6 +6264,17 @@ exit: PopupExitTransition { }
                     dragMoved = false
                     dragStartCenterLon = mapCenterLon
                     dragStartCenterLat = mapCenterLat
+                    // 侦察区域框选（2026-11-12）：按下即记录起点，拖拽期间
+                    // 不进平移分支（矩形与地图移动同时发生会画歪）
+                    if (root.reconAreaMode) {
+                        var rs = root.containerToWgsPoint(mouse.x, mouse.y)
+                        root.reconDragStartLat = rs[0]
+                        root.reconDragStartLon = rs[1]
+                        root.reconDragEndLat = rs[0]
+                        root.reconDragEndLon = rs[1]
+                        root.reconSelecting = true
+                        root.reconPreviewRev++
+                    }
                 }
                 onPositionChanged: {
                     // 容器像素 → 真实坐标（WGS84）：坐标读数与后续取点都必须是
@@ -6052,6 +6282,12 @@ exit: PopupExitTransition { }
                     var cw = root.containerToWgsPoint(mouse.x, mouse.y)
                     cursorLat = cw[0]
                     cursorLon = cw[1]
+                    if (root.reconSelecting) {
+                        root.reconDragEndLat = cw[0]
+                        root.reconDragEndLon = cw[1]
+                        root.reconPreviewRev++
+                        return
+                    }
                     if (!pressed) return
                     if (!dragMoved && (Math.abs(mouse.x - pressX) > clickSlop
                                     || Math.abs(mouse.y - pressY) > clickSlop)) {
@@ -6070,6 +6306,11 @@ exit: PopupExitTransition { }
                     mapCenterLat = pixelYToLat(latToPixelY(dragStartCenterLat, mapZoom) - mdy, mapZoom)
                 }
                 onReleased: {
+                    // 侦察区域：松手即确认矩形并弹参数对话框（不进入单击取点）
+                    if (root.reconSelecting) {
+                        root.finishReconSelection()
+                        return
+                    }
                     if (dragMoved) return
                     pendingClick = Qt.point(mouse.x, mouse.y)
                     mapClickTimer.restart()
@@ -6269,6 +6510,8 @@ exit: PopupExitTransition { }
                 onOtherFcRevChanged:     lineCanvas._trigger++
                 // 测距工具（QGC 式）：加点/清点经 measureRev 驱动重绘
                 onMeasureRevChanged:     lineCanvas._trigger++
+                // 侦察区域（2026-11-12）：拖拽框/预览航线重生成驱动重绘
+                onReconPreviewRevChanged: lineCanvas._trigger++
                 // 切机沿（评审中-1）：轨迹画的是当前机 flightTrail，切机后
                 // 若新机 trail 为空且不再变化，旧机轨迹会无限期残留并被误读
                 // 为当前机轨迹——切机必须触发一次重绘清场
@@ -6449,6 +6692,41 @@ exit: PopupExitTransition { }
                     }
                     ctx.strokeStyle = Theme.success
                     ctx.lineWidth = 3
+                    ctx.stroke()
+                }
+
+                // ---- 侦察区域框 + 覆盖航线预览（2026-11-12）----
+                // 矩形用琥珀虚线（分析叠加语义，与测距同色系）；预览航线
+                // 用琥珀实线 2px，与任务蓝线区分——它是"待分配方案"，
+                // 不是当前机任务。画在测距与任务线之前，压在任何航线下。
+                if (root.reconSelecting || root.reconAreaValid) {
+                    var rc = root.reconRectCorners()
+                    var rp1 = root.mapPointUnrotated(rc[0], rc[1])
+                    var rp2 = root.mapPointUnrotated(rc[2], rc[3])
+                    // 框选虚线用 [10,6]（与测距 [8,5] 不同、也避开航线
+                    // 虚线退役的反断言锚 [6,4]——区域框是"选择框"语义）
+                    ctx.setLineDash([10, 6])
+                    ctx.strokeStyle = Theme.warning
+                    ctx.lineWidth = 2
+                    ctx.strokeRect(Math.min(rp1[0], rp2[0]),
+                                   Math.min(rp1[1], rp2[1]),
+                                   Math.abs(rp2[0] - rp1[0]),
+                                   Math.abs(rp2[1] - rp1[1]))
+                    ctx.setLineDash([])
+                }
+                if (root.reconPreviewRoute.length > 1) {
+                    var rpv = root.reconPreviewRev   // 显式依赖（JS 数组不建绑定）
+                    ctx.lineJoin = "round"
+                    ctx.lineCap = "round"
+                    ctx.beginPath()
+                    for (var ri = 0; ri < root.reconPreviewRoute.length; ++ri) {
+                        var rw0 = root.reconPreviewRoute[ri]
+                        var rpp = root.mapPointUnrotated(rw0.lat, rw0.lon)
+                        if (ri === 0) ctx.moveTo(rpp[0], rpp[1])
+                        else ctx.lineTo(rpp[0], rpp[1])
+                    }
+                    ctx.strokeStyle = Theme.warning
+                    ctx.lineWidth = 2
                     ctx.stroke()
                 }
 
@@ -6637,6 +6915,57 @@ exit: PopupExitTransition { }
                 font.bold: true
                 color: Theme.markerWhite
             }
+        }
+
+        // ============ 目标点标记（2026-11-12 侦察/目标点分配）============
+        // 地图点选的目标（WGS84）：琥珀十字环 + "目标"标签。z 取 16：
+        // Home(15) 之上、他机(18)/当前机(20) 之下，不遮挡飞机标记。
+        Item {
+            id: targetMarker
+            visible: root.targetPointSet
+            width: 34; height: 34
+            z: 16
+
+            x: root.mapX(root.targetLat, root.targetLon) - width / 2
+            y: root.mapY(root.targetLat, root.targetLon) - height / 2
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: 20; height: 20
+                radius: 10
+                color: "transparent"
+                border.width: 2
+                border.color: Theme.warning
+            }
+            Rectangle {
+                anchors.centerIn: parent
+                width: 2; height: 30
+                color: Theme.warning
+            }
+            Rectangle {
+                anchors.centerIn: parent
+                width: 30; height: 2
+                color: Theme.warning
+            }
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.top: parent.bottom
+                anchors.topMargin: 2
+                width: targetLabel.width + 8
+                height: targetLabel.height + 4
+                color: Theme.overlay
+                radius: 4
+                Text {
+                    id: targetLabel
+                    anchors.centerIn: parent
+                    text: "目标"
+                    font.pixelSize: Theme.fontCaption
+                    color: Theme.warning
+                }
+            }
+            Accessible.role: Accessible.Graphic
+            Accessible.name: "目标点 " + root.targetLat.toFixed(6) + ", "
+                             + root.targetLon.toFixed(6)
         }
 
         // ============ 其他在线飞机标记（多机同屏，单击切换监控对象）============
@@ -6917,6 +7246,49 @@ exit: PopupExitTransition { }
             Accessible.name: measureChipText.text
         }
 
+        // 目标点模式提示条（顶中；与测距/侦察提示互斥显示）
+        Rectangle {
+            visible: root.targetPointMode
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top; anchors.topMargin: Theme.spaceSM
+            width: targetChipText.width + 16; height: targetChipText.height + 8
+            color: Theme.overlay; radius: 8
+            border.width: 1; border.color: Theme.warning
+            Text {
+                id: targetChipText
+                anchors.centerIn: parent
+                text: "目标点：单击地图选取目标（Esc 取消）"
+                font.pixelSize: Theme.fontBody
+                color: Theme.textPrimary
+            }
+            Accessible.role: Accessible.StatusBar
+            Accessible.name: targetChipText.text
+        }
+
+        // 侦察区域提示条（顶中）：框选过程中报实时尺寸，确认后报区域与点数
+        Rectangle {
+            visible: root.reconAreaMode || root.reconAreaValid
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top; anchors.topMargin: Theme.spaceSM
+            width: reconChipText.width + 16; height: reconChipText.height + 8
+            color: Theme.overlay; radius: 8
+            border.width: 1; border.color: Theme.warning
+            Text {
+                id: reconChipText
+                anchors.centerIn: parent
+                text: root.reconSelecting
+                      ? "侦察区域 " + root.reconAreaSizeText() + "（松开确认）"
+                      : root.reconAreaMode
+                        ? "侦察区域：按住左键拖出矩形（Esc 取消）"
+                        : "侦察区域 " + root.reconAreaSizeText() + " · "
+                          + root.reconPreviewRoute.length + " 点 · 点工具列重新框选"
+                font.pixelSize: Theme.fontBody
+                color: Theme.textPrimary
+            }
+            Accessible.role: Accessible.StatusBar
+            Accessible.name: reconChipText.text
+        }
+
         // 比例尺（左下，QGC 式）：米/像素随中心纬度与 zoom 走，1-2-5 序列
         // 取 ≤120px 刻度。压影像叠层走固定暗玻璃组（同坐标角标）。
         Rectangle {
@@ -7055,8 +7427,40 @@ exit: PopupExitTransition { }
                 checked: root.measureMode
                 toolTip: "测距工具 — 单击地图加点显示距离/方位角，Esc 结束（M 键同）"
                 onClicked: {
-                    root.measureMode = !root.measureMode
-                    if (!root.measureMode) root.clearMeasure()
+                    if (root.measureMode) {
+                        root.measureMode = false
+                        root.clearMeasure()
+                    } else {
+                        root.enterExclusiveMapMode("measure")
+                        root.measureMode = true
+                    }
+                }
+            }
+            // 目标点（2026-11-12 需求 4）：单击地图选目标 → 分配到单/多架机
+            MapToolButton {
+                toolScale: root.touchMode ? Math.max(1.375, root.uiScale) : root.uiScale
+                glyph: "◎"
+                checked: root.targetPointMode
+                toolTip: "目标点 — 单击地图选取目标并分配给飞机（Esc 取消）"
+                onClicked: {
+                    if (root.targetPointMode) root.targetPointMode = false
+                    else root.enterExclusiveMapMode("target")
+                }
+            }
+            // 侦察区域（2026-11-12 需求 4）：拖拽矩形 → 生成蛇形覆盖航线
+            MapToolButton {
+                toolScale: root.touchMode ? Math.max(1.375, root.uiScale) : root.uiScale
+                glyph: "▭"
+                checked: root.reconAreaMode
+                toolTip: "侦察区域 — 按住左键拖出矩形，自动生成覆盖航线（Esc 取消）"
+                onClicked: {
+                    if (root.reconAreaMode) {
+                        root.reconAreaMode = false
+                        root.reconSelecting = false
+                        root.reconPreviewRev++
+                    } else {
+                        root.enterExclusiveMapMode("recon")
+                    }
                 }
             }
             // 内容互换（地图 ⇄ 视频主副位，P-distill：自控制页迁入）
@@ -8365,8 +8769,7 @@ exit: PopupExitTransition { }
             }
             Text {
                 Layout.fillWidth: true
-                text: "任务来源：" + root.currentDroneLabel + " 的当前航线 · "
-                      + missionModel.count + " 航点"
+                text: "任务来源：" + root.taskAssignSourceText
                 font.pixelSize: Theme.fontBody
                 color: Theme.textPrimary
                 wrapMode: Text.WordWrap
@@ -8498,12 +8901,272 @@ exit: PopupExitTransition { }
                     text: root.taskAssignSelected > 0
                           ? "下发 " + root.taskAssignSelected + " 架" : "下发"
                     enabled: !root.taskAssignRunning && root.taskAssignSelected > 0
-                             && missionModel.count > 0
+                             && root.taskAssignWaypoints.length > 0
                     implicitHeight: root.touchMode ? 44 : 28
                     font.pixelSize: Theme.fontLabel
                     Layout.fillWidth: true
                     baseColor: Theme.accentDeep; pressedColor: Theme.accent
                     onClicked: root.startTaskAssign()
+                }
+            }
+        }
+    }
+
+    // ============ 目标点分配对话框（2026-11-12） ============
+    // 地图点选目标 → 生成单航点任务 → 复用多机任务分配对话框下发。
+    // 显式宽高：内容含 wrapMode Text，Dialog 自适应高度会构成绑定环。
+    Dialog {
+        id: targetPointDialog
+        anchors.centerIn: parent
+        modal: true
+        padding: 16
+        width: Math.min(400, root.width - 100)
+        height: Math.min(270, root.height - 120)
+        enter: PopupEnterTransition { }
+exit: PopupExitTransition { }
+
+        background: Rectangle {
+            color: Theme.surface
+            radius: 12
+            border.width: 1
+            border.color: Theme.borderStrong
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: Theme.spaceMD
+
+            Text {
+                Layout.fillWidth: true
+                text: "目标点任务"
+                font.pixelSize: Theme.fontHeading; font.bold: true
+                color: Theme.textPrimary
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "坐标 " + root.targetLat.toFixed(6) + ", "
+                      + root.targetLon.toFixed(6)
+                font.pixelSize: Theme.fontBody
+                font.family: Theme.fontFamilyMono
+                color: Theme.textPrimary
+                wrapMode: Text.WordWrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSM
+                Text {
+                    text: "飞行高度（米）"
+                    font.pixelSize: Theme.fontBody
+                    color: Theme.textSecondary
+                }
+                ThemeField {
+                    id: targetAltField
+                    Layout.fillWidth: true
+                    text: "50"
+                    inputMethodHints: Qt.ImhDigitsOnly
+                    validator: IntValidator { bottom: 5; top: 500 }
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "生成单航点任务，下发到勾选的飞机（走统一任务分配队列）。"
+                font.pixelSize: Theme.fontCaption
+                color: Theme.textSecondary
+                wrapMode: Text.WordWrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSM
+                ActionButton {
+                    text: "关闭"
+                    implicitHeight: root.touchMode ? 44 : 28
+                    font.pixelSize: Theme.fontLabel
+                    Layout.fillWidth: true
+                    baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                    onClicked: targetPointDialog.close()
+                }
+                ActionButton {
+                    text: "清除"
+                    implicitHeight: root.touchMode ? 44 : 28
+                    font.pixelSize: Theme.fontLabel
+                    Layout.fillWidth: true
+                    baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                    onClicked: {
+                        root.clearTargetPoint()
+                        targetPointDialog.close()
+                    }
+                }
+                ActionButton {
+                    text: "分配目标点"
+                    implicitHeight: root.touchMode ? 44 : 28
+                    font.pixelSize: Theme.fontLabel
+                    Layout.fillWidth: true
+                    baseColor: Theme.accentDeep; pressedColor: Theme.accent
+                    onClicked: root.assignTargetPoint()
+                }
+            }
+        }
+    }
+
+    // ============ 侦察区域覆盖航线对话框（2026-11-12） ============
+    // 拖拽框选后设置间距/高度/扫描方向 → 生成蛇形覆盖航线 → 预览 → 分配。
+    // 参数改动只影响预览与下一次生成，不会自动下发（控制类操作必须显式确认）。
+    Dialog {
+        id: reconAreaDialog
+        anchors.centerIn: parent
+        modal: true
+        padding: 16
+        width: Math.min(440, root.width - 100)
+        height: Math.min(430, root.height - 120)
+        enter: PopupEnterTransition { }
+exit: PopupExitTransition { }
+
+        background: Rectangle {
+            color: Theme.surface
+            radius: 12
+            border.width: 1
+            border.color: Theme.borderStrong
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: Theme.spaceMD
+
+            Text {
+                Layout.fillWidth: true
+                text: "侦察区域覆盖航线"
+                font.pixelSize: Theme.fontHeading; font.bold: true
+                color: Theme.textPrimary
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "区域 " + root.reconAreaSizeText()
+                font.pixelSize: Theme.fontBody
+                color: Theme.textPrimary
+                wrapMode: Text.WordWrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSM
+                Text {
+                    text: "航线间距（米）"
+                    font.pixelSize: Theme.fontBody
+                    color: Theme.textSecondary
+                    Layout.preferredWidth: Math.round(110 * Theme.screenScale)
+                }
+                ThemeField {
+                    id: reconSpacingField
+                    Layout.fillWidth: true
+                    text: "50"
+                    inputMethodHints: Qt.ImhDigitsOnly
+                    validator: IntValidator { bottom: 10; top: 500 }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSM
+                Text {
+                    text: "飞行高度（米）"
+                    font.pixelSize: Theme.fontBody
+                    color: Theme.textSecondary
+                    Layout.preferredWidth: Math.round(110 * Theme.screenScale)
+                }
+                ThemeField {
+                    id: reconAltField
+                    Layout.fillWidth: true
+                    text: "50"
+                    inputMethodHints: Qt.ImhDigitsOnly
+                    validator: IntValidator { bottom: 5; top: 500 }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSM
+                Text {
+                    text: "扫描方向"
+                    font.pixelSize: Theme.fontBody
+                    color: Theme.textSecondary
+                    Layout.preferredWidth: Math.round(110 * Theme.screenScale)
+                }
+                RowLayout {
+                    spacing: Theme.spacePill
+                    ActionButton {
+                        text: "东西向"
+                        checkable: true
+                        checked: !root.reconNorthSouth
+                        implicitHeight: Math.round(28 * Theme.screenScale)
+                        font.pixelSize: Theme.fontLabel
+                        Layout.preferredWidth: Math.round(72 * Theme.screenScale)
+                        baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                        checkedColor: Theme.accentDeep
+                        onClicked: {
+                            root.reconNorthSouth = false
+                            checked = true          // 方向按钮是互斥"单选"，不允许点灭
+                            root.updateReconPreview()
+                        }
+                    }
+                    ActionButton {
+                        text: "南北向"
+                        checkable: true
+                        checked: root.reconNorthSouth
+                        implicitHeight: Math.round(28 * Theme.screenScale)
+                        font.pixelSize: Theme.fontLabel
+                        Layout.preferredWidth: Math.round(72 * Theme.screenScale)
+                        baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                        checkedColor: Theme.accentDeep
+                        onClicked: {
+                            root.reconNorthSouth = true
+                            checked = true          // 方向按钮是互斥"单选"，不允许点灭
+                            root.updateReconPreview()
+                        }
+                    }
+                }
+                Item { Layout.fillWidth: true }
+            }
+            Text {
+                Layout.fillWidth: true
+                text: root.reconInfoText !== "" ? root.reconInfoText
+                                                : "点「预览航线」生成覆盖航线"
+                font.pixelSize: Theme.fontLabel
+                color: Theme.textSecondary
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSM
+                ActionButton {
+                    text: "关闭"
+                    implicitHeight: root.touchMode ? 44 : 28
+                    font.pixelSize: Theme.fontLabel
+                    Layout.fillWidth: true
+                    baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                    onClicked: reconAreaDialog.close()
+                }
+                ActionButton {
+                    text: "清除区域"
+                    implicitHeight: root.touchMode ? 44 : 28
+                    font.pixelSize: Theme.fontLabel
+                    Layout.fillWidth: true
+                    baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                    onClicked: {
+                        root.clearReconArea()
+                        reconAreaDialog.close()
+                    }
+                }
+                ActionButton {
+                    text: "预览航线"
+                    implicitHeight: root.touchMode ? 44 : 28
+                    font.pixelSize: Theme.fontLabel
+                    Layout.fillWidth: true
+                    baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                    onClicked: root.updateReconPreview()
+                }
+                ActionButton {
+                    text: "分配任务"
+                    implicitHeight: root.touchMode ? 44 : 28
+                    font.pixelSize: Theme.fontLabel
+                    Layout.fillWidth: true
+                    baseColor: Theme.accentDeep; pressedColor: Theme.accent
+                    onClicked: root.assignReconRoute()
                 }
             }
         }

@@ -117,4 +117,7 @@ private slots:
     // uploadMissionFor 串行队列 + fleetMissionUploaded 收口 + 当前机
     // 上传快照门控（不能给 A 机下发却点亮 B 机飞控线）。
     void fleetTaskAssignContractIsPresent();
+    // 侦察区域 / 目标点契约（2026-11-12 需求 4 收尾）：地图工具互斥 +
+    // WGS84 取点 + 蛇形覆盖航线生成 + 预览画布 + 统一走任务分配队列。
+    void reconTargetContractIsPresent();
 };
