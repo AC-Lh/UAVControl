@@ -101,12 +101,8 @@ public:
 
     Q_INVOKABLE bool uploadMission(const QVariantList &waypoints);
     Q_INVOKABLE bool downloadMission();
-    // 机群任务轮询（2026-11-06）：按指定 sysid 读取该机飞控任务，不改变
-    // "当前选中机"语义。与 downloadMission 共用同一条状态机与 busy 互斥——
-    // 一次只允许一台（链路带宽 + 应答过滤只认单一 m_targetSysid）。
-    // 门禁只查 m_enabled + 该机链路绑定（不走 blockReason：它按当前机判定，
-    // 会把"扫他机"误拒）。成功经 fleetMissionReceived 带 sysid 发出。
-    Q_INVOKABLE bool downloadMissionFor(int sysid);
+    // 机群任务轮询（downloadMissionFor / fleetMissionReceived）已随恒单机化
+    // 退役（2026-11-12）：QML 侧地图不再读他机任务，主状态机不变
     Q_INVOKABLE bool clearMission();
     Q_INVOKABLE bool setCurrentItem(int seq);
     // 操作员主动取消在途传输（上传/下载/清除/命令方向均可）：
@@ -118,9 +114,6 @@ signals:
     void stateChanged();
     // 下载成功时发出（已剥掉 home 的航点）；失败/中断不发出。
     void missionDownloaded(const QVariantList &waypoints);
-    // 机群扫描下载成功（downloadMissionFor 专用）：sysid + 已剥 home 的航点。
-    // 与 missionDownloaded 分流：机群扫描不得触发"覆盖本地航线"的主流程。
-    void fleetMissionReceived(int sysid, const QVariantList &waypoints);
 
 private slots:
     void handleMessage(const mavlink_message_t &message);
@@ -210,9 +203,6 @@ private:
 
     quint8 m_targetSysid = 0;
     quint8 m_targetComponent = 1;
-    // >0 = 本次下载属于机群扫描（downloadMissionFor 置，成功/失败/取消时清）。
-    // 决定成功信号走 fleetMissionReceived 还是 missionDownloaded。
-    int m_fleetScanSysid = 0;
     QVector<MissionItemRecord> m_items;
 
     QList<QMetaObject::Connection> m_vehicleConnections;

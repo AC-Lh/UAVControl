@@ -772,28 +772,9 @@ void TestMissionControl::downloadRejectsWhileUploading()
     QVERIFY(harness.mission.busy());
 }
 
-// 机群任务轮询门禁（2026-11-06）：未绑定链路的 sysid 直接拒绝，
-// 且**不得占用 busy** —— 机群扫描是串行队列，一次拒绝若把 busy 置住，
-// 整个队列（QML 侧 pumpFleetScan）会永久卡死。
-void TestMissionControl::fleetDownloadRejectsUnboundSysid()
-{
-    Harness harness;
-    harness.connectVehicle();          // 只有 sysid=1 有绑定
-
-    // 未注册/未绑定的 sysid
-    QVERIFY(!harness.mission.downloadMissionFor(3));
-    QVERIFY(!harness.mission.busy());
-    // 非法 sysid
-    QVERIFY(!harness.mission.downloadMissionFor(0));
-    QVERIFY(!harness.mission.downloadMissionFor(-1));
-    QVERIFY(!harness.mission.busy());
-    // 被拒时不得发出任何 MISSION_REQUEST_LIST（不污染链路）
-    QVERIFY(noUnexpectedMessages(harness.peer));
-    // 队列推进的前提：拒绝后仍可正常启动下一次下载
-    QVERIFY(harness.mission.canDownload());
-}
-
 // ===== 步骤 6：清除任务与设置当前航点 =====
+// 机群任务轮询用例（fleetDownloadRejectsUnboundSysid）已随恒单机化退役
+//（2026-11-12）：downloadMissionFor 接口删除，主状态机语义由其余用例覆盖。
 
 void TestMissionControl::clearRejectsWithoutConnectedVehicle()
 {
