@@ -20,12 +20,13 @@ QByteArray serialize(const mavlink_message_t &message)
     return QByteArray(reinterpret_cast<const char *>(buffer), length);
 }
 
-mavlink_message_t heartbeat(bool armed = false, quint32 mode = 0)
+mavlink_message_t heartbeat(bool armed = false, quint32 mode = 0,
+                            quint8 sysid = 1)
 {
     mavlink_message_t message{};
     const uint8_t flags = MAV_MODE_FLAG_CUSTOM_MODE_ENABLED
         | (armed ? MAV_MODE_FLAG_SAFETY_ARMED : 0);
-    mavlink_msg_heartbeat_pack(1, 1, &message, MAV_TYPE_QUADROTOR,
+    mavlink_msg_heartbeat_pack(sysid, 1, &message, MAV_TYPE_QUADROTOR,
                                MAV_AUTOPILOT_ARDUPILOTMEGA,
                                flags, mode, 4);
     return message;
@@ -33,10 +34,10 @@ mavlink_message_t heartbeat(bool armed = false, quint32 mode = 0)
 
 // 飞控侧的任务请求（ArduPilot 回 MISSION_REQUEST_INT；旧版回 MISSION_REQUEST，
 // 载荷前缀与 INT 版一致，测试两种都覆盖）
-mavlink_message_t missionRequestInt(uint16_t seq)
+mavlink_message_t missionRequestInt(uint16_t seq, quint8 sysid = 1)
 {
     mavlink_message_t message{};
-    mavlink_msg_mission_request_int_pack(1, 1, &message, 255, 190, seq,
+    mavlink_msg_mission_request_int_pack(sysid, 1, &message, 255, 190, seq,
                                          MAV_MISSION_TYPE_MISSION);
     return message;
 }
@@ -49,10 +50,10 @@ mavlink_message_t missionRequest(uint16_t seq)
     return message;
 }
 
-mavlink_message_t missionAck(uint8_t type)
+mavlink_message_t missionAck(uint8_t type, quint8 sysid = 1)
 {
     mavlink_message_t message{};
-    mavlink_msg_mission_ack_pack(1, 1, &message, 255, 190, type,
+    mavlink_msg_mission_ack_pack(sysid, 1, &message, 255, 190, type,
                                  MAV_MISSION_TYPE_MISSION);
     return message;
 }
@@ -791,6 +792,93 @@ void TestMissionControl::fleetDownloadRejectsUnboundSysid()
     QVERIFY(noUnexpectedMessages(harness.peer));
     // 队列推进的前提：拒绝后仍可正常启动下一次下载
     QVERIFY(harness.mission.canDownload());
+}
+
+// ===== 多机任务分配（2026-11-12）=====
+
+// 门禁：未绑定链路/非法 sysid/空航线一律直接拒绝，不占 busy、不发报文
+// —— QML 串行队列靠"立即返回 false"继续推进下一架。
+void TestMissionControl::fleetUploadRejectsUnboundSysid()
+{
+    Harness harness;
+    harness.connectVehicle();          // 只有 sysid=1 有绑定
+
+    QSignalSpy spy(&harness.mission,
+                   &MissionControl::fleetMissionUploaded);
+    QVERIFY(!harness.mission.uploadMissionFor(3, sampleWaypoints()));
+    QVERIFY(!harness.mission.busy());
+    QVERIFY(!harness.mission.uploadMissionFor(0, sampleWaypoints()));
+    QVERIFY(!harness.mission.uploadMissionFor(-1, sampleWaypoints()));
+    QVERIFY(!harness.mission.uploadMissionFor(1, QVariantList()));
+    QVERIFY(!harness.mission.busy());
+    QVERIFY(spy.isEmpty());
+    QVERIFY(noUnexpectedMessages(harness.peer));
+}
+
+// 按 sysid 上传成功：MISSION_COUNT 目标 = 3，逐条应答全部来自 3，
+// 收口发 fleetMissionUploaded(3, true)，且"当前机"保持 sysid=1。
+void TestMissionControl::fleetUploadSendsCountToTargetAndEmitsSuccess()
+{
+    Harness harness;
+    harness.connectVehicle();                                  // 当前机 = 1
+    inject(harness.link, harness.peer, heartbeat(false, 0, 3)); // 目标机 = 3
+    QCOMPARE(harness.registry.current()->sysid(), 1);
+
+    QSignalSpy spy(&harness.mission,
+                   &MissionControl::fleetMissionUploaded);
+    QVERIFY(harness.mission.uploadMissionFor(3, sampleWaypoints()));
+    QVERIFY(harness.mission.busy());
+    QCOMPARE(harness.mission.uploadTargetSysid(), 3);
+
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_MISSION_COUNT));
+    mavlink_mission_count_t count{};
+    mavlink_msg_mission_count_decode(&message, &count);
+    QCOMPARE(static_cast<int>(count.target_system), 3);
+    QCOMPARE(static_cast<int>(count.count), 6);   // home + 5 航点
+
+    for (int seq = 0; seq < 6; ++seq) {
+        inject(harness.link, harness.peer, missionRequestInt(seq, 3));
+        QVERIFY(receiveMessage(harness.peer, &message));
+        QCOMPARE(static_cast<int>(message.msgid),
+                 static_cast<int>(MAVLINK_MSG_ID_MISSION_ITEM_INT));
+    }
+    inject(harness.link, harness.peer, missionAck(MAV_MISSION_ACCEPTED, 3));
+
+    QCOMPARE(harness.mission.uploadState(),
+             static_cast<int>(MissionControl::Succeeded));
+    QVERIFY(!harness.mission.busy());
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(spy.at(0).at(0).toInt(), 3);
+    QCOMPARE(spy.at(0).at(1).toBool(), true);
+    // 机群分配不得改变"当前选中机"语义
+    QCOMPARE(harness.registry.current()->sysid(), 1);
+}
+
+// 失败也必须发收口信号（拒绝 ACK 路径）：否则 QML 队列会停在这一架。
+void TestMissionControl::fleetUploadFailureEmitsResult()
+{
+    Harness harness;
+    harness.connectVehicle();
+    inject(harness.link, harness.peer, heartbeat(false, 0, 3));
+
+    QSignalSpy spy(&harness.mission,
+                   &MissionControl::fleetMissionUploaded);
+    QVERIFY(harness.mission.uploadMissionFor(3, sampleWaypoints()));
+
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));   // MISSION_COUNT
+    inject(harness.link, harness.peer, missionAck(MAV_MISSION_NO_SPACE, 3));
+
+    QCOMPARE(harness.mission.uploadState(),
+             static_cast<int>(MissionControl::Failed));
+    QVERIFY(!harness.mission.busy());
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(spy.at(0).at(0).toInt(), 3);
+    QCOMPARE(spy.at(0).at(1).toBool(), false);
+    QVERIFY(spy.at(0).at(2).toString().contains(QStringLiteral("空间")));
 }
 
 // ===== 步骤 6：清除任务与设置当前航点 =====

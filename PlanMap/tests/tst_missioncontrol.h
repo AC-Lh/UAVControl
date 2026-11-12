@@ -39,6 +39,12 @@ private slots:
     // 非法的 sysid<=0 同理。
     void fleetDownloadRejectsUnboundSysid();
 
+    // 多机任务分配（2026-11-12）：按 sysid 上传的门禁 + 逐机收口信号
+    //（成功/失败都必须发 fleetMissionUploaded，QML 串行队列才不卡死）。
+    void fleetUploadRejectsUnboundSysid();
+    void fleetUploadSendsCountToTargetAndEmitsSuccess();
+    void fleetUploadFailureEmitsResult();
+
     // 步骤 6：清除任务与设置当前航点（COMMAND_LONG + COMMAND_ACK）
     void clearRejectsWithoutConnectedVehicle();
     void clearSendsCommandAndSucceedsOnAck();

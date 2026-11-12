@@ -1788,12 +1788,12 @@ void TestMapQml::motionContractIsPresent()
 {
     const QString mainSrc = qmlSource(QStringLiteral(":/qml/main.qml"));
     QVERIFY2(!mainSrc.isEmpty(), "main.qml must be available to the test");
-    // 模态层开合（critique 收敛后）：10 Dialog + 2 Popup 全部走共享
+    // 模态层开合（critique 收敛后）：11 Dialog + 2 Popup 全部走共享
     // PopupEnter/ExitTransition 组件（P1 2026-11-04 新增下载差异预览对话框；
-    // 此前 10 组内联逐字节复制（约 60 行）已消灭，内联 Transition 在
-    // main.qml 中应为零）
-    QVERIFY(mainSrc.count(QStringLiteral("enter: PopupEnterTransition")) == 12);
-    QVERIFY(mainSrc.count(QStringLiteral("exit: PopupExitTransition")) == 12);
+    // 2026-11-12 新增多机任务分配对话框；此前 10 组内联逐字节复制
+    //（约 60 行）已消灭，内联 Transition 在 main.qml 中应为零）
+    QVERIFY(mainSrc.count(QStringLiteral("enter: PopupEnterTransition")) == 13);
+    QVERIFY(mainSrc.count(QStringLiteral("exit: PopupExitTransition")) == 13);
     QVERIFY(mainSrc.count(QStringLiteral("enter: Transition")) == 0);
     QVERIFY(mainSrc.count(QStringLiteral("exit: Transition")) == 0);
     // 主界面页签切换淡入
@@ -1875,7 +1875,8 @@ void TestMapQml::tokenDriftContractIsPresent()
     const QString mainSrc = qmlSource(QStringLiteral(":/qml/main.qml"));
     // " CheckBox {"（前导空格）只匹配裸 CheckBox，不误伤 ThemeCheckBox
     QVERIFY(mainSrc.count(QStringLiteral(" CheckBox {")) == 0);
-    QVERIFY(mainSrc.count(QStringLiteral(" ThemeCheckBox {")) == 3);
+    // 三处既有 + 多机任务分配目标表（2026-11-12）
+    QVERIFY(mainSrc.count(QStringLiteral(" ThemeCheckBox {")) == 4);
     QVERIFY(!mainSrc.contains(QStringLiteral("#1F38BDF8")));
     QVERIFY(!mainSrc.contains(QStringLiteral("#FFFFFFFF")));
     QVERIFY(mainSrc.contains(QStringLiteral("Theme.waypointExecTint")));
@@ -2208,8 +2209,12 @@ void TestMapQml::missionRoutesContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("function refreshOtherRoutes()")));
 
     // ---- 快照沿：上传/下载成功 ----
+    // 2026-11-12 多机任务分配后，上传成功快照必须按 uploadTargetSysid
+    // 门控：只有目标 = 当前机才快照（给 A 机下发不得点亮 B 机飞控线）
     QVERIFY(source.contains(
-        QStringLiteral("if (missionControl.uploadState === 2)")));
+        QStringLiteral("if (missionControl.uploadState === 2")));
+    QVERIFY(source.contains(
+        QStringLiteral("&& missionControl.uploadTargetSysid")));
     QVERIFY(source.contains(
         QStringLiteral("root.snapshotFcRoute(root.missionToVariantList())")));
     QVERIFY(source.contains(QStringLiteral("root.snapshotFcRoute(waypoints)")));
@@ -2289,7 +2294,10 @@ void TestMapQml::missionRoutesContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("function fcRouteFor(sysid)")));
     // 串行推进：忙就等 stateChanged；被拒则跳下一台（不卡死队列）
     QVERIFY(source.contains(QStringLiteral("missionControl.downloadMissionFor(sid)")));
-    QVERIFY(source.contains(QStringLiteral("onStateChanged: if (!missionControl.busy) root.pumpFleetScan()")));
+    // busy 落回 false 时两条队列都推进（2026-11-12 任务分配共用 MissionControl）
+    QVERIFY(source.contains(QStringLiteral("if (!missionControl.busy) {")));
+    QVERIFY(source.contains(QStringLiteral("root.pumpFleetScan()")));
+    QVERIFY(source.contains(QStringLiteral("root.pumpTaskAssignQueue()")));
     QVERIFY(source.contains(QStringLiteral("onFleetMissionReceived: root.upsertFcRoute(sysid, waypoints)")));
     QVERIFY(source.contains(QStringLiteral("Qt.callLater(root.pumpFleetScan)")));
     // 60 秒轮询 + 首次出现他机立即扫一轮；无他机零开销
@@ -2780,4 +2788,51 @@ void TestMapQml::batteryTierSingleTruthContractIsPresent()
     QVERIFY(source.count(QStringLiteral("lowPct: appSettings.fleetLowBatteryPct")) == 3);
     QVERIFY(source.contains(QStringLiteral(
         "v.batteryRemaining >= appSettings.fleetLowBatteryPct")));
+}
+
+// 多机任务分配契约（2026-11-12 任务规划与监控增量）：
+//   1. 航线页入口 + 对话框：任务来源 = 当前航线，目标 = 勾选的多架在线机；
+//   2. 下发走 MissionControl::uploadMissionFor 串行队列（一次一架），
+//      fleetMissionUploaded 收口并推进下一架（成功/失败都发）；
+//   3. 成功后立即 upsertFcRoute 点亮该机地图任务线；
+//   4. 当前机的上传快照必须按 uploadTargetSysid 门控——给 A 机下发不得
+//      把 B 机（当前机）的本地航线误点亮成"已上传"。
+void TestMapQml::fleetTaskAssignContractIsPresent()
+{
+    const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
+    QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+
+    // ---- 入口 + 对话框 ----
+    QVERIFY(source.contains(QStringLiteral("text: \"分配任务\"")));
+    QVERIFY(source.contains(QStringLiteral("onClicked: root.openTaskAssignDialog()")));
+    QVERIFY(source.contains(QStringLiteral("id: fleetTaskAssignDialog")));
+    QVERIFY(source.contains(QStringLiteral("function openTaskAssignDialog()")));
+    // 目标表 + 角色（sysid/label/online/checked/state）
+    QVERIFY(source.contains(QStringLiteral("ListModel { id: taskAssignModel }")));
+    QVERIFY(source.contains(QStringLiteral("function rebuildTaskAssignModel(checkedAll)")));
+    QVERIFY(source.contains(QStringLiteral("text: \"全选在线\"")));
+    QVERIFY(source.contains(QStringLiteral("ThemeCheckBox {")));
+
+    // ---- 串行队列 + 收口 ----
+    QVERIFY(source.contains(QStringLiteral("function startTaskAssign()")));
+    QVERIFY(source.contains(QStringLiteral("function pumpTaskAssignQueue()")));
+    QVERIFY(source.contains(QStringLiteral(
+        "missionControl.uploadMissionFor(sid, root.taskAssignWaypoints)")));
+    QVERIFY(source.contains(QStringLiteral("onFleetMissionUploaded: {")));
+    QVERIFY(source.contains(QStringLiteral(
+        "root.upsertFcRoute(sysid, root.taskAssignWaypoints)")));
+    // 队列空但 busy 时不得宣告完成（最后一架仍在传）
+    QVERIFY(source.contains(QStringLiteral(
+        "if (root.taskAssignQueue.length === 0) {")));
+    QVERIFY(source.contains(QStringLiteral("if (missionControl.busy) return")));
+
+    // ---- 当前机上传快照门控 ----
+    QVERIFY(source.contains(QStringLiteral(
+        "missionControl.uploadTargetSysid")));
+    QVERIFY(source.contains(QStringLiteral(
+        "=== root.activeDroneSysid) {")));
+
+    // ---- 失败继续下一架（不能因一架失败卡死整个队列）----
+    QVERIFY(source.contains(QStringLiteral("root.taskAssignFailed++")));
+    QVERIFY(source.contains(QStringLiteral("Qt.callLater(root.pumpTaskAssignQueue)")));
 }

@@ -113,4 +113,8 @@ private slots:
     // 电量分档单一真相契约（2026-11-06）：Theme.batteryTierColor 是唯一判据，
     // 徽章/电池卡/电机页/预检全部消费它，禁止再散落 20/50 字面量。
     void batteryTierSingleTruthContractIsPresent();
+    // 多机任务分配契约（2026-11-12）：航线页入口 + 多选目标对话框 +
+    // uploadMissionFor 串行队列 + fleetMissionUploaded 收口 + 当前机
+    // 上传快照门控（不能给 A 机下发却点亮 B 机飞控线）。
+    void fleetTaskAssignContractIsPresent();
 };

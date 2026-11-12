@@ -2108,7 +2108,28 @@ ApplicationWindow {
         target: missionControl
         ignoreUnknownSignals: true
         onFleetMissionReceived: root.upsertFcRoute(sysid, waypoints)
-        onStateChanged: if (!missionControl.busy) root.pumpFleetScan()
+        // 多机任务分配收口（2026-11-12）：成功/失败/取消/超时都会到这里，
+        // 串行队列靠它推进下一架；成功后立即点亮该机地图任务线，
+        // 不必等 60s 机群任务轮询。
+        onFleetMissionUploaded: {
+            var idx = root.taskAssignRowIndex(sysid)
+            if (idx >= 0) taskAssignModel.setProperty(idx, "state", ok ? 2 : 3)
+            root.taskAssignDone++
+            if (!ok) root.taskAssignFailed++
+            root.taskAssignStatusText = ok
+                ? (root.fleetAliasOr(sysid) + " 下发成功")
+                : (root.fleetAliasOr(sysid) + " 下发失败：" + message)
+            if (ok) root.upsertFcRoute(sysid, root.taskAssignWaypoints)
+            Qt.callLater(root.pumpTaskAssignQueue)
+        }
+        // busy 落回 false 时两条串行队列都推进一次：机群任务扫描与
+        // 任务分配共用 MissionControl，单推一条会让另一条在占用后卡死。
+        onStateChanged: {
+            if (!missionControl.busy) {
+                root.pumpFleetScan()
+                root.pumpTaskAssignQueue()
+            }
+        }
     }
     Timer {
         id: fleetScanTimer
@@ -2181,6 +2202,127 @@ ApplicationWindow {
         if (!saveMissionAs("_draft", String(sysid))) return
         root.refreshOtherRoutes()
         fleetPanel.notice = "已复制 " + n + " 个航点到 " + root.fleetAliasOr(sysid) + " 的草稿"
+    }
+
+    // ---- 多机任务分配（2026-11-12 任务规划与监控增量）----
+    // 把当前编辑航线批量下发到勾选的在线机。MissionControl 一次只传一架
+    //（单套状态机 + busy 互斥 + 应答过滤只认单一 target sysid），QML 侧
+    // 用串行队列推进；每架的收口都经 fleetMissionUploaded（成功/失败/
+    // 取消/超时都发），失败继续下一架，最后汇总。
+    property bool taskAssignRunning: false
+    property var taskAssignQueue: []
+    property var taskAssignWaypoints: []
+    property int taskAssignDone: 0
+    property int taskAssignFailed: 0
+    property int taskAssignSelected: 0
+    property string taskAssignStatusText: ""
+
+    function taskAssignRowIndex(sysid) {
+        for (var i = 0; i < taskAssignModel.count; ++i)
+            if (Number(taskAssignModel.get(i).sysid) === Number(sysid)) return i
+        return -1
+    }
+
+    function countTaskAssignSelected() {
+        var n = 0
+        for (var i = 0; i < taskAssignModel.count; ++i) {
+            var m = taskAssignModel.get(i)
+            if (m.online && m.checked) n++
+        }
+        root.taskAssignSelected = n
+    }
+
+    // checkedAll：undefined = 保持在线机全勾（打开对话框的默认）
+    function rebuildTaskAssignModel(checkedAll) {
+        taskAssignModel.clear()
+        for (var i = 0; i < droneModel.count; ++i) {
+            var m = droneModel.get(i)
+            var sid = Number(m.sysid)
+            if (sid <= 0) continue
+            var online = Boolean(m.online)
+            var checked = online && (checkedAll === undefined ? true : checkedAll)
+            taskAssignModel.append({
+                sysid: sid,
+                label: root.fleetAliasOr(sid),
+                mode: m.callsign,          // 历史命名：此角色装飞行模式中文名
+                online: online,
+                isCurrent: sid === root.activeDroneSysid,
+                checked: checked,
+                state: 0
+            })
+        }
+        root.countTaskAssignSelected()
+    }
+
+    function openTaskAssignDialog() {
+        root.taskAssignRunning = false
+        root.taskAssignQueue = []
+        root.taskAssignDone = 0
+        root.taskAssignFailed = 0
+        root.taskAssignStatusText = ""
+        // 默认不勾选：向多架飞机下发任务是控制类操作，必须由操作员
+        // 逐架确认（"全选在线"一键勾选仍可用）
+        root.rebuildTaskAssignModel(false)
+        fleetTaskAssignDialog.open()
+    }
+
+    function startTaskAssign() {
+        if (root.taskAssignRunning) return
+        if (missionModel.count === 0) {
+            root.taskAssignStatusText = "当前航线为空，没有可分配的任务"
+            return
+        }
+        var targets = []
+        for (var i = 0; i < taskAssignModel.count; ++i) {
+            var m = taskAssignModel.get(i)
+            if (m.online && m.checked) {
+                targets.push(Number(m.sysid))
+                taskAssignModel.setProperty(i, "state", 0)
+            }
+        }
+        if (targets.length === 0) {
+            root.taskAssignStatusText = "请先勾选目标飞机"
+            return
+        }
+        // 快照航线：传输期间操作员继续编辑本地航线不影响本次下发
+        root.taskAssignWaypoints = root.missionToVariantList()
+        root.taskAssignRunning = true
+        root.taskAssignQueue = targets
+        root.taskAssignDone = 0
+        root.taskAssignFailed = 0
+        root.taskAssignStatusText = "准备向 " + targets.length + " 架飞机下发任务"
+        root.pumpTaskAssignQueue()
+    }
+
+    function pumpTaskAssignQueue() {
+        if (!root.taskAssignRunning) return
+        if (root.taskAssignQueue.length === 0) {
+            // 队列空但 MissionControl 仍忙 = 最后一架还在传（或他机扫描
+            // 占用），此时不能宣告完成；等 busy 落回 false 再走这里。
+            if (missionControl.busy) return
+            root.taskAssignRunning = false
+            var okCount = root.taskAssignDone - root.taskAssignFailed
+            root.taskAssignStatusText = "下发完成：成功 " + okCount
+                                       + " 架，失败 " + root.taskAssignFailed + " 架"
+            // 立即刷新他机任务快照：地图优先画真实任务，不必等 60s 轮询
+            root.scanFleetMissions()
+            return
+        }
+        if (missionControl.busy) return
+        var sid = root.taskAssignQueue[0]
+        root.taskAssignQueue = root.taskAssignQueue.slice(1)
+        var idx = root.taskAssignRowIndex(sid)
+        if (idx >= 0) taskAssignModel.setProperty(idx, "state", 1)
+        root.taskAssignStatusText = "正在向 " + root.fleetAliasOr(sid) + " 下发…"
+        if (!missionControl.uploadMissionFor(sid, root.taskAssignWaypoints)) {
+            // 同步门禁拒绝（链路未绑定/心跳无效/忙）：按失败收口，继续下一架
+            if (idx >= 0) taskAssignModel.setProperty(idx, "state", 3)
+            root.taskAssignDone++
+            root.taskAssignFailed++
+            root.taskAssignStatusText = root.fleetAliasOr(sid) + " 下发失败："
+                                       + missionControl.statusText
+            Qt.callLater(root.pumpTaskAssignQueue)
+        }
     }
 
     function doLoadMission(name) {
@@ -4324,6 +4466,18 @@ ApplicationWindow {
                                             missionFileDialog.open()
                                         }
                                     }
+                                    // 多机任务分配（2026-11-12）：把当前航线批量
+                                    // 下发到勾选的在线机；确认与进度在对话框内完成，
+                                    // 不占右栏常驻空间。
+                                    ActionButton {
+                                        text: "分配任务"
+                                        Accessible.name: "把当前航线批量下发到勾选的在线飞机"
+                                        enabled: missionModel.count > 0
+                                        implicitHeight: root.szTiny; font.pixelSize: Theme.fontCaption
+                                        Layout.preferredWidth: root.touchMode ? 88 : Math.round(74 * uiScale)
+                                        baseColor: Theme.border
+                                        onClicked: root.openTaskAssignDialog()
+                                    }
                                 }
                                 // 地图线型图例（2026-10-31 双线 + 多机同屏；2026-11-11
                                 // 单层纯色化同步）：操作员必须能分辨"哪条线是什么"，
@@ -4416,7 +4570,13 @@ ApplicationWindow {
                                         // 快照同步。此后草稿再编辑即与绿线分叉，
                                         // "未上传的修改"直接可见
                                         onUploadStateChanged: {
-                                            if (missionControl.uploadState === 2) {
+                                            // 只有"目标 = 当前机"的上传才快照飞控线：
+                                            // 多机任务分配给 A 机下发时，不能把 B 机
+                                            // （当前机）的本地航线误点亮成"已上传"，
+                                            // 也不该弹当前机的切 AUTO 引导
+                                            if (missionControl.uploadState === 2
+                                                    && missionControl.uploadTargetSysid
+                                                       === root.activeDroneSysid) {
                                                 root.snapshotFcRoute(root.missionToVariantList())
                                                 // 上传成功 → 给"切 AUTO 开始执行"引导；
                                                 // 当前已在 AUTO 时不提示
@@ -7965,6 +8125,13 @@ exit: PopupExitTransition { }
     // 机队注册表（>16 架）。M3 由 C++ 侧 DroneRegistry 填充，此处仅占位。
     ListModel { id: droneModel }
 
+    // 多机任务分配目标表（2026-11-12）：对话框打开时由 droneModel 快照重建。
+    // 角色：sysid / label（呼号）/ mode（飞行模式中文）/ online / isCurrent /
+    // checked（是否勾选）/ state（0 待下发 1 上传中 2 成功 3 失败）。
+    // 复选框广播（全选/清空）走"整体重建"而非逐行改 checked：CheckBox 的
+    // checked 绑定会被内部 setChecked 打破（BND-2），重建 delegate 最稳。
+    ListModel { id: taskAssignModel }
+
     // 原 placePoint() 已删除。它只能生成"固定偏移的假航点链"
     // （每个点在上一个点基础上前移 lon+0.0011 / lat-0.0009），不是真实航点。
     // 现在航点由 addWaypointAt() 按地图点击位置生成，数据在 missionModel 里。
@@ -8157,6 +8324,187 @@ exit: PopupExitTransition { }
                 Layout.fillWidth: true
                 baseColor: Theme.border; pressedColor: Theme.surfacePressed
                 onClicked: missionFileDialog.close()
+            }
+        }
+    }
+
+    // ============ 多机任务分配对话框（2026-11-12） ============
+    // 任务来源 = 当前机正在编辑的航线；目标 = 勾选的在线机（可多选）。
+    // 下发走 MissionControl::uploadMissionFor 串行队列，逐机显示
+    // 待下发/上传中/成功/失败；成功后立即在地图上点亮该机任务线。
+    // 显式宽高：内容含 wrapMode Text，Dialog 自适应高度会构成绑定环
+    //（AGENTS 第 6 节 ParamPanel 实测），必须钉死尺寸。
+    Dialog {
+        id: fleetTaskAssignDialog
+        anchors.centerIn: parent
+        modal: true
+        padding: 16
+        width: Math.min(460, root.width - 100)
+        height: Math.min(560, root.height - 120)
+        // 下发期间禁止 Esc/点外关闭：传输必须跑完串行队列
+        closePolicy: root.taskAssignRunning ? Popup.NoAutoClose : Popup.CloseOnEscape
+        enter: PopupEnterTransition { }
+exit: PopupExitTransition { }
+
+        background: Rectangle {
+            color: Theme.surface
+            radius: 12
+            border.width: 1
+            border.color: Theme.borderStrong
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: Theme.spaceMD
+
+            Text {
+                Layout.fillWidth: true
+                text: "多机任务分配"
+                font.pixelSize: Theme.fontHeading; font.bold: true
+                color: Theme.textPrimary
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "任务来源：" + root.currentDroneLabel + " 的当前航线 · "
+                      + missionModel.count + " 航点"
+                font.pixelSize: Theme.fontBody
+                color: Theme.textPrimary
+                wrapMode: Text.WordWrap
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "下发会把该航线写入各目标机的飞控任务区（不改变本地草稿）。"
+                font.pixelSize: Theme.fontCaption
+                color: Theme.textSecondary
+                wrapMode: Text.WordWrap
+            }
+
+            // 目标机列表（在线可选，离线置灰）
+            Flickable {
+                id: taskAssignFlick
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                contentWidth: width
+                contentHeight: taskAssignCol.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { }
+
+                ColumnLayout {
+                    id: taskAssignCol
+                    width: taskAssignFlick.width
+                    spacing: Theme.spaceTight
+
+                    Repeater {
+                        model: taskAssignModel
+
+                        delegate: Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.round(38 * Theme.screenScale)
+                            radius: Theme.radiusControl
+                            color: model.isCurrent ? Theme.surfaceRaised : "transparent"
+                            border.width: model.isCurrent ? 1 : 0
+                            border.color: Theme.border
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: Theme.spaceSM
+                                anchors.rightMargin: Theme.spaceSM
+                                spacing: Theme.spaceSM
+
+                                Rectangle {
+                                    width: 10; height: 10; radius: 2
+                                    color: Theme.droneColor(model.sysid)
+                                    border.width: 1; border.color: Theme.markerEdge
+                                }
+                                ThemeCheckBox {
+                                    Layout.fillWidth: true
+                                    text: model.label + (model.isCurrent ? "（当前）" : "")
+                                    enabled: model.online && !root.taskAssignRunning
+                                    // checked 只读绑定模型 + onToggled 写回
+                                    //（BND-2 惯例；广播勾选走整体重建）
+                                    checked: model.checked
+                                    onToggled: {
+                                        taskAssignModel.setProperty(index, "checked", checked)
+                                        root.countTaskAssignSelected()
+                                    }
+                                }
+                                Text {
+                                    text: model.state === 1 ? "上传中…"
+                                        : model.state === 2 ? "✓ 成功"
+                                        : model.state === 3 ? "✗ 失败"
+                                        : (model.online ? model.mode : "离线")
+                                    font.pixelSize: Theme.fontCaption
+                                    color: model.state === 3 ? Theme.danger
+                                         : model.state === 2 ? Theme.success
+                                         : Theme.textSecondary
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSM
+                ActionButton {
+                    text: "全选在线"
+                    enabled: !root.taskAssignRunning
+                    implicitHeight: root.touchMode ? 40 : 28
+                    font.pixelSize: Theme.fontLabel
+                    baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                    onClicked: root.rebuildTaskAssignModel(true)
+                }
+                ActionButton {
+                    text: "清空"
+                    enabled: !root.taskAssignRunning
+                    implicitHeight: root.touchMode ? 40 : 28
+                    font.pixelSize: Theme.fontLabel
+                    baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                    onClicked: root.rebuildTaskAssignModel(false)
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: "已选 " + root.taskAssignSelected + " 架"
+                    font.pixelSize: Theme.fontLabel
+                    color: Theme.textSecondary
+                    horizontalAlignment: Text.AlignRight
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: root.taskAssignStatusText !== ""
+                      ? root.taskAssignStatusText : "勾选目标飞机后点「下发」"
+                font.pixelSize: Theme.fontLabel
+                color: root.taskAssignFailed > 0 ? Theme.danger : Theme.textSecondary
+                wrapMode: Text.WordWrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSM
+                ActionButton {
+                    text: "关闭"
+                    enabled: !root.taskAssignRunning
+                    implicitHeight: root.touchMode ? 44 : 28
+                    font.pixelSize: Theme.fontLabel
+                    Layout.fillWidth: true
+                    baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                    onClicked: fleetTaskAssignDialog.close()
+                }
+                ActionButton {
+                    text: root.taskAssignSelected > 0
+                          ? "下发 " + root.taskAssignSelected + " 架" : "下发"
+                    enabled: !root.taskAssignRunning && root.taskAssignSelected > 0
+                             && missionModel.count > 0
+                    implicitHeight: root.touchMode ? 44 : 28
+                    font.pixelSize: Theme.fontLabel
+                    Layout.fillWidth: true
+                    baseColor: Theme.accentDeep; pressedColor: Theme.accent
+                    onClicked: root.startTaskAssign()
+                }
             }
         }
     }

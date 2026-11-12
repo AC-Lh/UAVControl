@@ -44,6 +44,10 @@ class MissionControl : public QObject
     Q_PROPERTY(bool canDownload READ canDownload NOTIFY stateChanged)
     Q_PROPERTY(QString blockReason READ blockReason NOTIFY stateChanged)
     Q_PROPERTY(int uploadState READ uploadState NOTIFY stateChanged)
+    // 本次上传的目标 sysid（2026-11-12 多机任务分配）：上传成功后 QML 用它
+    // 判断"这次是不是当前机的上传"——只有目标 = 当前机才快照飞控线，
+    // 避免给 A 机下发任务却把 B 机的本地航线点亮成"已上传"。
+    Q_PROPERTY(int uploadTargetSysid READ uploadTargetSysid NOTIFY stateChanged)
     Q_PROPERTY(int progressSent READ progressSent NOTIFY stateChanged)
     Q_PROPERTY(int progressTotal READ progressTotal NOTIFY stateChanged)
     Q_PROPERTY(int downloadState READ downloadState NOTIFY stateChanged)
@@ -88,6 +92,7 @@ public:
     bool canDownload() const;
     QString blockReason() const;
     int uploadState() const { return static_cast<int>(m_uploadState); }
+    int uploadTargetSysid() const { return m_targetSysid; }
     int progressSent() const { return m_progressSent; }
     int progressTotal() const { return m_progressTotal; }
     int downloadState() const { return static_cast<int>(m_downloadState); }
@@ -100,6 +105,11 @@ public:
     void setMaxRetries(int retries);
 
     Q_INVOKABLE bool uploadMission(const QVariantList &waypoints);
+    // 多机任务分配（2026-11-12）：按指定 sysid 上传任务，不改变"当前选中机"。
+    // 与 downloadMissionFor 同一门禁哲学：不走 blockReason（它按当前机判定），
+    // 只查 SITL 开关 + busy + 该机链路绑定 + 心跳；成功/失败统一经
+    // fleetMissionUploaded 回报（sysid, ok, message），供 QML 串行队列推进。
+    Q_INVOKABLE bool uploadMissionFor(int sysid, const QVariantList &waypoints);
     Q_INVOKABLE bool downloadMission();
     // 机群任务轮询（2026-11-06）：按指定 sysid 读取该机飞控任务，不改变
     // "当前选中机"语义。与 downloadMission 共用同一条状态机与 busy 互斥——
@@ -121,6 +131,9 @@ signals:
     // 机群扫描下载成功（downloadMissionFor 专用）：sysid + 已剥 home 的航点。
     // 与 missionDownloaded 分流：机群扫描不得触发"覆盖本地航线"的主流程。
     void fleetMissionReceived(int sysid, const QVariantList &waypoints);
+    // 多机任务分配结果（uploadMissionFor 专用）：成功/失败/取消/超时都发，
+    // 保证 QML 串行队列一定有收口（否则一架失败会把整个队列卡死）。
+    void fleetMissionUploaded(int sysid, bool ok, const QString &message);
 
 private slots:
     void handleMessage(const mavlink_message_t &message);
@@ -213,6 +226,9 @@ private:
     // >0 = 本次下载属于机群扫描（downloadMissionFor 置，成功/失败/取消时清）。
     // 决定成功信号走 fleetMissionReceived 还是 missionDownloaded。
     int m_fleetScanSysid = 0;
+    // >0 = 本次上传属于多机任务分配（uploadMissionFor 置，收口时清）。
+    // 只要非 0，finishSuccess/finishFailure 就补发 fleetMissionUploaded。
+    int m_fleetUploadSysid = 0;
     QVector<MissionItemRecord> m_items;
 
     QList<QMetaObject::Connection> m_vehicleConnections;

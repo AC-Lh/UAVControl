@@ -99,6 +99,9 @@ bool MissionControl::uploadMission(const QVariantList &waypoints)
         finishFailure(reason);
         return false;
     }
+    // 普通上传 = 当前机；清掉可能残留的机群分配上下文（正常流已由
+    // 收口函数清空，这里再防一手，避免误发 fleetMissionUploaded）
+    m_fleetUploadSysid = 0;
     m_direction = Direction::Upload;
     if (waypoints.isEmpty()) {
         finishFailure(QStringLiteral("航线为空，没有可上传的航点"));
@@ -142,6 +145,47 @@ bool MissionControl::uploadMission(const QVariantList &waypoints)
     m_busy = true;
     m_uploadState = Uploading;
     m_statusText = QStringLiteral("开始上传任务：%1 个航点").arg(waypoints.size());
+    emit stateChanged();
+
+    sendMissionCount();
+    return true;
+}
+
+// 多机任务分配（2026-11-12）：按指定 sysid 上传，不改变"当前选中机"。
+// 门禁与 downloadMissionFor 同哲学：不走 blockReason（它按当前机判定），
+// 只查 SITL 开关 + busy + 该机链路绑定 + 心跳 + 飞控类型；失败静默返回
+// false（调用方以 statusText 为准展示原因），不占 busy。
+bool MissionControl::uploadMissionFor(int sysid, const QVariantList &waypoints)
+{
+    if (sysid <= 0) return false;
+    if (!m_enabled || m_busy) return false;
+    if (!m_registry) return false;
+    const quint8 target = static_cast<quint8>(sysid);
+    MavlinkLink *link = m_registry->linkForSysid(target);
+    if (!link || link->linkState() != MavlinkLink::Connected) return false;
+    VehicleState *v = m_registry->vehicle(target);
+    if (!v || !v->heartbeatValid()) return false;
+    if (v->autopilotType() != MAV_AUTOPILOT_ARDUPILOTMEGA) return false;
+    if (waypoints.isEmpty()) return false;
+    // MISSION_COUNT 的 count 是 uint16（home 占 1 项）
+    if (waypoints.size() > 65534) return false;
+
+    QString buildError;
+    if (!buildItems(waypoints, &buildError)) return false;
+
+    m_targetSysid = target;
+    m_targetComponent = static_cast<quint8>(
+        v->componentId() > 0 ? v->componentId() : 1);
+    m_fleetUploadSysid = sysid;
+    m_direction = Direction::Upload;
+    m_progressTotal = m_items.size();
+    m_progressSent = 0;
+    m_currentSeq = 0;
+    m_retries = 0;
+    m_busy = true;
+    m_uploadState = Uploading;
+    m_statusText = QStringLiteral("向飞机 %1 上传任务：%2 个航点")
+                       .arg(sysid).arg(waypoints.size());
     emit stateChanged();
 
     sendMissionCount();
@@ -762,7 +806,12 @@ void MissionControl::finishSuccess(const QString &message)
     m_direction = Direction::None;
     m_progressSent = m_progressTotal;
     m_statusText = message;
+    // 多机任务分配：无论成败都要发信号，QML 串行队列靠它推进下一架
+    const int fleetSysid = m_fleetUploadSysid;
+    m_fleetUploadSysid = 0;
     emit stateChanged();
+    if (fleetSysid > 0)
+        emit fleetMissionUploaded(fleetSysid, true, message);
 }
 
 void MissionControl::finishFailure(const QString &message)
@@ -786,7 +835,11 @@ void MissionControl::finishFailure(const QString &message)
     // 失败/取消一律清机群扫描上下文：否则下一次"从飞控下载"成功后
     // 仍会错走 fleetMissionReceived 分支（本地航线不会被刷新）
     m_fleetScanSysid = 0;
+    const int fleetSysid = m_fleetUploadSysid;
+    m_fleetUploadSysid = 0;
     emit stateChanged();
+    if (fleetSysid > 0)
+        emit fleetMissionUploaded(fleetSysid, false, message);
 }
 
 void MissionControl::finishCommandSuccess()
