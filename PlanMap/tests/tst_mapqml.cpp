@@ -96,6 +96,18 @@ void TestMapQml::flightControlUiContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("if (hasHeartbeat && !hasGps)")));
     QVERIFY(source.contains(QStringLiteral("if (hasHeartbeat && !hasPosition)")));
     QVERIFY(source.contains(QStringLiteral("v.statustextSeverity <= 4")));
+
+    // ---- 控制页布局分组（2026-11-13 行业标准审计，QGC/Mission Planner 惯例）----
+    // 起飞前组（解锁/起飞）与应急机动组（返航/降落）分行，避免安全关键
+    // 操作与应急动作同权平铺；起飞高度紧邻起飞动作（参数与动作同组）；
+    // Armed 状态常驻标题行（状态不能只靠按钮文案推断）。
+    QVERIFY(source.contains(QStringLiteral("text: \"应急机动\"")));
+    QVERIFY(source.contains(QStringLiteral("\"● 已解锁\" : \"● 已上锁\"")));
+    QVERIFY(source.contains(QStringLiteral("text: \"飞行模式\"")));
+    const int takeoffBtnPos = source.indexOf(QStringLiteral("text: \"起飞\""));
+    const int takeoffAltPos = source.indexOf(QStringLiteral("text: \"起飞高度\""));
+    QVERIFY2(takeoffBtnPos > 0 && takeoffAltPos > takeoffBtnPos,
+             "takeoff altitude must sit next to the takeoff action");
 }
 
 void TestMapQml::confirmedModeIsDistinctFromRequestedMode()
@@ -2229,9 +2241,21 @@ void TestMapQml::missionRoutesContractIsPresent()
     QVERIFY(source.contains(
         QStringLiteral("&& missionControl.commandState === 2")));
 
-    // ---- 切机沿：飞控线清空 + 他机航线重建（新机任务未知/旧机草稿刚落盘）----
-    QVERIFY(source.count(QStringLiteral("root._fcRoute = []")) >= 2);
+    // ---- 切机沿：新机已有任务快照则转绿线、没有才留空 + 他机航线重建 ----
+    // 2026-11-13 修复"三机航线全上传、切机只剩两条"：原实现切机无条件清空
+    // 飞控线，而扫描又把当前机当离线清掉缓存 → 切到的机一条线都没有。
+    QVERIFY(source.contains(
+        QStringLiteral("var cachedFc = root.fcRouteFor(root.activeDroneSysid)")));
+    QVERIFY(source.contains(QStringLiteral("root._fcRoute = fcPts")));
+    QVERIFY(source.count(QStringLiteral("root._fcRoute = []")) >= 1);
     QVERIFY(source.count(QStringLiteral("root.refreshOtherRoutes()")) >= 3);
+    // 机队上/下线变化也要重建他机草稿线（2026-11-13）：原实现只在切机
+    // 刷新——启动初期心跳未到的机被跳过后再上线也不补画，地图少一条线
+    QVERIFY(source.contains(
+        QStringLiteral("if (typeof missionFile !== \"undefined\")")));
+    // 切机立即重建机群扫描队列（扫描门控原本只认 otherTrailActive 变化 +
+    // 60s 周期，切机后他机任务快照要等一整个周期）
+    QVERIFY(source.count(QStringLiteral("root.scanFleetMissions()")) >= 3);
 
     // ---- 他机航线过滤：仅在线机、跳过当前机、有草稿才画 ----
     QVERIFY(source.contains(
@@ -2308,6 +2332,27 @@ void TestMapQml::missionRoutesContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("if (root.fcRouteFor(route.sysid) !== null) continue")));
     // 他机飞控任务用识别色实线
     QVERIFY(source.contains(QStringLiteral("if (root._otherFcRoutes.length > 0) {")));
+    // 任务缓存是全局底账（含当前机）：扫描清理判据只认"离线"，alive 必须
+    // 在跳过当前机之前登记（2026-11-13 切机丢线修复的根因锚）
+    const int alivePos = source.indexOf(QStringLiteral("alive[sid] = true"));
+    const int skipPos = source.indexOf(
+        QStringLiteral("if (sid === root.activeDroneSysid) continue"));
+    QVERIFY2(alivePos > 0 && skipPos > alivePos,
+             "alive must include current vehicle before skipping scan queue");
+    // 缓存里的当前机条目由 _fcRoute 绿线承担，绘制层跳过避免同机双线
+    QVERIFY(source.contains(
+        QStringLiteral("if (froute.sysid === root.activeDroneSysid) continue")));
+
+    // ---- 一键闭环收尾（2026-11-13 用户需求，Home 锚点）----
+    // 末项非 RTL/LAND 时飞控按 MIS_DONE_BEHAVE（默认悬停）结束，不会回
+    // Home——航线页给显式一键追加入口，起飞前检查同步提示（建议项）。
+    QVERIFY(source.contains(QStringLiteral("function missionHasLandingTail()")));
+    QVERIFY(source.contains(QStringLiteral("function appendHomeReturn()")));
+    QVERIFY(source.contains(QStringLiteral("cmd: 20,")));
+    QVERIFY(source.contains(QStringLiteral("root.appendHomeReturn()")));
+    QVERIFY(source.contains(QStringLiteral(
+        "text: \"闭环收尾 — 追加返航（回 Home 降落）\"")));
+    QVERIFY(source.contains(QStringLiteral("{ name: \"任务收尾\"")));
 }
 
 // 链路页"多链路总览"契约（2026-11-11 路线 B 实况）：与设置页链路卡同源
