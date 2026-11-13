@@ -96,6 +96,18 @@ void TestMapQml::flightControlUiContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("if (hasHeartbeat && !hasGps)")));
     QVERIFY(source.contains(QStringLiteral("if (hasHeartbeat && !hasPosition)")));
     QVERIFY(source.contains(QStringLiteral("v.statustextSeverity <= 4")));
+
+    // ---- 控制页布局分组（2026-11-13 行业标准审计，QGC/Mission Planner 惯例）----
+    // 起飞前组（解锁/起飞）与应急机动组（返航/降落）分行，避免安全关键
+    // 操作与应急动作同权平铺；起飞高度紧邻起飞动作（参数与动作同组）；
+    // Armed 状态常驻标题行（状态不能只靠按钮文案推断）。
+    QVERIFY(source.contains(QStringLiteral("text: \"应急机动\"")));
+    QVERIFY(source.contains(QStringLiteral("\"● 已解锁\" : \"● 已上锁\"")));
+    QVERIFY(source.contains(QStringLiteral("text: \"飞行模式\"")));
+    const int takeoffBtnPos = source.indexOf(QStringLiteral("text: \"起飞\""));
+    const int takeoffAltPos = source.indexOf(QStringLiteral("text: \"起飞高度\""));
+    QVERIFY2(takeoffBtnPos > 0 && takeoffAltPos > takeoffBtnPos,
+             "takeoff altitude must sit next to the takeoff action");
 }
 
 void TestMapQml::confirmedModeIsDistinctFromRequestedMode()
@@ -2145,6 +2157,17 @@ void TestMapQml::missionRoutesContractIsPresent()
 
     // ---- 切机沿：飞控线清空（新机任务未知）----
     QVERIFY(source.count(QStringLiteral("root._fcRoute = []")) >= 2);
+
+    // ---- 一键闭环收尾（2026-11-13 用户需求，Home 锚点）----
+    // 末项非 RTL/LAND 时飞控按 MIS_DONE_BEHAVE（默认悬停）结束，不会回
+    // Home——航线页给显式一键追加入口，起飞前检查同步提示（建议项）。
+    QVERIFY(source.contains(QStringLiteral("function missionHasLandingTail()")));
+    QVERIFY(source.contains(QStringLiteral("function appendHomeReturn()")));
+    QVERIFY(source.contains(QStringLiteral("cmd: 20,")));
+    QVERIFY(source.contains(QStringLiteral("root.appendHomeReturn()")));
+    QVERIFY(source.contains(QStringLiteral(
+        "text: \"闭环收尾 — 追加返航（回 Home 降落）\"")));
+    QVERIFY(source.contains(QStringLiteral("{ name: \"任务收尾\"")));
 
     // ---- 他机层防复活（2026-11-12 恒单机化删除）----
     QVERIFY2(!source.contains(QStringLiteral("_otherRoutes")),

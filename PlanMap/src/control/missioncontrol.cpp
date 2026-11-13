@@ -175,7 +175,6 @@ bool MissionControl::downloadMission()
     m_progressReceived = 0;
     m_downloadTotal = 0;
     m_downloadSeq = 0;
-    m_downloadAwaitingAck = false;
     m_retries = 0;
     m_busy = true;
     m_direction = Direction::Download;
@@ -507,7 +506,6 @@ void MissionControl::handleDownloadMessage(const mavlink_message_t &message)
         m_downloadSeq = 0;
         m_downloaded.clear();
         m_retries = 0;
-        m_downloadAwaitingAck = false;
         if (m_downloadTotal == 0) {
             finishDownloadSuccess(QStringLiteral("飞控任务为空"),
                                   QVariantList());
@@ -557,7 +555,12 @@ void MissionControl::handleDownloadMessage(const mavlink_message_t &message)
         m_progressReceived = m_downloadSeq;
         m_retries = 0;
         if (m_downloadSeq >= m_downloadTotal) {
-            m_downloadAwaitingAck = true;
+            // 收齐：下载方向的 MISSION_ACK 由 GCS 发出（MAVLink 协议方向），
+            // ArduPilot 在最后一项后不会主动补发 ACK——旧实现等它，必然
+            // 2 秒超时把一次完整下载判成失败（2026-11-13 实测）。
+            // 回 ACK 结束飞控侧会话，随即以实收内容收口。
+            sendDownloadAck();
+            finishDownloadAccepted();
         } else {
             sendRequestInt(static_cast<uint16_t>(m_downloadSeq));
         }
@@ -569,33 +572,51 @@ void MissionControl::handleDownloadMessage(const mavlink_message_t &message)
         mavlink_mission_ack_t ack{};
         mavlink_msg_mission_ack_decode(&message, &ack);
         if (ack.type == MAV_MISSION_ACCEPTED) {
-            // ACK 是飞控对任务传输的权威结束信号：可能早于 COUNT 声明的
-            // 数量（飞控虚报任务长度、或飞控侧截断）。以实际收到的为准
-            // 组装载荷，数量不符时在状态文本明示差异——不静默冒充完整，
-            // 也不武断判失败（飞控有权决定任务到此为止）
-            QVariantList waypoints;
-            for (int i = 1; i < m_downloaded.size(); ++i) {
-                const MissionItemRecord &item = m_downloaded.at(i);
-                QVariantMap wp;
-                wp.insert(QStringLiteral("cmd"), item.command);
-                wp.insert(QStringLiteral("lat"), item.x / 1e7);
-                wp.insert(QStringLiteral("lon"), item.y / 1e7);
-                wp.insert(QStringLiteral("alt"), static_cast<double>(item.z));
-                waypoints.append(wp);
-            }
-            QString message = QStringLiteral("任务已下载 %1 个航点")
-                                  .arg(waypoints.size());
-            if (m_downloadSeq < m_downloadTotal) {
-                message += QStringLiteral(
-                    "（飞控报告 %1 项，实际接收 %2 项，数据可能不完整）")
-                    .arg(m_downloadTotal).arg(m_downloadSeq);
-            }
-            finishDownloadSuccess(message, waypoints);
+            // 兼容分支：少数固件（/部分版本）会在最后一项后主动补发 ACK，
+            // 可能早于 COUNT 声明数量。以实际收到的为准收口，语义同协议
+            // 允许的"飞控侧提前结束"。
+            finishDownloadAccepted();
         } else {
             finishFailure(QStringLiteral("任务下载被飞控拒绝：%1")
                               .arg(missionAckText(ack.type)));
         }
     }
+}
+
+// 收齐后回 MISSION_ACK：结束飞控侧的下载会话（不做为失败判据——数据
+// 已在本地，发送失败只影响飞控侧清理，下一次下载会重建会话）。
+void MissionControl::sendDownloadAck()
+{
+    mavlink_message_t message{};
+    mavlink_msg_mission_ack_pack(255, 190, &message, m_targetSysid,
+                                 m_targetComponent, MAV_MISSION_ACCEPTED,
+                                 MAV_MISSION_TYPE_MISSION);
+    if (m_registry && m_registry->linkForSysid(m_targetSysid))
+        m_registry->sendToSysid(m_targetSysid, message);
+}
+
+// 以已收到的任务项收口：剥 home 后组装载荷；实际数量少于 COUNT 声明时
+// 在状态文本明示差异（不静默冒充完整，也不武断判失败）。
+void MissionControl::finishDownloadAccepted()
+{
+    QVariantList waypoints;
+    for (int i = 1; i < m_downloaded.size(); ++i) {
+        const MissionItemRecord &item = m_downloaded.at(i);
+        QVariantMap wp;
+        wp.insert(QStringLiteral("cmd"), item.command);
+        wp.insert(QStringLiteral("lat"), item.x / 1e7);
+        wp.insert(QStringLiteral("lon"), item.y / 1e7);
+        wp.insert(QStringLiteral("alt"), static_cast<double>(item.z));
+        waypoints.append(wp);
+    }
+    QString message = QStringLiteral("任务已下载 %1 个航点")
+                          .arg(waypoints.size());
+    if (m_downloadSeq < m_downloadTotal) {
+        message += QStringLiteral(
+            "（飞控报告 %1 项，实际接收 %2 项，数据可能不完整）")
+            .arg(m_downloadTotal).arg(m_downloadSeq);
+    }
+    finishDownloadSuccess(message, waypoints);
 }
 
 void MissionControl::cancelTransfer()
@@ -681,12 +702,6 @@ void MissionControl::onTimeout()
 
 void MissionControl::onDownloadTimeout()
 {
-    if (m_downloadAwaitingAck) {
-        finishFailure(QStringLiteral(
-            "任务下载：飞控未确认，已收齐 %1 项，请重试")
-            .arg(m_progressReceived));
-        return;
-    }
     ++m_retries;
     if (m_retries > m_maxRetries) {
         finishFailure(QStringLiteral("任务下载：飞控未响应，已重试 %1 次")

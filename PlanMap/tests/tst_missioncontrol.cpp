@@ -572,9 +572,17 @@ void TestMissionControl::downloadRequestsListThenItemsAndEmitsWaypoints()
     inject(harness.link, harness.peer,
            missionItemIntItem(2, MAV_CMD_NAV_TAKEOFF,
                               399050000, 1164080000, 15.0f));
-    QVERIFY(noUnexpectedMessages(harness.peer));   // 收齐后等 ACK，不再请求
-
-    inject(harness.link, harness.peer, missionAck(MAV_MISSION_ACCEPTED));
+    // 收齐最后一项：GCS 主动回 MISSION_ACK 结束会话，并立即以实收内容
+    // 收口（下载方向的 ACK 由接收方发出，飞控不会补发——等它必超时）
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_MISSION_ACK));
+    mavlink_mission_ack_t downloadAck{};
+    mavlink_msg_mission_ack_decode(&message, &downloadAck);
+    QCOMPARE(static_cast<int>(downloadAck.target_system), 1);
+    QCOMPARE(static_cast<int>(downloadAck.target_component), 1);
+    QCOMPARE(static_cast<int>(downloadAck.type),
+             static_cast<int>(MAV_MISSION_ACCEPTED));
     QCOMPARE(harness.mission.downloadState(),
              static_cast<int>(MissionControl::DownloadSucceeded));
     QVERIFY(!harness.mission.busy());
@@ -695,11 +703,11 @@ void TestMissionControl::downloadItemTimeoutResendsSameRequest()
     QCOMPARE(static_cast<int>(request.seq), 1);
 }
 
-void TestMissionControl::downloadWaitForAckTimesOutWithoutRetry()
+void TestMissionControl::downloadSendsAckAndSucceedsWhenComplete()
 {
     Harness harness;
     harness.connectVehicle();
-    harness.mission.setStepTimeoutMs(20);
+    QSignalSpy downloaded(&harness.mission, &MissionControl::missionDownloaded);
 
     QVERIFY(harness.mission.downloadMission());
     mavlink_message_t message{};
@@ -709,13 +717,19 @@ void TestMissionControl::downloadWaitForAckTimesOutWithoutRetry()
     inject(harness.link, harness.peer,
            missionItemIntItem(0, MAV_CMD_NAV_WAYPOINT, 0, 0, 0.0f));
 
-    // 收齐（1/1）后等 ACK：超时必须失败，且不能重发请求（重发会让飞控重发 item）
-    QTest::qWait(150);
+    // 收齐（1/1）即回 MISSION_ACK 并成功：不等飞控补发 ACK（ArduPilot
+    // 不发，等它会把完整下载判成"飞控未确认"失败）
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_MISSION_ACK));
+    mavlink_mission_ack_t ack{};
+    mavlink_msg_mission_ack_decode(&message, &ack);
+    QCOMPARE(static_cast<int>(ack.type),
+             static_cast<int>(MAV_MISSION_ACCEPTED));
     QCOMPARE(harness.mission.downloadState(),
-             static_cast<int>(MissionControl::DownloadFailed));
+             static_cast<int>(MissionControl::DownloadSucceeded));
     QVERIFY(!harness.mission.busy());
-    QVERIFY(harness.mission.statusText().contains(QStringLiteral("确认")));
-    QVERIFY(noUnexpectedMessages(harness.peer));
+    QCOMPARE(downloaded.count(), 1);
 }
 
 void TestMissionControl::rejectedAckFailsDownload()
@@ -726,10 +740,12 @@ void TestMissionControl::rejectedAckFailsDownload()
     QVERIFY(harness.mission.downloadMission());
     mavlink_message_t message{};
     QVERIFY(receiveMessage(harness.peer, &message));   // REQUEST_LIST
-    inject(harness.link, harness.peer, missionCount(1));
+    // COUNT 声明 2 项，只回 1 项后飞控主动发拒绝 ACK：走兼容分支判失败
+    inject(harness.link, harness.peer, missionCount(2));
     QVERIFY(receiveMessage(harness.peer, &message));   // REQUEST_INT(0)
     inject(harness.link, harness.peer,
            missionItemIntItem(0, MAV_CMD_NAV_WAYPOINT, 0, 0, 0.0f));
+    QVERIFY(receiveMessage(harness.peer, &message));   // REQUEST_INT(1)
 
     inject(harness.link, harness.peer, missionAck(MAV_MISSION_INVALID));
     QCOMPARE(harness.mission.downloadState(),

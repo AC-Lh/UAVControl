@@ -1018,7 +1018,13 @@ ApplicationWindow {
             { name: "Home", ok: homeOk, required: true,
               hint: "等待 Home 点" },
             { name: "任务", ok: missionOk, required: false,
-              hint: "航线为空（起飞不强制需要任务）" }
+              hint: "航线为空（起飞不强制需要任务）" },
+            // 任务收尾（2026-11-13 闭环）：末项非 RTL/LAND 时飞控按
+            // MIS_DONE_BEHAVE（默认悬停）结束，不会自动回 Home——
+            // 只作建议项，不阻塞起飞（作业中悬停收尾也是合法用法）
+            { name: "任务收尾", ok: !missionOk || root.missionHasLandingTail(),
+              required: false,
+              hint: "末项不是返航/降落，任务结束后将悬停" }
         ]
     }
     function preflightAllRequiredOk() {
@@ -1736,6 +1742,37 @@ ApplicationWindow {
         renumberMission()
         missionRevision++
         selectedWaypoint = selectedWaypoint + 1   // 插入后选中新点
+    }
+
+    // 任务末项是否已有收尾（返航/降落）——闭环判定与起飞前提示共用。
+    // RTL(20)/LAND(21) 都会让任务在飞控侧显式结束，而不是停在
+    // MIS_DONE_BEHAVE（默认悬停）。
+    function missionHasLandingTail() {
+        var rev = missionRevision   // 显式依赖（ListModel.get 不建绑定）
+        if (missionModel.count === 0) return false
+        var last = missionModel.get(missionModel.count - 1)
+        return Number(last.cmd) === 20 || Number(last.cmd) === 21
+    }
+
+    // 一键闭环收尾（2026-11-13 用户需求）：末尾追加 RTL(cmd 20)，执行到
+    // 该项时飞控回 Home 并自动降落——形成"起飞点 → 巡检 → 回 Home 降落"
+    // 的闭环。锚点选 Home（用户决策）：RTL 由飞控使用实时 Home，不依赖
+    // 规划时抓取的坐标；任务里的坐标只用于地图画出闭环段，Home 无效时
+    // 退回末点坐标，避免图上连到 (0,0)。
+    function appendHomeReturn() {
+        if (missionModel.count === 0) return
+        if (missionHasLandingTail()) return
+        pushMissionUndo()
+        var lastWp = missionModel.get(missionModel.count - 1)
+        missionModel.append({
+            seq: missionModel.count + 1,
+            cmd: 20,
+            lat: root.homeValid ? root.homeLat : Number(lastWp.lat),
+            lon: root.homeValid ? root.homeLon : Number(lastWp.lon),
+            alt: Number(lastWp.alt)
+        })
+        missionRevision++
+        selectedWaypoint = missionModel.count
     }
 
     // 居中选中航点（P1）：mapCenter 是瓦片空间（基准随底图源），业务坐标
@@ -4466,6 +4503,23 @@ exit: PopupExitTransition { }
                                     }
                                 }
 
+                                // 闭环收尾（2026-11-13 用户需求）：末项不是
+                                // 返航/降落时给出显式入口——否则任务飞完停在
+                                // MIS_DONE_BEHAVE（默认悬停），操作员易误以为
+                                // 会自动回来。已有收尾则整行隐藏（不重复提示）。
+                                ActionButton {
+                                    Layout.fillWidth: true
+                                    visible: missionModel.count > 0
+                                             && !root.missionHasLandingTail()
+                                    text: "闭环收尾 — 追加返航（回 Home 降落）"
+                                    implicitHeight: root.szTiny
+                                    font.pixelSize: Theme.fontCaption
+                                    baseColor: Theme.border
+                                    pressedColor: Theme.surfacePressed
+                                    Accessible.name: "在航线末尾追加返航，形成回 Home 降落的闭环"
+                                    onClicked: root.appendHomeReturn()
+                                }
+
                                 // M2 任务执行视图：当前航点 + 段进度 + 到达 ETA
                                 // （roadmap M2：任务态势从"列表"升级为"进度"）。
                                 // 数据链：MISSION_CURRENT(当前航点) +
@@ -5064,6 +5118,19 @@ exit: PopupExitTransition { }
                                                     color: Theme.textSecondary
                                                     Layout.fillWidth: true
                                                 }
+                                                // 解锁状态常驻（行业惯例：Armed 状态必须持续可见，
+                                                // 不能只靠按钮文案"上锁/解锁"推断）。无心跳时不显示，
+                                                // 不伪装状态。
+                                                Text {
+                                                    visible: root.vehicle
+                                                             && root.vehicle.heartbeatValid
+                                                    text: root.vehicle && root.vehicle.armed
+                                                          ? "● 已解锁" : "● 已上锁"
+                                                    font.pixelSize: Theme.fontCaption
+                                                    font.bold: true
+                                                    color: root.vehicle && root.vehicle.armed
+                                                           ? Theme.success : Theme.textSoft
+                                                }
                                                 // 页首常驻警示条已说明 SITL 门禁开启，
                                                 // 标题行不再重复同一句话；只在门禁关闭时提示
                                                 Text {
@@ -5085,8 +5152,11 @@ exit: PopupExitTransition { }
                                                 Layout.fillWidth: true
                                             }
 
-                                            // 主操作行（整页最高优先级可点区）：解锁/上锁与三个
-                                            // 飞行机动同排，语义色沿用单一真相函数。
+                                            // ---- 起飞前组（行业顺序：解锁 → 起飞）----
+                                            // 2026-11-13 控制页布局审计：原四按钮平排把
+                                            // "解锁"与"返航/降落"拉成同权重，安全关键操作
+                                            // 失去层级；现按行业标准分组——起飞前操作与
+                                            // 应急机动分行，色标/门禁/确认链路一行未改。
                                             RowLayout {
                                                 Layout.fillWidth: true
                                                 spacing: Theme.spacePill
@@ -5130,6 +5200,67 @@ exit: PopupExitTransition { }
                                                     pressedColor: root.controlActionButtonPressedColor("takeoff")
                                                     onClicked: root.requestControl("takeoff")
                                                 }
+                                            }
+
+                                            // 起飞高度紧邻起飞动作（QGC 惯例：Takeoff 参数与
+                                            // Takeoff 同组；原先放在"模式与起飞参数"卡里，
+                                            // 执行前要跨卡来回找）
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: Theme.spacePill
+                                                Text {
+                                                    text: "起飞高度"
+                                                    font.pixelSize: Theme.fontCaption
+                                                    color: Theme.textSecondary
+                                                }
+                                                ActionButton {
+                                                    text: "−"
+                                                    implicitHeight: root.touchMode ? 44 : 28
+                                                    font.pixelSize: Theme.fontEmphasis
+                                                    Layout.preferredWidth: Math.round(32 * uiScale)
+                                                    baseColor: Theme.border
+                                                    onClicked: root.controlTakeoffAltitude =
+                                                               Math.max(1, root.controlTakeoffAltitude - 1)
+                                                }
+                                                Text {
+                                                    text: root.controlTakeoffAltitude.toFixed(0) + " m"
+                                                    font.pixelSize: Theme.fontLabel
+                                                    font.family: Theme.fontFamilyMono
+                                                    color: Theme.textPrimary
+                                                    horizontalAlignment: Text.AlignHCenter
+                                                    Layout.preferredWidth: Math.round(52 * uiScale)
+                                                }
+                                                ActionButton {
+                                                    text: "+"
+                                                    implicitHeight: root.touchMode ? 44 : 28
+                                                    font.pixelSize: Theme.fontEmphasis
+                                                    Layout.preferredWidth: Math.round(32 * uiScale)
+                                                    baseColor: Theme.border
+                                                    onClicked: root.controlTakeoffAltitude =
+                                                               Math.min(100, root.controlTakeoffAltitude + 1)
+                                                }
+                                                Item { Layout.fillWidth: true }
+                                            }
+
+                                            // ---- 应急机动组（返航 / 降落）----
+                                            // 细线 + 小标题做视觉分组：这两类是空中应急动作，
+                                            // 与起飞前操作不同权；避让错觉（QGC Actions 面板
+                                            // 同样把 RTL/Land 与 Arm/Takeoff 分区呈现）。
+                                            Rectangle {
+                                                Layout.fillWidth: true
+                                                Layout.topMargin: Theme.spaceXS
+                                                height: 1
+                                                color: Theme.border
+                                            }
+                                            Text {
+                                                text: "应急机动"
+                                                font.pixelSize: Theme.fontCaption
+                                                color: Theme.textSecondary
+                                                Layout.fillWidth: true
+                                            }
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: Theme.spacePill
                                                 ActionButton {
                                                     text: "返航"
                                                     implicitHeight: root.touchMode ? 44 : 32
@@ -5227,10 +5358,12 @@ exit: PopupExitTransition { }
                                         }
                                     }
 
-                                    // ================= 模式与起飞参数 =================
+                                    // ================= 飞行模式 =================
                                     // 2026-11-10 impeccable polish：从飞行控制卡拆出——
                                     // 这些是"设置"而非"执行"，和动作/反馈混排是控制页
                                     // 显得杂乱的主因。设置集中成卡，动作卡只留操作。
+                                    // 2026-11-13 布局审计：起飞高度迁到起飞动作同组
+                                    // （QGC 惯例：Takeoff 参数紧邻 Takeoff），本卡只留模式。
                                     Rectangle {
                                         Layout.fillWidth: true
                                         implicitHeight: modeGroup.implicitHeight + 16
@@ -5246,7 +5379,7 @@ exit: PopupExitTransition { }
                                             spacing: Theme.spacePill
 
                                             Text {
-                                                text: "模式与起飞参数"
+                                                text: "飞行模式"
                                                 font.pixelSize: Theme.fontEmphasis
                                                 font.bold: true
                                                 color: Theme.textSecondary
@@ -5332,42 +5465,6 @@ exit: PopupExitTransition { }
                                                 }
                                             }
 
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                spacing: Theme.spacePill
-                                                Text {
-                                                    text: "起飞高度"
-                                                    font.pixelSize: Theme.fontCaption
-                                                    color: Theme.textSecondary
-                                                }
-                                                ActionButton {
-                                                    text: "−"
-                                                    implicitHeight: root.touchMode ? 44 : 28
-                                                    font.pixelSize: Theme.fontEmphasis
-                                                    Layout.preferredWidth: Math.round(32 * uiScale)
-                                                    baseColor: Theme.border
-                                                    onClicked: root.controlTakeoffAltitude =
-                                                               Math.max(1, root.controlTakeoffAltitude - 1)
-                                                }
-                                                Text {
-                                                    text: root.controlTakeoffAltitude.toFixed(0) + " m"
-                                                    font.pixelSize: Theme.fontLabel
-                                                    font.family: Theme.fontFamilyMono
-                                                    color: Theme.textPrimary
-                                                    horizontalAlignment: Text.AlignHCenter
-                                                    Layout.preferredWidth: Math.round(52 * uiScale)
-                                                }
-                                                ActionButton {
-                                                    text: "+"
-                                                    implicitHeight: root.touchMode ? 44 : 28
-                                                    font.pixelSize: Theme.fontEmphasis
-                                                    Layout.preferredWidth: Math.round(32 * uiScale)
-                                                    baseColor: Theme.border
-                                                    onClicked: root.controlTakeoffAltitude =
-                                                               Math.min(100, root.controlTakeoffAltitude + 1)
-                                                }
-                                                Item { Layout.fillWidth: true }
-                                            }
                                         }
                                     }
 

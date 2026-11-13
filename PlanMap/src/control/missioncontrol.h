@@ -153,6 +153,9 @@ private:
     void sendItem(uint16_t seq);
     void sendRequestList();
     void sendRequestInt(uint16_t seq);
+    // 收齐后由 GCS 回 MISSION_ACK 结束下载会话（MAVLink 协议方向：
+    // 下载的 ACK 由接收方发出，ArduPilot 不会在最后一项后主动补发）
+    void sendDownloadAck();
     void sendClearAll();
     bool beginCommand(const QString &successText, uint16_t command,
                       float param1);
@@ -165,6 +168,9 @@ private:
     void handleDownloadMessage(const mavlink_message_t &message);
     void onDownloadTimeout();
     void finishCommandSuccess();
+    // 以已收到的下载项收口（剥 home、数量差异明示）。两条路径共用：
+    // ①收齐后 GCS 主动结束；②飞控提前补发 ACK（部分固件行为）
+    void finishDownloadAccepted();
     void finishDownloadSuccess(const QString &message,
                                const QVariantList &waypoints);
     void finishSuccess(const QString &message);
@@ -193,7 +199,6 @@ private:
     int m_progressReceived = 0;
     int m_downloadTotal = 0;
     int m_downloadSeq = 0;               // 下一个要请求的 seq
-    bool m_downloadAwaitingAck = false;  // 收齐全部 item，等 MISSION_ACK
     QVector<MissionItemRecord> m_downloaded;
 
     // 命令方向（清除/设置当前航点）状态；应答匹配按 command id 严格过滤
