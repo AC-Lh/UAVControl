@@ -26,6 +26,7 @@ private slots:
     void commandAckFromDifferentComponentIsIgnored();
     void deniedCommandAckExposesFailure();
     void commandAckTimeoutExposesFailure();
+    void commandTimeoutResendsThenFails();
     void inProgressAckKeepsWaitingForFinalAck();
     void disarmWithoutLandedStateGivesExplicitReason();
     void modeWaitsForHeartbeatConfirmation();

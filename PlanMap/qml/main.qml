@@ -4895,7 +4895,7 @@ exit: PopupExitTransition { }
                                                 leftMargin: Theme.spaceSM; rightMargin: Theme.spaceSM
                                                 verticalCenter: parent.verticalCenter
                                             }
-                                            text: "SITL 控制门禁已开启 — 连接真机前必须关闭（去掉 PLANMAP_SITL_CONTROLS 后重启）"
+                                            text: "控制功能已开启（PLANMAP_SITL_CONTROLS=1）— 真机调试须确认空域与人员安全；生产使用请移除该环境变量"
                                             font.pixelSize: Theme.fontLabel
                                             color: Theme.alarmText
                                             wrapMode: Text.WordWrap

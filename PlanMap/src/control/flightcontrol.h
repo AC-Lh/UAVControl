@@ -50,6 +50,10 @@ public:
     void setAckTimeoutMs(int timeoutMs);
     void setModeTimeoutMs(int timeoutMs);
     void setExecutingTimeoutMs(int timeoutMs);
+    // 控制指令未收到任何 ACK 时的重发次数（默认 2，即最多发 3 次）。
+    // 真机链路丢包时避免"一次丢失就报失败"；收到 IN_PROGRESS 后不重发。
+    void setMaxRetries(int retries);
+    int maxRetries() const { return m_maxRetries; }
 
     Q_INVOKABLE bool arm();
     Q_INVOKABLE bool disarm();
@@ -99,6 +103,13 @@ private:
     // IN_PROGRESS 之后飞控在"执行"（arm/takeoff 的前摇可达数秒），
     // 确认窗口切换到本值 —— 仍用 ackTimeout 会在受理阶段误判超时
     int m_executingTimeoutMs = 15000;
+    // 超时重发（与 MissionControl 同一惯例）：仅在"未收到任何 ACK"时重发，
+    // 飞控已回 IN_PROGRESS（执行中）后重发可能造成重复动作，必须禁止。
+    int m_retries = 0;
+    int m_maxRetries = 2;
+    mavlink_message_t m_pendingMessage{};
+    bool m_hasPendingMessage = false;
+    bool m_acknowledgedInProgress = false;
     StatusCode m_statusCode = Idle;
     QString m_statusText;
     QString m_lastCommand;

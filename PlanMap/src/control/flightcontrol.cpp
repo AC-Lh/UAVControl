@@ -129,6 +129,11 @@ void FlightControl::setExecutingTimeoutMs(int timeoutMs)
     m_executingTimeoutMs = qMax(1, timeoutMs);
 }
 
+void FlightControl::setMaxRetries(int retries)
+{
+    m_maxRetries = qMax(0, retries);
+}
+
 bool FlightControl::ensureReady()
 {
     const QString reason = blockReason();
@@ -305,6 +310,10 @@ bool FlightControl::sendCommandLong(const QString &label, uint16_t command,
         finishFailure(QStringLiteral("%1：MAVLink 报文发送失败").arg(label));
         return false;
     }
+    // 保存最后一条报文供超时重发（重发不能复用 sendCommandLong：它会因
+    // m_busy 再走 ensureReady 被门禁拒绝）
+    m_pendingMessage = message;
+    m_hasPendingMessage = true;
     beginPending(label, command);
     return true;
 }
@@ -353,6 +362,8 @@ void FlightControl::watchCurrentVehicle()
 void FlightControl::beginPending(const QString &label, uint16_t command)
 {
     m_busy = true;
+    m_retries = 0;
+    m_acknowledgedInProgress = false;
     m_waitingForMode = command == MAV_CMD_DO_SET_MODE;
     m_pendingCommand = command;
     m_lastCommand = label;
@@ -369,6 +380,8 @@ void FlightControl::finishSuccess(const QString &message)
 {
     m_timeoutTimer.stop();
     m_busy = false;
+    m_hasPendingMessage = false;
+    m_acknowledgedInProgress = false;
     m_waitingForMode = false;
     m_statusCode = Succeeded;
     m_statusText = message;
@@ -379,6 +392,8 @@ void FlightControl::finishFailure(const QString &message)
 {
     m_timeoutTimer.stop();
     m_busy = false;
+    m_hasPendingMessage = false;
+    m_acknowledgedInProgress = false;
     m_waitingForMode = false;
     m_statusCode = Failed;
     m_statusText = message;
@@ -421,10 +436,9 @@ void FlightControl::handleMessage(const mavlink_message_t &message)
         }
         if (ack.result == MAV_RESULT_IN_PROGRESS) {
             m_statusText = QStringLiteral("%1 执行中").arg(m_lastCommand);
-            // 飞控已受理、正在执行：确认窗口切换到更长的执行超时。
-            // 只用 ackTimeout 会让 arm/takeoff 的数秒前摇被误判超时失败，
-            // 随后真正的 ACCEPTED 因 busy=false 被丢弃 —— UI 报失败而
-            // 飞机实际执行，状态背离（与 MissionControl 同规则）。
+            // 飞控已受理、正在执行：确认窗口切换到更长的执行超时，
+            // 并禁止后续重发（重复的 arm/takeoff 会造成重复动作）。
+            m_acknowledgedInProgress = true;
             m_timeoutTimer.setInterval(m_executingTimeoutMs);
             m_timeoutTimer.start();
             emit stateChanged();
@@ -473,6 +487,21 @@ void FlightControl::onTimeout()
 {
     if (!m_busy) {
         return;
+    }
+    // 真机链路丢包自愈（与 MissionControl 同一惯例）：只有在"一个 ACK 都
+    // 没收到"时才重发最后一条报文；飞控回过 IN_PROGRESS 说明已在执行，
+    // 重发会触发重复动作（arm/takeoff/land），必须直接判超时。
+    if (!m_acknowledgedInProgress && m_hasPendingMessage
+            && m_retries < m_maxRetries) {
+        ++m_retries;
+        if (m_registry
+                && m_registry->sendToSysid(m_targetSysid, m_pendingMessage)) {
+            m_statusText = QStringLiteral("%1：等待确认超时，重发第 %2 次")
+                               .arg(m_lastCommand).arg(m_retries);
+            m_timeoutTimer.start();
+            emit stateChanged();
+            return;
+        }
     }
     if (m_waitingForMode) {
         // 用 setMode 时保存的待确认模式名：从 label 反解会与文案格式耦合，

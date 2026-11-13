@@ -597,6 +597,7 @@ void TestFlightControl::commandAckTimeoutExposesFailure()
 {
     Harness harness;
     harness.control.setAckTimeoutMs(20);
+    harness.control.setMaxRetries(0);   // 本用例只验证"超时暴露失败"
     harness.connectVehicle();
     QVERIFY(harness.control.arm());
     mavlink_message_t sent{};
@@ -605,6 +606,35 @@ void TestFlightControl::commandAckTimeoutExposesFailure()
     QTRY_COMPARE_WITH_TIMEOUT(harness.control.statusCode(),
                               FlightControl::Failed, 500);
     QVERIFY(harness.control.statusText().contains(QStringLiteral("超时")));
+}
+
+// 真机链路丢包：未收到任何 ACK 时按 maxRetries 重发同一条报文，超过次数
+// 才判失败（与 MissionControl 的超时重发惯例一致）。
+void TestFlightControl::commandTimeoutResendsThenFails()
+{
+    Harness harness;
+    harness.control.setAckTimeoutMs(20);
+    harness.control.setMaxRetries(2);
+    harness.connectVehicle();
+    QVERIFY(harness.control.arm());
+    mavlink_message_t sent{};
+    QVERIFY(receiveMessage(harness.peer, &sent));
+
+    // 两次超时各重发一次，报文与原命令一致
+    for (int i = 0; i < 2; ++i) {
+        QVERIFY(receiveMessage(harness.peer, &sent));
+        mavlink_command_long_t cmd{};
+        mavlink_msg_command_long_decode(&sent, &cmd);
+        QCOMPARE(static_cast<int>(cmd.command),
+                 static_cast<int>(MAV_CMD_COMPONENT_ARM_DISARM));
+        QVERIFY(harness.control.busy());
+    }
+
+    // 第三次超时后判失败
+    QTRY_COMPARE_WITH_TIMEOUT(harness.control.statusCode(),
+                              FlightControl::Failed, 500);
+    QVERIFY(harness.control.statusText().contains(QStringLiteral("超时")));
+    QVERIFY(!harness.control.busy());
 }
 
 void TestFlightControl::modeWaitsForHeartbeatConfirmation()
