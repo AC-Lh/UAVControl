@@ -13,7 +13,7 @@ class VehicleState;
 
 // 参数读取/写入控制（MAVLink Parameter Protocol）。
 //
-// 与 FlightControl/MissionControl 同构：同一 SITL 门禁（enabled）、同一发送方
+// 与 FlightControl/MissionControl 同构：同一控制门禁（enabled，运行时恒启用）、同一发送方
 // 约定（sysid=255, compid=190）、同一 finishXxx 文案风格。
 //
 // 协议：

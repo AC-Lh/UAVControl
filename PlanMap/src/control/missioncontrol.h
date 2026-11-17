@@ -12,7 +12,7 @@ class VehicleState;
 
 // 任务上传/下载控制（MAVLink Mission Protocol 双向）。
 //
-// 与 FlightControl 同构：同一 SITL 门禁（enabled）、同一发送方约定（sysid=255,
+// 与 FlightControl 同构：同一控制门禁（enabled，运行时恒启用）、同一发送方约定（sysid=255,
 // compid=190）、同一 finishSuccess/finishFailure 文案风格。上传是主动控制指令，
 // 不应绕开安全开关。
 //

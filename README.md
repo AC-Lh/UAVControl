@@ -91,14 +91,14 @@ pwsh -NoProfile -File tools\deploy.ps1 -SkipLaunchCheck # 跳过启动自检
 **deploy 是"能双击运行"的最后一步**，缺了它 exe 一启动就因找不到 Qt5Core.dll
 以 0xC0000135 退出，且没有任何输出。
 
-## 4. 启动与控制门禁
+## 4. 启动与控制
 
-- **直接双击 `PlanMap.exe`：飞行控制是关闭的**（安全门禁，默认设计）。
-  遥测、地图、任务编辑正常，控制按钮灰置，日志打 `[Control] SITL controls enabled = 0`。
-- **开启飞行控制**（SITL 场景专用）：运行 `tools\start-planmap-sitl.bat`，
-  它内部设 `PLANMAP_SITL_CONTROLS=1` 后启动；或
-  `setx PLANMAP_SITL_CONTROLS 1` 持久化（之后双击 exe 即带控制）。
-  该变量只对设置了它的进程生效——批处理里 `setlocal` 不会污染全局。
+- **飞行控制恒启用**（2026-11-13 用户决策）：仿真与真机不区别对待，
+  **不再有 `PLANMAP_SITL_CONTROLS` 环境变量门禁**。双击 `PlanMap.exe`
+  即可直接下发控制指令，日志打 `[Control] command gate = always enabled`。
+- **操作级安全确认仍在**：控制页需勾选「我确认允许向已连接飞机发送控制指令」
+  （换机/断链自动重置），每个动作还有一次确认框（含空域与人员安全提醒）；
+  起飞/解锁另有逐操作前置条件（链路/心跳/GPS/位置有效性/模式等）。
 - **同一时间只跑一个实例**。第二个实例绑定 UDP 14550 失败，日志会打
   `[MAVLink] UDP listener unavailable; telemetry disabled`，表现为界面正常但收不到任何车。
 - **抓 GUI 程序日志**：Qt GUI 应用默认不写 stderr，排查时：
@@ -107,9 +107,11 @@ pwsh -NoProfile -File tools\deploy.ps1 -SkipLaunchCheck # 跳过启动自检
   Start-Process -FilePath build-release\release\PlanMap.exe -RedirectStandardError err.log
   ```
   另有 `QT_ASSUME_STDERR_HAS_CONSOLE=1`（deploy.ps1 自检用的就是它）。
-- **"闪退"先别急着认定崩溃**：常见情况是旧实例退出、或控制门禁造成的困惑
-  （没开门禁时控制区全灰，像"没起来"）。真崩溃查 Windows 事件日志
-  （事件 ID 1000，来源 Application Error），本项目无已知崩溃记录。
+- **"闪退"先别急着认定崩溃**：常见情况是旧实例退出。真崩溃查 Windows
+  事件日志（事件 ID 1000，来源 Application Error），本项目无已知崩溃记录。
+- **航线草稿**：编辑内容按 2s 防抖自动落盘到 `missions/<key>/_draft.waypoints`，
+  但**启动与切机都不自动恢复**（地图保持干净现场）；恢复入口在
+  「航线文件」对话框的「恢复上次编辑」。
 
 ## 5. 连接数据源
 
@@ -289,7 +291,7 @@ pwsh -NoProfile -File tools\run-tests.ps1 -Incremental -Class TestVehicleState
 直接打成 zip 发给对方，解压双击 `PlanMap.exe` 即可，无需装 Qt。
 
 - 前提：对方是 Windows x64、能联网（在线瓦片走 TLS）。
-- 发出去的包同样受控制门禁约束：默认控制关闭，需要控制就用同一个 bat 方式启动。
+- 发出去的包直接可用：控制功能恒启用（无环境变量门禁，见第 4 节）。
 - 对外发布前按第 2 节要求更换可信来源的 OpenSSL 并记录版本与 SHA256。
 - 更新代码后重新 `build.ps1 -Deploy`，再重新打包。
 
@@ -307,8 +309,8 @@ pwsh -NoProfile -File tools\run-tests.ps1 -Incremental -Class TestVehicleState
   mission_mode 字面值 1 = In mission mode（头文件无 MISSION_MODE_AUTO 枚举）；
   vendored MISSION 系列 pack 函数均带扩展尾参 mission_type，统一传
   MAV_MISSION_TYPE_MISSION(0)。
-- **控制类约定**：FlightControl / MissionControl 同构——SITL 门禁、255-190 发送方、
-  超时重发 2 秒×3 次、finish 文案风格。新增控制类沿用同一套结构。
+- **控制类约定**：FlightControl / MissionControl 同构——控制门禁（enabled，运行时恒启用）、
+  255-190 发送方、超时重发 2 秒×3 次、finish 文案风格。新增控制类沿用同一套结构。
 - 测试先红后绿（TDD）；改数据层记得同步测试里的字面值（如 MISSION_MODE_AUTO→1）。
 
 ## 9. 常见问题速查
@@ -317,7 +319,7 @@ pwsh -NoProfile -File tools\run-tests.ps1 -Incremental -Class TestVehicleState
 |---|---|---|
 | 双击 exe 没反应，退出码 0xC0000135 | 没跑 deploy.ps1，缺 Qt5Core.dll | `build.ps1 -Deploy` 或 `deploy.ps1` |
 | 地图全白 | OpenSSL 缺失/过老，TLS 初始化失败 | 按第 2 节重新部署，看 stderr 是否有 `TLS initialization failed` |
-| 控制页签灰置 | 控制门禁未开（默认如此） | 第 4 节，`PLANMAP_SITL_CONTROLS=1` |
+| 控制页签灰置 | 链路未连接（控制按钮还受链路/心跳/位置等前置条件约束） | 看控制页"起飞前检查"逐项原因，第 5 节核对数据源 |
 | 收到数据但界面没车 | 端口不一致 / SITL `--out` 指错 IP / 双实例抢端口 | 第 4、5 节逐项核对，用 udp_probe.py 抓包验证 |
 | 设置 MAVLINK_PEER 后收不到数据，诊断日志 rej 持续增长 | 锁定源与实际数据源不符（典型：SITL 对接用了 ip:port 精确形态，而 SITL 重启后源端口已变） | 第 5 节：对接 SITL/mavproxy 用无端口的仅 IP 形态；用 udp_probe.py 核对实际来源 |
 | 收不到任何数据 | mavproxy 缺 `--daemon` 已退出 | 第 5 节，VM 侧重启脚本 |
@@ -325,7 +327,7 @@ pwsh -NoProfile -File tools\run-tests.ps1 -Incremental -Class TestVehicleState
 | g++ 退出码 1 且零输出 | MinGW 运行库 DLL 不在 PATH | 确认用 build.ps1 构建，勿手动绕过 PATH 设置 |
 | pwsh 跑 .ps1 报语法错误 | 用了 Windows PowerShell 5.1 | 装/用 pwsh 7 |
 | 测试跑完控制台没输出 | stdout 被吞，正常现象 | 看 run-tests.ps1 落盘的结果文件 |
-| 程序"闪退" | 多为旧实例退出或门禁困惑 | 查事件日志 ID 1000，抓 stderr 日志定位 |
+| 程序"闪退" | 多为旧实例退出 | 查事件日志 ID 1000，抓 stderr 日志定位 |
 
 ## 10. 目录结构
 
@@ -333,7 +335,7 @@ pwsh -NoProfile -File tools\run-tests.ps1 -Incremental -Class TestVehicleState
 PlanMap/            应用源码（.pro 工程：QML 界面 + MAVLink 链路 + 任务/控制）
   src/link/         MAVLink 链路与 vendored 方言头文件
   src/core/         VehicleState / VehicleRegistry 等数据层
-  src/control/      FlightControl / MissionControl（控制门禁在 main.cpp）
+  src/control/      FlightControl / MissionControl 等控制类（门禁恒启用，在 main.cpp）
   src/mission/      任务文件 / 几何文件处理
   qml/              QML 界面（components/ 内含 qmldir 与 Theme 单例）
   tests/            QtTest 单元测试
@@ -342,7 +344,7 @@ tools/
   build.ps1         构建脚本
   deploy.ps1        运行时部署 + 启动自检
   run-tests.ps1     测试脚本
-  start-planmap-sitl.bat   带控制开关启动
+  start-planmap-sitl.bat   历史脚本（门禁已移除，等价于直接双击 exe）
   sync-mavlink-headers.ps1  MAVLink 头文件同步
   udp_probe.py      UDP/MAVLink 链路诊断
   sim/              VM 内 SITL 仿真脚本与验收证据

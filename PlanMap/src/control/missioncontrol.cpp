@@ -13,7 +13,7 @@ MissionControl::MissionControl(LinkManager *links, VehicleRegistry *registry,
 {
     m_statusText = enabled
         ? QStringLiteral("等待 MAVLink 链路")
-        : QStringLiteral("控制功能未启用，仅限 SITL：请设置 PLANMAP_SITL_CONTROLS=1");
+        : QStringLiteral("控制功能未启用");
     m_timeoutTimer.setSingleShot(true);
     m_timeoutTimer.setInterval(m_stepTimeoutMs);
     connect(&m_timeoutTimer, &QTimer::timeout,
@@ -51,7 +51,7 @@ bool MissionControl::canDownload() const
 QString MissionControl::blockReason() const
 {
     if (!m_enabled) {
-        return QStringLiteral("控制功能未启用，仅限 SITL");
+        return QStringLiteral("控制功能未启用");
     }
     if (m_busy) {
         return QStringLiteral("任务传输仍在进行中");

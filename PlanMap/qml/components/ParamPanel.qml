@@ -23,6 +23,13 @@ ColumnLayout {
     readonly property int _szSmall: touchMode ? 44
                                               : Math.round(22 * Theme.screenScale)
     readonly property int _gap: Math.round(10 * Theme.screenScale)
+    // 列宽基准：表头与行内共用一组，保证两处列线对齐。
+    // 参数名列/值列用"fillWidth + 固定基数"（剩余空间均分）而非百分比——
+    // 百分比要引用父 RowLayout 的 width，而父宽由子项 preferredWidth 总和
+    // 决定，会形成 preferredWidth 绑定环（真启动实测报 Binding loop）
+    readonly property int _colNameBase: Math.round(130 * Theme.screenScale)
+    readonly property int _colTypeWidth: Math.round(56 * Theme.screenScale)
+    readonly property int _colValueBase: Math.round(150 * Theme.screenScale)
 
     Layout.fillWidth: true
     Layout.fillHeight: true
@@ -85,6 +92,7 @@ ColumnLayout {
             anchors.margins: Theme.spaceSM
             spacing: Theme.spacePill
 
+            // ---- 标题 + 缓存计数 ----
             RowLayout {
                 Layout.fillWidth: true
                 Text {
@@ -102,53 +110,37 @@ ColumnLayout {
                 }
             }
 
-            RowLayout {
+            // ---- 主操作：读取（本页最高频动作，显式主色）----
+            ActionButton {
+                // bulkState: 0 Idle / 1 Reading / 2 Ok / 3 Fail
+                text: parameterControl.bulkState === 1
+                      ? "读取中 " + parameterControl.progressReceived + " 项…"
+                      : "读取全部参数"
+                implicitHeight: root._btnHeight
+                font.pixelSize: Theme.fontEmphasis
                 Layout.fillWidth: true
-                spacing: Theme.spacePill
-                ActionButton {
-                    // bulkState: 0 Idle / 1 Reading / 2 Ok / 3 Fail
-                    text: parameterControl.bulkState === 1
-                          ? "读取中 " + parameterControl.progressReceived + " 项…"
-                          : "读取全部参数"
-                    implicitHeight: root._btnHeight
-                    font.pixelSize: Theme.fontEmphasis
-                    Layout.fillWidth: true
-                    enabled: parameterControl.canControl
-                    onClicked: parameterControl.requestAll()
-                }
+                enabled: parameterControl.canControl
+                baseColor: Theme.accentDeep
+                pressedColor: Theme.accent
+                onClicked: parameterControl.requestAll()
             }
 
-            // 参数备份/恢复（2026-11-06）：导出仅需本地缓存（离线可用）；
-            // 恢复走逐条 PARAM_SET + 回读确认，受同一 canControl 门禁
-            RowLayout {
+            // ---- 状态行：紧邻动作（结果与动作同组，不再隔着两行）----
+            Text {
+                visible: parameterControl.bulkState !== 0
+                         || parameterControl.singleState !== 0
+                         || parameterControl.restoreState !== 0
+                text: parameterControl.statusText
+                font.pixelSize: Theme.fontLabel
+                color: (parameterControl.bulkState === 3
+                        || parameterControl.singleState === 3
+                        || parameterControl.restoreState === 3)
+                       ? Theme.danger : Theme.textSecondary
                 Layout.fillWidth: true
-                spacing: Theme.spacePill
-                ActionButton {
-                    text: "导出到文件"
-                    implicitHeight: root._btnHeight
-                    font.pixelSize: Theme.fontEmphasis
-                    Layout.fillWidth: true
-                    enabled: parameterControl.paramCount > 0
-                    baseColor: Theme.border
-                    pressedColor: Theme.surfacePressed
-                    onClicked: exportDialog.open()
-                }
-                ActionButton {
-                    text: "从文件恢复"
-                    implicitHeight: root._btnHeight
-                    font.pixelSize: Theme.fontEmphasis
-                    Layout.fillWidth: true
-                    enabled: parameterControl.canControl
-                              && parameterControl.paramCount > 0
-                    baseColor: Theme.border
-                    pressedColor: Theme.surfacePressed
-                    onClicked: {
-                        root.refreshParamFiles()
-                        restoreDialog.open()
-                    }
-                }
+                elide: Text.ElideRight
             }
 
+            // ---- 浏览：过滤 + 仅显示已修改（紧邻参数表）----
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Theme.spaceSM
@@ -170,19 +162,42 @@ ColumnLayout {
                 }
             }
 
-            // 状态行：传输中 / 完成文案（失败红字）
-            Text {
-                visible: parameterControl.bulkState !== 0
-                         || parameterControl.singleState !== 0
-                         || parameterControl.restoreState !== 0
-                text: parameterControl.statusText
-                font.pixelSize: Theme.fontLabel
-                color: (parameterControl.bulkState === 3
-                        || parameterControl.singleState === 3
-                        || parameterControl.restoreState === 3)
-                       ? Theme.danger : Theme.textSecondary
+            // ---- 数据管理：低频且含写飞控的危险动作，细线分出独立组 ----
+            Rectangle {
                 Layout.fillWidth: true
-                elide: Text.ElideRight
+                Layout.topMargin: Theme.spaceXS
+                height: 1
+                color: Theme.border
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spacePill
+                ActionButton {
+                    text: "导出到文件"
+                    implicitHeight: root._btnHeight
+                    font.pixelSize: Theme.fontEmphasis
+                    Layout.fillWidth: true
+                    enabled: parameterControl.paramCount > 0
+                    baseColor: Theme.border
+                    pressedColor: Theme.surfacePressed
+                    Accessible.name: "把当前参数缓存导出为文本备份（不写飞控）"
+                    onClicked: exportDialog.open()
+                }
+                ActionButton {
+                    text: "从文件恢复"
+                    implicitHeight: root._btnHeight
+                    font.pixelSize: Theme.fontEmphasis
+                    Layout.fillWidth: true
+                    enabled: parameterControl.canControl
+                              && parameterControl.paramCount > 0
+                    baseColor: Theme.border
+                    pressedColor: Theme.surfacePressed
+                    Accessible.name: "从备份文件恢复参数到飞控，会逐条写入并回读确认"
+                    onClicked: {
+                        root.refreshParamFiles()
+                        restoreDialog.open()
+                    }
+                }
             }
         }
     }
@@ -350,7 +365,7 @@ ColumnLayout {
         }
     }
 
-    // 参数表：行内编辑 + 写入（ListView 自滚动）
+    // 参数表：表头 + 行内编辑 + 写入（ListView 自滚动）
     Rectangle {
         Layout.fillWidth: true
         Layout.fillHeight: true
@@ -358,66 +373,107 @@ ColumnLayout {
         color: Theme.surface
         border.color: Theme.border; border.width: 1
 
-        ListView {
-            id: paramListView
-            anchors.fill: parent; anchors.margins: Theme.spaceSM
-            clip: true
-            model: root.paramModel
-            boundsBehavior: Flickable.StopAtBounds
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: Theme.spaceSM
             spacing: Theme.spaceTight
-            ScrollBar.vertical: ScrollBar { }
 
-            Text {
-                anchors.centerIn: parent
-                // 空态判定用 paramModel（refreshParams 同步刷新）
-                // 而非 paramCount：bulk 完成瞬间 paramCount 先变、
-                // 模型后到，用 count 判定会闪一帧"无匹配项"（实测）。
-                // 且"无匹配项"只在确有过滤词时显示——
-                // 读取完成的瞬时空模型不再误导。
-                visible: root.paramModel.length === 0
-                         && (parameterControl.paramCount === 0
-                             || paramFilterField.text !== "")
-                text: parameterControl.paramCount === 0
-                      ? "尚未读取参数（点击“读取全部参数”）"
-                      : "无匹配项"
-                color: Theme.textSecondary; font.pixelSize: Theme.fontBody
-            }
-
-            delegate: RowLayout {
-                width: paramListView.width
+            // 表头：与行内列宽一一对齐（名称/类型/值/操作共用同组基准）。
+            // 原先无表头，类型列宽度随文字浮动，三列在长列表里参差。
+            RowLayout {
+                id: paramHeaderRow
+                Layout.fillWidth: true
                 spacing: Theme.spacePill
-
                 Text {
-                    text: modelData.name
-                    font.pixelSize: Theme.fontLabel
-                    color: Theme.textPrimary
-                    Layout.preferredWidth: paramListView.width * 0.38
-                    elide: Text.ElideMiddle
-                }
-                Text {
-                    text: root.paramNameTypeLabel(modelData.type)
+                    text: "参数名"
                     font.pixelSize: Theme.fontCaption
                     color: Theme.textSecondary
-                }
-                // ThemeField：统一表单词汇；行内编辑高度
-                // 用小尺寸档（密集列表行不用默认 28×screenScale）
-                ThemeField {
-                    id: paramValueField
                     Layout.fillWidth: true
-                    implicitHeight: root.touchMode ? 44 : root._szSmall
-                    text: modelData.value
-                    horizontalAlignment: Text.AlignRight
+                    Layout.preferredWidth: root._colNameBase
+                    elide: Text.ElideRight
                 }
-                ActionButton {
-                    text: "写入"
-                    implicitHeight: root.touchMode ? 44 : root._szSmall
-                    // 2 汉字 + 16px 内边距：宽度复用按钮高数值，不截字
-                    implicitWidth: root._btnHeight
+                Text {
+                    text: "类型"
                     font.pixelSize: Theme.fontCaption
-                    enabled: parameterControl.canControl
-                    onClicked: parameterControl.setParam(
-                        modelData.name,
-                        parseFloat(paramValueField.text))
+                    color: Theme.textSecondary
+                    Layout.preferredWidth: root._colTypeWidth
+                }
+                Text {
+                    text: "值"
+                    font.pixelSize: Theme.fontCaption
+                    color: Theme.textSecondary
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: root._colValueBase
+                }
+                Item { Layout.preferredWidth: root._btnHeight }
+            }
+            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
+
+            ListView {
+                id: paramListView
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: root.paramModel
+                boundsBehavior: Flickable.StopAtBounds
+                spacing: Theme.spaceTight
+                ScrollBar.vertical: ScrollBar { }
+
+                Text {
+                    anchors.centerIn: parent
+                    // 空态判定用 paramModel（refreshParams 同步刷新）
+                    // 而非 paramCount：bulk 完成瞬间 paramCount 先变、
+                    // 模型后到，用 count 判定会闪一帧"无匹配项"（实测）。
+                    // 且"无匹配项"只在确有过滤词时显示——
+                    // 读取完成的瞬时空模型不再误导。
+                    visible: root.paramModel.length === 0
+                             && (parameterControl.paramCount === 0
+                                 || paramFilterField.text !== "")
+                    text: parameterControl.paramCount === 0
+                          ? "尚未读取参数（点击“读取全部参数”）"
+                          : "无匹配项"
+                    color: Theme.textSecondary; font.pixelSize: Theme.fontBody
+                }
+
+                delegate: RowLayout {
+                    width: paramListView.width
+                    spacing: Theme.spacePill
+
+                    Text {
+                        text: modelData.name
+                        font.pixelSize: Theme.fontLabel
+                        color: Theme.textPrimary
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root._colNameBase
+                        elide: Text.ElideMiddle
+                    }
+                    Text {
+                        text: root.paramNameTypeLabel(modelData.type)
+                        font.pixelSize: Theme.fontCaption
+                        color: Theme.textSecondary
+                        Layout.preferredWidth: root._colTypeWidth
+                        elide: Text.ElideRight
+                    }
+                    // ThemeField：统一表单词汇；行内编辑高度
+                    // 用小尺寸档（密集列表行不用默认 28×screenScale）
+                    ThemeField {
+                        id: paramValueField
+                        Layout.fillWidth: true
+                        implicitHeight: root.touchMode ? 44 : root._szSmall
+                        text: modelData.value
+                        horizontalAlignment: Text.AlignRight
+                    }
+                    ActionButton {
+                        text: "写入"
+                        implicitHeight: root.touchMode ? 44 : root._szSmall
+                        // 2 汉字 + 16px 内边距：宽度复用按钮高数值，不截字
+                        implicitWidth: root._btnHeight
+                        font.pixelSize: Theme.fontCaption
+                        enabled: parameterControl.canControl
+                        onClicked: parameterControl.setParam(
+                            modelData.name,
+                            parseFloat(paramValueField.text))
+                    }
                 }
             }
         }

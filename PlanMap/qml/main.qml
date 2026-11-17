@@ -6,7 +6,6 @@ import QtPositioning 5.12
 import Qt.labs.settings 1.0
 import "components"
 import "components/Coords.js" as Coords
-import "components/TimeFmt.js" as TimeFmt
 
 // M2 步骤一：已从 QtQuick.Controls 1.4 + Controls.Styles 1.4 迁到 Controls 2.12。
 // 瓦片引擎、无边框窗口等本步骤不动，待步骤二整体替换为异步 TileImageProvider。
@@ -82,65 +81,72 @@ ApplicationWindow {
     property int missionRevision: 0
     property real cursorLat: 39.9042   // WGS84（坐标读数/取点用）
     property real cursorLon: 116.4074  // WGS84
-    // mapCenter 的语义是"瓦片空间中心"（基准随底图源：高德=GCJ-02，OSM=WGS84，
-    // 见 tileIsGcj）：瓦片按各自基准切图，瓦片网格/平移/缩放全部在瓦片空间里
-    // 算才不漂；业务数据（机标/Home/航点/航线/轨迹）恒为 WGS84，只在投影
-    // 边界经 wgsToTile / tileToWgs 转换。
+    // mapCenter 的语义是"瓦片空间中心"（基准随底图源：高德=GCJ-02，
+    // 其余=WGS84，见 tileIsGcj）：瓦片按各自基准切图，瓦片网格/平移/缩放
+    // 全部在瓦片空间里算才不漂；业务数据（机标/Home/航点/航线/轨迹）恒为
+    // WGS84，只在投影边界经 wgsToTile / tileToWgs 转换。
     property real mapCenterLat: 39.9042
     property real mapCenterLon: 116.4074
     property int mapZoom: 15
     property real tileSize: 256
-    // ---- 底图源（QGC 式多源，2026-11-05；2026-11-06 加天地图；2026-11-11 加 Bing/Google）----
-    // "gaode_road" 高德路网 / "gaode_sat" 高德卫星 / "tianditu_road" 天地图
-    // 路网 / "tianditu_sat" 天地图卫星 / "osm" OpenStreetMap /
+    // ---- 底图源（QGC 式多源，2026-11-05；2026-11-11 加 Bing/Google；
+    // 2026-11-13 删 OSM 与天地图——OSM 境内可用性差，天地图需申请 tk，
+    // 两者都增加配置负担且已被 Bing/Google 覆盖）----
+    // "gaode_road" 高德路网 / "gaode_sat" 高德卫星 /
     // "google_road" Google 路网 / "google_sat" Google 卫星 /
     // "bing_road" Bing 路网 / "bing_sat" Bing 卫星。
-    // 基准差异：高德瓦片是 GCJ-02（必须经 Coords 换算）；天地图（CGCS2000
-    // ≈WGS84）、OSM、Bing、Google 都是 WGS84 —— 瓦片空间 = 业务空间，
-    // 投影边界恒等。
-    // 天地图的价值不只是"多一个源"：它与 MAVLink 遥测、任务航点同基准，
-    // 航点画在哪飞机就在哪，没有高德那套 150m/530m 的系统偏移（国内场景
-    // 任务规划准确性直接受益）。代价是需要在 tianditu.gov.cn 免费申请 tk。
+    // 基准差异：高德瓦片是 GCJ-02（必须经 Coords 换算）；Bing、Google
+    // 都是 WGS84 —— 瓦片空间 = 业务空间，投影边界恒等。
     // Bing 用 quadkey 寻址（virtualearth.net 经典免 key 端点），Google 用
     // 标准 XYZ；两者境内可达性不同——Bing 中国节点一般直连可用，Google
     // 境内通常需要代理网络，加载失败走瓦片重试显示空白格（真实状态）。
+    // 2026-11-16 用户决策：六值收敛为"源 × 图层"两级视图——设置页只列
+    // 三种源（高德/Google/Bing）下拉，地图工具列只在本源的路网/卫星两
+    // 图层间切换，不再六态循环（S 键已删）。mapSource 仍是单一真相与
+    // 持久化键，mapProvider/mapLayer 是它的只读派生。
     property string mapSource: "gaode_road"
+    // 图源白名单：启动恢复/设置页请求经此校验，已退役源（osm/tianditu_*）
+    // 的历史持久化值回退高德路网——不能让旧键把地图打成空白
+    readonly property var mapSources: [
+        "gaode_road", "gaode_sat",
+        "google_road", "google_sat",
+        "bing_road", "bing_sat"
+    ]
     // GCJ-02 基准判据：只有高德两个源需要偏移换算。新增图源时**必须**
     // 在这里明确归类——漏归类会让航点偏移数百米且界面看不出异常。
     readonly property bool tileIsGcj:
         mapSource === "gaode_road" || mapSource === "gaode_sat"
-    // 需要 tk 的源（缺 token 时 tileSourceUrl 返回空串，不发无效请求）
-    readonly property bool mapSourceNeedsToken:
-        mapSource === "tianditu_road" || mapSource === "tianditu_sat"
-    readonly property bool mapSourceReady:
-        !mapSourceNeedsToken || appSettings.tiandituToken !== ""
     readonly property string mapSourceName:
         mapSource === "gaode_sat"     ? "卫星"
-      : mapSource === "tianditu_road" ? "天地图"
-      : mapSource === "tianditu_sat"  ? "天地图卫星"
-      : mapSource === "osm"           ? "OSM"
       : mapSource === "google_road"   ? "Google"
       : mapSource === "google_sat"    ? "Google卫星"
       : mapSource === "bing_road"     ? "Bing"
       : mapSource === "bing_sat"      ? "Bing卫星"
       :                                 "普通"
-    function cycleMapSource() {
-        var next = mapSource === "gaode_road"     ? "gaode_sat"
-                 : mapSource === "gaode_sat"      ? "tianditu_road"
-                 : mapSource === "tianditu_road"  ? "tianditu_sat"
-                 : mapSource === "tianditu_sat"   ? "osm"
-                 : mapSource === "osm"            ? "google_road"
-                 : mapSource === "google_road"    ? "google_sat"
-                 : mapSource === "google_sat"     ? "bing_road"
-                 : mapSource === "bing_road"      ? "bing_sat"
-                 :                                  "gaode_road"
-        switchMapSource(next)
+    // "源"维度（三种瓦片后端）：设置页下拉三选一
+    readonly property string mapProvider:
+        mapSource === "google_road" || mapSource === "google_sat" ? "google"
+      : mapSource === "bing_road"   || mapSource === "bing_sat"   ? "bing"
+      :                                                              "gaode"
+    // "图层"维度（两种）：地图工具列按钮只在本源这两层间切换
+    readonly property string mapLayer:
+        mapSource === "gaode_sat" || mapSource === "google_sat"
+        || mapSource === "bing_sat" ? "sat" : "road"
+    // 切源（设置页下拉）：保持当前图层，跨基准中心换算由 switchMapSource 收口
+    function setMapProvider(p) {
+        if (p !== "gaode" && p !== "google" && p !== "bing") return
+        switchMapSource(p + "_" + mapLayer)
     }
-    // 切图源唯一入口（S 键循环 / 设置页请求都走这里）。
-    // 中心点数值依赖瓦片基准：高德是 GCJ-02，天地图/OSM 是 WGS84。直接
+    // 切图层（地图工具列）：只在本源的 路网 ⇄ 卫星 之间切换
+    function toggleMapLayer() {
+        switchMapSource(mapProvider + (mapLayer === "sat" ? "_road" : "_sat"))
+    }
+    // 切图源唯一入口（设置页下拉 / 地图图层按钮都走这里）。
+    // 中心点数值依赖瓦片基准：高德是 GCJ-02，其余是 WGS84。直接
     // 改 mapSource 会把旧基准的中心数值当成新基准解释（北京约 150m/530m
     // 系统性偏移）——先折回 WGS84，切源后再落到新基准，视野不跳。
     function switchMapSource(src) {
+        if (mapSources.indexOf(src) < 0) src = "gaode_road"   // 退役源回退
         if (src === mapSource) return
         var wgs = tileIsGcj ? Coords.gcjToWgs(mapCenterLat, mapCenterLon)
                             : [mapCenterLat, mapCenterLon]
@@ -436,10 +442,9 @@ ApplicationWindow {
     }
 
     function controlGateSummary() {
-        // 门禁未启用/链路未连接/busy 等 blockReason 态不在此重复——命令
-        // 状态行 statusText 已承载同义文案（含 PLANMAP_SITL_CONTROLS=1
-        // 指引；2026-10-23 用户截图反馈两行红字重复）。本行只留确认提示
-        // 与逐操作前置条件。
+        // 链路未连接/busy 等 blockReason 态不在此重复——命令状态行
+        // statusText 已承载同义文案（2026-10-23 用户截图反馈两行红字重复）。
+        // 本行只留确认提示与逐操作前置条件。
         if (!flightControl.canControl)
             return ""
         if (!controlConfirmCheck || !controlConfirmCheck.checked)
@@ -748,9 +753,9 @@ ApplicationWindow {
             // 曲线缓冲按飞机会话隔离：上一架的历史画在新机的图里是假趋势
             root.clearChartSamples()
             root.refreshTelemetryModels()
-            // SITL 门禁会话级重置（critique 效率项）：换机即换会话——
+            // 控制确认框会话级重置（critique 效率项）：换机即换会话——
             // 勾选不再每条命令重置（那只是高频路径的摩擦税），但换机
-            // 必须重新确认，防"SITL 习惯直接摸真机"
+            // 必须重新确认，防"旧机确认习惯直接套到新机"
             if (controlConfirmCheck)
                 controlConfirmCheck.checked = false
             // 着陆摘要按飞机会话隔离：上一架的接地记录不能挂到新机上
@@ -830,7 +835,7 @@ ApplicationWindow {
         target: linkManager
         onLinkStatesChanged: {
             root.refreshTelemetryModels()
-            // SITL 门禁会话级重置：聚合链路离开已连接（非 2）
+            // 控制确认框会话级重置：聚合链路离开已连接（非 2）
             // 即会话结束，重连后需重新勾选确认
             if (linkManager.linkState !== 2 && controlConfirmCheck)
                 controlConfirmCheck.checked = false
@@ -881,13 +886,6 @@ ApplicationWindow {
         return m >= 1000.0 ? (m / 1000.0).toFixed(2) + " km" : Math.round(m) + " m"
     }
 
-    // 飞行时间格式化已收敛到 components/TimeFmt.js（重复性排查 R1：
-    // 与看板页双实现曾漂移出 "5:07" vs "05:07"）。保留同名薄委托
-    // 是为了调用点零改动；格式语义以 TimeFmt.hms 为唯一真相。
-    function fmtHms(seconds) {
-        return TimeFmt.hms(seconds)
-    }
-
     // ArduPilot Copter 飞行模式中文对照（2026-10-16 用户要求：显示层中文化，
     // "哪来那么多洋相"）。仅用于**显示**——模式下发/门控链路（availableModes、
     // flightMode === "GUIDED" 等协议语义）必须保持英文标识，不可经此转换。
@@ -929,17 +927,18 @@ ApplicationWindow {
     // 顶栏告警条的 HTCAPTION 豁免带同步（2026-10-20 告警条迁入顶栏）：
     // FramelessHelper 的拖动区是纯几何判定（AGENTS.md 坑），顶栏内可交互
     // 区必须经 setCaptionExcludeRight 豁免才收得到点击。告警条有告警时
-    // 才可点（知悉/弹列表）——此时把右端豁免扩到"设置组 76 + 间距 14 +
+    // 才可点（知悉/弹列表）——此时把右端豁免扩到"设置组 76 + 组间距 +
     // 条宽"；无告警回落 76，告警条区域保持可拖窗（它只是状态显示）。
+    // 图传组已删（2026-11-13）——原并入本账的 chip/连接按钮宽度项随之退役，
+    // 顶栏只剩告警条一项动态可点区。
     // framelessHelper 由 main.cpp setContextProperty 注入（测试环境没有，
     // typeof 守卫静默跳过）。
     function syncAlarmBarCaptionExclude() {
         if (typeof framelessHelper === "undefined") return
-        // 豁免带（从右端累加）：设置/退出按钮组 76 + spacing + 图传组恒宽
-        //（chip/连接按钮恒可点）+ 有告警时的告警条宽。图传组 2026-10-21
-        // 迁入顶栏后并入本账——中间可点区不豁免会被 HTCAPTION 吞点击
+        // 豁免带（从右端累加）：设置/退出按钮组 76 + 两段组间距 + 分组
+        // 细线 1px + 有告警时的告警条宽（顶栏唯一的动态可点区）
         framelessHelper.setCaptionExcludeRight(
-            76 + Theme.spaceSM + videoLinkGroup.implicitWidth + Theme.spaceSM
+            76 + Theme.spaceLG * 2 + 1
             + (alarmModel.count > 0 ? Math.round(alarmBar.width) : 0))
     }
 
@@ -1041,9 +1040,10 @@ ApplicationWindow {
         return ready
     }
 
-    // 图传连接/断开唯一逻辑入口（2026-10-19 标题行快捷按钮与视频区按钮
-    // 共用——两处入口一套行为，不复制代码）。已连接断开；未连接时有
-    // 保存配置一键直连（同址记到当前飞机名下），否则弹地址对话框。
+    // 图传连接/断开唯一逻辑入口（视频区快捷按钮共用一套行为）。
+    // 已连接断开；未连接时有保存配置一键直连（同址记到当前飞机名下），
+    // 无保存地址时跳「系统设置 → 图传」——地址/传输模式/预设只在那里配
+    //（2026-11-13 用户要求：图传配置统一收起，顶栏不再留配置按钮）。
     function toggleVideoConnection() {
         if (videoStream.streaming) {
             videoStream.stop()
@@ -1053,7 +1053,7 @@ ApplicationWindow {
             root.saveFleetVideoUrl(root.activeDroneSysid,
                                    appSettings.videoLastUrl)
         } else {
-            videoUrlDialog.open()
+            settingsPage.openPage("video")
         }
     }
 
@@ -1164,13 +1164,10 @@ ApplicationWindow {
     }
 
     // ---- 底图瓦片 URL（QGC 式多源）----
-    // 高德路网/卫星四子域轮换；天地图 WMTS（vec_w 路网 / img_w 影像，tk 缺省
-    // 时返回空串=不发请求）；OSM 官方瓦片（真 WGS84，境内境外均无偏移）；
-    // Google 标准 XYZ（mt 子域，境内通常需代理）；Bing quadkey 寻址
-    //（virtualearth.net 经典免 key 端点，r=路网 png / a=影像 jpeg）。
+    // 高德路网/卫星四子域轮换；Google 标准 XYZ（mt 子域，境内通常需代理）；
+    // Bing quadkey 寻址（virtualearth.net 经典免 key 端点，r=路网 png /
+    // a=影像 jpeg）。OSM 与天地图已退役（2026-11-13）。
     // 瓦片坐标 tx/ty 已在各自基准空间内（各源自洽）。
-    // 注：天地图另有注记层（cva_w/cia_w），本项目单层渲染不叠加——作业场景
-    // 下注记文字会压住航线和机标，反而不利判读。
     // Bing quadkey：每级取 2*(ty奇)+ (tx奇) 拼接（MSDN 标准算法），JS 位运算
     // 32 位内安全（本项目 zoom ≤ 23）。
     function tileQuadKey(tx, ty, zoom) {
@@ -1185,8 +1182,6 @@ ApplicationWindow {
         return q
     }
     function tileSourceUrl(txNum, tyNum, zoom) {
-        if (mapSource === "osm")
-            return "https://tile.openstreetmap.org/" + txNum + "/" + tyNum + "/" + zoom + ".png"
         if (mapSource === "google_road" || mapSource === "google_sat") {
             var glyr = mapSource === "google_sat" ? "s" : "m"
             var gsub = (txNum + tyNum) % 4
@@ -1199,17 +1194,6 @@ ApplicationWindow {
             var bext = mapSource === "bing_sat" ? "jpeg" : "png"
             return "https://ecn.t" + bsub + ".tiles.virtualearth.net/tiles/"
                  + bkind + tileQuadKey(txNum, tyNum, zoom) + "." + bext + "?g=1"
-        }
-        if (mapSourceNeedsToken) {
-            if (appSettings.tiandituToken === "") return ""   // 无 tk：不发无效请求
-            var lyr = mapSource === "tianditu_sat" ? "img" : "vec"
-            var tsub = (txNum + tyNum) % 8
-            return "https://t" + tsub + ".tianditu.gov.cn/" + lyr + "_w/wmts"
-                 + "?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0"
-                 + "&LAYER=" + lyr + "&STYLE=default&TILEMATRIXSET=w"
-                 + "&FORMAT=tiles"
-                 + "&TILEMATRIX=" + zoom + "&TILEROW=" + tyNum + "&TILECOL=" + txNum
-                 + "&tk=" + appSettings.tiandituToken
         }
         var srv = (txNum + tyNum) % 4 + 1
         if (mapSource === "gaode_sat")
@@ -1299,6 +1283,21 @@ ApplicationWindow {
         { key: "vibz", name: "Z", color: Theme.success, unit: "m/s²", axis: "l" }
     ]
 
+    // ---- 曲线配置写入口（2026-11-13 页签减负：配置迁设置页「遥测曲线」）----
+    // 设置页只编辑注入的数组副本，经这里赋值 root 单一真相并持久化——
+    // 跨文件运行态归 main.qml 的惯例（与 setMapSourceRequested 同构）。
+    function applyChartFields(group, defs) {
+        var copy = defs.slice()
+        if (group === "alt") chartAltFields = copy
+        else if (group === "volt") chartVoltFields = copy
+        else if (group === "link") chartLinkFields = copy
+        else if (group === "vib") chartVibFields = copy
+        saveChartConfig()
+    }
+    function applyChartWindowSec(sec) {
+        if (sec === 60 || sec === 300 || sec === 900) chartWindowSec = sec
+    }
+
     // EKF 位定义单一真相：详情页状态节 HealthMatrix 消费
     //（bit7 CONST_POS_MODE 是模式指示非健康位，跳过——与 C++ 侧注释一致）
     property var ekfCellDefs: [
@@ -1380,10 +1379,12 @@ ApplicationWindow {
         // ---- 系统设置页新增（P4）：与 SettingsPage.qml 共用本对象 ----
         // 触摸模式覆盖：-1 自动 / 1 强制开 / 0 强制关（见 touchMode 注释）
         property int touchModeOverride: -1
-        // 默认底图源（QGC 式多源 2026-11-05）："gaode_road"/"gaode_sat"/"osm"。
-        // 运行态是 root.mapSource，本键只做启动恢复与持久化（onMapSourceChanged
-        // 落盘）。旧键 mapSatellite（bool）保留声明作一次性迁移读源：mapSource
-        // 为空（老版本用户）时按它回推，不丢偏好。
+        // 默认底图源（QGC 式多源 2026-11-05）："gaode_road"/"gaode_sat"/
+        // "google_*"/"bing_*"。运行态是 root.mapSource，本键只做启动恢复与
+        // 持久化（onMapSourceChanged 落盘）。旧键 mapSatellite（bool）保留
+        // 声明作一次性迁移读源：mapSource 为空（老版本用户）时按它回推。
+        // 已退役源（osm/tianditu_*）的旧值启动时经 root.mapSources 白名单
+        // 回退高德路网（见 switchMapSource）。
         property bool mapSatellite: false
         property string mapSource: ""
         // 地图占屏比例（2026-11-05 用户要求"优化布局"）：0.5 对半（默认，
@@ -1391,10 +1392,6 @@ ApplicationWindow {
         // 只影响非全屏态的主布局两列宽度；全屏/互换态各自独占，不参与。
         // 写在设置页「通用」分类，改后即时生效（绑定自动重算）。
         property real mapWidthRatio: 0.5
-        // 天地图访问令牌（2026-11-06）：在 tianditu.gov.cn 免费申请后填这里。
-        // 空 = 未配置，切到天地图源时不发请求（瓦片空白），工具列与设置页
-        // 会给出"需要 tk"提示，不静默失败。
-        property string tiandituToken: ""
         // 记住地图位置：开启时拖动/缩放/跟随引起的视野变化防抖落盘，
         // 启动时恢复；关闭则每次回到默认视野
         property bool rememberMapView: true
@@ -1428,8 +1425,9 @@ ApplicationWindow {
         // showFleetSection 已退役（2026-10-20 设计图定稿：详情仅四卡，
         // 机队节删除，多机切换由机群列承载；2026-11-10 动力电池卡
         // 整合进视频区右列电池余量块）。
+        // showEkfMatrix 已退役（2026-11-13 飞控核心卡迁入设置页「飞控信息」，
+        // EKF 矩阵随之迁出详情页并恒显示——设置页是诊断场景，不再需要开关）。
         property bool showBatteryBars: true
-        property bool showEkfMatrix: true
         // 窗口分辨率档（2026-10-16 设置页）：0 自适应（默认 1920×1080，
         // 小屏收缩）/ 1 1280×720 / 2 1600×900 / 3 1920×1080 / 4 铺满（最大化）。
         // 设置页选择后经 onWindowResolutionChanged 立即应用到窗口并落盘。
@@ -2063,17 +2061,15 @@ ApplicationWindow {
         // 旧上下文是否真机：unassigned 是"办公室规划"态，不算真机
         var fromRealVehicle = _draftKeyOwner !== "" && _draftKeyOwner !== "unassigned"
         _draftKeyOwner = currentDroneKey
-        // 新机有草稿 → 恢复该机自己的航线。无草稿时分流（2026-10-27
-        // 串机 bug 修复）：
+        // 切机分流（2026-11-13 起草稿不再自动恢复——用户决策：地图不能
+        // 出现"默认航线"，草稿只在"航线文件"对话框手动恢复）：
         //   · 旧上下文 unassigned → 保留编辑内容：保住"先规划、连机后
         //     上传"的流程（规划的内容跟着进第一架连接的机）；
         //   · 旧上下文是另一架真机 → 清空开新航线。保留旧机航线会让
-        //     操作员在新机语境里无意上传（A 的航线传给 B/C = 三机同一
+        //     操作员在新机语境里无意上传（A 的航线传给 B/C = 多机同一
         //     航线，实测 bug）。想把 A 的航线复制给 B：切到 B 后点
-        //     "从飞控下载"，下载完成自动落 B 的草稿。
-        if (missionFile.hasDraft(currentDroneKey)) {
-            restoreDraft()
-        } else if (fromRealVehicle) {
+        //     "从飞控下载"，或从草稿手动恢复。
+        if (fromRealVehicle) {
             missionModel.clear()
             missionRevision++
             selectedWaypoint = -1
@@ -2151,18 +2147,20 @@ ApplicationWindow {
                          : (typeof systemTheme !== "undefined"
                             && systemTheme.appUsesDarkTheme ? 0 : 1))
         // 底图源恢复（QGC 式多源 2026-11-05）：新键为空按旧键 mapSatellite
-        // 迁移一次（老版本用户偏好不丢）；必须在视野恢复之前——瓦片基准
+        // 迁移一次（老版本用户偏好不丢）；已退役源（osm/tianditu_*）的
+        // 历史值经白名单回退高德路网——必须在视野恢复之前，瓦片基准
         // 分支（tileIsGcj）决定 savedCenter 的换算路径。
-        mapSource = appSettings.mapSource !== ""
-                    ? appSettings.mapSource
-                    : (appSettings.mapSatellite ? "gaode_sat" : "gaode_road")
+        var savedSrc = appSettings.mapSource !== ""
+                       ? appSettings.mapSource
+                       : (appSettings.mapSatellite ? "gaode_sat" : "gaode_road")
+        mapSource = root.mapSources.indexOf(savedSrc) >= 0 ? savedSrc : "gaode_road"
         // 地图视野恢复（P4 设置页）：用户关闭"记住位置"时回默认视野。
         // zoom 先钳制——旧版本写进设置的花值不能带崩换算（lngToPixelX
         // 的 2^zoom 在 zoom>30 时溢出 double 语义无意义）
         if (appSettings.rememberMapView) {
             mapZoom = Math.max(3, Math.min(18, appSettings.savedMapZoom))
             // 设置里存的是 WGS84（人类可读/可迁移）；地图中心是瓦片空间，
-            // 基准随底图源（高德 GCJ-02 走 Coords，OSM 恒等）
+            // 基准随底图源（高德 GCJ-02 走 Coords，其余恒等）
             var rg = root.tileIsGcj
                      ? Coords.wgsToGcj(appSettings.savedCenterLat,
                                        appSettings.savedCenterLon)
@@ -2201,7 +2199,9 @@ ApplicationWindow {
             }
         }
         root._draftKeyOwner = root.currentDroneKey
-        root.restoreDraft()
+        // 启动不再自动恢复草稿（2026-11-13 用户决策）：地图启动必须是
+        // 干净现场，不出现"默认航线"。草稿仍按编辑自动落盘（不丢规划），
+        // 恢复入口在"航线文件"对话框的「恢复上次编辑」。
         applySavedChartConfig()
         // 窗口分辨率档（P4 设置页）：启动恢复上次的窗口尺寸/最大化态
         root.applyWindowResolution()
@@ -2354,6 +2354,16 @@ ApplicationWindow {
                     }
                 }
 
+                // 分组细线（2026-11-13 顶栏重排）：左=飞行上下文（当前飞机+
+                // 链路），右=传感器上下文（GPS/BAT）——1px borderStrong 竖线
+                // 是军标 chrome 的克制分组手段，不加底色、不做装饰。
+                Rectangle {
+                    Layout.preferredWidth: 1
+                    Layout.preferredHeight: 16
+                    Layout.alignment: Qt.AlignVCenter
+                    color: Theme.borderStrong
+                }
+
                 // GPS 状态徽章：定位质量是"能不能飞"的判据，提升到全局状态栏
                 // 余光可读（原先埋在右栏遥测一行文本里）。数据由 VehicleState
                 // 直绑；无 GPS_RAW_INT / 超时时由徽章显示"无数据"。
@@ -2376,66 +2386,11 @@ ApplicationWindow {
                     drainRate: root.batteryDrainRate
                 }
 
-                // 图传组（2026-10-21 迁入顶栏，用户要求）：状态 chip + 连接/
-                // 断开按钮与 GPS/电池徽章同排——图传是飞行安全链路，状态
-                // 应全局余光可读（原在视频区标题行，互换态即不可见）。
-                // chip 点击改地址（与悬浮/互换态 videoStatusBox 同语义），
-                // 按钮与视频区按钮共用 toggleVideoConnection（一套行为）。
-                // HTCAPTION 豁免：本组恒可点，宽度计入
-                // syncAlarmBarCaptionExclude 豁免账（见函数注释）。
-                RowLayout {
-                    id: videoLinkGroup
-                    spacing: Theme.spaceSM
-
-                    Rectangle {
-                        id: videoTitleChip
-                        height: videoTitleChipText.height + 6
-                        width: videoTitleChipText.width + 12
-                        radius: 4
-                        color: videoStream.streaming ? Theme.successSurface : Theme.surface
-                        // 键盘/读屏可达（与悬浮态 videoStatusBox 同规）：改图传
-                        // 地址是恢复/切换链路的关键入口，不能只靠鼠标
-                        activeFocusOnTab: true
-                        border.width: activeFocus ? 2 : 1
-                        border.color: activeFocus ? Theme.accent
-                                      : videoStream.streaming ? Theme.success
-                                      : Theme.border
-                        Keys.onReturnPressed: videoTitleChipMouse.clicked()
-                        Keys.onEnterPressed: videoTitleChipMouse.clicked()
-                        Keys.onSpacePressed: videoTitleChipMouse.clicked()
-                        Accessible.role: Accessible.Button
-                        Accessible.name: "图传状态，点击修改图传地址"
-                        Accessible.onPressAction: videoTitleChipMouse.clicked()
-                        Text {
-                            id: videoTitleChipText
-                            anchors.centerIn: parent
-                            text: videoStream.streaming ? videoStream.statusText : "未连接"
-                            font.pixelSize: Theme.fontCaption
-                            font.family: Theme.fontFamilyMono
-                            color: videoStream.streaming ? Theme.success : Theme.textSecondary
-                        }
-                        MouseArea {
-                            id: videoTitleChipMouse
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: videoUrlDialog.open()
-                        }
-                    }
-                    ActionButton {
-                        id: videoLinkBtn
-                        text: videoStream.streaming ? "断开图传" : "连接图传"
-                        implicitHeight: root.szSmall
-                        font.pixelSize: Theme.fontCaption
-                        baseColor: videoStream.streaming ? Theme.border : Theme.accent
-                        pressedColor: videoStream.streaming
-                                      ? Theme.surfacePressed : Theme.accentBright
-                        onClicked: root.toggleVideoConnection()
-                    }
-                }
-                Connections {
-                    target: videoLinkGroup
-                    function onImplicitWidthChanged() { root.syncAlarmBarCaptionExclude() }
-                }
+                // 图传组已删（2026-11-13 用户要求）：连接图传按钮与图传状态
+                // chip 不再占顶栏——图传地址/传输模式/预设/连接统一归
+                // 「系统设置 → 图传」分类（单一配置入口）。顶栏只留飞行
+                // 上下文（当前飞机/链路/GPS/BAT）、告警条与系统按钮，
+                // 遥控链路状态的"未连接"不再与图传状态的"未连接"同屏歧义。
 
                 // D5（2026-10-11）：原"机队在线 N"文字已删——与页签"机队 N"
                 // 计数同屏重复（同源机队模型计数，该模型已随恒单机化删除）。
@@ -2689,6 +2644,16 @@ ApplicationWindow {
                 }
 
 
+                // 告警条与系统按钮之间的分组细线（2026-11-13 顶栏重排）：
+                // 状态区（可读）与系统操作区（可点）视觉分家，避免图标贴着
+                // 告警条右端的健康摘要点。豁免账见 syncAlarmBarCaptionExclude。
+                Rectangle {
+                    Layout.preferredWidth: 1
+                    Layout.preferredHeight: 16
+                    Layout.alignment: Qt.AlignVCenter
+                    color: Theme.borderStrong
+                }
+
                 // ---- 系统按钮组（QGC 风格，2026-10-16）----
                 // 设置/退出从右栏标题行迁到顶栏右端：QGC 把系统级入口放在
                 // 全局工具栏（图标按钮），业务分区只留业务控件。右栏标题行
@@ -2720,7 +2685,12 @@ ApplicationWindow {
             id: mainLayout
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 0
+            // 两栏之间留 8px 深色沟（2026-11-13 边界感）：地图工具列本身是
+            // 深色玻璃按钮，与右栏 bgDeep 直接相贴时连成一片、只剩 1px 线；
+            // 一档 spaceSM 沟槽让"地图画布 | 遥测工作区"成为两块面板
+            //（按组间档取，4pt 网格内的紧档不足以撑开两块面）。左栏是
+            // fillWidth 项，8px 由它吸收（右栏宽度语义不变）。
+            spacing: Theme.spaceSM
 
         // 左侧容器（地图常驻区）
         Item {
@@ -2739,6 +2709,21 @@ ApplicationWindow {
             // 宽屏想多看态势就调到 0.6/0.66，右栏自动让位，无需改代码。
             Layout.preferredWidth: (mapFullscreen || videoFullscreen) ? root.width
                                  : root.width * appSettings.mapWidthRatio
+
+            // ---- 地图 | 遥测 分界线（2026-11-13 用户反馈边界感不足）----
+            // 地图瓦片铺满左栏、右栏是纯 bgDeep，两者直接相贴时只剩"两种
+            // 底色拼接"，没有结构线——与顶栏/工作区已有的 borderStrong 分层
+            // 语言不一致。1px 竖线沿左栏右缘全高，是主结构分界，不做装饰。
+            // z:100 盖在 mapContainer（动态换父到本 Item、anchors.fill）之上；
+            // 全屏态（地图/视频独占）右栏不可见，分界线随之隐藏。
+            Rectangle {
+                id: panelDivider
+                anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
+                width: 1
+                z: 100
+                color: Theme.borderStrong
+                visible: !mapFullscreen && !videoFullscreen
+            }
         }
 
         // 右侧容器（视频 + 控制）
@@ -3291,17 +3276,17 @@ ApplicationWindow {
                                 GridLayout {
                                     id: detailCol
                                     width: detailFlick.width
-                                    // 高卡视口撑满（2026-10-20 设计图：详情四卡
-                                    // 纵向填满可视区、行均布）：至少一屏高，内容
+                                    // 高卡视口撑满（2026-10-20 设计图：详情卡纵向
+                                    // 填满可视区、行均布）：至少一屏高，内容
                                     // 超高（窄栏多行回流）时退化为滚动
                                     height: Math.max(detailFlick.height, implicitHeight)
                                     // 多列分节（impeccable layout：右栏加宽后竖排一列
-                                    // 必须滚轮才能看全）——宽栏固定 4 列并排
-                                    //（导航坐标/飞控核心/传感器健康/通讯射频一眼
-                                    // 全览；2026-11-10 动力电池卡整合进视频区后
-                                    // 由五卡减为四卡，TelemetryRow 窄行自动紧凑
-                                    // 字号）；中栏 2 列、窄栏 1 列回流。
-                                    columns: detailFlick.width > 860 ? 4 : detailFlick.width > 580 ? 2 : 1
+                                    // 必须滚轮才能看全）——宽栏固定 3 列并排
+                                    //（导航坐标/传感器健康/通讯射频一眼全览；
+                                    // 2026-11-13 飞控核心卡迁入设置页「飞控信息」，
+                                    // 由四卡减为三卡，列档同步 4→3；TelemetryRow 窄行
+                                    // 自动紧凑字号）；中栏 2 列、窄栏 1 列回流。
+                                    columns: detailFlick.width > 860 ? 3 : detailFlick.width > 580 ? 2 : 1
                                     columnSpacing: Theme.spaceMD
                                     rowSpacing: Theme.spaceMD
 
@@ -3386,126 +3371,12 @@ ApplicationWindow {
                                     //（后者本就无标准 MAVLink 源，按稿 "—" 占位）；
                                     // 多电池对比条迁入动力页 MotorPanel 上方。
 
-                                    // ---------- 飞控核心 ----------
-                                    // 设计稿七行定稿（原"状态 SYS"节更名重排）：EKF
-                                    // 融合与系统运行计时有源直绑；CPU/RAM/芯片温度/
-                                    // 黑匣子/地磁偏角飞控无标准 MAVLink 遥测，按稿 "—"
-                                    // 占位。HDOP/卫星颗数在顶栏 GPS 徽章、解锁状态在
-                                    // 顶部模式卡承载，不再重复成行。
-                                    DetailSection {
-                                        Layout.preferredWidth: 160
-                                        Layout.fillHeight: true
-                                        stretchRows: true
-                                        // 大屏行距封顶（2026-11-05 layout）：
-                                        // 40 ≈ 1.7 倍行高。1080P 实际行高约 24，
-                                        // 不触发；4K/大窗口防止 7 行被摊散
-                                        maxRowHeight: 40
-                                        dividers: true
-                                        compactRows: detailFlick.width > 860
-                                        // 状态灯：EKF3 核心位（bit0-6）全收敛=绿，
-                                        // 未收敛=红（与下方 EKF 行同一判据），
-                                        // 无 EKF 遥测=灰
-                                        dotColor: {
-                                            if (!root.vehicle || !root.vehicle.ekfStatusValid)
-                                                return Theme.borderStrong
-                                            return (root.vehicle.ekfStatusFlags & 0x7F) === 0x7F
-                                                   ? Theme.success : Theme.danger
-                                        }
-                                        title: "飞控核心"
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "CPU 算力负载"
-                                        value: "—"
-                                        unit: "%"
-                                        hideEmpty: true
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "RAM 内存占用"
-                                        value: "—"
-                                        hideEmpty: true
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "EKF3 融合状态"
-                                        hint: "扩展卡尔曼滤波状态：姿态/速度/位置估计收敛情况"
-                                        value: {
-                                            if (!root.vehicle || !root.vehicle.ekfStatusValid) return "—"
-                                            var f = root.vehicle.ekfStatusFlags
-                                            // 核心健康位（姿态/速度/位置估计，bit0-6）任一
-                                            // 缺失即"未收敛"，不再一律显示"正常"——错误
-                                            // 状态不能伪装（PRODUCT.md 红线）
-                                            var core = 0x7F
-                                            var hex = "0x" + ("0000" + f.toString(16)).slice(-4)
-                                            return (f & core) === core
-                                                ? "收敛 (" + hex + ")"
-                                                : "未收敛 (" + hex + ")"
-                                        }
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "地磁偏角"
-                                        value: "—"
-                                        unit: "°"
-                                        hideEmpty: true
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "主芯片温度"
-                                        value: "—"
-                                        unit: "℃"
-                                        hideEmpty: true
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "黑匣子日志"
-                                        value: "—"
-                                        hideEmpty: true
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "系统运行计时"
-                                        hint: "无飞控起飞基准时，由地面站从解锁沿开始计时"
-                                        value: root.vehicle && root.vehicle.flightTimeValid
-                                               ? root.fmtHms(root.vehicle.flightTimeSeconds) : "—"
-                                    }
-                                    TelemetryRow {
-                                        // 固件识别（AUTOPILOT_VERSION，注册沿主动索取）：
-                                        // 版本 + 发布档 + git hash；未回包时不伪装读数
-                                        Layout.fillWidth: true
-                                        label: "固件版本"
-                                        hint: "飞控固件版本与构建哈希（AUTOPILOT_VERSION）"
-                                        value: root.vehicle && root.vehicle.firmwareValid
-                                               ? root.vehicle.firmwareVersion
-                                                 + (root.vehicle.firmwareGitHash !== ""
-                                                    ? " · " + root.vehicle.firmwareGitHash : "")
-                                               : "—"
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "硬件板卡"
-                                        hint: "飞控板卡 ID（board_version）"
-                                        value: root.vehicle && root.vehicle.firmwareValid
-                                               ? root.vehicle.boardVersion : "—"
-                                    }
-                                    // S3：EKF Flags 色块矩阵 —— 十六进制读数不直观，
-                                    // 把核心位展开成绿/红色块一眼可判（visualization-roadmap S3）。
-                                    // 位号对应 MAVLink EKF_STATUS_FLAGS（ardupilotmega.h）：
-                                    // 0=姿态 1=水平速度 2=垂直速度 3=相对位置 4=绝对位置
-                                    // 5=海拔高度 6=对地高度 8/9=预测位置；
-                                    // bit7 CONST_POS_MODE 是模式指示非健康位，跳过。
-                                    // 罗盘/地磁/GPS/气压计健康在 SYS_STATUS（下方传感器健康节）。
-                                    HealthMatrix {
-                                        Layout.fillWidth: true
-                                        // 显示偏好（设置页）AND 有效门控
-                                        visible: appSettings.showEkfMatrix
-                                                 && root.vehicle && root.vehicle.ekfStatusValid
-                                        valid: root.vehicle ? root.vehicle.ekfStatusValid : false
-                                        healthyMask: root.vehicle ? root.vehicle.ekfStatusFlags : -1
-                                        // 位定义单一真相在 root.ekfCellDefs
-                                        cells: root.ekfCellDefs
-                                    }
-                                    }
+                                    // ---- 飞控核心卡已迁出（2026-11-13 用户要求）----
+                                    // 固件版本/硬件板卡/EKF3 融合状态/系统运行计时/EKF 矩阵
+                                    // 属地面诊断信息，不随飞行扫读——统一迁入「系统设置 →
+                                    // 飞控信息」分类（SettingsPage.qml）。恒为 "—" 的
+                                    // 占位行（CPU/RAM/地磁/温度/黑匣子，无标准 MAVLink
+                                    // 遥测）随卡退役，不再占详情页。详情由四卡减为三卡。
 
                                     // ---------- 传感器健康 ----------
                                     // 设计稿七行定稿：自检上报状态由 SYS_STATUS 聚合
@@ -3838,50 +3709,29 @@ ApplicationWindow {
                                     }
                                     Item { Layout.fillWidth: true }
                                 }
+                                // 时间窗与序列配置已迁「系统设置 → 遥测曲线」
+                                //（2026-11-13 页签减负）：曲线页只留看图操作——
+                                // 时间窗读数仍在此显示，切换去设置页。
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    Text {
-                                        text: "时间窗"
-                                        font.pixelSize: Theme.fontCaption
-                                        color: Theme.textSecondary
-                                        Layout.rightMargin: Theme.spaceXS
-                                    }
-                                    // S1 时间窗切换：1/5/15 分钟（采样缓冲 1800 点 = 15min 上限）
-                                    Repeater {
-                                        model: [{ sec: 60, label: "1 分钟" },
-                                                { sec: 300, label: "5 分钟" },
-                                                { sec: 900, label: "15 分钟" }]
-                                        delegate: ActionButton {
-                                            text: modelData.label
-                                            implicitHeight: root.szSmall
-                                            font.pixelSize: Theme.fontCaption
-                                            Layout.preferredWidth: root.touchMode ? 76 : Math.round(56 * uiScale)
-                                            baseColor: root.chartWindowSec === modelData.sec
-                                                       ? Theme.accent : Theme.border
-                                            // 按压色随底色走：选中(accent 底)按压提亮，
-                                            // 未选中(中性底)走默认 surfacePressed——中性灰上
-                                            // 突跳高饱和蓝是"亮蓝闪跳"，与 G-color 基调冲突
-                                            pressedColor: root.chartWindowSec === modelData.sec
-                                                          ? Theme.accentBright : Theme.surfacePressed
-                                            onClicked: root.chartWindowSec = modelData.sec
-                                        }
-                                    }
+                                    Layout.leftMargin: Theme.spaceXS
                                     Text {
                                         text: root.vehicle
                                               ? (root.chartWindowedSamples.length
-                                                 ? "最近 " + (root.chartWindowedSamples.length / 2 / 60).toFixed(1)
-                                                   + " 分钟 · " + (root.chartWindowSec === 60 ? "采样已满窗" : "积累中")
+                                                 ? "窗口 " + (root.chartWindowSec / 60) + " 分钟 · 最近 "
+                                                   + (root.chartWindowedSamples.length / 2 / 60).toFixed(1)
+                                                   + " 分钟 · " + (root.chartWindowedSamples.length >= root.chartWindowSec * 2
+                                                                  ? "采样已满窗" : "积累中")
                                                  : "采样中 — 曲线随时间积累")
                                               : "未连接 — 连接飞机后开始记录"
                                         font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                                         Layout.fillWidth: true; elide: Text.ElideRight
-                                        Layout.leftMargin: Theme.spaceSM
                                     }
                                 }
-                                // 低频动作行：清空采样 / 导出 / 序列配置 / 方案存档。
-                                // 动作语义彼此独立 → 间距分开（上方两排是互斥选择，
-                                // 保持连排药丸）。导出结果跟随本行显示，不再独占
-                                // 一行（2026-11-10 polish：省下的高度留给图）。
+                                // 低频动作行：清空采样 / 导出 CSV（序列配置与
+                                // 方案存档已迁设置页「遥测曲线」，2026-11-13）。
+                                // 动作语义彼此独立 → 间距分开。导出结果跟随本行
+                                // 显示，不独占一行（省下的高度留给图）。
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: Theme.spacePill
@@ -3901,30 +3751,6 @@ ApplicationWindow {
                                         Layout.preferredWidth: root.touchMode ? 84 : Math.round(64 * uiScale)
                                         baseColor: Theme.border
                                         onClicked: root.exportChartCsv()
-                                    }
-                                    // D2 序列配置：每序列 左轴/右轴/关闭 三态
-                                    ActionButton {
-                                        text: "序列配置"
-                                        implicitHeight: root.szSmall
-                                        font.pixelSize: Theme.fontCaption
-                                        Layout.preferredWidth: root.touchMode ? 80 : Math.round(64 * uiScale)
-                                        baseColor: Theme.border
-                                        onClicked: {
-                                            chartFieldConfigPopup.refreshFromDefs()
-                                            chartFieldConfigPopup.open()
-                                        }
-                                    }
-                                    // D3 方案存档：保存/导入（分享 = 发 json 文件）
-                                    ActionButton {
-                                        text: "方案存档"
-                                        implicitHeight: root.szSmall
-                                        font.pixelSize: Theme.fontCaption
-                                        Layout.preferredWidth: root.touchMode ? 80 : Math.round(64 * uiScale)
-                                        baseColor: Theme.border
-                                        onClicked: {
-                                            chartProfilePopup.refreshList()
-                                            chartProfilePopup.open()
-                                        }
                                     }
                                     // 导出结果反馈（成功/失败都走这里，与航线文件行同款模式）
                                     Text {
@@ -4874,34 +4700,10 @@ exit: PopupExitTransition { }
                                     width: controlFlick.width
                                     spacing: Theme.spaceMD
 
-                                    // D7 门禁常驻警示：SITL 控制开关开启期间持续可见。
-                                    // 风险场景是"测试时开了门禁，连真机时忘了关"——
-                                    // 环境变量级门禁本机可绕过（评估轮 R5），常驻
-                                    // 警示是低成本的操作级缓解；口令级门禁列为产品决策。
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        visible: flightControl.enabled
-                                        // 文案较长：窄右栏单行会溢出，改为可换行的高度自适应
-                                        implicitHeight: Math.max(30, sitlBannerText.implicitHeight + 10)
-                                        radius: Theme.radiusControl
-                                        color: Theme.alarmSurface
-                                        border.width: 1
-                                        border.color: Theme.danger
-
-                                        Text {
-                                            id: sitlBannerText
-                                            anchors {
-                                                left: parent.left; right: parent.right
-                                                leftMargin: Theme.spaceSM; rightMargin: Theme.spaceSM
-                                                verticalCenter: parent.verticalCenter
-                                            }
-                                            text: "控制功能已开启（PLANMAP_SITL_CONTROLS=1）— 真机调试须确认空域与人员安全；生产使用请移除该环境变量"
-                                            font.pixelSize: Theme.fontLabel
-                                            color: Theme.alarmText
-                                            wrapMode: Text.WordWrap
-                                            horizontalAlignment: Text.AlignHCenter
-                                        }
-                                    }
+                                    // D7 门禁常驻警示条已删（2026-11-13 用户决策）：
+                                    // 控制功能恒启用、不再有环境变量门禁，原红色横幅
+                                    // 若保留会永远常亮成噪音。安全提醒转移到动作确认框
+                                    //（"请确认空域与人员安全"）与页面标题行。
 
                                     // ================= 起飞前检查（P0 2026-11-04）=================
                                     // 聚合展示前置条件（只读，不改变任何门禁判定）：
@@ -5131,8 +4933,9 @@ exit: PopupExitTransition { }
                                                     color: root.vehicle && root.vehicle.armed
                                                            ? Theme.success : Theme.textSoft
                                                 }
-                                                // 页首常驻警示条已说明 SITL 门禁开启，
-                                                // 标题行不再重复同一句话；只在门禁关闭时提示
+                                                // 环境变量门禁已移除（2026-11-13），
+                                                // enabled 恒真；保留判定以防将来
+                                                // 重新引入门禁时漏提示
                                                 Text {
                                                     visible: !flightControl.enabled
                                                     text: "控制已关闭"
@@ -5512,7 +5315,11 @@ exit: PopupExitTransition { }
                                 Layout.fillWidth: true
                             }
                             Text {
-                                text: "当前连接必须是 SITL 仿真。此开关不会自动识别飞控类型。\n"
+                                // 文案真机化（2026-11-13 用户决策：不区分仿真/真机、
+                                // 移除环境变量门禁）：只说清指令后果与安全责任
+                                //（QGC 确认框惯例），不再提 SITL/环境变量
+                                text: "控制指令将直接下发到当前飞控，"
+                                      + "请确认空域与人员安全。\n"
                                       + "确认执行："
                                       + root.controlActionLabel(root.pendingControlAction)
                                       + (root.pendingControlAction === "takeoff"
@@ -6176,18 +5983,6 @@ exit: PopupExitTransition { }
             y: root.mapY(root.vehicle ? root.vehicle.lat : 0,
                          root.vehicle ? root.vehicle.lon : 0) - height / 2
 
-            // 轻微光晕用于把飞机从复杂底图中分离出来。
-            Rectangle {
-                anchors.centerIn: parent
-                width: 34
-                height: 34
-                radius: 17
-                color: "transparent"
-                border.width: 2
-                border.color: Theme.markerWhite
-                opacity: 0.9
-            }
-
             // 机标方向剪影（2026-10-27 用户参考图定稿：VehicleIcon 客机
             // 剪影，替代 2026-10-21 的矩形机身+双翼+尾杆拼装）。机头朝上
             // + 外层 rotation=heading+mapRotation（地图旋转后屏幕上机头
@@ -6267,35 +6062,18 @@ exit: PopupExitTransition { }
         // 地图状态提示簇（左上第二行起）：多条提示收进一个 Column，
         // 不可见项自动跳位 —— 各条独立锚到角标底部会互相重叠
         //（AGENTS：同锚点多 chip 必须收进容器，禁止互相锚定）。
-        // 顺序 = 因果优先级：先报"根本没配源"，再报"配了源但加载失败"。
         Column {
             anchors.left: parent.left
             anchors.top: mapInfoBadge.bottom; anchors.topMargin: Theme.spaceSM
             anchors.leftMargin: Theme.spaceSM
             spacing: Theme.spaceSM
 
-            // 天地图缺 tk（2026-11-06）：切到天地图源但未填 token 时，
-            // 瓦片层故意不发请求 → 地图空白。必须明确说明原因（真实状态
-            // 优先：空白地图不能变成无法解释的现象）
-            Rectangle {
-                visible: !root.mapSourceReady
-                width: tkHintText.width + 16; height: tkHintText.height + 6
-                color: Theme.overlay; radius: 8
-                border.width: 1; border.color: Theme.warning
-                Text {
-                    id: tkHintText
-                    anchors.centerIn: parent
-                    text: "天地图需填 tk（设置 → 地图 → 天地图 tk），当前无底图"
-                    font.pixelSize: Theme.fontLabel
-                    color: Theme.warning
-                }
-            }
-
             // 瓦片加载失败角标：失败 >0 时显示，提示可能原因与自愈入口。
             // 区分三种场景：服务端无该级别数据（海洋/无人区 z17+）、
             // 网络受限（限流/断网未缓存）、坏缓存（清缓存按钮自愈）。
+            // （原"天地图缺 tk"提示随天地图源退役，2026-11-13）
             Rectangle {
-                visible: root.mapSourceReady && root.tileFailCount > 0
+                visible: root.tileFailCount > 0
                 width: tileFailText.width + 16; height: tileFailText.height + 6
                 color: Theme.overlay; radius: 8
                 border.width: 1; border.color: Theme.warning
@@ -6426,17 +6204,15 @@ exit: PopupExitTransition { }
                     }
                 }
             }
-            // 底图源循环切换（P-distill：自控制页迁入——地图操作归位地图工具列）：
-            // 高德街道 → 高德卫星 → 天地图路网 → 天地图影像 → OSM 五态循环，
-            // S 键同；设置页可选默认源。缺天地图 tk 时提示去设置页填写
-            //（真实状态优先：不让"一片空白的地图"变成无法解释的现象）
+            // 底图图层切换（2026-11-16 用户决策：图源三种由设置页下拉选定，
+            // 地图工具列只在本源的「路网 / 卫星」两图层间切换——不再跨源
+            // 六态循环，S 键已删）
             MapToolButton {
                 toolScale: root.touchMode ? Math.max(1.375, root.uiScale) : root.uiScale
                 glyph: "◉"
-                toolTip: "底图源：" + root.mapSourceName
-                         + (!root.mapSourceReady ? "（需在设置页填天地图 tk）" : "")
-                         + "（点击切换，S 键同）"
-                onClicked: root.cycleMapSource()
+                toolTip: "图层：" + (root.mapLayer === "sat" ? "卫星" : "路网")
+                         + "（" + root.mapSourceName + "）— 点击切换路网/卫星"
+                onClicked: root.toggleMapLayer()
             }
             // 地图随航向旋转（QGC 式，2026-11-05）：机头恒朝上，航空惯例。
             // 需要有效航向；手动拧图（捏合）会退出本模式
@@ -6694,7 +6470,7 @@ exit: PopupExitTransition { }
             // 固定暗玻璃组（overlayDark/overlayBorder/overlayForeground/
             // overlayText，不随主题翻转——AGENTS 视频叠层约定）：随主题的
             // overlay 在浅色主题是白玻璃，压视频区浅灰底上白字直接消失。
-            // radius 与顶栏同语义 chip（videoTitleChip）对齐为 4。
+            // radius 与顶栏状态 chip 同语义对齐为 4。
             Rectangle {
                 id: videoHintBox
                 visible: (root.videoFloating || root.contentSwapped)
@@ -6728,12 +6504,13 @@ exit: PopupExitTransition { }
                 Text { id: videoStatusText; anchors.centerIn: parent
                        text: videoStream.statusText; font.pixelSize: Theme.fontLabel
                        color: Theme.overlayText }
-                // 点状态改地址：一键直连模式下唯一改地址入口（换图传 IP 场景）
+                // 点状态进设置页图传分类（2026-11-13 配置统一）：
+                // 换图传 IP / 传输模式 / 预设都在设置页，视频区只留状态
                 MouseArea {
                     id: videoStatusMouse
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: videoUrlDialog.open()
+                    onClicked: settingsPage.openPage("video")
                 }
             }
         }
@@ -6855,11 +6632,12 @@ exit: PopupExitTransition { }
         // 折叠态高度 32px 放不下 —— 隐藏，由角标承担"这是视频区"的标识。
         // 颜色必须走 Theme.textSecondary（对 bgDeep 5.7:1）：原 #555 只有 ~2.2:1，
         // 连大字 3:1 都不到，而这段恰是新用户唯一的接入引导。
-        // 按钮两态都在右上角（停靠态=右栏标题行右端、悬浮/互换/全屏态=视频
-        // 区右上角），设计图文案"点击右上角"对全部布局态均成立。
+        // 2026-11-13 图传配置统一：普通停靠态右上角不再有连接按钮，
+        // 引导语统一指向「系统设置 → 图传」（悬浮/互换/全屏态仍可点右上
+        // 角连接按钮，但同一句也成立——设置入口在任何布局态都在顶栏）。
         Text { anchors.centerIn: parent
                text: videoStream.decoderAvailable
-                     ? "图传区域\n点击右上角「连接图传」接入"
+                     ? "图传区域\n在「系统设置 → 图传」接入"
                      : "图传区域\n解码库未启用（third_party/ffmpeg 缺失）"
                horizontalAlignment: Text.AlignHCenter
                font.pixelSize: Theme.fontHeading; color: Theme.textSecondary
@@ -7275,12 +7053,30 @@ exit: PopupExitTransition { }
     // root 层无同名属性/id，此处 unqualified 解析到 context property，
     // 注入行改引中转属性即断环。
     readonly property var playbackController: playback
+    // ChartExporter 同理走中转：SettingsPage 自有同名属性会遮蔽 context
+    // property "chartExporter"，直接写 `chartExporter: chartExporter` 是
+    // 自引用绑定环（2026-11-13 曲线配置迁设置页时按 playback 的坑预防）
+    readonly property var chartExporterRef: chartExporter
     SettingsPage {
         id: settingsPage
         anchors.fill: parent
         z: 60
         store: appSettings
         currentVehicle: root.vehicle
+        // EKF 位定义单一真相注入（飞控信息分类的 EKF 矩阵消费）
+        ekfCells: root.ekfCellDefs
+        // 遥测曲线配置（2026-11-13 页签减负：曲线页只留看图）——
+        // 字段数组/时间窗注入回显，改动经 root.apply* 写回单一真相并持久化
+        chartWindowSec: root.chartWindowSec
+        chartAltFields: root.chartAltFields
+        chartVoltFields: root.chartVoltFields
+        chartLinkFields: root.chartLinkFields
+        chartVibFields: root.chartVibFields
+        chartExporter: root.chartExporterRef
+        applyChartWindowSec: root.applyChartWindowSec
+        applyChartFields: root.applyChartFields
+        exportChartProfile: root.exportChartProfile
+        importChartProfile: root.importChartProfile
         mapSource: root.mapSource
         uiScaleValue: root.uiScale
         // 图传预设：数据与落盘函数都归 main.qml（单一真相），设置页只做管理 UI
@@ -7396,12 +7192,8 @@ exit: PopupExitTransition { }
                 root.mapFullscreen = !root.mapFullscreen
         }
     }
-    // S：底图源循环（高德路网 → 高德卫星 → OSM，与工具列按钮同链路）
-    Shortcut {
-        sequence: "S"
-        enabled: root._windowShortcutEnabled
-        onActivated: root.cycleMapSource()
-    }
+    // S 键图源循环已删（2026-11-16 用户决策）：图源三种由设置页下拉选定，
+    // 图层由地图工具列按钮在当前源内切换。F 键保留。
     // M：测距工具开关（QGC 式量距；退出即清点，与 Esc 同语义）
     Shortcut {
         sequence: "M"
@@ -7541,6 +7333,10 @@ exit: PopupExitTransition { }
         anchors.centerIn: parent
         modal: true
         padding: 16
+        // 草稿可用性：hasDraft 是 Q_INVOKABLE（不建立绑定依赖），
+        // 每次打开对话框时刷新一次，供「恢复上次编辑」按钮的 enabled
+        property bool draftAvailable: false
+        onOpened: draftAvailable = missionFile.hasDraft(root.currentDroneKey)
         enter: PopupEnterTransition { }
 exit: PopupExitTransition { }
 
@@ -7606,6 +7402,28 @@ exit: PopupExitTransition { }
                     Layout.fillWidth: true
                     baseColor: Theme.border
                     onClicked: root.doLoadMission(missionNameField.text)
+                }
+            }
+
+            // 草稿手动恢复（2026-11-13）：启动与切机都不再自动恢复航线
+            //（地图保持干净现场），编辑内容仍按 2s 防抖自动落盘——
+            // 入口收在这里，规划不丢。hasDraft 是 Q_INVOKABLE 不建立
+            // 绑定依赖，打开对话框时刷新一次即可。
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSM
+                ActionButton {
+                    text: "恢复上次编辑"
+                    implicitHeight: root.touchMode ? 44 : 28; font.pixelSize: Theme.fontLabel
+                    Layout.fillWidth: true
+                    baseColor: Theme.border
+                    pressedColor: Theme.surfacePressed
+                    enabled: missionFileDialog.draftAvailable
+                    Accessible.name: "载入上次退出前自动保存的航线草稿"
+                    onClicked: {
+                        root.restoreDraft()
+                        missionFileDialog.close()
+                    }
                 }
             }
 
@@ -7742,13 +7560,6 @@ exit: PopupExitTransition { }
     function saveVideoPresets(list) {
         appSettings.videoPresetsJson = JSON.stringify(list)
     }
-    // ComboBox model 用 name 数组（两处下拉共用）
-    function videoPresetNames() {
-        var src = root.videoPresets()
-        var names = []
-        for (var i = 0; i < src.length; ++i) names.push(src[i].name)
-        return names
-    }
 
     // ---- 每机视频地址记忆（机群功能）----
     // 连接图传时把地址记到"当时的当前飞机"名下；机群面板点行切换时，
@@ -7779,154 +7590,11 @@ exit: PopupExitTransition { }
     // 每机呼号与机群切机入口已随恒单机化删除（2026-11-12）。
     // 每机视频地址记忆（fleetVideoJson）保留。
 
-    // ============ 视频连接对话框（M5 图传） ============
-    // 树莓派/机载相机输出 RTSP 流（rtsp://[user:pass@]host[:554]/path），
-    // 此处填地址与传输模式。也支持环境变量 PLANMAP_VIDEO_URL 预配置。
-    // 顶部"快速选择"从图传预设（设置页管理）一键填充，连接仍手动点。
-    Dialog {
-        id: videoUrlDialog
-        anchors.centerIn: parent
-        modal: true
-        visible: false
-        enter: PopupEnterTransition { }
-exit: PopupExitTransition { }
-        // 每次打开预填上次保存的配置（首次为空）
-        onOpened: {
-            videoUrlInput.text = appSettings.videoLastUrl
-            videoTransportBox.currentIndex =
-                appSettings.videoLastTransport === "udp" ? 1 : 0
-            videoUrlHint.text = ""
-        }
-        padding: 16
-        background: Rectangle {
-            color: Theme.surface
-            radius: 12
-            border.width: 1
-            border.color: Theme.borderStrong
-        }
-        contentItem: ColumnLayout {
-            implicitWidth: 380
-            spacing: Theme.spaceMD
-            Text {
-                text: "连接图传（RTSP / SRT）"
-                font.pixelSize: Theme.fontHeading; font.bold: true
-                color: Theme.textPrimary
-                Layout.fillWidth: true
-            }
-            Text {
-                text: "流地址支持两种协议：\n" +
-                      "srt://192.168.1.20:8890/stream （抗丢包，推荐无线链路）\n" +
-                      "rtsp://192.168.1.20:8554/stream （传输模式下拉选 tcp/udp）"
-                font.pixelSize: Theme.fontBody
-                color: Theme.textSecondary
-                wrapMode: Text.WordWrap
-                Layout.fillWidth: true
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.spaceSM
-                Text { text: "快速选择"; font.pixelSize: Theme.fontBody
-                       color: Theme.textSecondary }
-                // 图传预设（设置页管理）：选中即填充地址，连接仍手动点
-                // ThemeComboBox：与设置页同一表单词汇（镜像表面一致性）
-                ThemeComboBox {
-                    id: videoPresetBox
-                    model: root.videoPresetNames()
-                    currentIndex: -1
-                    implicitHeight: 30
-                    Layout.preferredWidth: 200
-                    // 空态引导：空模型下显示占位文案而非空白
-                    displayText: videoPresetBox.count === 0
-                                 ? "暂无预设（设置页可保存）"
-                                 : videoPresetBox.currentText
-                    onActivated: {
-                        var p = root.videoPresets()[index]
-                        if (!p) return
-                        videoUrlInput.text = p.url
-                        // srt 地址把传输模式下拉显示切到 srt 档（仅显示，
-                        // transport 对 srt:// 不生效——由前缀决定）
-                        if (p.url.toLowerCase().indexOf("srt://") === 0)
-                            videoTransportBox.currentIndex = 2
-                        videoUrlHint.text = ""
-                    }
-                }
-                Item { Layout.fillWidth: true }
-            }
-            // ThemeField：与设置页同一表单词汇（镜像表面一致性）
-            ThemeField {
-                id: videoUrlInput
-                Layout.fillWidth: true
-                implicitHeight: 30
-                text: videoStream.sourceUrl
-                placeholderText: "srt://<主机IP>:8890/stream 或 rtsp://<主机IP>:8554/stream"
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.spaceSM
-                Text { text: "传输模式"; font.pixelSize: Theme.fontBody; color: Theme.textSecondary }
-                // tcp 穿 NAT 稳；udp 低延迟需双向可达；srt 抗丢包（无线链路差时选它）
-                ThemeComboBox {
-                    id: videoTransportBox
-                    model: ["tcp", "udp", "srt"]
-                    currentIndex: 0
-                    implicitHeight: 30
-                    Layout.preferredWidth: 110
-                }
-                Item { Layout.fillWidth: true }
-            }
-            Text {
-                id: videoUrlHint
-                text: ""
-                font.pixelSize: Theme.fontLabel; color: Theme.danger
-                visible: text !== ""
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.spaceMD
-                Item { Layout.fillWidth: true }
-                ActionButton {
-                    text: "取消"
-                    implicitHeight: 30
-                    Layout.preferredWidth: 88
-                    font.pixelSize: Theme.fontBody
-                    baseColor: Theme.border
-                    onClicked: videoUrlDialog.close()
-                }
-                ActionButton {
-                    text: "连接"
-                    implicitHeight: 30
-                    Layout.preferredWidth: 88
-                    font.pixelSize: Theme.fontBody
-                    onClicked: {
-                        const url = videoUrlInput.text.trim()
-                        const lower = url.toLowerCase()
-                        if (lower.indexOf("rtsp://") !== 0
-                                && lower.indexOf("srt://") !== 0) {
-                            videoUrlHint.text = "地址需以 rtsp:// 或 srt:// 开头"
-                            return
-                        }
-                        videoUrlHint.text = ""
-                        // transport 是 Q_PROPERTY(WRITE)：QML 只能赋值属性，
-                        // 直接调 setTransportText() 会 TypeError（write 函数非 Q_INVOKABLE）
-                        // 传输模式下拉仅对 rtsp:// 生效——srt:// 由地址前缀决定
-                        if (lower.indexOf("rtsp://") === 0)
-                            videoStream.transport = videoTransportBox.currentText
-                        // 保存本次配置：下次点「连接图传」一键直连。
-                        // 同地址记到当前飞机名下（机群面板切机自动接入）
-                        appSettings.videoLastUrl = url
-                        appSettings.videoLastTransport =
-                            lower.indexOf("srt://") === 0
-                                ? "srt" : videoTransportBox.currentText
-                        root.saveFleetVideoUrl(root.activeDroneSysid, url)
-                        videoUrlDialog.close()
-                        videoStream.start(url)
-                    }
-                }
-            }
-        }
-    }
+    // ============ 图传配置入口（2026-11-13 统一到设置页）============
+    // 原「连接图传」对话框（地址 + 传输模式 + 预设 + 连接）已删：
+    // 地址/传输模式/预设/连接/断开全部收进「系统设置 → 图传」分类，
+    // 视频区状态 chip 与顶栏均不再弹配置层（单一配置入口，避免两套表单
+    // 双份维护）。视频区的连接/断开快捷按钮仍保留（纯动作，不配置）。
 
     // ============ 离线包（瓦片预下载）对话框 ============
     // 把当前地图中心周边 radiusKm 范围、zoomMin..zoomMax 的瓦片
@@ -8222,295 +7890,13 @@ exit: PopupExitTransition { }
         onOpened: exitCancelButton.forceActiveFocus()
     }
 
-    // ============ 曲线序列配置弹窗（D2 交互自定义）============
-    // 每条序列三态：左轴 / 右轴 / 关闭。读写目标 = root 级 chartXxxFields
-    //（单一真相），改动即持久化（Qt.labs.settings）并经 fields 引用变化
-    // 触发组件内重绘。
-    Dialog {
-        id: chartFieldConfigPopup
-        anchors.centerIn: parent
-        modal: true
-        visible: false
-        enter: PopupEnterTransition { }
-exit: PopupExitTransition { }
-        padding: 16
-        background: Rectangle {
-            color: Theme.surface
-            radius: 12
-            border.width: 1
-            border.color: Theme.borderStrong
-        }
+    // ============ 曲线序列配置（2026-11-13 迁设置页「遥测曲线」）============
+    // 原 Dialog 已删除：每序列 左轴/右轴/关闭 三态改由设置页直接操作注入的
+    // chartXxxFields，回调 root.applyChartFields(group, defs) 赋值并持久化。
+    // 曲线页只留看图（视图切换/清空采样/导出 CSV）。
 
-        // 打开时自增，强制 delegate 行重估（defs 是可变数组，成员原地改
-        // 不触发绑定，用版本号门控刷新）
-        property int rev: 0
-        function refreshFromDefs() { rev++ }
-
-        function defsOf(group) {
-            return group === "alt" ? root.chartAltFields
-                 : group === "volt" ? root.chartVoltFields
-                 : group === "link" ? root.chartLinkFields
-                 : root.chartVibFields
-        }
-
-        function reassign(group, defs) {
-            var copy = defs.slice()
-            if (group === "alt") root.chartAltFields = copy
-            else if (group === "volt") root.chartVoltFields = copy
-            else if (group === "link") root.chartLinkFields = copy
-            else root.chartVibFields = copy
-            root.saveChartConfig()
-        }
-
-        // 三态切换：目标轴与当前相同 → 视为再点一次"关"防误触？不——
-        // 直接设为目标态；"关闭"是显式选项。enabled 与 axis 一并写齐。
-        function setAxis(group, index, axis) {
-            var defs = defsOf(group)
-            if (index < 0 || index >= defs.length) return
-            defs[index].axis = axis
-            defs[index].enabled = axis !== "off"
-            reassign(group, defs)
-            rev++
-        }
-
-        contentItem: ColumnLayout {
-            implicitWidth: 400
-            spacing: Theme.spaceMD
-
-            Text { text: "曲线序列配置"
-                   font.pixelSize: Theme.fontHeading; font.bold: true; color: Theme.textPrimary
-                   Layout.fillWidth: true }
-            Text {
-                text: "每条序列可选 左轴 / 右轴 / 关闭。配置自动记忆，重启恢复；"
-                      + "图例色块也可直接开关序列。"
-                font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                wrapMode: Text.WordWrap; Layout.fillWidth: true
-            }
-
-            Repeater {
-                model: [
-                    { key: "alt",  title: "相对高度 / 地速" },
-                    { key: "volt", title: "电池电压 / 剩余" },
-                    { key: "link", title: "链路 RSSI" },
-                    { key: "vib",  title: "机体振动" }
-                ]
-                delegate: ColumnLayout {
-                    id: cfgGroup
-                    readonly property string groupKey: modelData.key
-                    readonly property string groupTitle: modelData.title
-                    Layout.fillWidth: true
-                    spacing: Theme.spaceXS
-
-                    Text { text: cfgGroup.groupTitle
-                           font.pixelSize: Theme.fontLabel; color: Theme.textSecondary }
-
-                    Repeater {
-                        model: chartFieldConfigPopup.defsOf(cfgGroup.groupKey).length
-                        delegate: RowLayout {
-                            readonly property var def: {
-                                chartFieldConfigPopup.rev   // 版本门控：强制重估
-                                return chartFieldConfigPopup.defsOf(cfgGroup.groupKey)[index]
-                            }
-                            readonly property bool off: def.enabled === false
-                            readonly property bool onL: !off && def.axis === "l"
-                            readonly property bool onR: !off && def.axis === "r"
-                            Layout.fillWidth: true
-                            spacing: Theme.spacePill
-
-                            Rectangle {
-                                width: 9; height: 9; radius: 2
-                                color: off ? "transparent" : def.color
-                                border.color: def.color
-                                opacity: off ? 0.45 : 1.0
-                            }
-                            Text {
-                                text: def.name + "（" + def.unit + "）"
-                                font.pixelSize: Theme.fontBody; color: Theme.textPrimary
-                                Layout.preferredWidth: 120
-                                elide: Text.ElideRight
-                            }
-                            ActionButton {
-                                text: "左轴"
-                                implicitHeight: root.szTiny
-                                font.pixelSize: Theme.fontCaption
-                                Layout.preferredWidth: root.touchMode ? 60 : Math.round(44 * uiScale)
-                                baseColor: onL ? Theme.accent : Theme.border
-                                onClicked: chartFieldConfigPopup.setAxis(
-                                               cfgGroup.groupKey, index, "l")
-                            }
-                            ActionButton {
-                                text: "右轴"
-                                implicitHeight: root.szTiny
-                                font.pixelSize: Theme.fontCaption
-                                Layout.preferredWidth: root.touchMode ? 60 : Math.round(44 * uiScale)
-                                baseColor: onR ? Theme.accent : Theme.border
-                                onClicked: chartFieldConfigPopup.setAxis(
-                                               cfgGroup.groupKey, index, "r")
-                            }
-                            ActionButton {
-                                text: "关闭"
-                                implicitHeight: root.szTiny
-                                font.pixelSize: Theme.fontCaption
-                                Layout.preferredWidth: root.touchMode ? 60 : Math.round(44 * uiScale)
-                                baseColor: off ? Theme.danger : Theme.border
-                                onClicked: chartFieldConfigPopup.setAxis(
-                                               cfgGroup.groupKey, index,
-                                               off ? def.axis === "l" ? "l" : "r" : "off")
-                            }
-                        }
-                    }
-                }
-            }
-
-            ActionButton {
-                text: "关闭"
-                implicitHeight: root.touchMode ? 44 : 28
-                Layout.fillWidth: true
-                font.pixelSize: Theme.fontLabel
-                baseColor: Theme.border
-                onClicked: chartFieldConfigPopup.close()
-            }
-        }
-    }
-
-    // ============ 配置存档弹窗（D3 保存与分享）============
-    // 保存 = exportProfile 落 JSON 到 文档/PlanMap（发文件即分享）；
-    // 导入 = 按名字选择已存档配置。名字白名单由 C++ sanitizeProfileName 收口。
-    Dialog {
-        id: chartProfilePopup
-        anchors.centerIn: parent
-        modal: true
-        visible: false
-        enter: PopupEnterTransition { }
-exit: PopupExitTransition { }
-        padding: 16
-        background: Rectangle {
-            color: Theme.surface
-            radius: 12
-            border.width: 1
-            border.color: Theme.borderStrong
-        }
-
-        property var profiles: []
-        function refreshList() {
-            profiles = chartExporter.listProfiles()
-        }
-
-        contentItem: ColumnLayout {
-            implicitWidth: 420
-            spacing: Theme.spaceMD
-
-            Text { text: "曲线方案存档"
-                   font.pixelSize: Theme.fontHeading; font.bold: true; color: Theme.textPrimary
-                   Layout.fillWidth: true }
-            Text {
-                text: "保存当前时间窗与序列配置为命名方案；分享时把"
-                      + " 文档/PlanMap 下的对应 .json 文件发给对方即可。"
-                font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                wrapMode: Text.WordWrap; Layout.fillWidth: true
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.spacePill
-                // ThemeField：统一表单词汇（含悬停边框态）
-                ThemeField {
-                    id: profileNameField
-                    Layout.fillWidth: true
-                    placeholderText: "存档名（中文/字母/数字/连字符）"
-                }
-                ActionButton {
-                    text: "保存当前配置"
-                    implicitHeight: root.touchMode ? 44 : 28
-                    font.pixelSize: Theme.fontCaption
-                    enabled: profileNameField.text.trim() !== ""
-                    baseColor: Theme.accentDeep; pressedColor: Theme.accent
-                    onClicked: {
-                        root.exportChartProfile(profileNameField.text.trim())
-                        chartProfilePopup.refreshList()
-                    }
-                }
-            }
-
-            // 存档列表（时间倒序，listProfiles 已排序）
-            ListView {
-                id: profileList
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(220,
-                    Math.max(1, chartProfilePopup.profiles.length) * 34 + 6)
-                clip: true
-                spacing: Theme.spaceXS
-                model: chartProfilePopup.profiles
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar { }
-
-                delegate: RowLayout {
-                    width: profileList.width
-                    spacing: Theme.spacePill
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 0
-                        Text {
-                            text: modelData.name
-                            font.pixelSize: Theme.fontBody; color: Theme.textPrimary
-                            elide: Text.ElideMiddle
-                            Layout.fillWidth: true
-                        }
-                        Text {
-                            text: modelData.modified
-                            font.pixelSize: Theme.fontCaption; color: Theme.textSecondary
-                        }
-                    }
-                    ActionButton {
-                        text: "载入"
-                        implicitHeight: root.szTiny
-                        font.pixelSize: Theme.fontCaption
-                        Layout.preferredWidth: root.touchMode ? 60 : Math.round(44 * uiScale)
-                        baseColor: Theme.accentDeep; pressedColor: Theme.accent
-                        onClicked: {
-                            if (root.importChartProfile(modelData.name))
-                                chartProfilePopup.close()
-                        }
-                    }
-                    ActionButton {
-                        text: "删除"
-                        implicitHeight: root.szTiny
-                        font.pixelSize: Theme.fontCaption
-                        Layout.preferredWidth: root.touchMode ? 60 : Math.round(44 * uiScale)
-                        baseColor: Theme.border
-                        onClicked: {
-                            chartExporter.deleteProfile(modelData.name)
-                            chartProfilePopup.refreshList()
-                        }
-                    }
-                }
-
-                Text {
-                    anchors.centerIn: parent
-                    visible: chartProfilePopup.profiles.length === 0
-                    text: "暂无存档 — 输入名字后点\"保存当前配置\""
-                    font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                }
-            }
-
-            // 结果反馈（保存/载入/删除共用，C++ lastMessage 收口）
-            Text {
-                Layout.fillWidth: true
-                visible: chartExporter.lastMessage !== ""
-                text: chartExporter.lastMessage
-                font.pixelSize: Theme.fontCaption
-                color: chartExporter.lastOk ? Theme.success : Theme.danger
-                elide: Text.ElideMiddle
-            }
-
-            ActionButton {
-                text: "关闭"
-                implicitHeight: root.touchMode ? 44 : 28
-                Layout.fillWidth: true
-                font.pixelSize: Theme.fontLabel
-                baseColor: Theme.border
-                onClicked: chartProfilePopup.close()
-            }
-        }
-    }
+    // ============ 曲线方案存档（2026-11-13 迁设置页「遥测曲线」）============
+    // 原 Dialog 已删除：保存/载入/删除改由设置页消费注入的 chartExporter 与
+    // root.exportChartProfile / root.importChartProfile —— 存档文件语义不变
+    //（文档/PlanMap 下的 .json，发文件即分享）。
 }

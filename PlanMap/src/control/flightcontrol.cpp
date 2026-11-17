@@ -41,7 +41,7 @@ FlightControl::FlightControl(LinkManager *links, VehicleRegistry *registry,
 {
     m_statusText = enabled
         ? QStringLiteral("等待 MAVLink 链路")
-        : QStringLiteral("控制功能未启用，仅限 SITL：请设置 PLANMAP_SITL_CONTROLS=1");
+        : QStringLiteral("控制功能未启用");
     m_timeoutTimer.setSingleShot(true);
     connect(&m_timeoutTimer, &QTimer::timeout,
             this, &FlightControl::onTimeout);
@@ -73,7 +73,7 @@ bool FlightControl::canControl() const
 QString FlightControl::blockReason() const
 {
     if (!m_enabled) {
-        return QStringLiteral("控制功能未启用，仅限 SITL");
+        return QStringLiteral("控制功能未启用");
     }
     if (m_busy) {
         return QStringLiteral("上一条控制指令仍在等待确认");
@@ -277,7 +277,7 @@ void FlightControl::clearStatus()
     m_statusCode = Idle;
     m_statusText = m_enabled
         ? QStringLiteral("暂无控制命令")
-        : QStringLiteral("控制功能未启用，仅限 SITL");
+        : QStringLiteral("控制功能未启用");
     m_lastCommand.clear();
     emit stateChanged();
 }

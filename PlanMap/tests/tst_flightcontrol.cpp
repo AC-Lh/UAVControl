@@ -212,11 +212,13 @@ struct Harness
 
 void TestFlightControl::controlsAreDisabledWithoutExplicitSitlOptIn()
 {
+    // 运行时门禁恒启用（2026-11-13 移除环境变量入口），但控制类的
+    // enabled 形参保留：本用例经构造注入禁用态，验证门禁逻辑本身不退化
     Harness harness(false);
 
     QVERIFY(!harness.control.enabled());
     QVERIFY(!harness.control.arm());
-    QVERIFY(harness.control.statusText().contains(QStringLiteral("SITL")));
+    QVERIFY(harness.control.statusText().contains(QStringLiteral("未启用")));
 }
 
 void TestFlightControl::rejectsCommandsWithoutConnectedVehicle()

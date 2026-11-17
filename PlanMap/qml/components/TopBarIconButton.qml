@@ -40,14 +40,16 @@ Rectangle {
     // 图标（2026-10-21 二次换版）：Segoe MDL2 Assets 系统图标字体字形
     //（E713 设置齿轮 / E7E8 电源）——Windows 10+ 系统必带（本应用仅部署
     // Windows），字体栅格化的专业矢量图标，观感优于此前 Rectangle 拼装
-    //（方齿齿轮）与更早的 Canvas 手绘；颜色绑定悬停态自动跟随
+    //（方齿齿轮）与更早的 Canvas 手绘；颜色绑定悬停态自动跟随。
+    // 2026-11-13 顶栏图标优化：14→15px（顶栏 32 高下更易辨认），常态色
+    // textSecondary→textSoft（对 chrome 底对比更高，悬停仍提亮一档）。
     Text {
         id: icon
         anchors.centerIn: parent
         font.family: "Segoe MDL2 Assets"
-        font.pixelSize: Math.round(14 * Theme.screenScale)
+        font.pixelSize: Math.round(15 * Theme.screenScale)
         text: root.iconType === "gear" ? "\uE713" : "\uE7E8"
-        color: hover.pressed || hover.containsMouse ? Theme.textPrimary : Theme.textSecondary
+        color: hover.pressed || hover.containsMouse ? Theme.textPrimary : Theme.textSoft
         Behavior on color { ColorAnimation { duration: 90 } }
     }
 

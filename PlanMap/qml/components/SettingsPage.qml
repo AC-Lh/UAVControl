@@ -1,6 +1,8 @@
 import QtQuick 2.12
 import QtQuick.Controls 2.12
 import QtQuick.Layouts 1.12
+// 飞行时间格式化单一真相（h:mm:ss）：飞控信息分类的系统运行计时消费
+import "TimeFmt.js" as TimeFmt
 
 // ============ 系统设置页（交互参照 QGroundControl 设置中心）============
 //
@@ -26,8 +28,8 @@ import QtQuick.Layouts 1.12
 // 布局响应（impeccable layout）：设置行 Layout.fillWidth，窄窗口自动压缩；
 // 内容列宽上限 640×screenScale（说明文字 ~50 中文字/行的阅读量测），左对齐
 // 不居中；分节间距走 Theme.spaceXL（与节内 spaceSM 成 3× 节律）；侧栏
-// 190×screenScale（含内边距仍留 >120px 给内容区，窗口下限 1024 时
-// 内容区 ≈ 800px，不会出现横滚）。
+// 200×screenScale（含内边距仍留 >120px 给内容区，窗口下限 1024 时
+// 内容区 ≈ 780px，不会出现横滚）。
 Rectangle {
     id: root
 
@@ -54,6 +56,27 @@ Rectangle {
     // ---- 注入（实例化处绑定）----
     property var store: null              // Qt.labs.settings 对象（落盘真相）
     property var currentVehicle: null     // 当前在控飞机（main.qml 注入，传感器兼容面板只读）
+    // EKF 位定义（2026-11-13 飞控核心卡迁入）：单一真相在 main.qml
+    // root.ekfCellDefs，本页只消费——不复制位表（防两处漂移）
+    property var ekfCells: []
+    // ---- 遥测曲线配置（2026-11-13 自曲线页迁入）----
+    // 字段数组/时间窗的回显来源，改动一律经 apply* 回调写回 main.qml
+    //（单一真相 + 持久化），本页不直接持有运行态。
+    property int chartWindowSec: 300
+    property var chartAltFields: []
+    property var chartVoltFields: []
+    property var chartLinkFields: []
+    property var chartVibFields: []
+    // ChartExporter（C++ context property 经 main.qml 中转注入）：方案存档
+    property var chartExporter: null
+    property var applyChartWindowSec: null
+    property var applyChartFields: null
+    property var exportChartProfile: null
+    property var importChartProfile: null
+    // 序列配置版本号：字段数组内容原地改不建立绑定依赖，用计数强制重估
+    //（与 chartFieldConfigPopup 旧实现的 rev 同惯例）
+    property int chartCfgRev: 0
+    property var chartProfiles: []
     property string mapSource: "gaode_road"  // 运行态回显（main.qml 绑定，QGC 式多源）
     property real uiScaleValue: 1.0       // 界面缩放展示（main.qml 绑定 uiScale）
     // 图传预设：数据与落盘函数归 main.qml（单一真相），本页只做管理 UI。
@@ -90,11 +113,21 @@ Rectangle {
         }
     }
 
-    function openPage() {
+    // categoryKey（可选）：按分类 key 直达（如 "video" 图传）——主界面
+    // 图传状态 chip / 首次连接等入口统一跳这里（2026-11-13 图传配置
+    // 统一收进设置页）；缺省仍回「通用」。
+    function openPage(categoryKey) {
         refreshCacheSize()
         refreshRecordings()   // 回放列表：进设置页时按当前录像目录刷新
+        refreshChartProfiles()  // 曲线方案存档：进页重载（Q_INVOKABLE 不自动刷新）
         visible = true
-        categoryList.currentIndex = 0
+        var idx = 0
+        if (categoryKey) {
+            for (var i = 0; i < categories.length; ++i) {
+                if (categories[i].key === categoryKey) { idx = i; break }
+            }
+        }
+        categoryList.currentIndex = idx
         categoryList.forceActiveFocus()
     }
 
@@ -123,6 +156,37 @@ Rectangle {
     function fmtMs(ms) {
         var s = Math.max(0, Math.round(ms / 1000))
         return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2)
+    }
+
+    // ---- 遥测曲线配置辅助（2026-11-13 自曲线页迁入）----
+    function chartGroupDefs(group) {
+        chartCfgRev   // 版本依赖：数组内容原地改后强制重估
+        return group === "alt" ? chartAltFields
+             : group === "volt" ? chartVoltFields
+             : group === "link" ? chartLinkFields
+             : chartVibFields
+    }
+    function chartDefOf(group, index) {
+        var defs = chartGroupDefs(group)
+        return index >= 0 && index < defs.length ? defs[index] : null
+    }
+    // 单序列三态切换：只改目标项，其余保持——副本交回 main.qml 赋值持久化
+    function setChartAxis(group, index, axis) {
+        var src = chartGroupDefs(group)
+        if (index < 0 || index >= src.length) return
+        var copy = []
+        for (var i = 0; i < src.length; ++i) {
+            var d = src[i]
+            copy.push({ key: d.key, name: d.name, color: d.color, unit: d.unit,
+                        axis: i === index ? axis : d.axis,
+                        enabled: i === index ? axis !== "off" : d.enabled !== false })
+        }
+        if (applyChartFields) applyChartFields(group, copy)
+        chartCfgRev++
+    }
+    // 方案存档列表：listProfiles 是 Q_INVOKABLE，不自动刷新——进页/增删后显式重载
+    function refreshChartProfiles() {
+        chartProfiles = chartExporter ? chartExporter.listProfiles() : []
     }
 
     function refreshCacheSize() {
@@ -184,19 +248,31 @@ Rectangle {
     }
 
     // ---- 分类定义（sidebar 与内容页共用一份顺序）----
+    // group 字段只服务侧栏分组节律（2026-11-13）：与内容区 spaceXL 分节
+    // 同构的三段心智（常规/飞行/系统），不参与内容页与 headerBar desc 逻辑。
+    // desc 长度以侧栏「大字」字号档为准：侧栏宽 200×screenScale 扣内边距
+    // 后约 160px，dataScale 1.25 下中文 15px/字——控制在 8 个汉字当量内，
+    // 否则 elide 截断（用户实测反馈的溢出源）
     readonly property var categories: [
-        { key: "general", name: "通用",   desc: "外观与显示" },
-        { key: "map",     name: "地图",   desc: "底图与缓存" },
-        { key: "video",   name: "图传",   desc: "RTSP/SRT 视频接入" },
-        { key: "replay",  name: "视频回放", desc: "图传录像与回放" },
-        { key: "link",    name: "数传链路", desc: "UDP/串口多链路管理" },
-        { key: "sensor",  name: "传感器", desc: "罗盘与校准" },
-        { key: "params",  name: "飞控参数", desc: "读取与写入飞控参数" },
+        { key: "general", name: "通用",   desc: "外观与显示", group: "常规设置" },
+        { key: "map",     name: "地图",   desc: "底图与缓存", group: "常规设置" },
+        { key: "video",   name: "图传",   desc: "RTSP/SRT 接入", group: "常规设置" },
+        { key: "replay",  name: "视频回放", desc: "录像与回放", group: "常规设置" },
+        { key: "link",    name: "数传链路", desc: "UDP/串口链路", group: "飞行配置" },
+        { key: "sensor",  name: "传感器", desc: "罗盘与校准", group: "飞行配置" },
+        { key: "params",  name: "飞控参数", desc: "参数读写", group: "飞行配置" },
+        // 飞控信息（2026-11-13）：原主界面详情「飞控核心」卡迁入——固件/
+        // 硬件/EKF 融合/运行计时/EKF 矩阵属地面诊断信息，不参与飞行扫读；
+        // 恒为 "—" 的占位行（CPU/RAM/温度/黑匣子）随卡退役。
+        { key: "fcInfo",  name: "飞控信息", desc: "固件与 EKF", group: "飞行配置" },
+        // 遥测曲线（2026-11-13 页签减负）：时间窗/序列轴/方案存档迁入——
+        // 曲线页只留看图，配置属低频操作
+        { key: "chart",   name: "遥测曲线", desc: "窗口与序列", group: "飞行配置" },
         // 快捷键一览（2026-11-05）：全库 11 组全局快捷键此前没有任何
         // 界面入口，操作员只能靠记忆或翻文档。只读展示——改键位要动
         // main.qml 的 Shortcut 声明，超出设置页职责。
-        { key: "shortcut", name: "快捷键", desc: "键盘操作一览" },
-        { key: "about",   name: "关于",   desc: "版本与部署信息" }
+        { key: "shortcut", name: "快捷键", desc: "键位一览", group: "系统" },
+        { key: "about",   name: "关于",   desc: "版本与部署", group: "系统" }
     ]
 
     // ============ 头部：返回 + 标题 ============
@@ -253,8 +329,11 @@ Rectangle {
         id: sidebar
         anchors { top: headerBar.bottom; left: parent.left; bottom: parent.bottom }
         // 宽度随 screenScale 缩放：4K 下内容整体放大时侧栏同比例，
-        // 否则内容/侧栏字号比例失衡（原 190 固定值）
-        width: Math.round(190 * Theme.screenScale)
+        // 否则内容/侧栏字号比例失衡（原 190 固定值）。
+        // 200（4pt 网格）：190 下最长描述「RTSP/SRT 接入」在「大字」
+        // 数据字号档（dataScale 1.25）会被 elide 截断——侧栏须容得下
+        // 字号档的最大档，而不是只按标准档定宽
+        width: Math.round(200 * Theme.screenScale)
         color: Theme.surface
 
         Rectangle {
@@ -278,7 +357,21 @@ Rectangle {
             delegate: ItemDelegate {
                 id: categoryDelegate
                 width: categoryList.width
-                height: Math.round(44 * Theme.screenScale)
+                // 组头（2026-11-13 侧栏分组）：与本类前一项 group 不同时（含
+                // 首项）在项顶显示分组标签。组头是 delegate 的一部分而非独立
+                // 项——ListView 的 index 语义不变，键盘导航与 contentStack 的
+                // currentIndex 直取（契约锚定）零影响。
+                readonly property bool isGroupStart: index === 0
+                    || modelData.group !== root.categories[index - 1].group
+                // 高度不固定，由 contentItem 撑开（AbstractButton 的
+                // implicitHeight = contentItem.implicitHeight + padding）。
+                // 固定行高是溢出根源：名称/描述字号受 dataScale 影响，
+                // 「大字」档 caption 涨 25%，48/64 的定高档必然裁字；
+                // 且组头行比普通行多一行，两档本身高度就不同。
+                padding: Theme.spaceSM
+                leftPadding: Theme.spaceMD
+                // 右侧留出滚动条覆盖带（overlay 滚动条压在内容右缘）
+                rightPadding: Theme.spaceMD
                 highlighted: ListView.isCurrentItem
                 hoverEnabled: true
 
@@ -290,21 +383,47 @@ Rectangle {
                     border.width: ListView.isCurrentItem ? 1 : 0
                     border.color: Theme.border
                     Behavior on color { ColorAnimation { duration: 90 } }
+
+                    // 左缘 accent 竖条：桌面导航惯例的"当前位置"海锚
+                    //（底色变化之外的一眼可辨指示，3px 平色，军标克制）。
+                    // 上下缩进 radiusControl 避开圆角弧线。
+                    Rectangle {
+                        visible: categoryDelegate.ListView.isCurrentItem
+                        x: Theme.spaceXS
+                        y: Theme.radiusControl
+                        width: 3
+                        height: parent.height - 2 * Theme.radiusControl
+                        radius: 1
+                        color: Theme.accent
+                    }
                 }
 
                 contentItem: ColumnLayout {
                     spacing: Theme.spaceTight
+                    Text {
+                        visible: categoryDelegate.isGroupStart
+                        text: modelData.group
+                        font.pixelSize: Theme.fontCaption
+                        color: Theme.textSecondary
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        Layout.bottomMargin: Theme.spaceXS
+                    }
                     Text {
                         text: modelData.name
                         font.pixelSize: Theme.fontEmphasis
                         font.bold: categoryDelegate.ListView.isCurrentItem
                         color: categoryDelegate.ListView.isCurrentItem
                                ? Theme.textPrimary : Theme.textSoft
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
                     }
                     Text {
                         text: modelData.desc
                         font.pixelSize: Theme.fontCaption
                         color: Theme.textSecondary
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
                     }
                 }
 
@@ -587,8 +706,10 @@ Rectangle {
                         }
                         // ---- 详情页模块显示（P-distill 迁移模块的可见性偏好）----
                         // 关闭 = 模块不渲染（省 Canvas/图表开销），非仅视觉隐藏。
-                        // 三档药丸即时生效并持久化；数据本体仍在详情页，这里只管
-                        // "要不要显示"。
+                        // 药丸即时生效并持久化；数据本体仍在详情页，这里只管
+                        // "要不要显示"。机队列表开关已退役（2026-10-20）；EKF
+                        // 矩阵开关随飞控核心卡迁入本页「飞控信息」而退役
+                        //（2026-11-13：设置页是诊断场景，矩阵恒显示）。
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSM
@@ -599,15 +720,11 @@ Rectangle {
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: Theme.spacePill
-                                // 两个开关药丸单行排布（impeccable layout）：同类
-                                // 选项一行扫视，窄窗口 Flow 自动折行；机队列表开关
-                                // 已退役（2026-10-20 设计图定稿：详情仅五卡）
                                 Flow {
                                     spacing: Theme.spacePill
                                     Repeater {
                                         model: [
-                                            { label: "电池对比条", key: "showBatteryBars" },
-                                            { label: "EKF 矩阵", key: "showEkfMatrix" }
+                                            { label: "电池对比条", key: "showBatteryBars" }
                                         ]
                                         delegate: ActionButton {
                                             text: modelData.label
@@ -615,7 +732,7 @@ Rectangle {
                                             implicitHeight: Math.round(28 * Theme.screenScale)
                                             font.pixelSize: Theme.fontBody
                                             // Flow 非 Layout：Layout.* 附加属性无效，
-                                            // 定宽用显式 width（三颗药丸等宽对齐）
+                                            // 定宽用显式 width（药丸等宽对齐）
                                             width: Math.round(96 * Theme.screenScale)
                                             checked: store ? store[modelData.key] : true
                                             baseColor: Theme.border; pressedColor: Theme.surfacePressed
@@ -708,78 +825,30 @@ Rectangle {
                             Text { text: "图源"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
                                    Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            // 五源用 Flow 自动折行：640px 内容区放不下五个时
-                            // 第二行续排，窄窗口也不挤压（AGENTS：同锚点多 chip
-                            // 必须收进能跳位的容器）
-                            Flow {
-                                Layout.fillWidth: true
-                                spacing: Theme.spacePill
-                                Repeater {
-                                    // QGC 式多源（2026-11-05；2026-11-06 加天地图；
-                                    // 2026-11-11 加 Bing/Google）：高德两源为 GCJ-02
-                                    // 瓦片，天地图/OSM/Bing/Google 为 WGS84 瓦片
-                                    //（与飞控同基准，无国内偏移）
-                                    model: [
-                                        { label: "高德街道",   value: "gaode_road" },
-                                        { label: "高德卫星",   value: "gaode_sat" },
-                                        { label: "天地图路网", value: "tianditu_road" },
-                                        { label: "天地图影像", value: "tianditu_sat" },
-                                        { label: "OSM",       value: "osm" },
-                                        { label: "Google街道", value: "google_road" },
-                                        { label: "Google卫星", value: "google_sat" },
-                                        { label: "Bing街道",  value: "bing_road" },
-                                        { label: "Bing卫星",  value: "bing_sat" }
-                                    ]
-                                    delegate: ActionButton {
-                                        text: modelData.label
-                                        implicitHeight: Math.round(28 * Theme.screenScale)
-                                        font.pixelSize: Theme.fontBody
-                                        Layout.preferredWidth: Math.round(98 * Theme.screenScale)
-                                        checked: root.mapSource === modelData.value
-                                        baseColor: Theme.border; pressedColor: Theme.surfacePressed
-                                        checkedColor: Theme.accentDeep
-                                        onClicked: root.setMapSourceRequested(modelData.value)
-                                    }
+                            // 三种源下拉（2026-11-16 用户决策）：完整组合有六种
+                            // （源 × 图层），但本页只选瓦片后端；路网/卫星由地图
+                            // 工具列「图层」按钮在当前源内切换——切源保持当前图层
+                            ThemeComboBox {
+                                id: mapSourceBox
+                                model: ["高德", "Google", "Bing"]
+                                currentIndex: root.mapSource.indexOf("google_") === 0 ? 1
+                                            : root.mapSource.indexOf("bing_") === 0 ? 2
+                                            : 0
+                                Layout.preferredWidth: Math.round(140 * Theme.screenScale)
+                                Accessible.name: "底图源"
+                                onActivated: {
+                                    var providers = ["gaode", "google", "bing"]
+                                    var layer = root.mapSource.indexOf("_sat") > 0
+                                                ? "sat" : "road"
+                                    root.setMapSourceRequested(providers[currentIndex]
+                                                               + "_" + layer)
                                 }
                             }
+                            Item { Layout.fillWidth: true }
                         }
                         Text {
-                            text: "启动时恢复上次使用的图源；地图工具列「底图源」按钮与 S 键与本项实时联动。高德为 GCJ-02 瓦片（由投影边界自动换算）；天地图、OSM、Bing、Google 为 WGS84 瓦片，与飞控遥测同基准，航点无偏移。Bing 中国节点境内一般直连可用；Google 境内通常需代理网络。"
+                            text: "启动时恢复上次使用的图源与图层。地图工具列「图层」按钮在当前图源的路网/卫星间切换（S 键已移除）。高德为 GCJ-02 瓦片（由投影边界自动换算）；Bing、Google 为 WGS84 瓦片，与飞控遥测同基准，航点无偏移。Bing 中国节点境内一般直连可用；Google 境内通常需代理网络。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                        // ---- 天地图访问令牌（2026-11-06）----
-                        // 仅当前图源需要 tk 时显示，避免给不用天地图的用户
-                        // 增加无关表单负担（主页控件减负原则）
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            visible: root.mapSource === "tianditu_road"
-                                     || root.mapSource === "tianditu_sat"
-                            Text { text: "天地图 tk"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            ThemeField {
-                                Layout.fillWidth: true
-                                placeholderText: "在 tianditu.gov.cn 免费申请后粘贴到这里"
-                                // store 在测试探针里是 stub（无该属性时返回
-                                // undefined，直接赋 QString 会报绑定警告），
-                                // 必须经 undefined 判断 + String() 归一
-                                text: (store && store.tiandituToken !== undefined)
-                                      ? String(store.tiandituToken) : ""
-                                onEditingFinished: if (store) store.tiandituToken = text.trim()
-                            }
-                        }
-                        Text {
-                            visible: root.mapSource === "tianditu_road"
-                                     || root.mapSource === "tianditu_sat"
-                            text: store && store.tiandituToken === ""
-                                  ? "未填写 tk：天地图瓦片不会加载（地图空白），填好后即时生效。"
-                                  : "tk 已配置。天地图官方服务，境内访问速度优于 OSM。"
-                            font.pixelSize: Theme.fontLabel
-                            color: store && store.tiandituToken === ""
-                                   ? Theme.warning : Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
@@ -831,11 +900,16 @@ Rectangle {
 
                         Text { text: "瓦片缓存"; font.pixelSize: Theme.fontHeading; font.bold: true
                                color: Theme.textPrimary }
-                        Text {
+                        // 路径可选中复制（行业标准）：报障/配置数传时操作员
+                        // 直接取路径。Text 无 selectByMouse（那是 TextEdit 的
+                        // 属性，5.12 加载即失败）——只读 TextEdit 承担
+                        TextEdit {
                             text: "缓存目录：" + tileDownloader.cacheDirectory
+                            readOnly: true
+                            selectByMouse: true
                             font.pixelSize: Theme.fontLabel; font.family: Theme.fontFamilyMono
                             color: Theme.textSecondary
-                            wrapMode: Text.WrapAnywhere
+                            wrapMode: TextEdit.WrapAnywhere
                             Layout.fillWidth: true
                         }
                         Text {
@@ -1277,13 +1351,15 @@ Rectangle {
                             font.pixelSize: Theme.fontHeading; font.bold: true
                             color: Theme.textPrimary
                         }
-                        Text {
+                        TextEdit {
                             text: "目录：" + (recordingsRootText !== ""
                                              ? recordingsRootText : "—")
+                            readOnly: true
+                            selectByMouse: true
                             font.pixelSize: Theme.fontLabel
                             font.family: Theme.fontFamilyMono
                             color: Theme.textSecondary
-                            wrapMode: Text.WrapAnywhere
+                            wrapMode: TextEdit.WrapAnywhere
                             Layout.fillWidth: true
                         }
                         Text {
@@ -1752,8 +1828,11 @@ Rectangle {
                                 // 枚举 ~10ms 同步成本，设置页低频操作可接受
                                 popup.onAboutToShow: linkSection.refreshSerialPorts()
                             }
+                            // 与"串口端口"标签同宽对齐（表单行多标签时的
+                            // 行业惯例：列对齐扫视）
                             Text { text: "波特率"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary }
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
                             ThemeComboBox {
                                 id: baudBox
                                 model: linkSection.baudRates.map(function(b) {
@@ -1827,7 +1906,7 @@ Rectangle {
                             Layout.fillWidth: true
                         }
                         Text {
-                            text: "UDP：飞控/数传把心跳发往本机端口即建立链路（SITL 仿真通常 14550），主链路常驻。串口：数传电台/机载电脑直连，固定 8N1 无流控，与 UDP 并存。来源白名单：限定哪些主机有资格与本站建立 UDP 链路（多来源/中继场景填多个，逗号分隔），留空不限制；环境变量 MAVLINK_PEER 的单源锁定优先于白名单。"
+                            text: "UDP：飞控/数传把心跳发往本机端口即建立链路（常规端口 14550），主链路常驻。串口：数传电台/机载电脑直连，固定 8N1 无流控，与 UDP 并存。来源白名单：限定哪些主机有资格与本站建立 UDP 链路（多来源/中继场景填多个，逗号分隔），留空不限制；环境变量 MAVLINK_PEER 的单源锁定优先于白名单。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -2036,6 +2115,440 @@ Rectangle {
             ParamPanel {
             }
 
+            // ================= 飞控信息 =================
+            // 原主界面详情「飞控核心」卡迁入（2026-11-13 用户要求）：
+            // 固件/硬件/EKF 融合/运行计时/EKF 矩阵属地面诊断信息，不参与
+            // 飞行扫读，统一收进设置页；未连接飞控时全部 "—"（不伪装读数）。
+            // 恒为 "—" 的占位行（CPU/RAM/地磁/温度/黑匣子，无标准 MAVLink
+            // 遥测）随原卡退役，不再搬运。
+            Flickable {
+                clip: true
+                contentWidth: width
+                contentHeight: fcInfoCol.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { }
+
+                ColumnLayout {
+                    id: fcInfoCol
+                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
+                    spacing: Theme.spaceXL
+
+                    Text {
+                        text: currentVehicle
+                              ? "已连接飞控，以下信息随遥测实时刷新。"
+                              : "未连接飞控——以下读数显示「—」（无数据不伪装）。"
+                        font.pixelSize: Theme.fontLabel
+                        color: currentVehicle ? Theme.success : Theme.textSecondary
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+
+                    // ---- 固件与硬件 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "固件与硬件"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "固件版本"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            Text {
+                                // AUTOPILOT_VERSION（注册沿主动索取）：版本 + git hash
+                                text: currentVehicle && currentVehicle.firmwareValid
+                                      ? currentVehicle.firmwareVersion
+                                        + (currentVehicle.firmwareGitHash !== ""
+                                           ? " · " + currentVehicle.firmwareGitHash : "")
+                                      : "—"
+                                font.pixelSize: Theme.fontBody
+                                font.family: Theme.fontFamilyMono
+                                color: Theme.textPrimary
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "硬件板卡"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            Text {
+                                text: currentVehicle && currentVehicle.firmwareValid
+                                      ? currentVehicle.boardVersion : "—"
+                                font.pixelSize: Theme.fontBody
+                                font.family: Theme.fontFamilyMono
+                                color: Theme.textPrimary
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+
+                    // ---- 状态与计时 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "状态与计时"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "EKF3 融合状态"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            Text {
+                                // 核心健康位（姿态/速度/位置估计，bit0-6）任一缺失
+                                // 即"未收敛"——错误状态不能伪装（PRODUCT.md 红线）
+                                property bool converged: currentVehicle
+                                                         && currentVehicle.ekfStatusValid
+                                                         && (currentVehicle.ekfStatusFlags & 0x7F) === 0x7F
+                                text: {
+                                    if (!currentVehicle || !currentVehicle.ekfStatusValid) return "—"
+                                    var f = currentVehicle.ekfStatusFlags
+                                    var hex = "0x" + ("0000" + f.toString(16)).slice(-4)
+                                    return converged ? "收敛 (" + hex + ")" : "未收敛 (" + hex + ")"
+                                }
+                                font.pixelSize: Theme.fontBody
+                                font.family: Theme.fontFamilyMono
+                                color: !currentVehicle || !currentVehicle.ekfStatusValid
+                                       ? Theme.textSecondary
+                                       : converged ? Theme.success : Theme.danger
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "系统运行计时"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            Text {
+                                text: currentVehicle && currentVehicle.flightTimeValid
+                                      ? TimeFmt.hms(currentVehicle.flightTimeSeconds) : "—"
+                                font.pixelSize: Theme.fontBody
+                                font.family: Theme.fontFamilyMono
+                                color: Theme.textPrimary
+                                Layout.fillWidth: true
+                            }
+                        }
+                        Text {
+                            text: "运行计时无飞控起飞基准时，由地面站从解锁沿开始计时。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    // ---- EKF 状态矩阵 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "EKF 状态矩阵"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
+                        Text {
+                            text: "EKF_STATUS_FLAGS 逐位展开：绿=该估计器健康，红=异常，灰=无数据"
+                                  + "（bit7 CONST_POS_MODE 是模式指示，非健康位，不列入）。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                        HealthMatrix {
+                            Layout.fillWidth: true
+                            valid: currentVehicle ? currentVehicle.ekfStatusValid : false
+                            healthyMask: currentVehicle ? currentVehicle.ekfStatusFlags : -1
+                            // 位定义单一真相在 main.qml root.ekfCellDefs（注入）
+                            cells: root.ekfCells
+                        }
+                    }
+
+                    Item { Layout.fillHeight: true }
+                }
+            }
+
+            // ================= 遥测曲线 =================
+            // 原曲线页的时间窗/序列配置/方案存档（2026-11-13 页签减负）：
+            // 曲线页只留看图（视图切换/清空采样/导出 CSV），低频配置收进
+            // 设置页；全部改动经 main.qml 的 apply* 写回单一真相并持久化。
+            Flickable {
+                clip: true
+                contentWidth: width
+                contentHeight: chartCol.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { }
+
+                ColumnLayout {
+                    id: chartCol
+                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
+                    spacing: Theme.spaceXL
+
+                    // ---- 时间窗 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "时间窗"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spacePill
+                            Repeater {
+                                model: [{ sec: 60,  label: "1 分钟" },
+                                        { sec: 300, label: "5 分钟" },
+                                        { sec: 900, label: "15 分钟" }]
+                                delegate: ActionButton {
+                                    text: modelData.label
+                                    implicitHeight: Math.round(28 * Theme.screenScale)
+                                    font.pixelSize: Theme.fontBody
+                                    Layout.preferredWidth: Math.round(80 * Theme.screenScale)
+                                    checked: root.chartWindowSec === modelData.sec
+                                    baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                                    checkedColor: Theme.accentDeep
+                                    onClicked: if (applyChartWindowSec)
+                                                   applyChartWindowSec(modelData.sec)
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        Text {
+                            text: "采样缓冲 1800 点（2Hz，满窗 15 分钟）；时间窗只决定曲线展示时长，不改变采样。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    // ---- 序列配置 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "序列配置"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
+                        Text {
+                            text: "每条序列可选 左轴 / 右轴 / 关闭；配置自动记忆，重启恢复。"
+                                  + "曲线图内的图例色块仍可直接开关序列。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+
+                        Repeater {
+                            model: [
+                                { key: "alt",  title: "相对高度 / 地速" },
+                                { key: "volt", title: "电池电压 / 剩余" },
+                                { key: "link", title: "链路 RSSI" },
+                                { key: "vib",  title: "机体振动" }
+                            ]
+                            delegate: ColumnLayout {
+                                id: chartGroupWrap
+                                readonly property string groupKey: modelData.key
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceXS
+
+                                Text {
+                                    text: chartGroupWrap.groupKey === "alt"  ? "相对高度 / 地速"
+                                        : chartGroupWrap.groupKey === "volt" ? "电池电压 / 剩余"
+                                        : chartGroupWrap.groupKey === "link" ? "链路 RSSI"
+                                        :                                      "机体振动"
+                                    font.pixelSize: Theme.fontLabel
+                                    color: Theme.textSecondary
+                                    Layout.topMargin: Theme.spaceXS
+                                }
+
+                                Repeater {
+                                    model: root.chartGroupDefs(chartGroupWrap.groupKey).length
+                                    delegate: RowLayout {
+                                        readonly property var def:
+                                            root.chartDefOf(chartGroupWrap.groupKey, index)
+                                        readonly property bool off: !def || def.enabled === false
+                                        readonly property bool onL: !off && def.axis === "l"
+                                        readonly property bool onR: !off && def.axis === "r"
+                                        Layout.fillWidth: true
+                                        spacing: Theme.spacePill
+
+                                        Rectangle {
+                                            // QJSValue→QColor：字段数组里的 color 是
+                                            // JS 数组元素（QJSValue），直接赋给 color
+                                            // 会报 "Unable to assign QJSValue to
+                                            // QColor"——经 String() 归一为 "#rrggbb"
+                                            // 字符串再赋值（color 属性接受字符串）
+                                            readonly property color fieldColor:
+                                                def ? String(def.color) : "transparent"
+                                            width: 9; height: 9; radius: 2
+                                            Layout.alignment: Qt.AlignVCenter
+                                            color: off ? "transparent" : fieldColor
+                                            border.width: 1
+                                            border.color: def ? fieldColor : Theme.border
+                                            opacity: off ? 0.45 : 1.0
+                                        }
+                                        Text {
+                                            text: def ? def.name + "（" + def.unit + "）" : ""
+                                            font.pixelSize: Theme.fontBody
+                                            color: Theme.textPrimary
+                                            Layout.preferredWidth: Math.round(120 * Theme.screenScale)
+                                            elide: Text.ElideRight
+                                        }
+                                        ActionButton {
+                                            text: "左轴"
+                                            implicitHeight: Math.round(24 * Theme.screenScale)
+                                            font.pixelSize: Theme.fontCaption
+                                            Layout.preferredWidth: Math.round(56 * Theme.screenScale)
+                                            baseColor: onL ? Theme.accent : Theme.border
+                                            onClicked: root.setChartAxis(
+                                                           chartGroupWrap.groupKey, index, "l")
+                                        }
+                                        ActionButton {
+                                            text: "右轴"
+                                            implicitHeight: Math.round(24 * Theme.screenScale)
+                                            font.pixelSize: Theme.fontCaption
+                                            Layout.preferredWidth: Math.round(56 * Theme.screenScale)
+                                            baseColor: onR ? Theme.accent : Theme.border
+                                            onClicked: root.setChartAxis(
+                                                           chartGroupWrap.groupKey, index, "r")
+                                        }
+                                        ActionButton {
+                                            text: "关闭"
+                                            implicitHeight: Math.round(24 * Theme.screenScale)
+                                            font.pixelSize: Theme.fontCaption
+                                            Layout.preferredWidth: Math.round(56 * Theme.screenScale)
+                                            baseColor: off ? Theme.dangerDeep : Theme.border
+                                            onClicked: root.setChartAxis(
+                                                           chartGroupWrap.groupKey, index,
+                                                           off ? (def && def.axis === "l" ? "l" : "r")
+                                                               : "off")
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ---- 方案存档 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "方案存档"; font.pixelSize: Theme.fontHeading; font.bold: true
+                               color: Theme.textPrimary }
+                        Text {
+                            text: "把当前时间窗与序列配置保存为命名方案；分享时把"
+                                  + " 文档/PlanMap 下的对应 .json 文件发给对方即可。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spacePill
+                            ThemeField {
+                                id: chartProfileName
+                                Layout.fillWidth: true
+                                placeholderText: "存档名（中文/字母/数字/连字符）"
+                            }
+                            ActionButton {
+                                text: "保存当前配置"
+                                implicitHeight: Math.round(28 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(120 * Theme.screenScale)
+                                enabled: chartProfileName.text.trim() !== ""
+                                         && exportChartProfile !== null
+                                baseColor: Theme.accentDeep
+                                pressedColor: Theme.accent
+                                onClicked: {
+                                    if (!exportChartProfile) return
+                                    exportChartProfile(chartProfileName.text.trim())
+                                    chartProfileName.text = ""
+                                    refreshChartProfiles()
+                                }
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceXS
+                            Repeater {
+                                model: chartProfiles
+                                delegate: RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spacePill
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 0
+                                        Text {
+                                            text: modelData.name
+                                            font.pixelSize: Theme.fontBody
+                                            color: Theme.textPrimary
+                                            elide: Text.ElideMiddle
+                                            Layout.fillWidth: true
+                                        }
+                                        Text {
+                                            text: modelData.modified
+                                            font.pixelSize: Theme.fontCaption
+                                            color: Theme.textSecondary
+                                        }
+                                    }
+                                    ActionButton {
+                                        text: "载入"
+                                        implicitHeight: Math.round(24 * Theme.screenScale)
+                                        font.pixelSize: Theme.fontCaption
+                                        Layout.preferredWidth: Math.round(56 * Theme.screenScale)
+                                        baseColor: Theme.accentDeep
+                                        pressedColor: Theme.accent
+                                        onClicked: {
+                                            if (!importChartProfile) return
+                                            importChartProfile(modelData.name)
+                                            chartCfgRev++
+                                        }
+                                    }
+                                    ActionButton {
+                                        text: "删除"
+                                        implicitHeight: Math.round(24 * Theme.screenScale)
+                                        font.pixelSize: Theme.fontCaption
+                                        Layout.preferredWidth: Math.round(56 * Theme.screenScale)
+                                        baseColor: Theme.border
+                                        pressedColor: Theme.surfacePressed
+                                        onClicked: {
+                                            if (!chartExporter) return
+                                            chartExporter.deleteProfile(modelData.name)
+                                            refreshChartProfiles()
+                                        }
+                                    }
+                                }
+                            }
+                            Text {
+                                visible: chartProfiles.length === 0
+                                text: "暂无存档 — 输入名字后点「保存当前配置」"
+                                font.pixelSize: Theme.fontLabel
+                                color: Theme.textSecondary
+                                Layout.fillWidth: true
+                            }
+                            Text {
+                                // Boolean() 归一：chartExporter 为 null 时裸 `obj &&`
+                                // 会把 undefined 漏给 bool 属性（AGENTS 坑）
+                                visible: Boolean(chartExporter)
+                                         && chartExporter.lastMessage !== ""
+                                text: chartExporter ? chartExporter.lastMessage : ""
+                                font.pixelSize: Theme.fontCaption
+                                color: Boolean(chartExporter) && chartExporter.lastOk
+                                       ? Theme.success : Theme.danger
+                                elide: Text.ElideMiddle
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+
+                    Item { Layout.fillHeight: true }
+                }
+            }
+
             // ================= 快捷键 =================
             // 只读一览（2026-11-05）。键位与 main.qml 的 Shortcut 声明
             // 一一对应，改动任一侧都要同步：这是"操作员可发现性"的唯一
@@ -2056,7 +2569,6 @@ Rectangle {
                         model: [
                             { group: "视图与地图", items: [
                                 { keys: "F",   desc: "切换全屏（按当前布局：地图全屏 / 视频全屏）" },
-                                { keys: "S",   desc: "底图源循环：高德 → 天地图 → OSM → Google → Bing" },
                                 { keys: "M",   desc: "测距工具开关（再次按下结束并清空测距点）" },
                                 { keys: "Esc", desc: "逐层退出：弹层 → 视频全屏 → 地图全屏 → 互换 → 测距 → 航线编辑" }
                             ]},
@@ -2102,6 +2614,10 @@ Rectangle {
                                             font.pixelSize: Theme.fontLabel
                                             font.family: Theme.fontFamilyMono
                                             color: Theme.textPrimary
+                                            // 长组合键（如 Ctrl+Shift+Z / Ctrl+Y）
+                                            // 接近 chip 内宽时省略号截断，防溢出绘制
+                                            width: parent.width
+                                            elide: Text.ElideRight
                                         }
                                     }
                                     Text {
@@ -2159,18 +2675,22 @@ Rectangle {
 
                         Text { text: "数据目录"; font.pixelSize: Theme.fontHeading; font.bold: true
                                color: Theme.textPrimary }
-                        Text {
+                        TextEdit {
                             text: "任务存档：" + missionFile.missionsRoot()
+                            readOnly: true
+                            selectByMouse: true
                             font.pixelSize: Theme.fontLabel; font.family: Theme.fontFamilyMono
                             color: Theme.textSecondary
-                            wrapMode: Text.WrapAnywhere
+                            wrapMode: TextEdit.WrapAnywhere
                             Layout.fillWidth: true
                         }
-                        Text {
+                        TextEdit {
                             text: "瓦片缓存：" + tileDownloader.cacheDirectory
+                            readOnly: true
+                            selectByMouse: true
                             font.pixelSize: Theme.fontLabel; font.family: Theme.fontFamilyMono
                             color: Theme.textSecondary
-                            wrapMode: Text.WrapAnywhere
+                            wrapMode: TextEdit.WrapAnywhere
                             Layout.fillWidth: true
                         }
                     }

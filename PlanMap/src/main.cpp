@@ -345,16 +345,19 @@ int main(int argc, char *argv[])
         vehicleRegistry.setLink(primary);
     }
 
-    const bool sitlControlsEnabled =
-        qEnvironmentVariable("PLANMAP_SITL_CONTROLS") == QStringLiteral("1");
+    // 控制功能恒启用（2026-11-13 用户决策）：仿真与真机不区别对待，
+    // 移除 PLANMAP_SITL_CONTROLS 环境变量门禁。控制类的 enabled 形参
+    // 保留——测试仍需注入禁用态验证门禁逻辑本身，只是运行时不再有
+    // 环境变量入口（改门禁只需改这一个值）。
+    constexpr bool controlsEnabled = true;
     FlightControl flightControl(&linkManager, &vehicleRegistry,
-                                sitlControlsEnabled, &app);
+                                controlsEnabled, &app);
     MissionControl missionControl(&linkManager, &vehicleRegistry,
-                                  sitlControlsEnabled, &app);
+                                  controlsEnabled, &app);
     ParameterControl parameterControl(&linkManager, &vehicleRegistry,
-                                      sitlControlsEnabled, &app);
+                                      controlsEnabled, &app);
     CompassCalibration compassCal(&linkManager, &vehicleRegistry,
-                                  sitlControlsEnabled, &app);
+                                  controlsEnabled, &app);
 
     // QML 侧 main.qml 后续阶段改绑 linkManager 聚合属性/快照
     engine.rootContext()->setContextProperty("linkManager", &linkManager);
@@ -366,7 +369,7 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("compassCal", &compassCal);
     engine.rootContext()->setContextProperty("currentVehicle",
                                              vehicleRegistry.currentObject());
-    qInfo() << "[Control] SITL controls enabled =" << sitlControlsEnabled;
+    qInfo() << "[Control] command gate = always enabled";
 
     QObject::connect(&vehicleRegistry, &VehicleRegistry::currentChanged,
                      &engine, [&engine, &vehicleRegistry]() {

@@ -94,7 +94,7 @@ ParameterControl::ParameterControl(LinkManager *links, VehicleRegistry *registry
 {
     m_statusText = enabled
         ? QStringLiteral("等待 MAVLink 链路")
-        : QStringLiteral("控制功能未启用，仅限 SITL：请设置 PLANMAP_SITL_CONTROLS=1");
+        : QStringLiteral("控制功能未启用");
     m_quietTimer.setSingleShot(true);
     m_quietTimer.setInterval(m_quietTimeoutMs);
     connect(&m_quietTimer, &QTimer::timeout,
@@ -131,7 +131,7 @@ bool ParameterControl::canControl() const
 QString ParameterControl::blockReason() const
 {
     if (!m_enabled) {
-        return QStringLiteral("控制功能未启用，仅限 SITL");
+        return QStringLiteral("控制功能未启用");
     }
     if (m_busy) {
         return QStringLiteral("参数传输仍在进行中");
