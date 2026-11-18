@@ -4,8 +4,10 @@ import QtQuick.Layouts 1.12
 
 // 右栏详情区页签（2026-11-10 用户要求：改为紧凑圆点切换）。
 // 未选中 = 单个小圆点；选中 = 药丸底 + 圆点 + 中文名（"● 详情"）。
-// 原"整条铺满右栏的文字药丸栏"退役：圆点行只占内容宽度、由宿主居中，
-// 悬停圆点给 ToolTip 补全页签名（含"航线 N"计数），信息不丢。
+// 2026-11-17 三行改版：页签改竖排（图三稿，"格子竖着排列"）——
+// 竖列有充足宽度，宿主传 showLabel: true 让五个药丸全部显示文字
+//（等宽铺满页签列，成纵向菜单）；横排圆点档（showLabel: false）保留，
+// 供未来窄横栏场景复用。
 //
 // 激活态由宿主绑定 active（index === 页签行 currentIndex），点击只上报
 // clicked —— 不再依赖 TabBar 的等宽布局（TabBar 会把页签拉成同宽，
@@ -22,6 +24,9 @@ TabButton {
     // 窄栏压缩档（由宿主传入 controlPanel.width < 560 的判定，
     // 组件内不感知 main.qml 的作用域）
     property bool compact: false
+    // 常显文字档（2026-11-17 竖排页签列）：true 时五个药丸全带文字，
+    // 悬停 ToolTip 不再弹（文字已可见，提示冗余）
+    property bool showLabel: false
     // 页签序号（宿主绑定 active / 点击回写 currentIndex 用）
     property int index: -1
     // 选中态（宿主绑定；不用 checked，避免按钮内部翻转）
@@ -43,8 +48,8 @@ TabButton {
     // 能进入；焦点环与 ActionButton 同款 accent。
     activeFocusOnTab: true
 
-    // 圆点无文字，悬停补名称（含计数）；选中态已有文字，不再弹
-    ToolTip.visible: hovered && !active
+    // 圆点无文字，悬停补名称（含计数）；选中态/常显文字档已有文字，不再弹
+    ToolTip.visible: hovered && !active && !showLabel
     ToolTip.text: fullText
     ToolTip.delay: 500
 
@@ -63,7 +68,7 @@ TabButton {
         }
         Text {
             Layout.alignment: Qt.AlignVCenter
-            visible: control.active
+            visible: control.active || control.showLabel
             text: control.fullText
             font.pixelSize: Theme.fontLabel
             color: Theme.textPrimary

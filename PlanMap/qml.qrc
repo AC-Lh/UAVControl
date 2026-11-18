@@ -4,7 +4,6 @@
         <file>qml/components/ActionButton.qml</file>
         <file>qml/components/DronePFD.qml</file>
         <file>qml/components/RingGauge.qml</file>
-        <file>qml/components/AltitudeStrip.qml</file>
         <file>qml/components/SpeedArc.qml</file>
         <file>qml/components/SegmentedRing.qml</file>
         <file>qml/components/DistanceBar.qml</file>

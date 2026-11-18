@@ -2,7 +2,6 @@ singleton Theme 1.0 Theme.qml
 ActionButton 1.0 ActionButton.qml
 DronePFD 1.0 DronePFD.qml
 RingGauge 1.0 RingGauge.qml
-AltitudeStrip 1.0 AltitudeStrip.qml
 SpeedArc 1.0 SpeedArc.qml
 SegmentedRing 1.0 SegmentedRing.qml
 DistanceBar 1.0 DistanceBar.qml

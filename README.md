@@ -319,7 +319,7 @@ pwsh -NoProfile -File tools\run-tests.ps1 -Incremental -Class TestVehicleState
 |---|---|---|
 | 双击 exe 没反应，退出码 0xC0000135 | 没跑 deploy.ps1，缺 Qt5Core.dll | `build.ps1 -Deploy` 或 `deploy.ps1` |
 | 地图全白 | OpenSSL 缺失/过老，TLS 初始化失败 | 按第 2 节重新部署，看 stderr 是否有 `TLS initialization failed` |
-| 控制页签灰置 | 链路未连接（控制按钮还受链路/心跳/位置等前置条件约束） | 看控制页"起飞前检查"逐项原因，第 5 节核对数据源 |
+| 控制按钮灰置（右栏底部控制行） | 链路未连接（控制按钮还受链路/心跳/位置等前置条件约束） | 看"起飞前检查"逐项原因，第 5 节核对数据源 |
 | 收到数据但界面没车 | 端口不一致 / SITL `--out` 指错 IP / 双实例抢端口 | 第 4、5 节逐项核对，用 udp_probe.py 抓包验证 |
 | 设置 MAVLINK_PEER 后收不到数据，诊断日志 rej 持续增长 | 锁定源与实际数据源不符（典型：SITL 对接用了 ip:port 精确形态，而 SITL 重启后源端口已变） | 第 5 节：对接 SITL/mavproxy 用无端口的仅 IP 形态；用 udp_probe.py 核对实际来源 |
 | 收不到任何数据 | mavproxy 缺 `--daemon` 已退出 | 第 5 节，VM 侧重启脚本 |

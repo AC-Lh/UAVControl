@@ -165,9 +165,10 @@ void TestMapQml::telemetryDataBindingsContractIsPresent()
     QVERIFY(settingsFcSrc.contains(QStringLiteral("currentVehicle.flightTimeValid")));
     QVERIFY(settingsFcSrc.contains(QStringLiteral("currentVehicle.flightTimeSeconds")));
 
-    // 电池（2026-11-10 动力电池卡删除、电池余量块只留电池条：功率/电流/
-    // 耗电量明细行退役）；HDOP 缺失值（哨兵）显示 "—"（顶栏 GPS 徽章）
-    QVERIFY(source.contains(QStringLiteral("id: batteryBlock")));
+    // 电池（2026-11-18 田字格改版：电池余量与 Home 距离各占一格，
+    // 原 batteryBlock 聚合块退役）；HDOP 缺失值（哨兵）显示 "—"（顶栏
+    // GPS 徽章）
+    QVERIFY(source.contains(QStringLiteral("text: \"电池余量\"")));
     QVERIFY(source.contains(QStringLiteral("root.vehicle.hdopValid")));
 
     // GPS 状态徽章：定位质量提升到全局状态栏，fix/星数/HDOP 由徽章直绑
@@ -253,38 +254,34 @@ void TestMapQml::instrumentValidityContractIsPresent()
     //（剩余飞行/返航余量/任务进度）。环用 ShaderEffect 弧零 Canvas，
     // 两组件同守 valid 遮罩 + Accessible 契约。
     // 2026-11-06 仪表语义形态派（用户要求"不要过于同质化"）：视频区原
-    // 4 个同款 3/4 圆环按语义拆成专属形态——相对高度 AltitudeStrip
-    //（竖向标尺）、地速 SpeedArc（半圆表）、Home 距离 DistanceBar（横向
-    // 里程尺）。电池余量 2026-11-10 用户要求改用详情卡同款 DroneBattery
-    // 条状电池（原 SegmentedRing 环灯退役，组件本体仍供链路页消费）。
+    // 4 个同款 3/4 圆环按语义拆成专属形态——地速 SpeedArc（半圆表）、
+    // Home 距离 DistanceBar（横向里程尺）。电池余量 2026-11-10 用户要求
+    // 改用详情卡同款 DroneBattery 条状电池（原 SegmentedRing 环灯退役，
+    // 组件本体仍供链路页消费）。
+    // AltitudeStrip（相对高度竖向标尺）2026-11-18 用户决策退役：DronePFD
+    // 内高度带已覆盖同一数据，双处同显冗余（组件/qmldir/qrc 三处删除）。
     // RingGauge 退居动力页电机转速专用（实例在 MotorPanel 组件内），
     // main.qml 的 RingGauge 实例计数归零；arcSpan/arcStart 的 4 处同参
     // 调用随之消失。
     QVERIFY(source.count(QStringLiteral("RingGauge {")) == 0);
-    QVERIFY(source.count(QStringLiteral("AltitudeStrip {")) == 1);
+    // AltitudeStrip 防复活（2026-11-18 退役）：main.qml 零实例 + qmldir/qrc
+    // 零登记（读不到源码文本即已删净）
+    QVERIFY(source.count(QStringLiteral("AltitudeStrip {")) == 0);
     QVERIFY(source.count(QStringLiteral("SpeedArc {")) == 1);
     QVERIFY(source.count(QStringLiteral("SegmentedRing {")) == 0);
     QVERIFY(source.count(QStringLiteral("DroneBattery {")) == 1);
     QVERIFY(source.count(QStringLiteral("DistanceBar {")) == 1);
     QVERIFY(source.count(QStringLiteral("arcSpan: 0.75")) == 0);
     QVERIFY(source.count(QStringLiteral("arcStart: 0.625")) == 0);
-    // 四件登记齐备（qmldir + qml.qrc；缺一即探针/冒烟加载失败，文本测不到）
+    // 登记齐备（qmldir + qml.qrc；缺一即探针/冒烟加载失败，文本测不到）
     const QString qmlDir = qmlSource(QStringLiteral(":/qml/components/qmldir"));
-    QVERIFY(qmlDir.contains(QStringLiteral("AltitudeStrip 1.0 AltitudeStrip.qml")));
+    QVERIFY(!qmlDir.contains(QStringLiteral("AltitudeStrip")));
     QVERIFY(qmlDir.contains(QStringLiteral("SpeedArc 1.0 SpeedArc.qml")));
     QVERIFY(qmlDir.contains(QStringLiteral("SegmentedRing 1.0 SegmentedRing.qml")));
     QVERIFY(qmlDir.contains(QStringLiteral("DistanceBar 1.0 DistanceBar.qml")));
-    // 新仪表契约：显式 valid（不伪装读数）、Accessible、"等待数据"占位、
-    // 字体单一真相、遥测数值不动（禁 NumberAnimation）、无 Canvas
+    // AltitudeStrip.qml 已物理删除（防复活：qrc 里读不到它）
     const QString altStrip = qmlSource(QStringLiteral(":/qml/components/AltitudeStrip.qml"));
-    QVERIFY2(!altStrip.isEmpty(), "AltitudeStrip.qml must be available to the test");
-    QVERIFY(altStrip.contains(QStringLiteral("property bool valid")));
-    QVERIFY(altStrip.contains(QStringLiteral("Accessible.name")));
-    QVERIFY(altStrip.contains(QStringLiteral("等待数据")));
-    QVERIFY(altStrip.contains(QStringLiteral("Theme.fontFamilyMono")));
-    QVERIFY(!altStrip.contains(QStringLiteral("NumberAnimation")));
-    QVERIFY(!altStrip.contains(QStringLiteral("Canvas {")));
-    QVERIFY(!altStrip.contains(QStringLiteral("Consolas")));
+    QVERIFY2(altStrip.isEmpty(), "AltitudeStrip.qml must stay deleted (retired 2026-11-18)");
     const QString speedArc = qmlSource(QStringLiteral(":/qml/components/SpeedArc.qml"));
     QVERIFY2(!speedArc.isEmpty(), "SpeedArc.qml must be available to the test");
     QVERIFY(speedArc.contains(QStringLiteral("property bool valid")));
@@ -399,8 +396,10 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY2(!source.contains(QStringLiteral("title: \"微气象流场\"")),
              "WIND placeholder card must stay retired (2026-10-21)");
 
-    // 飞控控制移入"控制"页签（页签样式收敛进 DetailTabButton 后业务语义是 label）
-    QVERIFY(source.contains(QStringLiteral("label: \"控制\"")));
+    // 控制页签已退役（2026-11-17 三行改版）：飞控命令固定第三行常驻显示，
+    // 不再藏页签——防复活断言守护（门禁/确认链路断言在本函数其余处不受影响）
+    QVERIFY2(!source.contains(QStringLiteral("label: \"控制\"")),
+             "control tab must stay retired (fixed bottom row since 2026-11-17)");
 
     // PFD 对称重排（2026-10-16 用户方案定稿）：宽栏（≥600）五格一行
     // [THR][ASPD] (方形姿态仪) [V/S][ALT带] —— 中轴在姿态仪，
@@ -416,14 +415,20 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     //（组件内部按右栏高度等比排布），断言改为锚定组件实例与其尺寸公式
     QVERIFY(source.contains(QStringLiteral("DronePFD {")));
     QVERIFY(source.contains(QStringLiteral("Math.round(root.gaugeSize * 1.25)")));
-    // 窄栏降级断点（2026-10-22 返航/任务竖条删除后由罗盘 600 承担）
-    QVERIFY(source.contains(QStringLiteral("visible: controlPanel.width >= 600")));
+    // PFD 挂载判据（2026-11-17 三行改版）：第一行右侧，互换态与窄栏
+    //（<600，同旧仪表列断点）隐藏
+    QVERIFY(source.contains(QStringLiteral("readonly property bool pfdDocked:")));
+    QVERIFY(source.contains(
+        QStringLiteral("!root.contentSwapped && controlPanel.width >= 600")));
     QVERIFY2(!source.contains(QStringLiteral("controlPanel.width >= 780")),
              "ATT/WIND cards must stay retired (2026-10-21 pure-graphic row)");
-    // PFD 行左对齐（2026-10-22 用户要求：罗盘贴右栏左缘，空白集中行尾）
-    QVERIFY(source.contains(QStringLiteral("Layout.alignment: Qt.AlignLeft")));
-    // 航向带退役（2026-10-21）：航向读数回归自绘罗盘，入第二行
-    // "导航/能量决策行"领队位（[罗盘][电池][三环][链路]圆形件一行）
+    // 页签列竖排贴左缘顶部（2026-11-17 三行改版，图三稿："这些格子
+    // 竖着排列"）——竖列药丸全带文字（showLabel: true ×5），等宽铺满列
+    QVERIFY(source.contains(
+        QStringLiteral("Layout.alignment: Qt.AlignLeft | Qt.AlignTop")));
+    QVERIFY(source.count(QStringLiteral("showLabel: true")) == 5);
+    // 航向带退役（2026-10-21）：航向读数回归自绘罗盘——2026-11-17 三行
+    // 改版后罗盘迁入第二行右列遥测三卡（图六稿）
     QVERIFY(source.contains(QStringLiteral("CompassGauge {")));
     QVERIFY(!source.contains(QStringLiteral("HeadingTape {")));
     // 地速带组件已退役删除（2026-11-06）：GND 读法由 DronePFD 内建空速带
@@ -446,10 +451,10 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("Math.min(1920, availW)")));
     QVERIFY(source.contains(QStringLiteral("Math.min(1080, availH)")));
     QVERIFY(source.contains(QStringLiteral("availW >= 3300 ? 1.4")));
-    // gaugeSize 三档（2026-10-22 竖条删除后 PFD 行唯一消费方，宽档放大
-    // 铺满行宽——用户反馈两侧留白过大）
+    // gaugeSize 三档（2026-11-17 三行改版后 PFD 唯一消费方；PFD 移入第一行
+    // 视频右侧，档位收一档 198/240 → 176/192 防挤压第一行）
     QVERIFY(source.contains(QStringLiteral("controlPanel.width < 600 ? 150")));
-    QVERIFY(source.contains(QStringLiteral(": controlPanel.width < 800 ? 198 : 240")));
+    QVERIFY(source.contains(QStringLiteral(": controlPanel.width < 800 ? 176 : 192")));
 
     // 解锁/上锁常驻按钮：最高频安全操作一次点击直达（确认弹窗与 SITL 门禁
     // 完全复用），文案随 armed 状态切换 —— 常驻 + 控制页各一处，≥2 验证常驻存在
@@ -462,8 +467,20 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY(source.count(QStringLiteral("TelemetryCard {")) == 0);
     QVERIFY(source.count(QStringLiteral("subLabel:")) == 0);
     QVERIFY(source.contains(QStringLiteral("text: \"关键遥测\"")));
-    QVERIFY(source.contains(QStringLiteral("id: rightAreaTitleRow")));
-    QVERIFY(source.count(QStringLiteral("visible: !root.contentSwapped && controlPanel.width >= 600")) == 2);
+    // 三行结构锚点（2026-11-17 三行改版；2026-11-18 右列改田字格）：
+    // 右栏 = 第一行 视频|PFD、第二行 页签区|遥测四格田字（sideCardGrid，
+    // 2×2：关键遥测/电池余量/Home 距离/罗盘）、第三行 控制固定（controlPanel）。
+    // 标题行 rightAreaTitleRow 退役——"关键遥测"标题迁入右列关键遥测卡
+    QVERIFY(source.contains(QStringLiteral("id: sideCardGrid")));
+    QVERIFY(source.contains(QStringLiteral("columns: 2")));
+    QVERIFY(source.count(QStringLiteral("Layout.preferredWidth: 368")) == 1);
+    QVERIFY(source.contains(QStringLiteral("id: midArea")));
+    QVERIFY(source.contains(QStringLiteral("id: pfdInstrument")));
+    QVERIFY2(!source.contains(QStringLiteral("id: rightAreaTitleRow")),
+             "key-telemetry title row must stay retired (title moved into card)");
+    // 窄栏 + 互换态隐藏判据收敛为一处：PFD 挂载判据（旧视频两侧仪表列退役）
+    QVERIFY(source.count(
+        QStringLiteral("!root.contentSwapped && controlPanel.width >= 600")) == 1);
     QVERIFY(source.contains(QStringLiteral("function toggleVideoConnection()")));
     // 顶栏图传组已删（2026-11-13 用户要求）：状态 chip 与连接按钮不再
     // 常驻顶栏，图传配置统一「系统设置 → 图传」——防复活断言守护
@@ -488,8 +505,8 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     // 表盘行高上限 128→160，画面轻微 fit 换表盘空间。
     QVERIFY(source.contains(QStringLiteral("readonly property bool videoCollapsed:")));
     QVERIFY(source.contains(QStringLiteral("readonly property real streamAspect:")));
-    QVERIFY(source.contains(QStringLiteral("rightPanel.height * 0.42")));
-    QVERIFY(source.contains(QStringLiteral("rightPanel.height / 4")));
+    QVERIFY(source.contains(QStringLiteral("rightPanel.colAvailH * 0.42")));
+    QVERIFY(source.contains(QStringLiteral("rightPanel.colAvailH / 4")));
     QVERIFY(source.contains(QStringLiteral("clip: true")));
 
     // F-2 多告警可见性：计数角标 + 点击弹出完整列表（单行 elide 会把
@@ -550,9 +567,10 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY(chart.contains(QStringLiteral("onSamplesChanged: if (visible) refresh()")));
     QVERIFY(chart.contains(QStringLiteral("onVisibleChanged: if (visible) refresh()")));
     // 页签样式已收敛进 DetailTabButton：业务语义只剩 label/count
-    // （详情/动力/链路/曲线/航线/控制 6 个；参数页签 2026-10-23 迁入系统设置页）
+    // （详情/动力/链路/曲线/航线 5 个；控制页签 2026-11-17 三行改版退役
+    // 为常驻第三行、参数页签 2026-10-23 迁入系统设置页）
     QVERIFY(source.contains(QStringLiteral("label: \"曲线\"")));
-    QVERIFY(source.count(QStringLiteral("DetailTabButton {")) == 6);
+    QVERIFY(source.count(QStringLiteral("DetailTabButton {")) == 5);
     QVERIFY2(!source.contains(QStringLiteral("label: \"参数\"")),
              "param tab must stay migrated to the settings page");
     QVERIFY(source.contains(QStringLiteral("function pushChartSample()")));
@@ -701,9 +719,10 @@ void TestMapQml::visualizationDashboardContractsPresent()
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
     QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
 
-    // ---- D1：看板不再存在，页签 6 个（详情/动力/链路/曲线/航线/控制；
-    //      链路页签 2026-10-22 新增、参数页签 2026-10-23 迁入系统设置页） ----
-    QVERIFY(source.count(QStringLiteral("DetailTabButton {")) == 6);
+    // ---- D1：看板不再存在，页签 5 个（详情/动力/链路/曲线/航线；
+    //      控制页签 2026-11-17 三行改版退役为常驻第三行、参数页签
+    //      2026-10-23 迁入系统设置页） ----
+    QVERIFY(source.count(QStringLiteral("DetailTabButton {")) == 5);
     // 参数页 2026-10-23 迁入设置页（协议层 ParameterControl 闭环不变）：
     // 面板持 paramModel 命令式刷新（Q_INVOKABLE 不可当绑定源）、
     // bulk 读取按钮与行内写入按钮走 canControl 门禁
@@ -746,7 +765,7 @@ void TestMapQml::visualizationDashboardContractsPresent()
     QVERIFY(source.contains(QStringLiteral("主电池")));
     // 时间维曲线单一真相不回潮：退役标记存在（文档化删除决策，防无意识回潮）
     QVERIFY(source.contains(QStringLiteral("---- 机队页已删")));
-    QVERIFY(source.contains(QStringLiteral("---- 看板页已删")));
+    QVERIFY(source.contains(QStringLiteral("看板页 2026-11-06 P-distill 删除")));
 
     const QString pie = qmlSource(QStringLiteral(":/qml/components/PieChart.qml"));
     QVERIFY2(!pie.isEmpty(), "PieChart.qml must be available to the test");
@@ -1549,10 +1568,14 @@ void TestMapQml::p1SafetyPresentationContractIsPresent()
         "border.color: activeFocus ? Theme.accent\n"
         "                              : videoStream.streaming ? Theme.success\n"
         "                              : Theme.overlayBorder")));
+    // videoCollapsed 引用限定归一（2026-11-17 三行改版顺手修复）：
+    // videoCollapsed 声明在祖先 rightPanel 上，rightTopArea.videoCollapsed
+    // 是 undefined 引用（隐性失效）——锚定 rightPanel. 限定形式
+    // 子串出现 2 次：L~6597 单行（普通态）+ 多行前缀（全屏分支）各一处
     QVERIFY(source.count(QStringLiteral(
-        "visible: videoImage.source == \"\" && !rightTopArea.videoCollapsed")) == 2);
+        "visible: videoImage.source == \"\" && !rightPanel.videoCollapsed")) == 2);
     QVERIFY(source.contains(QStringLiteral(
-        "visible: videoImage.source == \"\" && !rightTopArea.videoCollapsed\n"
+        "visible: videoImage.source == \"\" && !rightPanel.videoCollapsed\n"
         "                     && !root.videoFullscreen")));
 
     // ---- P1-3：Canvas 读屏语义 ----
@@ -2002,8 +2025,9 @@ void TestMapQml::motorPanelContractIsPresent()
 //   2. 量纲不伪装：RADIO_STATUS.rssi 是 0~254 相对值，表盘/读数按归一
 //      百分比呈现（*100/254 与顶栏徽章同一真相），不得回退 dBm；
 //   3. 无源项零呈现：延迟/带宽/频段信道无协议数据源，面板内不得出现；
-//   4. 罗盘融合 PFD 行：CompassGauge 实例位于 DronePFD 之前的同一
-//      RowLayout（航向与姿态同一视线），窄栏 600 断点隐藏防溢出。
+//   4. 罗盘卡：CompassGauge 实例位于第二行右列遥测三卡（2026-11-17
+//      三行改版，航向与姿态分列两行），窄栏 600 断点由第一行 PFD
+//      挂载判据承担。
 void TestMapQml::linkPanelContractIsPresent()
 {
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
@@ -2016,13 +2040,16 @@ void TestMapQml::linkPanelContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("root.vehicle.radioRemoteRssi")));
     QVERIFY(source.contains(QStringLiteral("linkStateText: root.activeDroneLink")));
 
-    // 罗盘融合 PFD 行：实例顺序（罗盘在 PFD 前）+ 窄栏 600 断点
-    //（2026-10-22 竖条删除、罗盘放大 128 后行宽 592，600 起安全）
+    // 罗盘卡（2026-11-17 三行改版）：罗盘迁入第二行右列遥测三卡（图六稿），
+    // 原"罗盘融合 PFD 行"退役——航向与姿态/速度/高度分列两行，PFD 在
+    // 第一行（pfdInstrument 先于罗盘出现）；窄栏 600 断点由 PFD 挂载
+    // 判据承担（本函数末尾锚定）
     const int compassPos = source.indexOf(QStringLiteral("CompassGauge {"));
     const int pfdPos = source.indexOf(QStringLiteral("DronePFD {"));
-    QVERIFY2(compassPos >= 0 && pfdPos > compassPos,
-             "compass must precede DronePFD in the same PFD row");
-    QVERIFY(source.contains(QStringLiteral("visible: controlPanel.width >= 600")));
+    QVERIFY2(pfdPos >= 0 && compassPos > pfdPos,
+             "compass card must follow the row-1 DronePFD (2026-11-17)");
+    QVERIFY(source.contains(
+        QStringLiteral("!root.contentSwapped && controlPanel.width >= 600")));
 
     const QString panel = qmlSource(
         QStringLiteral(":/qml/components/LinkPanel.qml"));
