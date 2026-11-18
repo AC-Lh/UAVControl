@@ -459,6 +459,11 @@ ColumnLayout {
                     ThemeField {
                         id: paramValueField
                         Layout.fillWidth: true
+                        // 与表头共用同组列宽基准（2026-11-18 排版修复）：
+                        // 缺 preferredWidth 时 TextField 的隐式宽随文本长度
+                        // 浮动（REAL32 长值撑到 ~200+），值列与表头错位、
+                        // 右侧「写入」按钮被挤出边界；补基数后列线对齐。
+                        Layout.preferredWidth: root._colValueBase
                         implicitHeight: root.touchMode ? 44 : root._szSmall
                         text: modelData.value
                         horizontalAlignment: Text.AlignRight

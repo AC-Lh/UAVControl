@@ -87,7 +87,11 @@ Item {
 
     function _fmt(v) {
         if (v === null || v === undefined || !isFinite(v)) return "—"
-        return Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1)
+        var s = Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1)
+        // 负零归一（2026-11-18 截图审查）：-0.04 四舍五入成 "-0.0"，
+        // 读感是负值，与详情页 telemetryValue 的负零处理保持一致。
+        if (parseFloat(s) === 0) s = s.replace("-", "")
+        return s
     }
 
     // 把样本列抽到 fields._values 并重绘。已由组件内 samples/fields 变化

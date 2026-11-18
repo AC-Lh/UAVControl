@@ -39,3 +39,13 @@ CX577X-KQ-1W-0606-P21A2B 产品使用手册 V1.0.0.pdf
 
 # ---- 临时诊断输出 ----
 lint_main.txt
+
+# ---- 建设方案文档（本地交付物与截图素材，不入库）----
+地面综合指控建设方案.docx
+地面指控软件建设方案.docx
+PlanMap用户操作说明书.docx
+shots/
+tools/annotate_shots.py
+tools/capture-shots.ps1
+tools/make_manual.py
+inspect/

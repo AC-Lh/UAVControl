@@ -33,6 +33,11 @@ ColumnLayout {
     property int batteryRemaining: -1     // -1 = 未上报
     // 低电阈值（与设置页/告警同一真相，main 注入）
     property int lowPct: 20
+    // 紧凑档（2026-11-18 截图审查）：四列一行时卡高 222、环表 122，
+    // RingGauge 内部的单位文字（RPM/%）落在环底部，会与下方「温度」
+    // 行重叠。紧凑档隐藏单位（标题「转速/输出」与读数保留，语义仍明确），
+    // 由消费方按视口高传入——不读本组件 width/height（布局输出会成环）。
+    property bool compact: false
 
     // 四电机身份色（Theme 令牌：info/success/violet/warning，随 UI 主题）
     readonly property var motorColors: [Theme.info, Theme.success, Theme.violet, Theme.warning]
@@ -112,7 +117,11 @@ ColumnLayout {
     // ---- 四电机卡片（2×2 回流：窄右栏 400~760 两列，宽栏四列）----
     GridLayout {
         Layout.fillWidth: true
-        columns: width > 760 ? 4 : 2
+        // 四列阈值 440（2026-11-18 去滚动修复）：原 760 在右栏内容卡
+        // （~490 宽）恒走 2 列 → 两行电机卡 2×252=504，动力页总高 547，
+        // 超出第二行视口 268 被裁掉一半（真启动探针实测）。四列一行
+        // 后总高 ≈ 262，一屏直览无滚动。每卡 113 宽，环表随之自适应。
+        columns: width >= 440 ? 4 : 2
         columnSpacing: Theme.spaceMD
         rowSpacing: Theme.spaceMD
 
@@ -141,7 +150,15 @@ ColumnLayout {
                 property color mColor: root.motorColors[index]
 
                 Layout.fillWidth: true
-                Layout.preferredHeight: 252
+                // 卡高 252→222→224（2026-11-18 溢出修复）：四列一行时每卡
+                // 内容宽仅 ~107，原底行「电流(fillWidth) + 0.0 A + 1000 μs +
+                // 间距」需 ~118 超卡宽——"电流"标签文字溢出盖住读数（截
+                // 图实测重叠）。底行拆电流行/输出行两行 + 卡内边距收到
+                // spaceXS（见卡内 ColumnLayout 注释——环表盘径须 ≥112 防
+                // RingGauge 降级）后卡内需 220，卡高 224；动力页总高
+                // PACK 头 20 + 间距 12 + 224 = 256，仍在第二行生存高
+                // midRowMinH 预算（272）内。
+                Layout.preferredHeight: 224
                 radius: Theme.radiusCard
                 color: Theme.surfaceRaised
                 border.width: 1
@@ -201,7 +218,12 @@ ColumnLayout {
 
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: Theme.spaceSM
+                    // 边距 spaceSM→spaceXS（2026-11-18 溢出修复）：四列卡
+                    // 126 宽下 spaceSM(8) 让环表只剩 110 宽——RingGauge 的
+                    // 盘径 _m = min(宽,高) < 112 触发降级阶梯（刻度数字/
+                    // title/底部读数全隐藏，读数居中被指针穿过，截图实测
+                    // 退化）。收到 spaceXS(4) 后环宽 118 ≥ 112 恢复完整档。
+                    anchors.margins: Theme.spaceXS
                     spacing: Theme.spaceXS
 
                     // 标题行：身份色条 + 通道号 + 状态文字（三态双编码）
@@ -239,12 +261,26 @@ ColumnLayout {
                     // 下移进缺口，指针不再穿过中央文字（全环档重叠根因）
                     RingGauge {
                         Layout.alignment: Qt.AlignHCenter
-                        Layout.preferredWidth: 158
-                        Layout.preferredHeight: 150
+                        // 环表尺寸（2026-11-18 去滚动修复）：宽度交给布局
+                        // 分配（四列时卡内 ~97），高度固定 130——两个输入
+                        // 都不读 card.width（读布局输出会触发 QML 绑定环，
+                        // AGENTS.md 第 6 节的 preferredWidth 坑）。
+                        // RingGauge 内部按 min(w,h) 取半径，窄列自动缩环。
+                        // 122（2026-11-18 截图审查）：130 时卡内容 227 > 卡高
+                        // 222，ColumnLayout 把末行「电流」压到温度条下重叠。
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 122
+                        // 显式钳制最大/最小高（2026-11-18 截图审查）：RingGauge
+                        // 的 implicitHeight 150 同时构成隐式最小高，只设
+                        // maximumHeight 不生效——卡内容 243 > 228，末行
+                        // 「电流」被压到温度条下重叠。两值同设才是固定 122，
+                        // 环内几何按 min(w,h) 派生，缩小后仍完整。
+                        Layout.minimumHeight: 122
+                        Layout.maximumHeight: 122
                         arcSpan: 0.75
                         arcStart: 0.625
                         title: card.gaugeTitle
-                        unit: card.gaugeUnit
+                        unit: root.compact ? "" : card.gaugeUnit
                         value: card.gaugeValue
                         min: 0
                         max: card.gaugeMax
@@ -297,10 +333,13 @@ ColumnLayout {
                         }
                     }
 
-                    // 底行：电流 + PWM 输出（mono，无效 "—"）
+                    // 电流行 + 输出行（2026-11-18 溢出修复）：原单行
+                    // 「电流 + 0.0 A + 1000 μs」在四列窄卡（内容 ~107 宽）
+                    // 里超宽，"电流"标签溢出盖住读数——拆两行，标签各占
+                    // 一行 fillWidth，读数右对齐（真实状态优先，"—" 照旧）
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: Theme.spaceSM
+                        spacing: Theme.spaceXS
 
                         Text {
                             text: "电流"
@@ -314,6 +353,17 @@ ColumnLayout {
                             font.family: Theme.fontFamilyMono
                             color: card.currentText !== "—"
                                    ? Theme.textPrimary : Theme.textSecondary
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceXS
+
+                        Text {
+                            text: "输出"
+                            font.pixelSize: Theme.fontCaption
+                            color: Theme.textSecondary
+                            Layout.fillWidth: true
                         }
                         Text {
                             text: card.pwmText

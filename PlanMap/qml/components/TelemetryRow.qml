@@ -13,6 +13,13 @@ Item {
     id: row
 
     property string label: ""
+    // 紧凑档短标签（2026-11-18 截图审查修复）：三列并排时卡内宽约
+    // 147，双语标签（"纬度 LAT"）在 dataTextScale 1.15 下 4 汉字就
+    // 到 55px，52px 列宽被 elide 成"纬度 L…"。短标签在 compact 档
+    // 顶替 label，宽卡仍显示完整双语。空 = 不启用。
+    property string labelCompact: ""
+    readonly property string _effLabelText: (compact && labelCompact !== "")
+                                            ? labelCompact : label
     property string value: "—"
     property string unit: ""
     // 空态隐藏（2026-10-21 改进）：true 时 value 为 "—" 整行不渲染，
@@ -38,10 +45,20 @@ Item {
     // 检测（实测告警），宽度→字号→implicitWidth→宽度的回流链无法静态
     // 断开，只能由外部显式驱动。
     property bool compact: false
-    readonly property int _effLabelWidth: compact ? 60 : labelWidth
-    // 紧凑档单位列 28：12px mono 下 "mAh" 约 22px，原 20 在窄列（视频区
-    // 电池余量块 144px 内容宽）会把第三个字母裁出边界（2026-11-10 实测）
-    readonly property int _effUnitWidth: compact ? 28 : unitWidth
+    // 紧凑档列宽（2026-11-18 二次修复）：三列并排时每卡内容宽约 151px，
+    // 原 label 60 + unit 28 + 间距 12 = 100 只剩 51 给值，8 字符经纬度
+    //（~56px）被 elide 成"纬度 ..."。收 label 52 / unit 24 后值列 ~63px，
+    // 8 字符读数完整；中文长标签（自检上报状态）仍会截尾，但值永远优先。
+    // 紧凑档列宽（2026-11-18 三次修复）：label 52→64——dataTextScale
+    // 1.15 下 4 汉字约 55px，52 会把"主陀螺仪""加速度计"截成省略号。
+    // 64 配合短标签（labelCompact）保证三列卡内标签可读；值列剩
+    // ~59px，经纬度精度同步降到 4 位小数（main.qml 侧）。
+    readonly property int _effLabelWidth: compact ? 58 : labelWidth
+    // 紧凑档单位列 16（2026-11-18 三次修复）：三列卡内值列只剩 ~55px，
+    // "39.9042" 7 字符在 13.8px 等宽下需 56px，差 1px 被 elide。
+    // 单位列多为单字符符号（°），24→16 后值列回 63px，8 字符读数完整；
+    // 双字符单位（m/s）仍可容纳（2×8=16）。
+    readonly property int _effUnitWidth: compact ? 16 : unitWidth
 
     // 迷你量级条（2026-10-21 typeset 可视化）：0~1 填充比，<0 不显示
     //（默认纯文字行零侵入）。条横跨行底、紧贴分隔线上方，量程由调用方
@@ -54,6 +71,15 @@ Item {
     visible: !hideEmpty || value !== "—"
     implicitWidth: layout.implicitWidth
     implicitHeight: layout.implicitHeight + (divider ? 1 : 0) + (barFrac >= 0 ? 4 : 0)
+    // 行高下限 = 固有高（2026-11-18 layout 修复，声明式绑定）：
+    // 宿主 DetailSection 的 stretchRows 会给行挂 Layout.fillHeight，
+    // 视口矮于内容固有高时 Layouts 会把行压到 ~1px，三列 Text 全部
+    // 叠印在卡顶（真启动截图实证）。这里用**声明式绑定**而不是在
+    // DetailSection 里命令式赋值——命令式赋值执行时 implicitHeight
+    // 尚为 0（Text 未完成布局），等于没设且打断绑定（本轮首修失败
+    // 的原因）。绑定随 implicitHeight 变化持续生效，效果为溢出裁底：
+    // 可见行可读、不重叠（宁可裁不可叠）。
+    Layout.minimumHeight: implicitHeight
 
     RowLayout {
         id: layout
@@ -70,7 +96,7 @@ Item {
         // （G-color 2026-10-17：底色换 #1C1F22 后 textSecondary 5.7→5.4，仍达标。）
         // 字号走排版令牌（P-typeset）：大字档/4K 随 Theme 双输入缩放。
         Text {
-            text: row.label
+            text: row._effLabelText
             font.pixelSize: row.compact ? Theme.fontCaption : Theme.fontBody
             color: Theme.textSecondary
             Layout.preferredWidth: row._effLabelWidth

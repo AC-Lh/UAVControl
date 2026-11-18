@@ -246,7 +246,10 @@ void TestMapQml::instrumentValidityContractIsPresent()
     QVERIFY(pfd.contains(QStringLiteral("V/S")));
     QVERIFY(!pfd.contains(QStringLiteral("Canvas {")));
     QVERIFY(!pfd.contains(QStringLiteral("Consolas")));
-    QVERIFY(source.count(QStringLiteral("DronePFD {")) == 1);
+    // 两个实例（2026-11-18）：主 PFD 在右栏第一行（非互换态驻泊），
+    // 迷你档在视频 HUD 叠层右中（互换/全屏态补姿态判读——主档在
+    // 互换态隐藏，之前全无姿态仪）
+    QVERIFY(source.count(QStringLiteral("DronePFD {")) == 2);
     QVERIFY(source.contains(QStringLiteral("* 100 / 254")));
 
     // 能量/任务决策行（2026-10-21 现代仪表行，用户视觉基准定稿）：
@@ -347,26 +350,35 @@ void TestMapQml::instrumentValidityContractIsPresent()
 }
 
 
-// 详情区布局契约：导航/健康/电池详情在面板内部裁剪滚动；飞控控制移入"控制"页签；
-// 关键值容器保留 1 列回流断点；告警覆盖姿态失效、链路与电池低于 20%。
+// 详情区布局契约：详情三卡直览不滚动（2026-11-18 用户要求信息界面禁止
+// 滑动——页面级 Flickable 全部退役，第三行 controlFlick 仅作极端窄窗兜底）；
+// 飞控控制固定第三行常驻；关键值容器保留 1 列回流断点；告警覆盖姿态失效、
+// 链路与电池低于 20%。
 void TestMapQml::detailPaneLayoutContractIsPresent()
 {
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
     QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
 
-    // 详情在面板内部裁剪 + 滚动，不撑破右栏
-    QVERIFY(source.contains(QStringLiteral("id: detailFlick")));
-    QVERIFY(source.contains(QStringLiteral("clip: true")));
-    QVERIFY(source.contains(QStringLiteral("ScrollBar.vertical")));
+    // 详情三卡直挂 StackLayout 直览（2026-11-18 去滚动改版）：页面级
+    // 滚动容器退役，网格吃满视口、行 stretchRows 均布撑高；第三行
+    // controlFlick 保留兜底滚动条（极端窄窗），非详情面板。
+    QVERIFY(source.contains(QStringLiteral("id: detailCol")));
+    QVERIFY(source.contains(QStringLiteral("Layout.fillHeight: true")));
+    QVERIFY2(!source.contains(QStringLiteral("id: detailFlick")),
+             "detail page flickable must stay retired (no-scroll since 2026-11-18)");
+    QVERIFY2(!source.contains(QStringLiteral("id: sideCardScroll")),
+             "side gauge grid scroll must stay retired (no-scroll since 2026-11-18)");
 
     // 详情 3 列（2026-11-13 用户要求：飞控核心卡迁入设置页「飞控信息」，
-    // 详情由四卡减为三卡）：宽栏（内容宽 >860）三节并排一眼全览，窄行
-    // TelemetryRow 自动紧凑字号；中栏 2 列/窄栏 1 列回流。
+    // 详情由四卡减为三卡）：三卡并排一眼全览。列数判据按"每卡最小可用宽
+    // 168"反算（2026-11-18 二次修复）：旧的 >860 阈值是田字格 368 宽加入
+    // 之前的账，右栏减田字格后内容卡最多 720，三列分支曾是死代码，
+    // 1920 窗口恒走 1 列把三卡压成 1-2 行可见。
     // 三卡=导航坐标/传感器健康/通讯射频；机队节已删。
     // 高卡契约（"该框的就要框"）：三卡均 dividers 行分隔线 + stretchRows
-    // 均布撑高 + Layout.fillHeight，网格至少撑满视口（detailCol.height）。
+    // 均布撑高 + Layout.fillHeight。
     QVERIFY(source.contains(
-        QStringLiteral("columns: detailFlick.width > 860 ? 3 : detailFlick.width > 580 ? 2 : 1")));
+        QStringLiteral("columns: detailCol.width >= 492 ? 3 : detailCol.width >= 336 ? 2 : 1")));
     QVERIFY(source.contains(QStringLiteral("title: \"导航坐标\"")));
     QVERIFY2(!source.contains(QStringLiteral("title: \"动力电池\"")),
              "battery card must stay merged into the video-side battery block (2026-11-10)");
@@ -392,7 +404,10 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY(detailSec.contains(QStringLiteral("property int maxRowHeight: 9999")));
     QVERIFY(detailSec.contains(
         QStringLiteral("item.Layout.maximumHeight = section.stretchRows")));
-    QVERIFY(source.contains(QStringLiteral("height: Math.max(detailFlick.height, implicitHeight)")));
+    // 去滚动改版（2026-11-18）：详情网格直挂吃满视口，不再有
+    // Math.max(视口, 内容) 的滚动高度表达式
+    QVERIFY2(!source.contains(QStringLiteral("Math.max(detailFlick.height, implicitHeight)")),
+             "detail grid must fill viewport directly (no-scroll since 2026-11-18)");
     QVERIFY2(!source.contains(QStringLiteral("title: \"微气象流场\"")),
              "WIND placeholder card must stay retired (2026-10-21)");
 
@@ -400,6 +415,17 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     // 不再藏页签——防复活断言守护（门禁/确认链路断言在本函数其余处不受影响）
     QVERIFY2(!source.contains(QStringLiteral("label: \"控制\"")),
              "control tab must stay retired (fixed bottom row since 2026-11-17)");
+
+    // 第二行生存高契约（2026-11-18 溢出修复）：第三行内容暴涨（连接后
+    // statustext/着陆卡）不得挤掉动力/链路页的直览空间——第三行上限
+    // 联动预留 midRowMinH（动力页 254 / 链路页 264 需求 + 内容卡边距），
+    // 装不下的部分由 controlFlick 滚动兜底。锚定三件套防回归：
+    // ① midRowMinH 常量声明 ② 第三行公式含该上限项 ③ 公式引用 row1H
+    //（第一行也参与预算，改行高公式必须重核这笔账）。
+    QVERIFY(source.contains(QStringLiteral("readonly property real midRowMinH: 288")));
+    QVERIFY(source.contains(
+        QStringLiteral("rightPanel.colAvailH - rightTopArea.row1H")));
+    QVERIFY(source.contains(QStringLiteral("- rightPanel.midRowMinH))")));
 
     // PFD 对称重排（2026-10-16 用户方案定稿）：宽栏（≥600）五格一行
     // [THR][ASPD] (方形姿态仪) [V/S][ALT带] —— 中轴在姿态仪，
@@ -473,7 +499,11 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     // 标题行 rightAreaTitleRow 退役——"关键遥测"标题迁入右列关键遥测卡
     QVERIFY(source.contains(QStringLiteral("id: sideCardGrid")));
     QVERIFY(source.contains(QStringLiteral("columns: 2")));
-    QVERIFY(source.count(QStringLiteral("Layout.preferredWidth: 368")) == 1);
+    // 田字格宽度双向锁死（2026-11-18 二次修复）：只写 preferredWidth 时
+    // 四格内仪表的隐式宽度会把 GridLayout 撑到 738，挤占页签内容卡。
+    QVERIFY(source.contains(QStringLiteral("readonly property int cardW")));
+    QVERIFY(source.contains(QStringLiteral("Layout.maximumWidth: cardW")));
+    QVERIFY(source.count(QStringLiteral("Layout.preferredWidth: 180")) == 4);
     QVERIFY(source.contains(QStringLiteral("id: midArea")));
     QVERIFY(source.contains(QStringLiteral("id: pfdInstrument")));
     QVERIFY2(!source.contains(QStringLiteral("id: rightAreaTitleRow")),
@@ -2058,13 +2088,18 @@ void TestMapQml::linkPanelContractIsPresent()
     QVERIFY(panel.contains(QStringLiteral("property bool radioValid")));
     QVERIFY(panel.contains(QStringLiteral("等待数据")));
     QVERIFY(panel.contains(QStringLiteral("raw * 100 / 254")));
-    // 五格信号条与双环
+    // 五格信号条与双卡读数
     QVERIFY(panel.contains(QStringLiteral("barCount")));
     QVERIFY(panel.contains(QStringLiteral("remoteRssiRaw")));
-    // 双表 2026-11-06 改分段环灯（与视频区电池盘同"健康度"语言）：
-    // 不再是 3/4 连续弧 + 指针；两处实例、各自 valid 门控与读屏语义
-    QVERIFY(panel.count(QStringLiteral("SegmentedRing {")) == 2);
+    // 环表已退役（2026-11-18 截图审查改版）：SegmentedRing 隐式高 130
+    // 在真机渲染稳定占 ~150px（Item 布局 100、clip 无效），把卡底三小
+    // 指标挤出卡外。改用固定 96 高图形区（fontRingValue 大读数 + 五格
+    // 信号条 12+index*8），高度完全可控。零实例断言防环表复活。
+    QVERIFY2(panel.count(QStringLiteral("SegmentedRing {")) == 0,
+             "SegmentedRing must stay retired from LinkPanel (2026-11-18)");
     QVERIFY(panel.count(QStringLiteral("RingGauge {")) == 0);
+    QVERIFY(panel.count(QStringLiteral("height: 12 + index * 8")) == 2);
+    QVERIFY(panel.count(QStringLiteral("font.pixelSize: Theme.fontRingValue")) == 2);
     // 无源项零呈现（参考件的编造数据面不得回流——锚定字符串字面量，
     // 头注释的合规说明不算回流）
     QVERIFY2(!panel.contains(QStringLiteral("\"dBm\"")),

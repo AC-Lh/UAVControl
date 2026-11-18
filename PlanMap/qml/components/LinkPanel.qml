@@ -112,17 +112,26 @@ ColumnLayout {
         }
     }
 
-    // ---- 两张信号环卡（窄栏 1 列回流）----
+    // ---- 两张信号环卡（两列并排；窄栏 1 列回流）----
     GridLayout {
         Layout.fillWidth: true
-        columns: width > 620 ? 2 : 1
+        // 两列阈值 460（2026-11-18 去滚动修复）：原 620 在右栏内容卡
+        // （~490 宽）恒走 1 列 → 两卡竖向堆叠 2×300=600，链路页总高 643，
+        // 超出第二行视口 268 被裁掉六成（真启动探针实测）。两列并排后
+        // 总高 = 头部 24 + 间距 12 + 卡 232 ≈ 268，一屏直览无滚动。
+        columns: width >= 460 ? 2 : 1
         columnSpacing: Theme.spaceMD
         rowSpacing: Theme.spaceMD
 
         // ===== 卡 1：链路质量（本地 RSSI）=====
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 300
+            // 卡高 300→210（2026-11-18 截图审查）：卡内实际渲染高度高于
+            // 布局声明（ColumnLayout 挤出余量），232 时末行指标被卡底裁掉。
+            // 收到 210 后内容 194 > 需要 183，三小指标完整可见。
+            Layout.preferredHeight: 232
+            Layout.maximumHeight: 232
+            clip: true
             radius: Theme.radiusCard
             color: Theme.surfaceRaised
             border.width: 1
@@ -134,8 +143,11 @@ ColumnLayout {
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: Theme.spaceMD
-                spacing: Theme.spaceXS
+                // 卡内边距 12→8（2026-11-18 去滚动修复）：配合卡高 232
+                anchors.margins: Theme.spaceSM
+                // 行距 4→0（2026-11-18）：4 个间距共 16px，正好补上
+                // 卡底三小指标被裁的缺口；标题/图形/指标各有视觉分隔
+                spacing: 0
 
                 Text {
                     text: "链路质量"
@@ -144,38 +156,49 @@ ColumnLayout {
                     color: Theme.textPrimary
                 }
 
-                // 链路质量分段环灯（2026-11-06 与视频区电池盘同一"健康度"
-                // 语言：10 段离散灯，读数即亮了几段；不再是 3/4 连续弧+针）
-                SegmentedRing {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: 196
-                    Layout.preferredHeight: 186
-                    segments: 10
-                    title: "质量"
-                    unit: "%"
-                    readout: localPct >= 0 ? localPct.toString() : "—"
-                    arcColor: levelColor(localPct)
-                    valid: localPct >= 0
-                    percent: localPct / 100.0
-                    semanticName: "链路质量"
-                }
+                // 链路质量：信号格条 + 百分比读数（2026-11-18 截图审查改版）
+                // 原 SegmentedRing 的隐式高 130 在白盒测试里压得住、真机渲染
+                // 却稳定占 ~150px（Item 布局 100、clip 无效，环内部绘制越界），
+                // 把卡底三小指标挤出卡外。改用固定高度的格条 + 数字读数：
+                // 图形表达强度分档（手机信号惯例），高度完全可控。
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 96
+                    Layout.minimumHeight: 96
+                    Layout.maximumHeight: 96
+                    clip: true
 
-                // 状态行：圆点 + 分档文案（与环色同源双编码）
-                RowLayout {
-                    Layout.alignment: Qt.AlignHCenter
-                    spacing: Theme.spaceXS
+                    Accessible.role: Accessible.Graphic
+                    Accessible.name: "链路质量：" + qualityText(localPct)
+                        + (localPct >= 0 ? "，" + localPct + " %" : "")
 
-                    Rectangle {
-                        width: 7; height: 7; radius: 3.5
-                        Layout.alignment: Qt.AlignVCenter
-                        color: levelColor(localPct)
-                    }
+                    // 百分比大读数
                     Text {
-                        text: qualityText(localPct)
-                        font.pixelSize: Theme.fontCaption
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: parent.top
+                        text: localPct >= 0 ? localPct + "%" : "—"
+                        font.pixelSize: Theme.fontRingValue
                         font.bold: true
                         font.family: Theme.fontFamilyMono
-                        color: levelColor(localPct)
+                        color: localPct >= 0 ? levelColor(localPct) : Theme.gaugeTickSec
+                    }
+                    // 五格信号条（亮格数 = 分档）
+                    Row {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.bottom: parent.bottom
+                        spacing: Theme.spacePill
+                        Repeater {
+                            model: 5
+                            delegate: Rectangle {
+                                width: 18
+                                height: 12 + index * 8
+                                anchors.bottom: parent.bottom
+                                radius: 2
+                                color: index < root.barCount(root.localPct)
+                                       ? root.levelColor(root.localPct)
+                                       : Theme.border
+                            }
+                        }
                     }
                 }
 
@@ -248,7 +271,12 @@ ColumnLayout {
         // ===== 卡 2：远端信号（remoteRssi）+ 五格条 =====
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 300
+            // 卡高 300→210（2026-11-18 截图审查）：卡内实际渲染高度高于
+            // 布局声明（ColumnLayout 挤出余量），232 时末行指标被卡底裁掉。
+            // 收到 210 后内容 194 > 需要 183，三小指标完整可见。
+            Layout.preferredHeight: 232
+            Layout.maximumHeight: 232
+            clip: true
             radius: Theme.radiusCard
             color: Theme.surfaceRaised
             border.width: 1
@@ -260,8 +288,11 @@ ColumnLayout {
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: Theme.spaceMD
-                spacing: Theme.spaceXS
+                // 卡内边距 12→8（2026-11-18 去滚动修复）：配合卡高 232
+                anchors.margins: Theme.spaceSM
+                // 行距 4→0（2026-11-18）：4 个间距共 16px，正好补上
+                // 卡底三小指标被裁的缺口；标题/图形/指标各有视觉分隔
+                spacing: 0
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -280,39 +311,47 @@ ColumnLayout {
                     }
                 }
 
-                // 远端信号分段环灯（同"健康度"语言）
-                SegmentedRing {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: 196
-                    Layout.preferredHeight: 186
-                    segments: 10
-                    title: "远端"
-                    unit: "%"
-                    readout: remotePct >= 0 ? remotePct.toString() : "—"
-                    arcColor: levelColor(remotePct)
-                    valid: remotePct >= 0
-                    percent: remotePct / 100.0
-                    semanticName: "远端信号"
-                }
+                // 远端信号：格条 + 百分比读数（同卡 1，2026-11-18 截图审查）
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 96
+                    Layout.minimumHeight: 96
+                    Layout.maximumHeight: 96
+                    clip: true
 
-                // 五格信号条（本地质量分档；同排行末格不齐时跳位收进 Row）
-                Row {
-                    Layout.alignment: Qt.AlignHCenter
-                    spacing: Theme.spacePill
+                    Accessible.role: Accessible.Graphic
+                    Accessible.name: "远端信号：" + qualityText(remotePct)
+                        + (remotePct >= 0 ? "，" + remotePct + " %" : "")
 
-                    Repeater {
-                        model: 5
-                        delegate: Rectangle {
-                            width: 14
-                            height: 10 + index * 6
-                            anchors.bottom: parent.bottom
-                            radius: 2
-                            color: index < root.barCount(root.localPct)
-                                   ? root.levelColor(root.localPct)
-                                   : Theme.border
+                    Text {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: parent.top
+                        text: remotePct >= 0 ? remotePct + "%" : "—"
+                        font.pixelSize: Theme.fontRingValue
+                        font.bold: true
+                        font.family: Theme.fontFamilyMono
+                        color: remotePct >= 0 ? levelColor(remotePct) : Theme.gaugeTickSec
+                    }
+                    Row {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.bottom: parent.bottom
+                        spacing: Theme.spacePill
+                        Repeater {
+                            model: 5
+                            delegate: Rectangle {
+                                width: 18
+                                height: 12 + index * 8
+                                anchors.bottom: parent.bottom
+                                radius: 2
+                                color: index < root.barCount(root.remotePct)
+                                       ? root.levelColor(root.remotePct)
+                                       : Theme.border
+                            }
                         }
                     }
                 }
+
+                // 旧格条已并入上方「远端/本地信号」Item（2026-11-18）
 
                 // 分隔线 + 噪声 / FEC 修复
                 Rectangle {

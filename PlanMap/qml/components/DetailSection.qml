@@ -58,6 +58,13 @@ Rectangle {
                 item.Layout.fillHeight = section.stretchRows
                 item.Layout.maximumHeight = section.stretchRows
                                              ? section.maxRowHeight : -1
+                // 行高下限**不在这里设**（2026-11-18 二次修复）：此处的
+                // 命令式赋值执行时 item.implicitHeight 尚为 0（Text 未完成
+                // 布局），写下限 = 0 等于没设，还会打断 TelemetryRow 内
+                // 声明的 Layout.minimumHeight 绑定（首修无效的根因）。
+                // 下限由 TelemetryRow.qml 的声明式绑定 `Layout.minimumHeight:
+                // implicitHeight` 负责；Repeater 生产的非 TelemetryRow 行
+                // 由消费方在 delegate 上自行声明同款绑定。
                 continue
             }
             var sub = item.children
@@ -87,7 +94,11 @@ Rectangle {
     ColumnLayout {
         id: frame
         anchors.fill: parent
-        anchors.margins: Theme.spaceMD
+        // 卡内边距 12→8（2026-11-18 截图审查）：三列档卡宽 171，12px
+        // 边距后内容仅 147，4 位小数经纬度（"39.9042" 55px）差 1px 被
+        // elide 成 "39.90…"。收到 8 后内容 155，值列 63px 完整；同时
+        // 给 9 行内容多留 8px 竖向余量。
+        anchors.margins: Theme.spaceSM
         spacing: Theme.spaceSM
 
         // 标题行：中文名 + 右端状态灯（同排 RowLayout，不可见项自动跳位；
@@ -116,7 +127,10 @@ Rectangle {
             id: bodyCol
             Layout.fillWidth: true
             Layout.fillHeight: section.stretchRows
-            spacing: Theme.spaceXS
+            // 行距 0（2026-11-18 截图审查修复）：三列卡高 232 时
+            // 9 行 × (行高 17 + spacing 4) 加标题超出卡底，末行
+            // 「RC 接收机」被裁；divider 细线已承担行分隔，spacing 归零。
+            spacing: 0
         }
     }
 }
