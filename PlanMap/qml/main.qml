@@ -6,6 +6,7 @@ import QtPositioning 5.12
 import Qt.labs.settings 1.0
 import "components"
 import "components/Coords.js" as Coords
+import "components/StatustextCn.js" as StatustextCn
 
 // M2 步骤一：已从 QtQuick.Controls 1.4 + Controls.Styles 1.4 迁到 Controls 2.12。
 // 瓦片引擎、无边框窗口等本步骤不动，待步骤二整体替换为异步 TileImageProvider。
@@ -190,6 +191,100 @@ ApplicationWindow {
                                measurePoints[i].lat, measurePoints[i].lon)
         return total
     }
+    // ---- 引导操作（2026-11-28，GUIDED）----
+    // 地图指点飞行 / 兴趣点都走"显式选点模式 + 单击"两段式：
+    // 工具列按钮进模式（防误触），单击地图取 WGS84 点，经 requestControl
+    // 下发——确认层是会话勾选（逐条弹窗 2026-11-30 已删），与解锁/起飞
+    // 同一条门禁，不绕过任何前置条件。
+    // 底层报文：指点/改高/绕点 = SET_POSITION_TARGET_GLOBAL_INT（无 ACK），
+    // 改速/ROI = COMMAND_LONG（ACK + 超时重发），见 GuidedControl。
+    property bool guidedClickMode: false
+    property bool roiPickMode: false
+    property var guidedTargetPoint: null   // WGS84 {lat, lon}（地图标记）
+    property var roiPoint: null
+    property real pendingGuidedLat: 0
+    property real pendingGuidedLon: 0
+    property real pendingRoiLat: 0
+    property real pendingRoiLon: 0
+    // 引导执行前置条件：仅作 UI 可达性提示，最终判定在 C++ 门禁
+    readonly property bool guidedFlightReady:
+        !!(vehicle && vehicle.armed && vehicle.flightMode === "GUIDED"
+           && vehicle.gpsValid && vehicle.positionValid)
+    property real guidedAlt: 10      // 引导高度（米）
+    property real guidedSpeed: 5     // 引导速度（m/s）
+    property real orbitRadius: 10    // 绕点半径（米）
+    property bool joystickPanelOpen: false
+    property bool joystickEnabled: false
+    // ---- 遥控器 / 手柄（2026-11-30）----
+    // 与虚拟摇杆共用同一个 10Hz MANUAL_CONTROL 发送器（见 joystickHost 的
+    // stickTimer）：遥控器 enabled 且杆量离开中位（active）时由它接管，
+    // 两个摇杆盘转为实时回显（interactive=false，不许鼠标抢写）；
+    // 松杆回中即停发杆量（下发中位，不跳变）。
+    readonly property bool rcDriving:
+        Boolean(rcInput && rcInput.enabled && rcInput.connected && rcInput.active)
+    property bool rcDroveLast: false      // 上一拍是遥控器在驱动（用于回显归中）
+    property bool rcAxisPanelOpen: false  // 轴映射/轴监视展开（低频操作才展开）
+    readonly property var rcAxisItems: ["X", "Y", "Z", "R", "U", "V",
+                                        "X 反", "Y 反", "Z 反", "R 反", "U 反", "V 反"]
+    readonly property var rcAxisFunctions: ["横滚", "俯仰", "油门", "偏航"]
+    // 轴映射串解析成 4 段 {letter, invert}；非法段回落该功能的默认轴
+    //（与 C++ RcInput::parseAxisMap 同一规则，QML 只做显示与回写）
+    function rcAxisTokens() {
+        var text = Boolean(rcInput) ? String(rcInput.axisMap) : "x,y,z,r"
+        var parts = text.split(",")
+        var tokens = []
+        for (var i = 0; i < 4; ++i) {
+            var t = String(parts.length > i ? parts[i] : "").trim().toLowerCase()
+            var inv = t.charAt(0) === "-"
+            var letter = inv ? t.substring(1) : t
+            if (letter.length !== 1 || "xyzruv".indexOf(letter) < 0) {
+                letter = "xyzr".charAt(i)
+                inv = false
+            }
+            tokens.push({ letter: letter, invert: inv })
+        }
+        return tokens
+    }
+    function rcAxisComboIndex(fn) {
+        var token = rcAxisTokens()[fn]
+        var idx = "xyzruv".indexOf(token.letter)
+        return (idx < 0 ? fn : idx) + (token.invert ? 6 : 0)
+    }
+    function setRcAxis(fn, comboIndex) {
+        var tokens = rcAxisTokens()
+        var idx = comboIndex % 6
+        tokens[fn] = { letter: "xyzruv".charAt(idx), invert: comboIndex >= 6 }
+        var parts = []
+        for (var i = 0; i < 4; ++i)
+            parts.push((tokens[i].invert ? "-" : "") + tokens[i].letter)
+        appSettings.rcAxisMap = parts.join(",")
+    }
+    // 6 轴原始读数（归一化）：映射对不上时靠这行核对轴序
+    function rcRawAxisText() {
+        if (!Boolean(rcInput) || !rcInput.connected)
+            return ""
+        var axes = rcInput.rawAxes
+        var letters = ["X", "Y", "Z", "R", "U", "V"]
+        var out = []
+        for (var i = 0; i < axes.length; ++i) {
+            var v = Number(axes[i])
+            out.push(letters[i] + (v >= 0 ? "+" : "−")
+                     + Math.abs(v).toFixed(2))
+        }
+        return out.join("  ")
+    }
+
+    function requestGuidedTarget(lat, lon) {
+        pendingGuidedLat = lat
+        pendingGuidedLon = lon
+        requestControl("guided", "")
+    }
+    function requestRoiPoint(lat, lon) {
+        pendingRoiLat = lat
+        pendingRoiLon = lon
+        requestControl("roi", "")
+    }
+
     property bool mapFullscreen: false
     property bool videoFullscreen: false
     property bool contentSwapped: false
@@ -353,31 +448,18 @@ ApplicationWindow {
         return s
     }
 
-    // 控制确认弹窗主按钮的语义色（P2 评审修复）：
-    //   arm/disarm → 暗红（后果最重，与清除任务/退出同档）；
-    //   takeoff/rtl/land → 橙棕（飞行中机动，返航告警同族）；
-    //   mode → 主蓝（低危切换）。弹窗打开时按 pendingControlAction 重估。
-    readonly property color confirmActionColor:
-        pendingControlAction === "arm" || pendingControlAction === "disarm"
-        ? Theme.dangerDeep
-        : pendingControlAction === "takeoff" || pendingControlAction === "rtl"
-          || pendingControlAction === "land"
-        ? Theme.cautionDeep
-        : Theme.accentDeep
-    readonly property color confirmActionPressedColor:
-        pendingControlAction === "arm" || pendingControlAction === "disarm"
-        ? Theme.dangerDeepPressed
-        : pendingControlAction === "takeoff" || pendingControlAction === "rtl"
-          || pendingControlAction === "land"
-        ? Theme.cautionDeepPressed
-        : Theme.accent
-
+    // 控制命令唯一入口（2026-11-30 确认层收敛）：
+    // 确认只有一层 —— 「本会话内允许向已连接飞机发送控制指令」勾选
+    // （controlConfirmCheck，换机/断链自动重置）。原先勾选之外每条命令再弹
+    // 一次确认框，同一件事确认两遍；且应急机动（返航/降落/返航入槽）被
+    // 弹窗拖慢，违反"逃生路径不许加塞"的约定。前置条件仍逐操作判定
+    //（controlActionEnabled），执行前再判一次防双击/竞态。
     function requestControl(action, mode) {
         if (!controlActionEnabled(action))
             return
         pendingControlAction = action
         pendingControlMode = mode || ""
-        controlConfirmDialog.open()
+        root.executeConfirmedControl()
     }
 
     function controlActionEnabled(action) {
@@ -398,6 +480,15 @@ ApplicationWindow {
                     && root.controlTakeoffAltitude <= 100
         case "rtl": return v.armed && v.gpsValid && v.homeValid
         case "land": return v.armed
+        case "guided":
+            return v.armed && v.flightMode === "GUIDED"
+                    && v.gpsValid && v.positionValid
+        case "roi": return v.armed
+        case "dock":
+            // 返航入槽（方案 v1.1 2.③；2026-11-30 改标准返航）：飞机必须
+            // 已在空中，且伴飞端在线
+            return v.armed && v.gpsValid && v.positionValid && v.homeValid
+                    && visionLink.connected
         case "mode": return true
         default: return false
         }
@@ -408,7 +499,7 @@ ApplicationWindow {
         if (!flightControl.canControl)
             return flightControl.blockReason
         if (!controlConfirmCheck.checked)
-            return "请先勾选控制确认框"
+            return "请先勾选控制确认"
         if (!v)
             return "没有当前飞机"
 
@@ -439,6 +530,26 @@ ApplicationWindow {
             return v.homeValid ? "" : "返航前需要有效 Home 点"
         case "land":
             return v.armed ? "" : "降落前需要先解锁"
+        case "guided":
+            if (!v.armed)
+                return "指点飞行需要先解锁"
+            if (v.flightMode !== "GUIDED")
+                return "指点飞行需要切换到 引导(GUIDED) 模式"
+            if (!v.gpsValid || !v.positionValid)
+                return "指点飞行需要有效 GPS 和位置"
+            return ""
+        case "roi":
+            return v.armed ? "" : "设置兴趣点需要先解锁"
+        case "dock":
+            if (!v.armed)
+                return "返航入槽需要飞机已在空中"
+            if (!v.gpsValid || !v.positionValid)
+                return "返航入槽需要有效 GPS 与位置"
+            if (!v.homeValid)
+                return "返航入槽需要有效 Home（机槽）点"
+            if (!visionLink.connected)
+                return "视觉伴飞端未连接（WSL vision_service）"
+            return ""
         case "mode":
             return ""
         default:
@@ -453,7 +564,7 @@ ApplicationWindow {
         if (!flightControl.canControl)
             return ""
         if (!controlConfirmCheck || !controlConfirmCheck.checked)
-            return "请先勾选控制确认框"
+            return "请先勾选控制确认"
 
         var toggleAction = root.vehicle && root.vehicle.armed
                 ? ["disarm", "上锁"] : ["arm", "解锁"]
@@ -472,6 +583,8 @@ ApplicationWindow {
         return reasons.join("；")
     }
 
+    // 唯一执行收口：requestControl 直接调它（无弹窗）。首行仍复判
+    // 勾选与逐操作前置条件——双保险，防双击/状态在两次求值之间变化。
     function executeConfirmedControl() {
         if (!controlConfirmCheck.checked
                 || !controlActionEnabled(pendingControlAction)) {
@@ -485,6 +598,21 @@ ApplicationWindow {
         case "takeoff": flightControl.takeoff(controlTakeoffAltitude); break
         case "rtl": flightControl.rtl(); break
         case "land": flightControl.land(); break
+        case "guided":
+            guidedControl.gotoLocation(pendingGuidedLat, pendingGuidedLon,
+                                       root.guidedAlt)
+            root.guidedTargetPoint = { lat: pendingGuidedLat,
+                                       lon: pendingGuidedLon }
+            break
+        case "roi":
+            guidedControl.roiLocation(pendingRoiLat, pendingRoiLon, 0)
+            root.roiPoint = { lat: pendingRoiLat, lon: pendingRoiLon }
+            break
+        case "dock":
+            // 视觉入槽全程由伴飞端编排（返航→对准→下降→LAND），
+            // 地面站只做任务级开关（方案第 8 节），不重复制导
+            visionLink.startReturnDocking()
+            break
         case "mode": flightControl.setMode(pendingControlMode); break
         }
         // 记录最后执行的命令（命令失败重试用）：重试按钮重新走
@@ -505,6 +633,15 @@ ApplicationWindow {
         case "takeoff": return "起飞"
         case "rtl": return "返航"
         case "land": return "降落"
+        case "guided":
+            return "指点飞行到 " + pendingGuidedLat.toFixed(5) + ", "
+                   + pendingGuidedLon.toFixed(5) + "（高度 "
+                   + root.guidedAlt.toFixed(0) + " 米）"
+        case "roi":
+            return "设置兴趣点 " + pendingRoiLat.toFixed(5) + ", "
+                   + pendingRoiLon.toFixed(5)
+        case "dock":
+            return "返航入槽（RTL 返航到机槽上空，再视觉对准下降入槽）"
         case "mode": return "切换模式到 " + pendingControlMode
         default: return "执行控制"
         }
@@ -512,8 +649,8 @@ ApplicationWindow {
 
     // 飞行控制按钮语义色：标题行 / 控制页 / 全屏安全条三处共用的唯一
     // 真相（impeccable critique 色级漂移项）。此前 armed 时标题行解锁钮
-    // 变红、控制页同名钮恒绿，降落钮红而其确认框橙——危险等级色标被
-    // 拉平会脱敏"红色 = 紧急"的编码。降落归橙族：受控机动而非紧急事件。
+    // 变红、控制页同名钮恒绿——危险等级色标被拉平会脱敏"红色 = 紧急"
+    // 的编码。降落归橙族：受控机动而非紧急事件。
     function controlActionButtonColor(action) {
         var armed = root.vehicle && root.vehicle.armed
         switch (action) {
@@ -522,6 +659,7 @@ ApplicationWindow {
         case "takeoff": return Theme.warningDeep
         case "rtl":     return Theme.cautionDeep
         case "land":    return Theme.cautionDeep
+        case "dock":    return Theme.cautionDeep
         }
         return Theme.border
     }
@@ -667,7 +805,8 @@ ApplicationWindow {
         // 解锁不轰炸操作员）
         if (v && v.lastStatustext !== "" && v.statustextSeverity <= 4) {
             alarmRows.push({
-                text: "飞控告警：" + v.lastStatustext,
+                // 汉化词典命中显示中文，未命中保留英文原文（2026-11-27）
+                text: "飞控告警：" + root.statustextCn(v.lastStatustext),
                 level: v.statustextSeverity <= 2 ? "fatal" : "warn"
             })
         }
@@ -695,15 +834,20 @@ ApplicationWindow {
         // 新出现的记"出现"，消失的记"恢复"。alarmModel 本身是瞬时快照，
         // 没有这一步 PreArm 序列根本无法回溯。
         var currentKeys = []
-        for (var ai = 0; ai < alarmRows.length; ++ai)
+        var alarmLevels = {}
+        for (var ai = 0; ai < alarmRows.length; ++ai) {
             currentKeys.push(alarmRows[ai].text)
+            alarmLevels[alarmRows[ai].text] = alarmRows[ai].level
+        }
         for (var aj = 0; aj < currentKeys.length; ++aj) {
             if (root.lastAlarmKeys.indexOf(currentKeys[aj]) < 0)
-                root.pushAlarmHistory(currentKeys[aj], false)
+                root.pushMessage(currentKeys[aj],
+                                 alarmLevels[currentKeys[aj]] || "warn",
+                                 "alarm", false)
         }
         for (var ak = 0; ak < root.lastAlarmKeys.length; ++ak) {
             if (currentKeys.indexOf(root.lastAlarmKeys[ak]) < 0)
-                root.pushAlarmHistory(root.lastAlarmKeys[ak], true)
+                root.pushMessage(root.lastAlarmKeys[ak], "info", "alarm", true)
         }
         root.lastAlarmKeys = currentKeys
 
@@ -717,9 +861,13 @@ ApplicationWindow {
                 var st = stHistory[ah]
                 if (st.severity > 4)
                     continue
-                if (root.statustextTimelineKeys.indexOf(st.text) < 0) {
-                    root.statustextTimelineKeys.push(st.text)
-                    root.pushAlarmHistory(st.text, false)
+                // 时间线与告警条同一份汉化文本（2026-11-27）：去重键也用
+                // 译文，同一消息的中英文两次到达不会记成两条
+                var stCn = root.statustextCn(st.text)
+                if (root.statustextTimelineKeys.indexOf(stCn) < 0) {
+                    root.statustextTimelineKeys.push(stCn)
+                    root.pushMessage(stCn, st.severity <= 2 ? "fatal" : "warn",
+                                     "statustext", false)
                 }
             }
         }
@@ -740,15 +888,44 @@ ApplicationWindow {
     Connections {
         target: flightControl
         onStateChanged: {
-            // 已发出的飞行命令失败（Pending→Failed 边沿，门禁拒绝不算——
-            // 那类"失败"从未上线）进告警时间线：命令失败与遥测告警同属
-            // 复盘证据链，此前只活在 10px 状态行里，一闪而过
-            if (flightControl.statusCode === 3
-                    && root._lastFlightStatusCode === 1) {
-                root.pushAlarmHistory(
-                    "飞控命令失败：" + flightControl.statusText, false)
+            // 已发出的飞行命令成功/失败（Pending→Succeeded/Failed 边沿，
+            // 门禁拒绝不算——那类"失败"从未上线）进消息中心：命令结果与
+            // 遥测告警同属复盘证据链，此前只活在 10px 状态行里，一闪而过
+            var code = flightControl.statusCode
+            if (code === 3 && root._lastFlightStatusCode === 1) {
+                root.pushMessage("飞控命令失败：" + flightControl.statusText,
+                                 "warn", "command", false)
+            } else if (code === 2 && root._lastFlightStatusCode === 1) {
+                root.pushMessage("飞控命令：" + flightControl.statusText,
+                                 "info", "command", false)
             }
-            root._lastFlightStatusCode = flightControl.statusCode
+            root._lastFlightStatusCode = code
+        }
+    }
+    Connections {
+        target: missionControl
+        onStateChanged: {
+            // 任务上传/下载结果入消息中心（1=进行中 → 2=成功 / 3=失败）。
+            // 三个方向各自独立枚举，按边沿分别记录，不互相踩踏。
+            var up = missionControl.uploadState
+            if (up === 2 && root._lastMissionUploadState === 1) {
+                root.pushMessage("任务上传成功：" + missionControl.statusText,
+                                 "info", "command", false)
+            } else if (up === 3 && root._lastMissionUploadState === 1) {
+                root.pushMessage("任务上传失败：" + missionControl.statusText,
+                                 "warn", "command", false)
+            }
+            root._lastMissionUploadState = up
+
+            var down = missionControl.downloadState
+            if (down === 2 && root._lastMissionDownloadState === 1) {
+                root.pushMessage("任务下载成功：" + missionControl.statusText,
+                                 "info", "command", false)
+            } else if (down === 3 && root._lastMissionDownloadState === 1) {
+                root.pushMessage("任务下载失败：" + missionControl.statusText,
+                                 "warn", "command", false)
+            }
+            root._lastMissionDownloadState = down
         }
     }
     Connections {
@@ -913,6 +1090,18 @@ ApplicationWindow {
         return table[mode] !== undefined ? table[mode] : mode
     }
 
+    // 飞控 STATUSTEXT 汉化（2026-11-27 用户需求）：词典命中显示中文，
+    // 未命中保留英文原文（不编造含义）。词典单一真相在
+    // components/StatustextCn.js；"Mode XXX" 里的模式名复用 modeCn，
+    // 不在词典里复制第二份模式中文表。
+    function statustextCn(text) {
+        if (!text)
+            return text
+        if (String(text).indexOf("Mode ") === 0)
+            return "已切换模式：" + root.modeCn(String(text).substring(5))
+        return StatustextCn.translate(text)
+    }
+
     // 方位角 → 8 向缩写（2026-10-19 顶部遥测卡副行："222° SW" 式读数）。
     // 纯显示格式化，角度无效由调用方门控。
     function bearingDir(deg) {
@@ -938,13 +1127,20 @@ ApplicationWindow {
     // 顶栏只剩告警条一项动态可点区。
     // framelessHelper 由 main.cpp setContextProperty 注入（测试环境没有，
     // typeof 守卫静默跳过）。
+    // 顶栏右端豁免带（HTCAPTION 拖动区纯几何判定）：
+    // 右端可点区 = 设置/退出组 + 分组细线 + 安全检测徽章（恒可点）
+    // + 告警胶囊（有告警才可点）。2026-11-27 顶栏改版后两项都在右端，
+    // 宽度变化（检查计数/告警条显隐）都必须重算。
     function syncAlarmBarCaptionExclude() {
         if (typeof framelessHelper === "undefined") return
-        // 豁免带（从右端累加）：设置/退出按钮组 76 + 两段组间距 + 分组
-        // 细线 1px + 有告警时的告警条宽（顶栏唯一的动态可点区）
-        framelessHelper.setCaptionExcludeRight(
-            76 + Theme.spaceLG * 2 + 1
-            + (alarmModel.count > 0 ? Math.round(alarmBar.width) : 0))
+        // 右端累加（自右向左）：设置/退出组 76 + 分组细线 1 + 消息图标
+        // + 安全检测徽章 + 有告警时的告警胶囊；相邻项间距 spaceLG。
+        var width = 76 + 1 + Math.round(messageButton.width)
+                    + Math.round(preflightBadge.width)
+                    + Theme.spaceLG * 3
+        if (alarmBar.visible)
+            width += Math.round(alarmBar.width) + Theme.spaceLG
+        framelessHelper.setCaptionExcludeRight(width)
     }
 
     // 传感器健康摘要（2026-10-19 设计图对齐：告警条右端速读）。
@@ -1361,6 +1557,17 @@ ApplicationWindow {
         // 下次点「连接图传」直接重连，不再进对话框
         property string videoLastUrl: ""
         property string videoLastTransport: "tcp"
+        // 视觉伴飞端 TCP 地址（2026-11-29 集成到 UAVControl）：
+        // 视觉降落/返航入槽的状态与命令通道（visionLink）。仿真默认本机
+        // 8765；真机填树莓派 <IP>:8765（经电台网）。设置页「图传」分类
+        // 是唯一配置入口，改后即时重连（setEndpoint 内部 abort+重连）。
+        property string visionEndpoint: "127.0.0.1:8765"
+        onVisionEndpointChanged: visionLink.endpoint = visionEndpoint
+        // 遥控器轴映射（2026-11-30）：roll,pitch,throttle,yaw 四段，段内
+        // `<轴>` 或 `-<轴>`（取反），轴 = X/Y/Z/R/U/V。摇杆面板里改，这里
+        // 落盘；仿真默认 "x,y,z,r"（WinMM 发射机常见轴序，XInput 手柄同序）。
+        property string rcAxisMap: "x,y,z,r"
+        onRcAxisMapChanged: rcInput.axisMap = rcAxisMap
         // 图传预设（JSON 数组 [{name,url}]，与 chartFieldConfig 同惯例）。
         // "" = 首次未改过（用内置默认）；"[]" = 用户删光（尊重选择，
         // 不再复活默认）；JSON 损坏 = 回默认（不让坏数据卡启动）
@@ -2182,6 +2389,11 @@ ApplicationWindow {
         // 建好且常驻，这里只开串口并存链路（QGC 式并存，不"串口替换
         // UDP"）。自动识别开关即时生效（写入 C++ 探测状态机，不重启链路）
         linkManager.autoConnectEnabled = appSettings.mavlinkAutoConnect
+        // 视觉伴飞端地址恢复：Settings 初值不触发 onVisionEndpointChanged，
+        // 首帧绑定后必须显式注入一次（否则加载期一直连着默认 127.0.0.1）
+        visionLink.endpoint = appSettings.visionEndpoint
+        // 遥控器轴映射同理：初值不触发 changed，必须显式注入一次
+        rcInput.axisMap = appSettings.rcAxisMap
         // UDP 来源白名单启动恢复（2026-10-29 评审【中】项落地）：交给
         // LinkManager 归一校验后套用全部 UDP 链路（无效项被忽略）
         if (appSettings.mavlinkSourceWhitelistJson !== "") {
@@ -2276,20 +2488,17 @@ ApplicationWindow {
         // 放在窗口最顶而不是右栏内部，是因为它约束的是整个作业上下文
         // （地图、视频、遥测三处都跟随当前选中机），不属于任何单一分区。
         // G-chrome 分层（对照 QGC / Auterion / DJI Pilot 2 的全局工具栏
-        // 惯例）：顶栏属"chrome 层"，比工作区深一档，一眼分清
-        // 全局状态条与业务面板；分隔线同步加强一档保证深底上分界可读。
-        // G-layer 2026-10-23：顶栏底走 chrome 头部微渐变（chromeGradTop→
-        // chromeGradBottom，明度差 ~1.1:1 近乎不可察，让 chrome"沉"下去）
-        // ——全库唯一允许的渐变，限档见 Theme.qml，其余控件一律平色。
+        // 惯例）：顶栏属"chrome 层"，比工作区亮一档（平色 chromeSurface），
+        // 一眼分清全局状态条与业务面板；底部 1px borderStrong 保证分界可读。
+        // 2026-11-27 去 AI 味：原 chrome 微渐变删除，全库禁止渐变/发光/投影。
         // 高度 32 与市面 GCS 顶栏下限一致（原 30 塞 22px 徽章偏挤），
         // 须与 main.cpp 的 setTitleBarHeight(32) 保持同步。
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: 32
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: Theme.chromeGradTop }
-                GradientStop { position: 1.0; color: Theme.chromeGradBottom }
-            }
+            // 2026-11-27 去 AI 味：原 chrome 微渐变删除，改平色 chromeSurface
+            //（比工作区亮一档，底部 1px borderStrong 分界表达全局工具栏层次）
+            color: Theme.chromeSurface
 
             // 底部一条分隔线，避免状态栏和下方内容糊在一起
             Rectangle {
@@ -2401,32 +2610,228 @@ ApplicationWindow {
                 // 计数同屏重复（同源机队模型计数，该模型已随恒单机化删除）。
                 // 顶部状态栏以 GPS/电池徽章收尾。
 
-                // ================= 状态 / 告警条（常驻，顶栏）=================
-                // 2026-10-20 用户要求迁入顶栏（与设置/退出同一条），右栏让出
-                // 一整行给仪表/详情。由「有告警才显示」改为「常驻」，三个理由：
-                //  1. 原实现有告警时把下方全部内容下推 22px，而告警恰恰出现在
-                //     最需要操作员稳定操作的时刻 —— 界面重排会把控件从光标下挪走。
-                //     这正是人因规范点名的 GCS 缺陷类型。
-                //  2. 常驻不遮挡内容（浮层会盖住遥测，同样不好）。
-                //  3. 满足规范要求的「持续指示系统状态」，而不是"没事时什么都不显示"。
-                // 状态点 + 文字双重编码，不靠颜色单独表意（强光/色盲下也能读）。
+                // 弹性留白（2026-11-27 顶栏改版）：状态区靠左、安全/告警
+                // 徽章贴右，中间空白保持可拖窗（HTCAPTION，不在豁免带内）。
+                Item { Layout.fillWidth: true }
+
+                // ============ 消息中心入口（2026-11-27 用户需求）============
+                // 顶栏图标 + 下拉面板：汇总告警出现/恢复、飞控 STATUSTEXT
+                //（已汉化）、飞控命令与任务传输结果。未读数走图标右上角
+                // 红点数字，打开面板即清零（打开期间新消息不再累计）。
+                Item {
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
+                    Layout.alignment: Qt.AlignVCenter
+
+                    TopBarIconButton {
+                        id: messageButton
+                        anchors.fill: parent
+                        iconType: "message"
+                        toolTip: "消息中心"
+                        tooltipSuppressed: messageCenterPopup.opened
+                        badgeCount: root.unreadMessageCount
+                        onClicked: messageCenterPopup.opened
+                                   ? messageCenterPopup.close()
+                                   : messageCenterPopup.open()
+                    }
+
+                    Popup {
+                        id: messageCenterPopup
+                        // 右对齐到消息图标下方（顶栏 32 高，弹层从 y≈32 起）
+                        x: messageButton.width - width
+                        y: messageButton.height + 4
+                        width: Math.round(420 * uiScale)
+                        height: Math.round(460 * uiScale)
+                        padding: Theme.spaceMD
+                        modal: false
+                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                        enter: PopupEnterTransition { }
+                        exit: PopupExitTransition { }
+                        // 打开即视为已读（角标清零）；事件流本身保留供回溯
+                        onOpened: root.unreadMessageCount = 0
+
+                        background: Rectangle {
+                            color: Theme.surface
+                            radius: Theme.radiusControl
+                            border.width: 1
+                            border.color: Theme.borderStrong
+                        }
+
+                        contentItem: ColumnLayout {
+                            spacing: Theme.spacePill
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spacePill
+                                Text {
+                                    text: "消息中心"
+                                    font.pixelSize: Theme.fontEmphasis
+                                    font.bold: true
+                                    color: Theme.textPrimary
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    text: messageModel.count + " 条"
+                                    font.pixelSize: Theme.fontCaption
+                                    font.family: Theme.fontFamilyMono
+                                    color: Theme.textSecondary
+                                }
+                                ActionButton {
+                                    text: "清空"
+                                    implicitHeight: 24
+                                    font.pixelSize: Theme.fontCaption
+                                    Layout.preferredWidth: Math.round(52 * uiScale)
+                                    enabled: messageModel.count > 0
+                                    baseColor: Theme.border
+                                    pressedColor: Theme.surfacePressed
+                                    Accessible.name: "清空全部消息记录"
+                                    onClicked: root.clearMessages()
+                                }
+                            }
+
+                            // 过滤档：全部 / 告警 / 飞控 / 操作（kind 单一判据）
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceXS
+                                Repeater {
+                                    model: [["all", "全部"], ["alarm", "告警"],
+                                            ["statustext", "飞控"], ["command", "操作"]]
+                                    delegate: ActionButton {
+                                        text: modelData[1]
+                                        implicitHeight: 22
+                                        font.pixelSize: Theme.fontCaption
+                                        Layout.fillWidth: true
+                                        readonly property bool isCurrent:
+                                            root.messageFilter === modelData[0]
+                                        baseColor: isCurrent ? root.accentColor : Theme.border
+                                        pressedColor: isCurrent ? Theme.accentBright
+                                                                : Theme.surfacePressed
+                                        Accessible.name: "筛选" + modelData[1] + "消息"
+                                        onClicked: {
+                                            root.messageFilter = modelData[0]
+                                            root.refreshMessageRows()
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                height: 1
+                                color: Theme.border
+                            }
+
+                            Flickable {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+                                contentWidth: width
+                                contentHeight: messageCol.implicitHeight
+                                boundsBehavior: Flickable.StopAtBounds
+                                ScrollBar.vertical: ScrollBar { }
+
+                                Column {
+                                    id: messageCol
+                                    width: parent.width
+                                    spacing: Theme.spacePill
+
+                                    Repeater {
+                                        model: root.messageRows
+                                        delegate: RowLayout {
+                                            width: messageCol.width
+                                            spacing: Theme.spaceXS
+
+                                            Rectangle {
+                                                width: 6; height: 6; radius: 3
+                                                Layout.alignment: Qt.AlignTop
+                                                Layout.topMargin: 5
+                                                color: root.levelColor(modelData.level)
+                                            }
+                                            Text {
+                                                text: modelData.time
+                                                font.pixelSize: Theme.fontCaption
+                                                font.family: Theme.fontFamilyMono
+                                                color: Theme.textSecondary
+                                                Layout.alignment: Qt.AlignTop
+                                            }
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 0
+                                                Text {
+                                                    Layout.fillWidth: true
+                                                    // 飞控原文/告警文本：PlainText 防富文本伪造
+                                                    text: modelData.text
+                                                    textFormat: Text.PlainText
+                                                    font.pixelSize: Theme.fontBody
+                                                    color: modelData.resolved
+                                                           ? Theme.success
+                                                           : (modelData.level === "info"
+                                                              ? Theme.textSecondary
+                                                              : Theme.textPrimary)
+                                                    wrapMode: Text.WordWrap
+                                                }
+                                                Text {
+                                                    // 类型角标（告警本身已语义自明，不再标注）
+                                                    visible: modelData.kind !== "alarm"
+                                                    text: root.messageKindLabel(modelData.kind)
+                                                    font.pixelSize: Theme.fontCaption
+                                                    color: Theme.textSoft
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        width: parent.width
+                                        visible: root.messageRows.length === 0
+                                        text: "暂无消息"
+                                        font.pixelSize: Theme.fontBody
+                                        color: Theme.textSecondary
+                                        horizontalAlignment: Text.AlignHCenter
+                                        topPadding: Theme.spaceLG
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ============ 安全检测徽章（2026-11-27 用户决策）============
+                // 起飞前检查从控制页迁入顶栏：图标 + 计数常驻，点击弹完整
+                // 清单（名称/状态/未就绪原因/子系统摘要）。判据单一真相仍是
+                // root.preflightChecks()——本组件只做呈现，不复制任何门禁。
+                PreflightBadge {
+                    id: preflightBadge
+                    Layout.alignment: Qt.AlignVCenter
+                    checks: root.preflightChecks()
+                    readyCount: root.preflightReadyCount()
+                    healthText: root.healthSummary()[0]
+                    dataReady: Boolean(root.vehicle && root.vehicle.heartbeatValid)
+                    onWidthChanged: root.syncAlarmBarCaptionExclude()
+                }
+
+                // ============ 告警胶囊（仅异常时出现，2026-11-27 用户决策）============
+                // 无告警不再占一整条绿底横幅——"系统正常"由安全检测徽章承担。
+                // 异常时出现紧凑红胶囊：图标 + 首条告警（elide）+ 计数，点击=
+                // 知悉致命脉冲并弹出完整列表/时间线。条高 ≤26（顶栏 32 约束）。
                 // 致命级未知悉时整条呼吸脉冲（见 fatalAlarmPulse），点击=知悉。
-                // 顶栏高度约束：条高 ≤26（顶栏 32 与 main.cpp
-                // setTitleBarHeight(32) 同步钉死，触摸 44 档不适用顶栏——
-                // 整条即热区，26px 达桌面可用性下限）。
-                // HTCAPTION 豁免（AGENTS.md 坑：顶栏拖动区纯几何判定）：
-                // 有告警才可点 → 豁免带按条宽动态扩展（见
-                // syncAlarmBarCaptionExclude）；无告警不扩、整条仍可拖窗。
+                // HTCAPTION 豁免带按徽章/条宽动态扩展（见 syncAlarmBarCaptionExclude）。
                 Rectangle {
                     id: alarmBar
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
+                    visible: alarmModel.count > 0
+                    Layout.alignment: Qt.AlignVCenter
                     Layout.maximumHeight: 26
-                    radius: 8
-                    color: alarmModel.count > 0 ? Theme.alarmSurface : Theme.successSurface
+                    implicitHeight: 24
+                    // 紧凑胶囊（2026-11-27）：首条告警最多 420 逻辑像素宽，
+                    // 其余靠计数 + 弹层；不再铺满顶栏——原先整行绿底/红底
+                    // 横幅是顶栏最显眼的"丑"来源。
+                    Layout.preferredWidth: Math.min(
+                        Math.round(alarmBarRow.implicitWidth + Theme.spaceMD * 2),
+                        Math.round(420 * uiScale))
+                    radius: Theme.radiusControl
+                    color: Theme.alarmSurface
 
-                    // 顶栏右端豁免带同步：设置组 76 + RowLayout spacing 14 +
-                    // 条宽（有告警才可点；无告警回落 76 保留拖动区）
+                    // 顶栏右端豁免带同步：徽章/条宽变化时重算（HTCAPTION）
                     onWidthChanged: root.syncAlarmBarCaptionExclude()
                     Connections {
                         target: alarmModel
@@ -2447,8 +2852,8 @@ ApplicationWindow {
                     // 键盘可达（C2/WCAG 2.1.1）：有告警时 Tab 进入、回车/空格
                     // 知悉致命告警并打开完整列表，焦点环 accent。
                     activeFocusOnTab: alarmModel.count > 0
-                    border.width: activeFocus ? 2 : 0
-                    border.color: Theme.accent
+                    border.width: activeFocus ? 2 : 1
+                    border.color: activeFocus ? Theme.accent : Theme.alarmBorder
                     Keys.onReturnPressed: root.ackFatalAlarms()
                     Keys.onEnterPressed: root.ackFatalAlarms()
                     Keys.onSpacePressed: root.ackFatalAlarms()
@@ -2461,52 +2866,52 @@ ApplicationWindow {
                     }
                     Accessible.onPressAction: root.ackFatalAlarms()
 
-                    // 左侧色条 —— 不是装饰，是必需的。
-                    // 实测：条带底 #1f2b22 与面板底 #2d2d44 对比只有 1.10，
-                    // 两条深色根本分不出来，只描一圈细边框（1.21）也没用。
-                    // 结果是"看得出几行字、但看不出这是个状态条"。
-                    // 色条是图形元素，对比足够（正常 7.05 / 告警 4.53），
-                    // 既建立了条带边界，又不必让整条变亮刺眼。
-                    Rectangle {
-                        anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
-                        width: 4
-                        radius: 2
-                        color: alarmModel.count > 0 ? Theme.danger : Theme.success
-                    }
-
-                    // 文字/角标/健康摘要同排收编 RowLayout（impeccable layout
-                    // 2026-10-20）：原"告警文字 anchors.fill + 角标/摘要右锚"是
-                    // "同锚点多 chip 必须进 Row"禁令的现场违规——1024 档条宽
-                    // 不足时摘要与告警文字直接叠字（实测）。现在不可见项自动
-                    // 跳位，空间不足时告警文字 elide 截断而不是被叠盖。
+                    // 图标 + 文字 + 计数三重编码（不靠颜色单独表意）：
+                    // 紧凑胶囊内按"⚠ → 首条告警 → N 条"排，空间不足时
+                    // 文字 elide，计数角标保证严重告警不丢（点击弹完整列表）。
                     RowLayout {
                         id: alarmBarRow
                         anchors.fill: parent
-                        anchors.leftMargin: Theme.spaceMD
-                        anchors.rightMargin: Theme.spaceMD
-                        spacing: Theme.spaceSM
+                        anchors.leftMargin: Theme.spaceSM
+                        anchors.rightMargin: Theme.spaceSM
+                        spacing: Theme.spaceXS
 
-                        // 文字本身也带语义（"系统正常" / 告警内容），不靠颜色单独表意。
+                        Text {
+                            text: "⚠"
+                            font.pixelSize: Theme.fontLabel
+                            font.bold: true
+                            color: Theme.danger
+                            Layout.alignment: Qt.AlignVCenter
+                        }
+
                         Text {
                             Layout.fillWidth: true
                             Layout.alignment: Qt.AlignVCenter
-                            // alarmText 含飞控 STATUSTEXT 透传：PlainText 防富文本伪造
-                            text: alarmModel.count > 0 ? root.alarmText : "系统正常 · 无告警"
+                            // 窄窗（<1200）折叠为"图标 + 计数"：1024 最小窗下
+                            // 安全徽章 + 消息图标 + 设置已占满右端，再放首条
+                            // 告警文字会把设置/退出挤出窗口（实测）。完整文本
+                            // 点击胶囊看列表，不丢信息。
+                            visible: root.width >= 1200
+                            // alarmText 含飞控 STATUSTEXT：PlainText 防富文本伪造
+                            text: root.alarmText
                             textFormat: Text.PlainText
-                            font.pixelSize: Theme.fontEmphasis
-                            color: alarmModel.count > 0 ? Theme.alarmText : Theme.success
+                            font.pixelSize: Theme.fontBody
+                            color: Theme.alarmText
                             elide: Text.ElideRight
                         }
 
-                        // 计数角标：>1 条告警时单行必然显示不全 —— 角标 + 点击弹出
+                        // 计数角标：>1 条告警时单行必然显示不全 —— 点击弹出
                         // 完整列表（Popup）保证最严重的告警（追加序在后）不丢。
                         // 追加顺序即严重度顺序（链路→GPS→位置→电池→姿态→飞控文本）。
                         Rectangle {
+                            // 窄窗折叠态下即使单条也显示计数（文字已隐藏，
+                            // 计数是唯一的条数线索）
                             visible: alarmModel.count > 1
+                                     || (alarmModel.count > 0 && root.width < 1200)
                             Layout.alignment: Qt.AlignVCenter
                             width: alarmCountText.width + 12
                             height: 16
-                            radius: 8
+                            radius: Theme.radiusControl
                             color: Theme.alarmBorder
                             Text {
                                 id: alarmCountText
@@ -2516,22 +2921,6 @@ ApplicationWindow {
                                 font.bold: true
                                 color: Theme.alarmText
                             }
-                        }
-
-                        // 右端健康摘要（2026-10-19 设计图对齐）：无告警时
-                        // 展示 EKF2/罗盘/GPS 三项子系统速读——告警条回答
-                        // "有没有事"，摘要回答"各子系统好不好"。未连接时
-                        // 显示"自检通过 · 等待飞控数据流"（healthSummary
-                        // 内处理）。有告警时整段让位（Row 自动跳位）。
-                        // 全正常次亮色（不与左侧"系统正常"抢层级），
-                        // 任一异常/未报转警示色。
-                        Text {
-                            visible: alarmModel.count === 0
-                            Layout.alignment: Qt.AlignVCenter
-                            text: root.healthSummary()[0]
-                            font.pixelSize: Theme.fontCaption
-                            font.family: Theme.fontFamilyMono
-                            color: root.healthSummary()[1] ? Theme.textSecondary : Theme.alarmText
                         }
                     }
 
@@ -2551,7 +2940,8 @@ ApplicationWindow {
                     Popup {
                         id: alarmListPopup
                         y: parent.height + 4
-                        width: parent.width
+                        // 胶囊≤420 宽：弹层放宽到至少 340，保证时间线可读
+                        width: Math.max(parent.width, Math.round(340 * uiScale))
                         // 动效收敛（impeccable critique 重复项 #8）：与全部
                         // Dialog 共用同一进出场过渡组件
                         enter: PopupEnterTransition { }
@@ -2604,45 +2994,20 @@ ApplicationWindow {
                                 }
                             }
 
-                            // M3 告警时间线：出现/恢复事件按时间倒序，
-                            // PreArm 序列一闪过后仍能回溯（roadmap M3）
-                            Text {
-                                text: "时间线（最近 50 条）"
-                                font.pixelSize: Theme.fontLabel; font.bold: true
-                                color: Theme.textSecondary
-                                Layout.topMargin: Theme.spacePill
-                            }
-                            ListView {
-                                id: alarmHistoryList
+                            // 历史回溯统一走消息中心（2026-11-27）：本弹层只负责
+                            // "当前活跃告警"，同一份事件流不在两处展示。
+                            ActionButton {
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 150
-                                clip: true
-                                model: alarmHistoryModel
-                                spacing: Theme.spaceTight
-                                delegate: RowLayout {
-                                    width: alarmHistoryList.width
-                                    spacing: Theme.spacePill
-                                    Text {
-                                        text: model.time
-                                        font.pixelSize: Theme.fontCaption; font.family: Theme.fontFamilyMono
-                                        color: Theme.textSecondary
-                                    }
-                                    Text {
-                                        text: model.text
-                                        textFormat: Text.PlainText
-                                        font.pixelSize: Theme.fontLabel
-                                        color: model.resolved ? Theme.success : Theme.textPrimary
-                                        Layout.fillWidth: true
-                                        elide: Text.ElideRight
-                                    }
+                                Layout.topMargin: Theme.spacePill
+                                text: "打开消息中心（" + messageModel.count + " 条记录）"
+                                implicitHeight: 26
+                                font.pixelSize: Theme.fontLabel
+                                baseColor: Theme.border
+                                pressedColor: Theme.surfacePressed
+                                onClicked: {
+                                    alarmListPopup.close()
+                                    messageCenterPopup.open()
                                 }
-                                Text {
-                                    anchors.centerIn: parent
-                                    visible: alarmHistoryModel.count === 0
-                                    text: "暂无记录"
-                                    font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                                }
-                                ScrollBar.vertical: ScrollBar { }
                             }
                         }
                     }
@@ -3441,13 +3806,13 @@ ApplicationWindow {
                                 Layout.fillHeight: true
                                 spacing: Theme.spacePill
 
-                                // 图选择行：行首"视图"小标签把两排同款药丸区分开
-                                // （2026-11-10 polish：原图选择行与时间窗行外观完全
-                                // 相同，不读代码分不出哪排是图、哪排是窗口）。
+                                // 图选择行：行首"图表"小标签把这一排与下面的
+                                // 状态/动作行区分开（2026-11-27 排版整改：
+                                // 原"视图"语义偏泛，这里选的是图表类型）。
                                 RowLayout {
                                     Layout.fillWidth: true
                                     Text {
-                                        text: "视图"
+                                        text: "图表"
                                         font.pixelSize: Theme.fontCaption
                                         color: Theme.textSecondary
                                         Layout.rightMargin: Theme.spaceXS
@@ -3489,8 +3854,8 @@ ApplicationWindow {
                                                    + (root.chartWindowedSamples.length / 2 / 60).toFixed(1)
                                                    + " 分钟 · " + (root.chartWindowedSamples.length >= root.chartWindowSec * 2
                                                                   ? "采样已满窗" : "积累中")
-                                                 : "采样中 — 曲线随时间积累")
-                                              : "未连接 — 连接飞机后开始记录"
+                                                 : "采样中 · 等待数据")
+                                              : "未连接 · 等待连接"
                                         font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                                         elide: Text.ElideRight
                                     }
@@ -3511,7 +3876,9 @@ ApplicationWindow {
                                         text: "导出 CSV"
                                         implicitHeight: root.szSmall
                                         font.pixelSize: Theme.fontCaption
-                                        Layout.preferredWidth: root.touchMode ? 84 : Math.round(80 * uiScale)
+                                        // 与"清空采样"同宽（2026-11-27 排版整改：
+                                        // 两个相邻动作等宽，按钮右缘成一条线）
+                                        Layout.preferredWidth: root.touchMode ? 88 : Math.round(84 * uiScale)
                                         baseColor: Theme.border
                                         onClicked: root.exportChartCsv()
                                     }
@@ -3525,6 +3892,14 @@ ApplicationWindow {
                                         color: chartExporter.lastOk ? Theme.success : Theme.danger
                                         elide: Text.ElideMiddle
                                     }
+                                }
+
+                                // 工具栏与绘图区的结构分界（2026-11-27 排版整改）：
+                                // 1px 结构线让"操作区 / 看图区"各成一块
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    height: 1
+                                    color: Theme.border
                                 }
 
                                 // 多图切换查看（2026-10-22 用户"尽量不要滑动
@@ -3798,7 +4173,7 @@ exit: PopupExitTransition { }
                                         padding: 16
                                         background: Rectangle {
                                             color: Theme.surface
-                                            radius: 12
+                                            radius: Theme.radiusCard
                                             border.width: 1
                                             border.color: Theme.borderStrong
                                         }
@@ -3859,7 +4234,7 @@ exit: PopupExitTransition { }
                                         padding: 16
                                         background: Rectangle {
                                             color: Theme.surface
-                                            radius: 12
+                                            radius: Theme.radiusCard
                                             border.width: 1
                                             border.color: Theme.borderStrong
                                         }
@@ -4384,7 +4759,7 @@ exit: PopupExitTransition { }
                                     padding: 16
                                     background: Rectangle {
                                         color: Theme.surface
-                                        radius: 12
+                                        radius: Theme.radiusCard
                                         border.width: 1
                                         border.color: Theme.borderStrong
                                     }
@@ -4749,13 +5124,21 @@ exit: PopupExitTransition { }
                 }   // sideCardGrid 闭合（四格直览）
             }   // midArea 闭合
 
-            // ---- 第三行：飞行控制（固定底部，2026-11-17 三行改版）----
-            // 原"控制"页签内容整体上收为常驻行：起飞前检查/着陆监控/飞行
-            // 控制/飞行模式一屏直达，不再藏页签。行高由内容驱动（免滚动
-            // 直览），门禁/确认链路一行未改。
+            // ---- 第三行：飞行控制（固定底部，2026-11-17 三行改版；
+            // 2026-11-27 用户决策：单卡内信息/操作分区）----
+            // 原"控制"页签内容整体上收为常驻行。行内按"观察 / 执行"分家：
+            // 单卡左栏"飞行状态"只读（解锁/模式/着陆读数/命令反馈/飞控消息/
+            // 操作受限），右栏"控制操作"只放按钮（确认勾选/解锁/起飞/高度/
+            // 应急/模式）；起飞前检查已迁顶栏安全检测徽章（2026-11-27），
+            // 控制页只留飞行状态与操作；窄栏（<720）自动改上下且操作在上
+            // ——飞行命令永远免滚动可达，状态信息随 controlFlick 滚动兜底。
+            // 门禁/确认链路一行未改。
             Rectangle {
                 id: controlPanel
                 Layout.fillWidth: true
+                // 信息/操作分栏判据（2026-11-27）：低于 720 两栏会被状态
+                // 文字（飞控消息/反馈）挤成锯齿，改上下排列。
+                readonly property bool splitWide: width >= 720
                 // 行高由内容驱动，上限按可用高度的 52%（2026-11-18 三次
                 // 修复）：42% 在 1048 可用高下只有 440，而控制区内容会随
                 // 飞行状态动态增长——连接后出现「操作受限」摘要行、飞控
@@ -4783,244 +5166,74 @@ exit: PopupExitTransition { }
                     boundsBehavior: Flickable.StopAtBounds
                     ScrollBar.vertical: ScrollBar { }
 
-                    ColumnLayout {
+                    // 单卡分区（2026-11-27 用户决策：左右分栏、两栏等高）：
+                    // 一块 surface 卡片内左"飞行状态"、右"控制操作"，中间
+                    // 1px 竖分隔线；窄窗改上下（操作在上，横线分隔）。不再
+                    // 用两张独立卡——短卡与高卡并排的高低差是上一版的视觉
+                    // 噪音。也不用 GridLayout 显式单元格：真启动实测报
+                    // "QGridLayoutEngine::addItem: Cell (0,0) already taken"。
+                    Rectangle {
                         id: controlTabCol
-                        // 行内呼吸（旧 controlColumn anchors.margins 的等价物）：
-                        // Flickable 内容留 spaceSM 边距——与第二行内容卡文字
-                        // 左缘（StackLayout margins spaceSM）对齐成一条竖线
-                        //（2026-11-18 layout：右栏左缘统一，扫读不成锯齿）
                         x: Theme.spaceSM
                         width: controlFlick.width - Theme.spaceSM * 2
-                        // 卡间距 spaceMD→spaceSM（2026-11-18 去滚动修复：
-                        // 第三行内容 445 > 视口 420，需压 25px；三卡内边距
-                        // 省 24 + 本处省 8 后内容回到 413 内，无滚动）
-                        spacing: Theme.spaceSM
+                        height: implicitHeight
+                        implicitHeight: controlBody.implicitHeight
+                                        + Theme.spaceSM * 2
+                        radius: Theme.radiusCard
+                        color: Theme.surfaceRaised
+                        border.width: 1
+                        // 可控制时边框提亮（沿用原飞行控制卡的门禁提示语义）
+                        border.color: flightControl.canControl
+                                      ? Theme.surfacePressed : Theme.border
+
+                        Item {
+                            id: controlBody
+                            x: Theme.spaceSM
+                            y: Theme.spaceSM
+                            width: parent.width - Theme.spaceSM * 2
+                            // 宽窗取两栏高者（单卡统一高度）；窄窗上下累加。
+                            // 分隔线厚度写常量 1（不读 controlDivider.height）：
+                            // 分隔线高度在宽窗又依赖本属性，互相读取会被
+                            // QML 判成 implicitHeight 绑定环（真启动实测）。
+                            implicitHeight: controlPanel.splitWide
+                                ? Math.max(controlInfoSection.implicitHeight,
+                                           controlOpsSection.implicitHeight)
+                                : controlOpsSection.implicitHeight
+                                  + 1 + Theme.spaceMD * 2
+                                  + controlInfoSection.implicitHeight
 
                         // D7 门禁常驻警示条已删（2026-11-13 用户决策）：
                         // 控制功能恒启用、不再有环境变量门禁，原红色横幅
                         // 若保留会永远常亮成噪音。安全提醒转移到动作确认框
                         //（"请确认空域与人员安全"）与页面标题行。
 
-                        // ================= 起飞前检查（P0 2026-11-04）=================
-                        // 聚合展示前置条件（只读，不改变任何门禁判定）：
-                        // 链路/心跳/GPS/EKF/罗盘/电池/Home 为阻塞项，
-                        // 任务为非阻塞建议；悬停看单项原因。
-                        Rectangle {
-                            Layout.fillWidth: true
-                            implicitHeight: preflightCol.implicitHeight + 8
-                            radius: Theme.radiusCard
-                            color: Theme.surfaceRaised
-                            border.width: 1
-                            border.color: root.preflightAllRequiredOk()
-                                          ? Theme.success : Theme.border
+                        // ---- 左栏：飞行状态（只读）----
+                        // 观察区只呈现数据，不放飞行命令按钮（"清除状态/重试"
+                        // 属反馈管理，与反馈文字同组——拆开会让"失败原因 →
+                        // 一键重试"跨栏跳视线）。
+                        ColumnLayout {
+                            id: controlInfoSection
+                            x: 0
+                            y: controlPanel.splitWide ? 0
+                               : controlOpsSection.height + 1
+                                 + Theme.spaceMD * 2
+                            width: controlPanel.splitWide
+                                   ? controlBody.width - controlOpsSection.width
+                                     - controlDivider.width - Theme.spaceMD * 2
+                                   : controlBody.width
+                            spacing: Theme.spaceXS
 
-                            ColumnLayout {
-                                id: preflightCol
-                                anchors { left: parent.left; right: parent.right; top: parent.top }
-                                anchors.margins: Theme.spaceXS
-                                // 卡内行距 spacePill→spaceXS（2026-11-18 layout：
-                                // 第三行每像素回流第二行四格，消除空间赤字）
-                                spacing: Theme.spaceXS
-
+                                // 标题行 + Armed 常驻（行业惯例：解锁状态必须
+                                // 持续可见，不能只靠按钮文案推断；无心跳不显示）
                                 RowLayout {
                                     Layout.fillWidth: true
                                     Text {
-                                        text: "起飞前检查"
+                                        text: "飞行状态"
                                         font.pixelSize: Theme.fontEmphasis
                                         font.bold: true
                                         color: Theme.textSecondary
                                         Layout.fillWidth: true
                                     }
-                                    Text {
-                                        text: root.preflightAllRequiredOk()
-                                              ? "● 可起飞"
-                                              : "● 未就绪 "
-                                                + (root.preflightChecks().length
-                                                   - root.preflightReadyCount()) + " 项"
-                                        font.pixelSize: Theme.fontCaption
-                                        font.bold: true
-                                        color: root.preflightAllRequiredOk()
-                                               ? Theme.success : Theme.warning
-                                        Accessible.name: root.preflightAllRequiredOk()
-                                            ? "起飞前检查全部通过" : "起飞前检查存在未就绪项"
-                                    }
-                                }
-                                Flow {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spaceXS
-                                    Repeater {
-                                        model: root.preflightChecks()
-                                        delegate: Rectangle {
-                                            readonly property bool ready: modelData.ok
-                                            implicitWidth: preflightChip.implicitWidth + 12
-                                            implicitHeight: 22
-                                            radius: 4
-                                            // 就绪项收敛为中性壳（✓ 与绿点仍双编码）；
-                                            // 只有未就绪项用告警底/边——整排全绿会把
-                                            // "未就绪 N 项"掩埋在同色块里（2026-11-10 polish）
-                                            color: ready ? "transparent" : Theme.alarmSurface
-                                            border.width: 1
-                                            border.color: ready ? Theme.border
-                                                : (modelData.required ? Theme.danger : Theme.warning)
-                                            Row {
-                                                id: preflightChip
-                                                anchors.centerIn: parent
-                                                spacing: Theme.spaceXS
-                                                Rectangle {
-                                                    width: 6; height: 6; radius: 3
-                                                    anchors.verticalCenter: parent.verticalCenter
-                                                    color: ready ? Theme.success
-                                                           : (modelData.required ? Theme.danger : Theme.warning)
-                                                }
-                                                Text {
-                                                    text: (ready ? "✓ " : "✕ ") + modelData.name
-                                                    font.pixelSize: Theme.fontCaption
-                                                    color: ready ? Theme.textSecondary : Theme.alarmText
-                                                }
-                                            }
-                                            ToolTip.visible: preflightHover.hovered && !ready
-                                            ToolTip.delay: 400
-                                            ToolTip.text: modelData.hint
-                                            HoverHandler { id: preflightHover }
-                                            Accessible.name: modelData.name
-                                                + (ready ? "：就绪" : "：未就绪，"
-                                                   + modelData.hint)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // ================= 着陆监控卡（2026-11-06）=================
-                        // 低空/接地态才出现（平时不占控制页空间）；读数全部
-                        // 来自遥测，缺失显 "—"（不伪装）。
-                        // 2026-11-10 impeccable polish：从飞行控制卡内部拆出——
-                        // 卡中卡的双层边框是纯装饰噪音，且着陆段最需要的
-                        // "中止 → 悬停"原来埋在卡中部要滚动才能找到；独立成
-                        // 卡并排在动作区之前，着陆段首屏可见。
-                        Rectangle {
-                            Layout.fillWidth: true
-                            visible: root.landingPhase
-                                     || (root.onGround && root._wasAirborne)
-                            implicitHeight: landingCardCol.implicitHeight
-                                            + 8
-                            radius: Theme.radiusCard
-                            color: Theme.surfaceRaised
-                            border.width: 1
-                            border.color: root.hardDescent ? Theme.danger
-                                        : root.onGround ? Theme.success
-                                        : Theme.warning
-
-                            ColumnLayout {
-                                id: landingCardCol
-                                anchors { left: parent.left; right: parent.right; top: parent.top }
-                                anchors.margins: Theme.spaceXS
-                                spacing: Theme.spaceXS
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spaceSM
-                                    Text {
-                                        text: "着陆监控"
-                                        font.pixelSize: Theme.fontEmphasis
-                                        font.bold: true
-                                        color: Theme.textSecondary
-                                        Layout.fillWidth: true
-                                    }
-                                    Text {
-                                        text: root.onGround ? "已着陆"
-                                            : root.hardDescent ? "下降过快" : "下降中"
-                                        font.pixelSize: Theme.fontBody
-                                        font.bold: true
-                                        color: root.hardDescent ? Theme.danger
-                                             : root.onGround ? Theme.success
-                                             : Theme.warning
-                                    }
-                                }
-
-                                Text {
-                                    text: root.landingReadout(false)
-                                    font.pixelSize: Theme.fontLabel
-                                    font.family: Theme.fontFamilyMono
-                                    color: Theme.textPrimary
-                                    wrapMode: Text.WordWrap
-                                    Layout.fillWidth: true
-                                }
-
-                                Text {
-                                    visible: root.hardDescent
-                                    text: "下降率超过 2 m/s —— 硬着陆风险，建议中止降落转悬停"
-                                    font.pixelSize: Theme.fontLabel
-                                    color: Theme.danger
-                                    wrapMode: Text.WordWrap
-                                    Layout.fillWidth: true
-                                }
-
-                                // 接地收尾：LANDED_STATE 摘要（无消息时明确未知，
-                                // 不编造"已落地"结论）
-                                Text {
-                                    visible: root.onGround
-                                    text: root.landingSummary !== ""
-                                          ? "接地记录：" + root.landingSummary
-                                          : "已在地面（未收到落地状态摘要）"
-                                    font.pixelSize: Theme.fontLabel
-                                    color: Theme.textSecondary
-                                    wrapMode: Text.WordWrap
-                                    Layout.fillWidth: true
-                                }
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spaceSM
-                                    // 中止降落 → 悬停：LAND 后唯一安全退路，
-                                    // 走模式切换的同一门禁与确认链路（不绕过）
-                                    ActionButton {
-                                        visible: root.landingPhase
-                                        text: "中止 → 悬停"
-                                        implicitHeight: root.touchMode ? 44 : 28
-                                        font.pixelSize: Theme.fontLabel
-                                        Layout.preferredWidth: Math.round(110 * uiScale)
-                                        enabled: root.controlActionEnabled("mode")
-                                        baseColor: Theme.border
-                                        pressedColor: Theme.surfacePressed
-                                        onClicked: root.requestControl("mode", "LOITER")
-                                    }
-                                    Item { Layout.fillWidth: true }
-                                }
-                            }
-                        }
-
-                        // ================= 飞行控制（执行 + 反馈）=================
-                        // 2026-11-10 impeccable polish：卡内按"确认 → 动作 →
-                        // 反馈"三段组织，模式选择/起飞高度另立「模式与起飞
-                        // 参数」卡。原先六类内容平铺同一张卡、主次同权，且
-                        // 主操作压在页面底部（着陆段要滚动才够得到）。
-                        Rectangle {
-                            Layout.fillWidth: true
-                            implicitHeight: controlGroup.implicitHeight + 8
-                            radius: Theme.radiusCard
-                            color: Theme.surfaceRaised
-                            border.width: 1
-                            border.color: flightControl.canControl ? Theme.surfacePressed : Theme.border
-
-                            ColumnLayout {
-                                id: controlGroup
-                                anchors { left: parent.left; right: parent.right; top: parent.top }
-                                anchors.margins: Theme.spaceXS
-                                spacing: Theme.spaceXS
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    Text {
-                                        text: "飞行控制"
-                                        font.pixelSize: Theme.fontEmphasis
-                                        font.bold: true
-                                        color: Theme.textSecondary
-                                        Layout.fillWidth: true
-                                    }
-                                    // 解锁状态常驻（行业惯例：Armed 状态必须持续可见，
-                                    // 不能只靠按钮文案"上锁/解锁"推断）。无心跳时不显示，
-                                    // 不伪装状态。
                                     Text {
                                         visible: root.vehicle
                                                  && root.vehicle.heartbeatValid
@@ -5030,6 +5243,203 @@ exit: PopupExitTransition { }
                                         font.bold: true
                                         color: root.vehicle && root.vehicle.armed
                                                ? Theme.success : Theme.textSoft
+                                    }
+                                }
+
+                                // 当前模式（显示层经 modeCn 中文化，下发仍英文标识）
+                                Text {
+                                    text: "当前模式：" + (root.vehicle && root.vehicle.heartbeatValid
+                                                          ? root.modeCn(root.vehicle.flightMode) : "—")
+                                    font.pixelSize: Theme.fontCaption
+                                    color: Theme.textSecondary
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                }
+
+                                // 起飞前检查已迁顶栏「安全检测」徽章（2026-11-27
+                                // 用户决策）：控制页不再铺 10 个 chips，观察区只留
+                                // 飞行状态与反馈；完整清单/原因见顶栏徽章弹层。
+
+                                // ================= 着陆监控（2026-11-06）=================
+                                // 低空/接地态才出现（平时不占空间）；读数全部来自
+                                // 遥测，缺失显 "—"（不伪装）。2026-11-27 分区后
+                                // 本块并入信息卡（只读）；"中止 → 悬停"迁入操作卡
+                                // 应急组——着陆段唯一安全退路与返航/降落同组。
+                                ColumnLayout {
+                                    id: landingCardCol
+                                    Layout.fillWidth: true
+                                    visible: root.landingPhase
+                                             || (root.onGround && root._wasAirborne)
+                                    spacing: Theme.spaceXS
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: Theme.spaceSM
+                                        Text {
+                                            text: "着陆监控"
+                                            font.pixelSize: Theme.fontEmphasis
+                                            font.bold: true
+                                            color: Theme.textSecondary
+                                            Layout.fillWidth: true
+                                        }
+                                        Text {
+                                            text: root.onGround ? "已着陆"
+                                                : root.hardDescent ? "下降过快" : "下降中"
+                                            font.pixelSize: Theme.fontBody
+                                            font.bold: true
+                                            color: root.hardDescent ? Theme.danger
+                                                 : root.onGround ? Theme.success
+                                                 : Theme.warning
+                                        }
+                                    }
+
+                                    Text {
+                                        text: root.landingReadout(false)
+                                        font.pixelSize: Theme.fontLabel
+                                        font.family: Theme.fontFamilyMono
+                                        color: Theme.textPrimary
+                                        wrapMode: Text.WordWrap
+                                        Layout.fillWidth: true
+                                    }
+
+                                    Text {
+                                        visible: root.hardDescent
+                                        text: "下降率超过 2 m/s —— 硬着陆风险，建议中止降落转悬停"
+                                        font.pixelSize: Theme.fontLabel
+                                        color: Theme.danger
+                                        wrapMode: Text.WordWrap
+                                        Layout.fillWidth: true
+                                    }
+
+                                    // 接地收尾：LANDED_STATE 摘要（无消息时明确未知，
+                                    // 不编造"已落地"结论）
+                                    Text {
+                                        visible: root.onGround
+                                        text: root.landingSummary !== ""
+                                              ? "接地记录：" + root.landingSummary
+                                              : "已在地面（未收到落地状态摘要）"
+                                        font.pixelSize: Theme.fontLabel
+                                        color: Theme.textSecondary
+                                        wrapMode: Text.WordWrap
+                                        Layout.fillWidth: true
+                                    }
+                                }
+
+                                // ---- 视觉降落（伴飞端状态并入飞行状态栏）----
+                                // 2026-11-28 用户决策：原地图左下角的视觉浮层
+                                // 面板已删除——阶段步骤条/用码/耗时/入槽结论在
+                                // 这里随飞行状态常驻；任务开关在右栏「控制
+                                // 操作」，观察与执行仍分家。伴飞端未连接时
+                                // 整块隐藏（不占空间、不冒充）。
+                                VisionStatusBlock {
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: Theme.spaceXS
+                                }
+
+                                // ---- 命令反馈（信息卡尾部，2026-11-27 分区）----
+                                // 反馈文字属观察信息；"清除状态/重试"依赖这段结果，
+                                // 作为反馈管理留在同组——拆到操作卡会让"失败原因 →
+                                // 一键重试"跨卡跳视线。
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: Theme.spaceXS
+                                    height: 1
+                                    color: Theme.border
+                                }
+                                Text {
+                                    text: "命令反馈"
+                                    font.pixelSize: Theme.fontCaption
+                                    color: Theme.textSecondary
+                                    Layout.fillWidth: true
+                                }
+                                // 命令反馈：文字降一档（caption/次要色），
+                                // 不与人可点的动作抢注意力
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spacePill
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: flightControl.statusText
+                                        font.pixelSize: Theme.fontLabel
+                                        color: flightControl.statusCode === 3
+                                               ? Theme.danger
+                                               : (flightControl.statusCode === 2
+                                                  ? Theme.success : Theme.textSoft)
+                                        wrapMode: Text.WordWrap
+                                        elide: Text.ElideRight
+                                    }
+                                    // 清除状态：只在有可清结果时出现（Idle 态不占位）
+                                    ActionButton {
+                                        visible: flightControl.statusCode !== 0
+                                        text: flightControl.busy ? "处理中" : "清除状态"
+                                        implicitHeight: root.touchMode ? 44 : 24
+                                        font.pixelSize: Theme.fontCaption
+                                        // 4 汉字在 1.4 档字号（15.4px）下 77.6px，
+                                        // 原 76 会截末字边 —— 宽度随档放大
+                                        Layout.preferredWidth: Math.round(76 * uiScale)
+                                        Layout.alignment: Qt.AlignVCenter
+                                        enabled: !flightControl.busy && flightControl.statusCode !== 0
+                                        baseColor: Theme.border
+                                        onClicked: flightControl.clearStatus()
+                                    }
+                                    // 失败时行内"重试"：重新走确认链路，不让操作员
+                                    // 回忆上一条命令是什么（critique 9 分项）
+                                    ActionButton {
+                                        visible: flightControl.statusCode === 3
+                                                 && root.lastFlightCommand !== null
+                                        text: "重试 " + (root.lastFlightCommand
+                                                            ? root.lastFlightCommand.label : "")
+                                        implicitHeight: root.touchMode ? 44 : 24
+                                        Layout.alignment: Qt.AlignVCenter
+                                        enabled: root.controlActionEnabled(
+                                                     root.lastFlightCommand
+                                                         ? root.lastFlightCommand.action : "")
+                                        onClicked: root.requestControl(
+                                                       root.lastFlightCommand.action,
+                                                       root.lastFlightCommand.mode)
+                                    }
+                                }
+                                // 飞控 STATUSTEXT 不再在此复述（2026-11-30）：
+                                // 同一条消息已经进告警条（severity≤4）与消息中心
+                                //（时间线 + 汉化），控制卡再显示一遍是第三处重复；
+                                // VLS 阶段文本另有 VisionStatusBlock 步骤条承载。
+                                // 操作受限摘要：只解释"为什么按钮置灰"，不改变门禁
+                                Text {
+                                    Layout.fillWidth: true
+                                    visible: root.controlGateSummary() !== ""
+                                    text: "操作受限：" + root.controlGateSummary()
+                                    font.pixelSize: Theme.fontCaption
+                                    color: Theme.alarmText
+                                    wrapMode: Text.WordWrap
+                                }
+                        }   // controlInfoSection 闭合（左栏：飞行状态，只读）
+
+                        // ---- 右栏：控制操作（只放按钮，2026-11-27）----
+                        // 执行区：确认勾选 → 起飞前组（解锁/起飞/高度）→ 应急组
+                        //（返航/降落/中止悬停）→ 飞行模式。窄窗（<720）本栏在
+                        // 上（飞行命令永远免滚动可达）；宽窗在右列，宽度按卡片
+                        // 42% 取（QGC Actions 面板惯例：按钮区不随信息宽度无限
+                        // 拉伸，热区可预期）。
+                        ColumnLayout {
+                            id: controlOpsSection
+                            x: controlPanel.splitWide
+                               ? controlBody.width - width : 0
+                            y: 0
+                            width: controlPanel.splitWide
+                                   ? Math.max(Math.round(300 * uiScale),
+                                              Math.round(controlBody.width * 0.42))
+                                   : controlBody.width
+                            spacing: Theme.spaceXS
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text {
+                                        text: "控制操作"
+                                        font.pixelSize: Theme.fontEmphasis
+                                        font.bold: true
+                                        color: Theme.textSecondary
+                                        Layout.fillWidth: true
                                     }
                                     // 环境变量门禁已移除（2026-11-13），
                                     // enabled 恒真；保留判定以防将来
@@ -5048,7 +5458,10 @@ exit: PopupExitTransition { }
                                 // 先确认、再操作（原先挤在起飞高度行里）。
                                 ThemeCheckBox {
                                     id: controlConfirmCheck
-                                    text: "我确认允许向已连接飞机发送控制指令（本会话保持）"
+                                    // 操作卡宽 336（宽窗固定列宽）：原长句
+                                    // "我确认允许……（本会话保持）"会截末尾，
+                                    // 收敛为同义的短句
+                                    text: "本会话内允许向已连接飞机发送控制指令"
                                     enabled: flightControl.enabled
                                     Layout.fillWidth: true
                                 }
@@ -5182,103 +5595,88 @@ exit: PopupExitTransition { }
                                         pressedColor: root.controlActionButtonPressedColor("land")
                                         onClicked: root.requestControl("land")
                                     }
+                                    // 返航入槽（方案 v1.1 2.③；2026-11-30 改标准
+                                    // 返航）：伴飞端先切 RTL 让飞控按标准返航
+                                    //（爬升/巡航/RTL_ALT 全由飞控自管，含失效保护），
+                                    // 到机槽上空由伴飞端接管 GUIDED 后再视觉对准下降
+                                    // 入槽。地面站走同一确认门禁下发（方案第 8 节）。
+                                    ActionButton {
+                                        text: "返航入槽"
+                                        implicitHeight: root.touchMode ? 44 : 28
+                                        font.pixelSize: Theme.fontLabel
+                                        Layout.fillWidth: true
+                                        enabled: root.controlActionEnabled("dock")
+                                        baseColor: root.controlActionButtonColor("dock")
+                                        pressedColor: root.controlActionButtonPressedColor("dock")
+                                        Accessible.name: "返航入槽：RTL 返航到机槽上空并视觉入槽"
+                                        onClicked: root.requestControl("dock")
+                                    }
                                 }
 
-                                // 命令反馈：细线切开"操作"与"结果"，反馈文字降一档
-                                //（caption/次要色），不与人可点的动作抢注意力
+                                // ---- 视觉任务开关（2026-11-28；2026-11-30 入口收敛）----
+                                // 「视觉自检」= 伴飞端 START 演示路径（解锁 → 起飞 →
+                                // 回槽心 → 视觉降落）。它内部含 arm+takeoff，与「起飞」
+                                // 语义重叠、且门禁方向相反（要求未解锁），因此改名并
+                                // 标注"自检"：正式任务的视觉入槽一律用上面的「返航入槽」。
+                                // 「视觉中止」是安全动作（伴飞端悬停后切 LAND），任务中
+                                // 常驻、直接下发，不经过任何确认层（逃生路径不许加塞）。
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spacePill
+                                    visible: visionLink.connected
+                                    ActionButton {
+                                        text: "视觉自检"
+                                        implicitHeight: root.touchMode ? 44 : 28
+                                        font.pixelSize: Theme.fontLabel
+                                        Layout.fillWidth: true
+                                        enabled: root.vehicle && root.vehicle.heartbeatValid
+                                                 && !root.vehicle.armed
+                                                 && controlConfirmCheck.checked
+                                        baseColor: Theme.accentDeep
+                                        pressedColor: Theme.accentBright
+                                        Accessible.name: "视觉自检：伴飞端就地起飞并视觉降落（演示路径，需未解锁）"
+                                        onClicked: visionLink.startVisionLanding()
+                                    }
+                                    ActionButton {
+                                        text: "视觉中止"
+                                        implicitHeight: root.touchMode ? 44 : 28
+                                        font.pixelSize: Theme.fontLabel
+                                        Layout.fillWidth: true
+                                        visible: visionLink.phase !== "IDLE"
+                                                 && visionLink.phase !== "DONE"
+                                                 && visionLink.phase !== "OFFLINE"
+                                        baseColor: Theme.dangerDeep
+                                        pressedColor: Theme.dangerDeepPressed
+                                        onClicked: visionLink.abortVision()
+                                    }
+                                }
+
+                                // 中止降落 → 悬停：LAND 后唯一安全退路，走模式
+                                // 切换的同一门禁与确认链路（不绕过）。仅着陆段
+                                // 出现，与返航/降落同组（2026-11-27 分区：应急
+                                // 动作集中在操作卡，不埋在信息卡读数里）。
+                                ActionButton {
+                                    visible: root.landingPhase
+                                    text: "中止 → 悬停"
+                                    implicitHeight: root.touchMode ? 44 : 28
+                                    font.pixelSize: Theme.fontLabel
+                                    Layout.fillWidth: true
+                                    enabled: root.controlActionEnabled("mode")
+                                    baseColor: Theme.border
+                                    pressedColor: Theme.surfacePressed
+                                    onClicked: root.requestControl("mode", "LOITER")
+                                }
+
+                                // ---- 飞行模式（执行：命令区，不是信息）----
+                                // 2026-11-27 分区后从独立卡并入操作卡：模式切换
+                                // 是飞控命令，与解锁/起降同属"执行"；当前模式
+                                // 读数已在信息卡顶部，这里只留选择器与快钮。
                                 Rectangle {
                                     Layout.fillWidth: true
                                     Layout.topMargin: Theme.spaceXS
                                     height: 1
                                     color: Theme.border
                                 }
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spacePill
-
-                                    Text {
-                                        Layout.fillWidth: true
-                                        text: flightControl.statusText
-                                        font.pixelSize: Theme.fontLabel
-                                        color: flightControl.statusCode === 3
-                                               ? Theme.danger
-                                               : (flightControl.statusCode === 2
-                                                  ? Theme.success : Theme.textSoft)
-                                        wrapMode: Text.WordWrap
-                                        elide: Text.ElideRight
-                                    }
-                                    // 清除状态：只在有可清结果时出现（Idle 态不占位）
-                                    ActionButton {
-                                        visible: flightControl.statusCode !== 0
-                                        text: flightControl.busy ? "处理中" : "清除状态"
-                                        implicitHeight: root.touchMode ? 44 : 24
-                                        font.pixelSize: Theme.fontCaption
-                                        // 4 汉字在 1.4 档字号（15.4px）下 77.6px，
-                                        // 原 76 会截末字边 —— 宽度随档放大
-                                        Layout.preferredWidth: Math.round(76 * uiScale)
-                                        Layout.alignment: Qt.AlignVCenter
-                                        enabled: !flightControl.busy && flightControl.statusCode !== 0
-                                        baseColor: Theme.border
-                                        onClicked: flightControl.clearStatus()
-                                    }
-                                    // 失败时行内"重试"：重新走确认链路，不让操作员
-                                    // 回忆上一条命令是什么（critique 9 分项）
-                                    ActionButton {
-                                        visible: flightControl.statusCode === 3
-                                                 && root.lastFlightCommand !== null
-                                        text: "重试 " + (root.lastFlightCommand
-                                                            ? root.lastFlightCommand.label : "")
-                                        implicitHeight: root.touchMode ? 44 : 24
-                                        Layout.alignment: Qt.AlignVCenter
-                                        enabled: root.controlActionEnabled(
-                                                     root.lastFlightCommand
-                                                         ? root.lastFlightCommand.action : "")
-                                        onClicked: root.requestControl(
-                                                       root.lastFlightCommand.action,
-                                                       root.lastFlightCommand.mode)
-                                    }
-                                }
-                                Text {
-                                    Layout.fillWidth: true
-                                    visible: root.vehicle && root.vehicle.lastStatustext !== ""
-                                    // lastStatustext 是飞控原文透传：PlainText
-                                    text: "飞控：" + (root.vehicle ? root.vehicle.lastStatustext : "")
-                                    textFormat: Text.PlainText
-                                    font.pixelSize: Theme.fontCaption
-                                    color: Theme.warning
-                                    elide: Text.ElideRight
-                                }
-                                Text {
-                                    Layout.fillWidth: true
-                                    visible: root.controlGateSummary() !== ""
-                                    text: "操作受限：" + root.controlGateSummary()
-                                    font.pixelSize: Theme.fontCaption
-                                    color: Theme.alarmText
-                                    wrapMode: Text.WordWrap
-                                }
-                            }
-                        }
-
-                        // ================= 飞行模式 =================
-                        // 2026-11-10 impeccable polish：从飞行控制卡拆出——
-                        // 这些是"设置"而非"执行"，和动作/反馈混排是控制页
-                        // 显得杂乱的主因。设置集中成卡，动作卡只留操作。
-                        // 2026-11-13 布局审计：起飞高度迁到起飞动作同组
-                        // （QGC 惯例：Takeoff 参数紧邻 Takeoff），本卡只留模式。
-                        Rectangle {
-                            Layout.fillWidth: true
-                            implicitHeight: modeGroup.implicitHeight + 8
-                            radius: Theme.radiusCard
-                            color: Theme.surfaceRaised
-                            border.width: 1
-                            border.color: Theme.border
-
-                            ColumnLayout {
-                                id: modeGroup
-                                anchors { left: parent.left; right: parent.right; top: parent.top }
-                                anchors.margins: Theme.spaceXS
-                                spacing: Theme.spaceXS
-
                                 Text {
                                     text: "飞行模式"
                                     font.pixelSize: Theme.fontEmphasis
@@ -5290,14 +5688,6 @@ exit: PopupExitTransition { }
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: Theme.spacePill
-                                    Text {
-                                        text: "当前模式：" + (root.vehicle && root.vehicle.heartbeatValid
-                                                              ? root.modeCn(root.vehicle.flightMode) : "—")
-                                        font.pixelSize: Theme.fontCaption
-                                        color: Theme.textSecondary
-                                        Layout.fillWidth: true
-                                        elide: Text.ElideRight
-                                    }
                                     Text {
                                         text: "目标模式"
                                         font.pixelSize: Theme.fontCaption
@@ -5332,10 +5722,12 @@ exit: PopupExitTransition { }
                                     }
                                 }
 
-                                // 常用模式快钮（P1 2026-11-04）：AUTO / LOITER / RTL
-                                // 一键直达确认链路（仍走 requestControl("mode") 的
-                                // 同一门禁与确认框，不绕过）。当前模式高亮，
-                                // 省去从下拉框里逐项翻找；下拉框保留给其余模式。
+                                // 常用模式快钮（P1 2026-11-04；2026-11-30 入口收敛）：
+                                // AUTO / LOITER / GUIDED。原先第三格是 RTL，与上方应急组
+                                // 「返航」、模式下拉 RTL、全屏安全条「返航」共四处同义，
+                                // 属入口层重复；GUIDED 是地图指点/摇杆/起飞的前置模式，
+                                // 缺它反而要翻下拉。RTL 仍保留在应急组（带 GPS/Home
+                                // 前置校验）与模式下拉（完整列表），全屏条另留可达入口。
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: Theme.spacePill
@@ -5345,7 +5737,7 @@ exit: PopupExitTransition { }
                                         color: Theme.textSecondary
                                     }
                                     Repeater {
-                                        model: ["AUTO", "LOITER", "RTL"]
+                                        model: ["AUTO", "LOITER", "GUIDED"]
                                         delegate: ActionButton {
                                             text: modelData
                                             implicitHeight: root.touchMode ? 44 : 28
@@ -5366,96 +5758,183 @@ exit: PopupExitTransition { }
                                     }
                                 }
 
-                            }
+                                // ---- 引导操作（GUIDED，2026-11-28）----
+                                // 指点飞行/ROI 在地图上选点（工具列 ◎ / ◇）；
+                                // 这里承接"参数化引导"：改高/改速/绕点/清除 ROI。
+                                // 全部按钮以控制确认勾选 + 对应前置条件为 enabled，
+                                // 点击直接下发（不再二次弹窗——勾选本就是确认）。
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: Theme.spaceXS
+                                    height: 1
+                                    color: Theme.border
+                                }
+                                Text {
+                                    text: "引导操作"
+                                    font.pixelSize: Theme.fontEmphasis
+                                    font.bold: true
+                                    color: Theme.textSecondary
+                                    Layout.fillWidth: true
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spacePill
+                                    Text {
+                                        text: "高度"
+                                        font.pixelSize: Theme.fontCaption
+                                        color: Theme.textSecondary
+                                    }
+                                    ThemeField {
+                                        id: guidedAltField
+                                        Layout.fillWidth: true
+                                        text: root.guidedAlt.toFixed(0)
+                                        placeholderText: "1~500 米"
+                                        onEditingFinished: {
+                                            var v = parseFloat(text)
+                                            if (isFinite(v)) root.guidedAlt = v
+                                        }
+                                    }
+                                    ActionButton {
+                                        text: "改高"
+                                        implicitHeight: root.touchMode ? 44 : 28
+                                        font.pixelSize: Theme.fontCaption
+                                        Layout.preferredWidth: root.touchMode ? 64 : 52
+                                        enabled: root.guidedFlightReady
+                                                 && controlConfirmCheck.checked
+                                        Accessible.name: "在引导模式改高度"
+                                        onClicked: guidedControl.changeAlt(
+                                                       parseFloat(guidedAltField.text))
+                                    }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spacePill
+                                    Text {
+                                        text: "速度"
+                                        font.pixelSize: Theme.fontCaption
+                                        color: Theme.textSecondary
+                                    }
+                                    ThemeField {
+                                        id: guidedSpeedField
+                                        Layout.fillWidth: true
+                                        text: root.guidedSpeed.toFixed(0)
+                                        placeholderText: "0.5~30 m/s"
+                                        onEditingFinished: {
+                                            var v = parseFloat(text)
+                                            if (isFinite(v)) root.guidedSpeed = v
+                                        }
+                                    }
+                                    ActionButton {
+                                        text: "改速"
+                                        implicitHeight: root.touchMode ? 44 : 28
+                                        font.pixelSize: Theme.fontCaption
+                                        Layout.preferredWidth: root.touchMode ? 64 : 52
+                                        enabled: !!(root.vehicle && root.vehicle.armed)
+                                                 && controlConfirmCheck.checked
+                                        Accessible.name: "修改飞行速度"
+                                        onClicked: guidedControl.changeSpeed(
+                                                       parseFloat(guidedSpeedField.text))
+                                    }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spacePill
+                                    Text {
+                                        text: "半径"
+                                        font.pixelSize: Theme.fontCaption
+                                        color: Theme.textSecondary
+                                    }
+                                    ThemeField {
+                                        id: orbitRadiusField
+                                        Layout.fillWidth: true
+                                        text: root.orbitRadius.toFixed(0)
+                                        placeholderText: "2~200 米（以当前位置为圆心）"
+                                        onEditingFinished: {
+                                            var v = parseFloat(text)
+                                            if (isFinite(v)) root.orbitRadius = v
+                                        }
+                                    }
+                                    ActionButton {
+                                        text: guidedControl.orbitActive ? "停止" : "绕点"
+                                        implicitHeight: root.touchMode ? 44 : 28
+                                        font.pixelSize: Theme.fontCaption
+                                        Layout.preferredWidth: root.touchMode ? 64 : 52
+                                        enabled: guidedControl.orbitActive
+                                                 || (root.guidedFlightReady
+                                                     && controlConfirmCheck.checked)
+                                        baseColor: guidedControl.orbitActive
+                                                   ? Theme.cautionDeep : Theme.border
+                                        pressedColor: guidedControl.orbitActive
+                                                      ? Theme.cautionDeepPressed
+                                                      : Theme.surfacePressed
+                                        Accessible.name: guidedControl.orbitActive
+                                                         ? "停止绕点飞行" : "开始绕点飞行"
+                                        onClicked: {
+                                            if (guidedControl.orbitActive) {
+                                                guidedControl.orbitStop()
+                                            } else {
+                                                guidedControl.orbitStart(
+                                                    parseFloat(orbitRadiusField.text))
+                                            }
+                                        }
+                                    }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spacePill
+                                    // ROI 选点入口在地图工具列（◇）：这里只
+                                    // 显示已设点状态 + 清除；未设点时提示去地图
+                                    Text {
+                                        text: root.roiPoint === null
+                                              ? "ROI：未设置（地图 ◇ 选点）"
+                                              : "ROI：已设置"
+                                        font.pixelSize: Theme.fontCaption
+                                        color: Theme.textSecondary
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                    }
+                                    ActionButton {
+                                        text: "清除 ROI"
+                                        implicitHeight: root.touchMode ? 44 : 28
+                                        font.pixelSize: Theme.fontCaption
+                                        Layout.preferredWidth: root.touchMode ? 84 : 72
+                                        enabled: root.roiPoint !== null
+                                        onClicked: {
+                                            guidedControl.roiClear()
+                                            root.roiPoint = null
+                                        }
+                                    }
+                                }
+                        }   // controlOpsSection 闭合（右栏：控制操作）
+
+                        // 分隔线（2026-11-27 单卡分区）：宽窗竖线分隔左信息/
+                        // 右操作，窄窗横线分隔上操作/下信息；两栏等高由单卡
+                        // 统一外框承担，不再出现短卡与高卡的高低差。
+                        Rectangle {
+                            id: controlDivider
+                            x: controlPanel.splitWide
+                               ? controlInfoSection.width + Theme.spaceMD : 0
+                            y: controlPanel.splitWide
+                               ? 0 : controlOpsSection.height + Theme.spaceMD
+                            width: controlPanel.splitWide ? 1 : controlBody.width
+                            height: controlPanel.splitWide
+                                    ? controlBody.implicitHeight : 1
+                            color: Theme.border
                         }
 
                         // 三个错位按钮已迁出（P-distill，评审 IA 归位）：
                         // 编辑航线 → 航线页（任务编辑语义归属）；切换卫星 /
                         // 互换内容 → 地图右上工具列（地图操作归属）。
                         // 控制页只剩飞控命令与状态，不再混入业务外操作。
-                    }
+                        }   // controlBody 闭合（单卡内容区）
+                    }   // controlTabCol 闭合（单卡双栏）
                 }   // controlFlick 闭合（第三行控制内容，超高滚动）
 
                 // ---- 已迁出注释（保留出处线索）----
                 // 参数页 2026-10-23 迁入系统设置页（ParamPanel.qml，协议层
                 // ParameterControl 不动）；看板页 2026-11-06 P-distill 删除。
-
-                // 控制确认层保留为独立对象，后续扩展真实飞机确认流程时不必重做布局。
-                Dialog {
-                    id: controlConfirmDialog
-                    modal: true
-                    visible: false
-                    enter: PopupEnterTransition { }
-exit: PopupExitTransition { }
-                    padding: 16
-                    background: Rectangle {
-                        color: Theme.surface
-                        radius: 12
-                        border.width: 1
-                        border.color: Theme.borderStrong
-                    }
-                    contentItem: ColumnLayout {
-                        implicitWidth: 340
-                        spacing: Theme.spaceLG
-                        Text {
-                            text: "确认" + root.controlActionLabel(root.pendingControlAction)
-                            font.pixelSize: Theme.fontHeading; font.bold: true
-                            color: Theme.textPrimary
-                            Layout.fillWidth: true
-                        }
-                        Text {
-                            // 文案真机化（2026-11-13 用户决策：不区分仿真/真机、
-                            // 移除环境变量门禁）：只说清指令后果与安全责任
-                            //（QGC 确认框惯例），不再提 SITL/环境变量
-                            text: "控制指令将直接下发到当前飞控，"
-                                  + "请确认空域与人员安全。\n"
-                                  + "确认执行："
-                                  + root.controlActionLabel(root.pendingControlAction)
-                                  + (root.pendingControlAction === "takeoff"
-                                     ? " 至 " + root.controlTakeoffAltitude.toFixed(0) + " 米？"
-                                     : "？")
-                            font.pixelSize: Theme.fontBody
-                            color: Theme.textPrimary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceMD
-                            Item { Layout.fillWidth: true }
-                            ActionButton {
-                                text: "取消"
-                                implicitHeight: 30
-                                Layout.preferredWidth: 88
-                                font.pixelSize: Theme.fontBody
-                                baseColor: Theme.border
-                                onClicked: {
-                                    controlConfirmCheck.checked = false
-                                    root.pendingControlAction = ""
-                                    root.pendingControlMode = ""
-                                    controlConfirmDialog.close()
-                                }
-                            }
-                            // 主操作按钮（P2 评审修复）：按动作语义取色——
-                            // arm/disarm 后果最重取暗红（与清除任务/退出同档）；
-                            // takeoff/rtl/land 是飞行中机动取橙棕（返航同档）；
-                            // mode 切换低危保留主蓝。原实现全部 accentDeep 蓝，
-                            // 危险确认的颜色语义分叉。
-                            ActionButton {
-                                text: "确认执行"
-                                implicitHeight: 30
-                                Layout.preferredWidth: 96
-                                font.pixelSize: Theme.fontBody
-                                baseColor: root.confirmActionColor
-                                pressedColor: root.confirmActionPressedColor
-                                onClicked: {
-                                    root.executeConfirmedControl()
-                                    controlConfirmDialog.close()
-                                }
-                            }
-                        }
-                    }
-                }   // controlConfirmDialog 闭合
+                // 控制确认弹窗 2026-11-30 删除：确认层收敛为会话勾选一层，
+                // 逐条弹窗与勾选重复且拖慢应急动作（见 requestControl 注释）。
             }   // controlPanel（第三行：飞行控制）闭合
         }
 
@@ -5546,6 +6025,18 @@ exit: PopupExitTransition { }
                             var mw = root.containerToWgsPoint(mapInput.pendingClick.x,
                                                              mapInput.pendingClick.y)
                             root.addMeasurePointAt(mw[0], mw[1])
+                        } else if (root.guidedClickMode) {
+                            // 指点飞行取点：同样必须落 WGS84（位置目标报文
+                            // 是 WGS84 坐标系，喂瓦片基准会偏数百米）
+                            var gw = root.containerToWgsPoint(mapInput.pendingClick.x,
+                                                             mapInput.pendingClick.y)
+                            root.guidedClickMode = false
+                            root.requestGuidedTarget(gw[0], gw[1])
+                        } else if (root.roiPickMode) {
+                            var rw = root.containerToWgsPoint(mapInput.pendingClick.x,
+                                                             mapInput.pendingClick.y)
+                            root.roiPickMode = false
+                            root.requestRoiPoint(rw[0], rw[1])
                         } else if (root.waypointEditMode) {
                             // 取点必须落 WGS84：missionModel 要上传给飞控
                             var aw = root.containerToWgsPoint(mapInput.pendingClick.x,
@@ -6053,6 +6544,369 @@ exit: PopupExitTransition { }
             }
         }
 
+        // ---- 摇杆控制（2026-11-28 虚拟摇杆；2026-11-30 遥控器接入）----
+        // 地图右下角浮层：默认收起为按钮，展开后两盘（左 = 油门/偏航，
+        // 右 = 俯仰/横滚）。**两条输入源共用同一个 10Hz 发送器**
+        //（见本块底部 stickTimer），避免两路 MANUAL_CONTROL 互相覆盖：
+        //   · 虚拟摇杆：鼠标拖拽，松手回中（油门中位 = 悬停，比保持杆量安全）
+        //   · 遥控器/手柄：XInput 或 WinMM 摇杆（RC 发射机 USB 摇杆模式），
+        //     enabled 且杆量离开中位时接管，两盘转实时回显、鼠标拖拽停用
+        // 下发仍是 MANUAL_CONTROL：ArduPilot 把它转成 RC 通道覆盖，只在
+        // STABILIZE/ALT_HOLD/LOITER/POSHOLD 等读 RC 的模式生效（GUIDED/AUTO
+        // 直接忽略）——提示语由 C++ manualControlHint 给。
+        Item {
+            id: joystickHost
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: Theme.spaceSM
+            z: 60
+            width: root.joystickPanelOpen ? joystickPanel.width : joystickToggle.width
+            height: root.joystickPanelOpen ? joystickPanel.height : joystickToggle.height
+
+            MapToolButton {
+                id: joystickToggle
+                visible: !root.joystickPanelOpen
+                toolScale: root.touchMode ? Math.max(1.375, root.uiScale) : root.uiScale
+                glyph: "⊹"
+                toolTip: "摇杆控制 — 虚拟摇杆 / 遥控器，需 定高/悬停/自稳 等 RC 模式（GUIDED 下飞控忽略）"
+                onClicked: root.joystickPanelOpen = true
+            }
+
+            Rectangle {
+                id: joystickPanel
+                visible: root.joystickPanelOpen
+                width: Math.round(268 * Theme.screenScale)
+                height: panelColumn.implicitHeight + 2 * Theme.spaceSM
+                color: Theme.overlayDark
+                radius: Theme.radiusCard
+                border.width: 1
+                border.color: Theme.borderStrong
+
+                Column {
+                    id: panelColumn
+                    anchors.centerIn: parent
+                    width: parent.width - 2 * Theme.spaceSM
+                    spacing: Theme.spaceSM
+
+                    Row {
+                        width: parent.width
+                        spacing: Theme.spaceSM
+                        Text {
+                            text: "摇杆控制"
+                            font.pixelSize: Theme.fontEmphasis
+                            font.bold: true
+                            color: Theme.overlayForeground
+                            width: parent.width - closeStickButton.width
+                                   - Theme.spaceSM
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        ActionButton {
+                            id: closeStickButton
+                            text: "收起"
+                            implicitHeight: 26
+                            width: 56
+                            font.pixelSize: Theme.fontCaption
+                            baseColor: Theme.border
+                            onClicked: {
+                                root.joystickPanelOpen = false
+                                root.joystickEnabled = false
+                                rcInput.enabled = false
+                                root.rcAxisPanelOpen = false
+                                resetPads()
+                                releaseSticks()
+                            }
+                        }
+                    }
+
+                    ActionButton {
+                        width: parent.width
+                        text: root.joystickEnabled ? "摇杆已启用 — 点击停用"
+                                                   : "启用摇杆"
+                        implicitHeight: 28
+                        font.pixelSize: Theme.fontBody
+                        baseColor: root.joystickEnabled ? Theme.cautionDeep
+                                                        : Theme.border
+                        pressedColor: root.joystickEnabled
+                                      ? Theme.cautionDeepPressed
+                                      : Theme.surfacePressed
+                        enabled: root.joystickEnabled
+                                 || guidedControl.manualControlAllowed()
+                        onClicked: {
+                            root.joystickEnabled = !root.joystickEnabled
+                            if (!root.joystickEnabled) releaseSticks()
+                        }
+                    }
+
+                    // ---- 遥控器 / 手柄（2026-11-30）----
+                    // 与虚拟摇杆共用同一个发送器：启用且有杆量时接管，摇杆盘
+                    // 只做回显。「轴映射」是低频校准（换发射机才动），默认收起。
+                    Row {
+                        width: parent.width
+                        spacing: Theme.spaceSM
+                        ActionButton {
+                            id: rcEnableButton
+                            width: parent.width - rcAxisToggle.width - Theme.spaceSM
+                            text: rcInput.enabled ? "遥控器已启用 — 点击停用"
+                                                  : "启用遥控器"
+                            implicitHeight: 28
+                            font.pixelSize: Theme.fontBody
+                            baseColor: rcInput.enabled ? Theme.cautionDeep
+                                                       : Theme.border
+                            pressedColor: rcInput.enabled
+                                          ? Theme.cautionDeepPressed
+                                          : Theme.surfacePressed
+                            enabled: rcInput.enabled
+                                     || (rcInput.connected
+                                         && guidedControl.manualControlAllowed())
+                            onClicked: {
+                                rcInput.enabled = !rcInput.enabled
+                                if (!rcInput.enabled) {
+                                    root.rcDroveLast = false
+                                    resetPads()
+                                    releaseSticks()
+                                }
+                            }
+                        }
+                        ActionButton {
+                            id: rcAxisToggle
+                            text: "轴映射"
+                            implicitHeight: 28
+                            width: 60
+                            font.pixelSize: Theme.fontCaption
+                            enabled: rcInput.connected
+                            baseColor: root.rcAxisPanelOpen ? Theme.overlayBtnChecked
+                                                            : Theme.border
+                            pressedColor: Theme.surfacePressed
+                            onClicked: root.rcAxisPanelOpen = !root.rcAxisPanelOpen
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        text: !rcInput.connected
+                              ? "遥控器：未检测到设备（USB 手柄 / RC 发射机摇杆模式）"
+                              : root.rcDriving
+                                ? "遥控器接管中 · " + rcInput.backend
+                                : rcInput.backend + " · " + rcInput.deviceName
+                        font.pixelSize: Theme.fontCaption
+                        color: Theme.overlayForeground
+                        elide: Text.ElideRight
+                    }
+
+                    // 轴映射：四段 = 横滚/俯仰/油门/偏航，可选轴 X/Y/Z/R/U/V
+                    // 与取反档（"反"）。改动即时生效并落盘（appSettings.rcAxisMap）。
+                    Column {
+                        width: parent.width
+                        visible: root.rcAxisPanelOpen && rcInput.connected
+                        spacing: Theme.spaceXS
+                        Grid {
+                            columns: 2
+                            spacing: Theme.spaceXS
+                            Repeater {
+                                model: root.rcAxisFunctions
+                                delegate: Row {
+                                    spacing: Theme.spaceXS
+                                    Text {
+                                        text: modelData
+                                        width: 26
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        font.pixelSize: Theme.fontCaption
+                                        color: Theme.overlayForeground
+                                    }
+                                    ThemeComboBox {
+                                        width: 84
+                                        font.pixelSize: Theme.fontCaption
+                                        model: root.rcAxisItems
+                                        currentIndex: root.rcAxisComboIndex(index)
+                                        onActivated: root.setRcAxis(index, currentIndex)
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            width: parent.width
+                            text: root.rcRawAxisText()
+                            visible: text !== ""
+                            font.pixelSize: Theme.fontCaption
+                            font.family: Theme.fontFamilyMono
+                            color: Theme.overlayBorder
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    Row {
+                        width: parent.width
+                        spacing: Theme.spaceMD
+                        JoystickPad {
+                            id: leftStick
+                            width: Math.round(112 * Theme.screenScale)
+                            height: width
+                            caption: "油门 / 偏航"
+                            interactive: !root.rcDriving
+                            baseColor: Theme.overlayBtnHover
+                            borderColor: Theme.overlayBorder
+                            knobColor: Theme.accentDeep
+                            captionColor: Theme.overlayForeground
+                        }
+                        JoystickPad {
+                            id: rightStick
+                            width: Math.round(112 * Theme.screenScale)
+                            height: width
+                            caption: "俯仰 / 横滚"
+                            interactive: !root.rcDriving
+                            baseColor: Theme.overlayBtnHover
+                            borderColor: Theme.overlayBorder
+                            knobColor: Theme.accentDeep
+                            captionColor: Theme.overlayForeground
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        text: root.rcDriving ? "遥控器接管中 — 摇杆盘为实时回显"
+                              : root.joystickEnabled ? "松开回中；油门中位 = 悬停"
+                              : guidedControl.manualControlHint()
+                        font.pixelSize: Theme.fontCaption
+                        color: root.rcDriving || root.joystickEnabled
+                               ? Theme.success : Theme.warning
+                        wrapMode: Text.WordWrap
+                    }
+                }
+            }
+
+            // 遥控器松杆/断开：发送器 running 变 false 就不再触发，
+            // 归中不能只靠 Timer 里清 —— 状态一变立即复位回显
+            Connections {
+                target: root
+                onRcDrivingChanged: {
+                    if (!root.rcDriving) {
+                        resetPads()
+                        root.rcDroveLast = false
+                    }
+                }
+            }
+
+            // 10Hz 发送（QGC 虚拟摇杆同档）：**虚拟摇杆与遥控器共用一个发送器**。
+            // 只在面板展开且（虚拟摇杆启用 或 遥控器接管中）时跑；一旦模式
+            // 切走/上锁，立即双双停用，绝不继续盲发 RC 覆盖。
+            Timer {
+                id: stickTimer
+                interval: 100
+                repeat: true
+                running: root.joystickPanelOpen
+                         && (root.joystickEnabled || root.rcDriving)
+                onTriggered: {
+                    if (!guidedControl.manualControlAllowed()) {
+                        root.joystickEnabled = false
+                        rcInput.enabled = false
+                        root.rcDroveLast = false
+                        resetPads()
+                        return
+                    }
+                    if (root.rcDriving) {
+                        // 遥控器接管：摇杆盘同步回显（界面与下发严格同源）
+                        mirrorRcToPads()
+                        guidedControl.manualControl(
+                            Math.round(rcInput.pitch * 1000),
+                            Math.round(rcInput.roll * 1000),
+                            Math.round(rcInput.throttle * 1000),
+                            Math.round(rcInput.yaw * 1000))
+                        root.rcDroveLast = true
+                        return
+                    }
+                    if (root.rcDroveLast) {
+                        // 遥控器松杆/断开：回显归中，别把最后杆量留在盘上
+                        root.rcDroveLast = false
+                        resetPads()
+                    }
+                    if (!root.joystickEnabled)
+                        return
+                    guidedControl.manualControl(
+                        Math.round(rightStick.ny * 1000),
+                        Math.round(rightStick.nx * 1000),
+                        Math.round((leftStick.ny + 1) * 500),
+                        Math.round(leftStick.nx * 1000))
+                }
+            }
+
+            // 遥控器 → 摇杆盘回显（同一杆量：右盘=俯仰/横滚，左盘=油门/偏航）
+            function mirrorRcToPads() {
+                rightStick.nx = rcInput.roll
+                rightStick.ny = rcInput.pitch
+                leftStick.nx = rcInput.yaw
+                leftStick.ny = rcInput.throttle * 2 - 1
+            }
+
+            function resetPads() {
+                rightStick.nx = 0
+                rightStick.ny = 0
+                leftStick.nx = 0
+                leftStick.ny = 0
+            }
+
+            function releaseSticks() {
+                if (guidedControl.manualControlAllowed())
+                    guidedControl.manualControl(0, 0, 500, 0)
+            }
+        }
+
+        // ---- 引导目标 / 兴趣点标记（2026-11-28）----
+        // 位置经 mapPoint 内嵌旋转直接算屏幕坐标（不进 mapRotator，与机标
+        // 同一层语义）；只做可视锚点，不拦截地图拖拽。
+        Item {
+            id: guidedTargetMarker
+            visible: root.guidedTargetPoint !== null
+            width: 20; height: 20
+            z: 21
+            readonly property var target: root.guidedTargetPoint
+            x: target ? root.mapX(target.lat, target.lon) - width / 2 : 0
+            y: target ? root.mapY(target.lat, target.lon) - height / 2 : 0
+            Rectangle {
+                anchors.fill: parent
+                radius: width / 2
+                color: "transparent"
+                border.width: 2
+                border.color: Theme.warning
+            }
+            Rectangle {
+                width: 4; height: 4; radius: 2
+                anchors.centerIn: parent
+                color: Theme.warning
+            }
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.top: parent.bottom
+                anchors.topMargin: 2
+                text: "引导目标"
+                font.pixelSize: Theme.fontMapPin
+                color: Theme.warning
+            }
+        }
+        Item {
+            id: roiMarker
+            visible: root.roiPoint !== null
+            width: 16; height: 16
+            z: 21
+            readonly property var target: root.roiPoint
+            x: target ? root.mapX(target.lat, target.lon) - width / 2 : 0
+            y: target ? root.mapY(target.lat, target.lon) - height / 2 : 0
+            Rectangle {
+                anchors.fill: parent
+                rotation: 45
+                color: "transparent"
+                border.width: 2
+                border.color: Theme.accent
+            }
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.top: parent.bottom
+                anchors.topMargin: 2
+                text: "ROI"
+                font.pixelSize: Theme.fontMapPin
+                color: Theme.accent
+            }
+        }
+
         // ============ 当前飞机标记（真实遥测位置）============
         // 他机机标 Repeater 已随恒单机化删除（2026-11-12）。
         // 位置来自 GLOBAL_POSITION_INT，航向来自 VFR_HUD。
@@ -6121,7 +6975,7 @@ exit: PopupExitTransition { }
             id: mapInfoBadge
             anchors.left: parent.left; anchors.top: parent.top; anchors.margins: Theme.spaceSM
             width: mapInfoRow.width + 16; height: mapInfoRow.height + 6
-            color: Theme.overlay; radius: 8
+            color: Theme.overlay; radius: Theme.radiusControl
             border.width: 1; border.color: Theme.border
             // 编辑模式必须持续可见 —— 规范要求"持续指示运行模式"。
             // 模式是持续性状态，不能只在按下按钮的一瞬间反馈。
@@ -6163,7 +7017,7 @@ exit: PopupExitTransition { }
             Rectangle {
                 visible: root.tileFailCount > 0
                 width: tileFailText.width + 16; height: tileFailText.height + 6
-                color: Theme.overlay; radius: 8
+                color: Theme.overlay; radius: Theme.radiusControl
                 border.width: 1; border.color: Theme.warning
                 Text {
                     id: tileFailText
@@ -6183,7 +7037,7 @@ exit: PopupExitTransition { }
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.top; anchors.topMargin: Theme.spaceSM
             width: measureChipText.width + 16; height: measureChipText.height + 8
-            color: Theme.overlay; radius: 8
+            color: Theme.overlay; radius: Theme.radiusControl
             border.width: 1; border.color: Theme.warning
             Text {
                 id: measureChipText
@@ -6211,7 +7065,7 @@ exit: PopupExitTransition { }
             anchors.leftMargin: Theme.spaceSM
             anchors.bottomMargin: Theme.spaceSM
             width: scaleBarRow.width + 16; height: scaleBarRow.height + 8
-            color: Theme.overlay; radius: 8
+            color: Theme.overlay; radius: Theme.radiusControl
             border.width: 1; border.color: Theme.border
             Row {
                 id: scaleBarRow
@@ -6245,7 +7099,7 @@ exit: PopupExitTransition { }
             id: coordChip
             anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: Theme.spaceSM
             width: coordText.width + 16; height: coordText.height + 8
-            color: Theme.overlay; radius: 8
+            color: Theme.overlay; radius: Theme.radiusControl
             border.width: 1; border.color: Theme.border
             Text { id: coordText; anchors.centerIn: parent
                 // 文字随主题（Theme.overlay 浅色板是白玻璃，固定白字会消失）
@@ -6347,6 +7201,34 @@ exit: PopupExitTransition { }
                     if (!root.measureMode) root.clearMeasure()
                 }
             }
+            // 指点飞行（GUIDED 位置目标，2026-11-28）：必须已解锁且处于
+            // 引导模式才能进入选点态——不带隐式切模式，避免"点一下就飞"
+            MapToolButton {
+                toolScale: root.touchMode ? Math.max(1.375, root.uiScale) : root.uiScale
+                glyph: "◎"
+                checked: root.guidedClickMode
+                enabled: root.guidedClickMode || root.guidedFlightReady
+                toolTip: root.guidedFlightReady
+                         ? "指点飞行 — 单击地图设定引导目标点（GUIDED）"
+                         : "指点飞行需要：已解锁 + 引导(GUIDED) 模式 + 有效位置"
+                onClicked: {
+                    root.guidedClickMode = !root.guidedClickMode
+                    if (root.guidedClickMode) root.roiPickMode = false
+                }
+            }
+            // 兴趣点 ROI：让机头/云台锁定地图上一点
+            MapToolButton {
+                toolScale: root.touchMode ? Math.max(1.375, root.uiScale) : root.uiScale
+                glyph: "◇"
+                checked: root.roiPickMode
+                enabled: root.roiPickMode
+                         || !!(root.vehicle && root.vehicle.armed)
+                toolTip: "兴趣点 ROI — 单击地图锁定该点，机头/云台朝它"
+                onClicked: {
+                    root.roiPickMode = !root.roiPickMode
+                    if (root.roiPickMode) root.guidedClickMode = false
+                }
+            }
             // 内容互换（地图 ⇄ 视频主副位，P-distill：自控制页迁入）
             MapToolButton {
                 toolScale: root.touchMode ? Math.max(1.375, root.uiScale) : root.uiScale
@@ -6405,7 +7287,7 @@ exit: PopupExitTransition { }
         // 停靠态恒 x=y=0（换父归位时命令式清零，见 dockNow/归位 ScriptAction）
         color: Theme.bgDeep
         clip: true
-        radius: (videoFloating || videoDocking) ? 6 : 0
+        radius: (videoFloating || videoDocking) ? Theme.radiusControl : 0
         border.width: (videoFloating || videoDocking) ? 1 : 0
         border.color: Theme.borderStrong
 
@@ -6924,7 +7806,7 @@ exit: PopupExitTransition { }
 
         Rectangle {
             anchors.fill: parent
-            radius: 8
+            radius: Theme.radiusControl
             color: Theme.overlayDark
             border.width: 1
             border.color: alarmModel.count > 0 ? Theme.danger : Theme.overlayBorder
@@ -6997,7 +7879,7 @@ exit: PopupExitTransition { }
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
                         root.ackFatalAlarms()
-                        if (alarmModel.count > 1) fullscreenAlarmPopup.open()
+                        if (alarmModel.count > 1) alarmListPopup.open()
                     }
                 }
             }
@@ -7079,87 +7961,10 @@ exit: PopupExitTransition { }
             }
         }
 
-        // 全屏告警浮层：列出全部活跃告警（级别着色）+ 知悉动作。
-        // 与右栏 alarmListPopup 同一数据源（alarmModel），但宿主挂在
-        // 全屏安全条上——右栏不可见时浮层定位才有意义。
-        Popup {
-            id: fullscreenAlarmPopup
-            y: parent.height + 6
-            x: 0
-            width: Math.max(parent.width, 340)
-            padding: 10
-            modal: false
-            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-            enter: PopupEnterTransition { }
-            exit: PopupExitTransition { }
-
-            background: Rectangle {
-                color: Theme.surface
-                radius: Theme.radiusControl
-                border.width: 1
-                border.color: Theme.alarmBorder
-            }
-
-            contentItem: ColumnLayout {
-                spacing: Theme.spaceSM
-
-                Text {
-                    text: "当前告警（" + alarmModel.count + "）"
-                    font.pixelSize: Theme.fontBody
-                    font.bold: true
-                    color: Theme.alarmText
-                }
-
-                ColumnLayout {
-                    id: fullscreenAlarmList
-                    Layout.fillWidth: true
-                    spacing: Theme.spacePill
-
-                    Repeater {
-                        model: alarmModel
-                        RowLayout {
-                            id: fullscreenAlarmEntry
-                            // Qt 5.12 无 required property（5.15+）：model role
-                            // 经上下文直接可读；text role 与 Text.text 同名，
-                            // 先缓存在行级属性避免自引用绑定环
-                            readonly property string entryText: text
-                            readonly property string entryLevel: level
-                            spacing: Theme.spaceSM
-                            Rectangle {
-                                width: 8; height: 8; radius: 4
-                                color: fullscreenAlarmEntry.entryLevel === "fatal" ? Theme.danger : Theme.warning
-                                Layout.alignment: Qt.AlignVCenter
-                            }
-                            Text {
-                                text: fullscreenAlarmEntry.entryText
-                                textFormat: Text.PlainText
-                                font.pixelSize: Theme.fontBody
-                                color: Theme.textPrimary
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
-                        }
-                    }
-                }
-
-                Text {
-                    visible: alarmModel.count === 0
-                    text: "系统正常 · 无告警"
-                    font.pixelSize: Theme.fontBody
-                    color: Theme.success
-                }
-
-                ActionButton {
-                    visible: root.fatalAlarmPulse
-                    text: "知悉致命告警"
-                    implicitHeight: 30
-                    Layout.fillWidth: true
-                    baseColor: Theme.alarmBorder
-                    pressedColor: Theme.dangerDeep
-                    onClicked: root.ackFatalAlarms()
-                }
-            }
-        }
+        // 全屏告警列表不再单起浮层（2026-11-30 去冗余）：顶栏在全屏态仍
+        // 可见，它的告警胶囊弹层（alarmListPopup）与本处曾有的全屏浮层
+        // 内容完全同构（当前告警列表 + 知悉动作）。
+        // 安全条只保留"点告警段 → 知悉 + 打开顶栏同一弹层"。
 
         Accessible.role: Accessible.Graphic
         Accessible.name: "全屏安全条：" + (alarmModel.count > 0
@@ -7193,6 +7998,8 @@ exit: PopupExitTransition { }
         z: 60
         store: appSettings
         currentVehicle: root.vehicle
+        // 视觉伴飞端连接态（设置页「图传」分类的视觉地址行只做回显）
+        visionConnected: visionLink.connected
         // EKF 位定义单一真相注入（飞控信息分类的 EKF 矩阵消费）
         ekfCells: root.ekfCellDefs
         // 遥测曲线配置（2026-11-13 页签减负：曲线页只留看图）——
@@ -7381,14 +8188,15 @@ exit: PopupExitTransition { }
     // 告警：低压 / 丢星 / 链路断 / 传感器异常。空 = 无告警，告警条自动隐藏。
     ListModel { id: alarmModel }
 
-    // M3 告警时间线：alarmModel 每次刷新是全清重填（瞬时快照），
-    // PreArm 序列一闪而过无法回溯。历史模型按 diff 记录"出现/恢复"事件，
-    // 最新在前，上限 50 条（环形淘汰最旧）。
-    ListModel { id: alarmHistoryModel }
+    // 消息中心数据源（2026-11-27 用户需求）：原告警时间线升级为统一事件流，
+    // alarmModel 仍是瞬时快照，本模型按 diff/事件记录"出现过什么"。
+    // 角色：text / time / level(fatal|warn|info) / kind(alarm|statustext|command) /
+    //       resolved（告警恢复标记）。最新在前，上限 100 条（环形淘汰最旧）。
+    ListModel { id: messageModel }
     property var lastAlarmKeys: []      // 上次刷新时的活跃告警文本集合
     // 命令失败恢复链路（impeccable critique 9 分项）：最后执行的飞行命令
     // 快照（executeConfirmedControl 写入），状态行"重试"按钮消费；
-    // _lastFlightStatusCode 供 onStateChanged 识别 Pending→Failed 边沿
+    // _lastFlightStatusCode 供 onStateChanged 识别 Pending→Succeeded/Failed 边沿
     property var lastFlightCommand: null
     // P0 操作增强（2026-11-04）：
     //   lastMissionTransfer —— 最近一次任务传输类型（失败时给"重试"按钮）；
@@ -7401,23 +8209,81 @@ exit: PopupExitTransition { }
     property int downloadDiffLocalCount: 0
     property int downloadDiffCount: 0
     property int _lastFlightStatusCode: 0
+    // 任务传输状态边沿（消息中心：上传/下载成功与失败各记一条）
+    property int _lastMissionUploadState: 0
+    property int _lastMissionDownloadState: 0
     // _lastListenPort 已随多链路退役（2026-10-26 路线 B）：一键重启统一
     // restartAll()，无需记忆"最后实际绑定端口"
     // _lastFleetKey 已随恒单机化删除（2026-11-12）：机队模型退役后无指纹可守
     property string _lastAlarmKey: ""   // 告警内容指纹（同上，避免告警弹层高频重建）
-    // 飞控 statustext 已入时间线的文本集合（M5）：同文本重发去重，防
-    // PreArm 重复消息把时间线刷屏
+    // 飞控 statustext 已入消息流的文本集合（M5）：同文本重发去重，防
+    // PreArm 重复消息把消息流刷屏
     property var statustextTimelineKeys: []
 
-    // 记录一条告警历史。resolved=true 表示该告警已恢复。
-    function pushAlarmHistory(text, resolved) {
-        alarmHistoryModel.insert(0, {
+    // ---- 消息中心（2026-11-27 用户需求：顶栏图标 + 下拉面板）----
+    // 未读数（顶栏角标；面板打开即清零，打开期间新消息不累计——
+    // 用户正看着面板，不再算"未读"）
+    property int unreadMessageCount: 0
+    // 过滤档：all / alarm（系统告警）/ statustext（飞控消息）/ command（操作结果）
+    property string messageFilter: "all"
+    // 过滤后的展示行（ListModel 的 get(i) 不建立绑定依赖，显式刷新）
+    property var messageRows: []
+
+    function levelColor(level) {
+        return level === "fatal" ? Theme.danger
+             : level === "warn" ? Theme.warning
+             : Theme.textSecondary
+    }
+
+    function messageKindLabel(kind) {
+        return kind === "alarm" ? "告警"
+             : kind === "statustext" ? "飞控"
+             : kind === "command" ? "操作"
+             : "系统"
+    }
+
+    function refreshMessageRows() {
+        var rows = []
+        for (var i = 0; i < messageModel.count; ++i) {
+            var m = messageModel.get(i)
+            if (root.messageFilter !== "all" && m.kind !== root.messageFilter)
+                continue
+            rows.push({
+                text: m.text,
+                time: m.time,
+                level: m.level,
+                kind: m.kind,
+                resolved: m.resolved
+            })
+        }
+        root.messageRows = rows
+    }
+
+    // 唯一写入入口（告警出现/恢复、飞控 STATUSTEXT、命令与任务结果同源）：
+    // level = fatal|warn|info；kind = alarm|statustext|command。
+    function pushMessage(text, level, kind, resolved) {
+        var panelOpen = (typeof messageCenterPopup !== "undefined")
+                        && messageCenterPopup.opened
+        messageModel.insert(0, {
             text: resolved ? "已恢复 — " + text : text,
             time: Qt.formatDateTime(new Date(), "HH:mm:ss"),
-            resolved: resolved
+            level: level !== undefined ? level : "info",
+            kind: kind !== undefined ? kind : "alarm",
+            resolved: resolved === true
         })
-        while (alarmHistoryModel.count > 50)
-            alarmHistoryModel.remove(alarmHistoryModel.count - 1)
+        while (messageModel.count > 100)
+            messageModel.remove(messageModel.count - 1)
+        if (!panelOpen)
+            root.unreadMessageCount++
+        root.refreshMessageRows()
+    }
+
+    function clearMessages() {
+        messageModel.clear()
+        root.messageRows = []
+        root.unreadMessageCount = 0
+        // 清空后同文本 statustext 可再次入流（去重集合同步复位）
+        root.statustextTimelineKeys = []
     }
 
     readonly property string alarmText: {
@@ -7472,7 +8338,7 @@ exit: PopupExitTransition { }
 
         background: Rectangle {
             color: Theme.surface
-            radius: 12
+            radius: Theme.radiusCard
             border.width: 1
             border.color: Theme.borderStrong
         }
@@ -7675,7 +8541,8 @@ exit: PopupExitTransition { }
     // videoPresetsJson 的三态语义见 appSettings 处注释。
     readonly property var videoPresetDefaults: [
         { name: "树莓派 SRT",  url: "srt://192.168.1.20:8890/stream" },
-        { name: "树莓派 RTSP", url: "rtsp://192.168.1.20:8554/stream" }
+        { name: "树莓派 RTSP", url: "rtsp://192.168.1.20:8554/stream" },
+        { name: "仿真下视 (WSL)", url: "udp://@:5000" }
     ]
     function videoPresets() {
         if (appSettings.videoPresetsJson !== "") {
@@ -7740,7 +8607,7 @@ exit: PopupExitTransition { }
         padding: 16
         background: Rectangle {
             color: Theme.surface
-            radius: 12
+            radius: Theme.radiusCard
             border.width: 1
             border.color: Theme.borderStrong
         }
@@ -7971,7 +8838,7 @@ exit: PopupExitTransition { }
         padding: 16
         background: Rectangle {
             color: Theme.surface
-            radius: 12
+            radius: Theme.radiusCard
             border.width: 1
             border.color: Theme.borderStrong
         }
@@ -8029,4 +8896,11 @@ exit: PopupExitTransition { }
     // 原 Dialog 已删除：保存/载入/删除改由设置页消费注入的 chartExporter 与
     // root.exportChartProfile / root.importChartProfile —— 存档文件语义不变
     //（文档/PlanMap 下的 .json，发文件即分享）。
+
+    // ============ 视觉降落（2026-11-28）============
+    // 原地图左下角的视觉浮层面板已删除（同日用户决策）：状态信息并入
+    // 「控制 → 飞行状态」栏的 VisionStatusBlock，任务开关（视觉降落/
+    // 视觉中止）并入「控制操作」栏，与「返航入槽」同组。制导与标记检测
+    // 仍全部在 WSL 伴飞端完成（方案文档第 7 节），链路见
+    // src/control/visionlink.h。
 }

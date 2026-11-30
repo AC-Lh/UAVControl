@@ -897,3 +897,34 @@ void TestParameterControl::paramListMarksModifiedAgainstBaseline()
     QVERIFY(modifiedOf(QStringLiteral("A_PARAM")));
     QVERIFY(!modifiedOf(QStringLiteral("B_PARAM")));
 }
+
+// 连接后自动读取（2026-11-27 用户决策）：链路 + 心跳门禁就绪后，
+// 延迟窗一到就自动发 PARAM_REQUEST_LIST，操作员不必手点"读取全部参数"。
+void TestParameterControl::autoReadsParametersAfterConnect()
+{
+    Harness harness;
+    harness.params.setAutoReadOnConnect(true);
+    harness.params.setAutoReadDelayMs(50);
+    harness.connectVehicle();
+
+    // 跳过心跳触发的遥测流请求噪声，取第一条真实报文
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_PARAM_REQUEST_LIST));
+    QCOMPARE(harness.params.bulkState(),
+             static_cast<int>(ParameterControl::BulkReading));
+}
+
+// 默认不自动读取：嵌入形态/测试用例不被参数流打扰；手动按钮永远是
+// 显式入口（自动读取只是"连接后的一次便利"，不是常驻轮询）。
+void TestParameterControl::autoReadDisabledByDefault()
+{
+    Harness harness;
+    harness.params.setAutoReadDelayMs(30);
+    harness.connectVehicle();
+    QTest::qWait(250);
+    QVERIFY(noUnexpectedMessages(harness.peer));
+    QCOMPARE(harness.params.bulkState(),
+             static_cast<int>(ParameterControl::BulkIdle));
+}

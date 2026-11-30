@@ -1,6 +1,8 @@
 <RCC>
     <qresource prefix="/">
         <file>qml/main.qml</file>
+        <file>qml/components/VisionStatusBlock.qml</file>
+        <file>qml/components/JoystickPad.qml</file>
         <file>qml/components/ActionButton.qml</file>
         <file>qml/components/DronePFD.qml</file>
         <file>qml/components/RingGauge.qml</file>
@@ -32,8 +34,10 @@
         <file>qml/components/VehicleIcon.qml</file>
         <file>qml/components/PopupEnterTransition.qml</file>
         <file>qml/components/PopupExitTransition.qml</file>
+        <file>qml/components/PreflightBadge.qml</file>
         <file>qml/components/TimeFmt.js</file>
         <file>qml/components/Coords.js</file>
+        <file>qml/components/StatustextCn.js</file>
         <file>qml/components/Theme.qml</file>
         <file>qml/components/qmldir</file>
     </qresource>

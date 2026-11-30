@@ -29,7 +29,16 @@ ColumnLayout {
     // 决定，会形成 preferredWidth 绑定环（真启动实测报 Binding loop）
     readonly property int _colNameBase: Math.round(130 * Theme.screenScale)
     readonly property int _colTypeWidth: Math.round(56 * Theme.screenScale)
-    readonly property int _colValueBase: Math.round(150 * Theme.screenScale)
+    // 值列定宽（2026-11-27 用户反馈"参数数字被遮盖"）：原先值列是
+    // "fillWidth 吃余量"的弹性列——宽窗口下数字被推到最右、紧贴输入框
+    // 边框与「写入」按钮，观感像被盖住；窄窗口下又被压到低于可读宽度。
+    // 改为定宽 200（下限 150）：数字始终与右缘留出呼吸位，余量全部让给
+    // 名称列（长参数名 elide）。
+    readonly property int _colValueWidth: Math.round(200 * Theme.screenScale)
+    readonly property int _colValueMinWidth: Math.round(150 * Theme.screenScale)
+    // 名称列增长上限（2026-11-27 排版）：超宽窗口下名称列不再无限吃掉
+    // 余量把类型/值/写入推到极右——封顶后多余宽度留在行尾，四列成组靠左。
+    readonly property int _colNameMax: Math.round(520 * Theme.screenScale)
 
     Layout.fillWidth: true
     Layout.fillHeight: true
@@ -75,6 +84,22 @@ ColumnLayout {
             case 9: return "REAL32"
             default: return "T" + type
         }
+    }
+
+    // 参数值显示格式化（2026-11-27 用户反馈"数字在格子内显示不全"）：
+    // 值经 float32 通道，完整 double 尾数（如 0.13500000536441803）在窄列
+    // 里会把首尾挤出框外。这里保留最多 9 位有效数字（覆盖 float32 全部
+    // 有效位）并去掉尾零：读数完整可辨，又不会撑破格子；悬停可看原始值。
+    function paramValueText(value) {
+        var n = Number(value)
+        if (!isFinite(n))
+            return String(value)
+        var s = n.toPrecision(9)
+        if (s.indexOf("e") < 0 && s.indexOf(".") >= 0) {
+            s = s.replace(/0+$/, "")
+            s = s.replace(/\.$/, "")
+        }
+        return s
     }
 
     Rectangle {
@@ -390,6 +415,10 @@ ColumnLayout {
                     color: Theme.textSecondary
                     Layout.fillWidth: true
                     Layout.preferredWidth: root._colNameBase
+                    Layout.maximumWidth: root._colNameMax
+                    // 窄窗可与行内名称列同步收缩（否则表头/行按各自文字宽
+                    // 收缩，列线错位）
+                    Layout.minimumWidth: 0
                     elide: Text.ElideRight
                 }
                 Text {
@@ -397,15 +426,19 @@ ColumnLayout {
                     font.pixelSize: Theme.fontCaption
                     color: Theme.textSecondary
                     Layout.preferredWidth: root._colTypeWidth
+                    Layout.minimumWidth: root._colTypeWidth
                 }
                 Text {
                     text: "值"
                     font.pixelSize: Theme.fontCaption
                     color: Theme.textSecondary
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: root._colValueBase
+                    Layout.preferredWidth: root._colValueWidth
+                    Layout.maximumWidth: root._colValueWidth
+                    Layout.minimumWidth: root._colValueMinWidth
                 }
                 Item { Layout.preferredWidth: root._btnHeight }
+                // 行尾余量（名称列封顶后多余宽度留在这里，四列靠左成组）
+                Item { Layout.fillWidth: true }
             }
             Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
 
@@ -430,7 +463,7 @@ ColumnLayout {
                              && (parameterControl.paramCount === 0
                                  || paramFilterField.text !== "")
                     text: parameterControl.paramCount === 0
-                          ? "尚未读取参数（点击“读取全部参数”）"
+                          ? "尚未读取参数（连接飞控后自动读取，也可点击上方按钮手动读取）"
                           : "无匹配项"
                     color: Theme.textSecondary; font.pixelSize: Theme.fontBody
                 }
@@ -445,6 +478,8 @@ ColumnLayout {
                         color: Theme.textPrimary
                         Layout.fillWidth: true
                         Layout.preferredWidth: root._colNameBase
+                        Layout.maximumWidth: root._colNameMax
+                        Layout.minimumWidth: 0
                         elide: Text.ElideMiddle
                     }
                     Text {
@@ -452,21 +487,34 @@ ColumnLayout {
                         font.pixelSize: Theme.fontCaption
                         color: Theme.textSecondary
                         Layout.preferredWidth: root._colTypeWidth
+                        Layout.minimumWidth: root._colTypeWidth
                         elide: Text.ElideRight
                     }
                     // ThemeField：统一表单词汇；行内编辑高度
                     // 用小尺寸档（密集列表行不用默认 28×screenScale）
                     ThemeField {
                         id: paramValueField
-                        Layout.fillWidth: true
-                        // 与表头共用同组列宽基准（2026-11-18 排版修复）：
-                        // 缺 preferredWidth 时 TextField 的隐式宽随文本长度
-                        // 浮动（REAL32 长值撑到 ~200+），值列与表头错位、
-                        // 右侧「写入」按钮被挤出边界；补基数后列线对齐。
-                        Layout.preferredWidth: root._colValueBase
+                        // 定宽值列（2026-11-27）：与表头共用同一宽度基准，
+                        // 数字右对齐且与右边框留出 padding，不再被推到
+                        // 最右紧贴「写入」按钮；窄窗口下名称为此让位。
+                        Layout.preferredWidth: root._colValueWidth
+                        Layout.maximumWidth: root._colValueWidth
+                        Layout.minimumWidth: root._colValueMinWidth
                         implicitHeight: root.touchMode ? 44 : root._szSmall
-                        text: modelData.value
+                        // 数值列走等宽 + 小一档字号（数据载体惯例）：
+                        // 位数对齐、同宽可读；完整 double 尾数由
+                        // paramValueText 压缩到 float32 有效位
+                        text: root.paramValueText(modelData.value)
+                        font.family: Theme.fontFamilyMono
+                        font.pixelSize: Theme.fontLabel
                         horizontalAlignment: Text.AlignRight
+                        // 数字与右边框的呼吸位（默认 8 在长值下仍显贴边）
+                        rightPadding: Theme.spaceMD
+                        // 悬停看飞控回报的原始完整值（显示值是压缩后的）
+                        ToolTip.visible: paramValueField.hovered
+                                         && text !== String(modelData.value)
+                        ToolTip.delay: 400
+                        ToolTip.text: String(modelData.value)
                     }
                     ActionButton {
                         text: "写入"
@@ -479,6 +527,9 @@ ColumnLayout {
                             modelData.name,
                             parseFloat(paramValueField.text))
                     }
+                    // 行尾余量（与表头同款）：名称列封顶后多余宽度留在这里，
+                    // 「写入」不再被推到窗口最右、四列成组靠左
+                    Item { Layout.fillWidth: true }
                 }
             }
         }

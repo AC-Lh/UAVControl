@@ -30,6 +30,9 @@ exists($$FFMPEG_DIR/include/libavcodec/avcodec.h) {
     message("FFmpeg not found in tests -- decoder cases will skip")
 }
 
+# 遥控器输入（rcinput）的 WinMM 摇杆接口；XInput 走动态加载不在此链接
+win32:LIBS += -lwinmm
+
 HEADERS += \
     tst_smoke.h \
     tst_mavlinklink.h \
@@ -37,6 +40,9 @@ HEADERS += \
     tst_vehicleregistry.h \
     tst_mapqml.h \
     tst_flightcontrol.h \
+    tst_guidedcontrol.h \
+    tst_rcinput.h \
+    tst_visionlink.h \
     tst_missioncontrol.h \
     tst_missionfile.h \
     tst_parametercontrol.h \
@@ -59,6 +65,9 @@ HEADERS += \
     ../src/core/vehicleregistry.h \
     ../src/core/chartexporter.h \
     ../src/control/flightcontrol.h \
+    ../src/control/guidedcontrol.h \
+    ../src/control/rcinput.h \
+    ../src/control/visionlink.h \
     ../src/control/missioncontrol.h \
     ../src/mission/missionfile.h \
     ../src/control/parametercontrol.h \
@@ -81,6 +90,9 @@ SOURCES += \
     tst_vehicleregistry.cpp \
     tst_mapqml.cpp \
     tst_flightcontrol.cpp \
+    tst_guidedcontrol.cpp \
+    tst_rcinput.cpp \
+    tst_visionlink.cpp \
     tst_missioncontrol.cpp \
     tst_missionfile.cpp \
     tst_parametercontrol.cpp \
@@ -101,6 +113,9 @@ SOURCES += \
     ../src/core/vehicleregistry.cpp \
     ../src/core/chartexporter.cpp \
     ../src/control/flightcontrol.cpp \
+    ../src/control/guidedcontrol.cpp \
+    ../src/control/rcinput.cpp \
+    ../src/control/visionlink.cpp \
     ../src/control/missioncontrol.cpp \
     ../src/mission/missionfile.cpp \
     ../src/control/parametercontrol.cpp \

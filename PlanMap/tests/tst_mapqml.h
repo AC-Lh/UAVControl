@@ -39,6 +39,18 @@ private slots:
     // P1 评审修复契约：安全信息呈现。全屏安全条 / 致命告警分级脉冲知悉 /
     // Canvas 仪表与图表读屏语义——三类 P1 的回归守护。
     void p1SafetyPresentationContractIsPresent();
+    // 引导操作契约（2026-11-28）：地图指点飞行 / ROI 选点 / 控制栏引导组 /
+    // 虚拟摇杆——全部经 requestControl 门禁或控制确认勾选，且位置目标
+    // 不走 DO_REPOSITION（ArduPilot 长命令形态会被拒）。
+    void guidedOpsContractIsPresent();
+    // 遥控器接入契约（2026-11-30）：手柄/RC 发射机与虚拟摇杆共用同一个
+    // 10Hz MANUAL_CONTROL 发送器与同一条门禁；遥控器接管时摇杆盘只做回显；
+    // 轴映射可配并持久化；返航入槽改走标准 RTL（阶段 RETURN_RTL）。
+    void rcInputContractIsPresent();
+    // 操作入口收敛契约（2026-11-30）：RTL/LAND 每个动作在控制栏只留一个
+    // 主入口（应急组）+ 全屏安全条一个可达入口；常用模式快钮不再重复 RTL；
+    // 视觉演示路径改名「视觉自检」，正式入槽入口唯一 =「返航入槽」。
+    void controlEntryPointContractIsPresent();
     // P2 评审修复契约：曲线页工具行拆行 + 三图纵滚最小高 + 控制确认语义色
     // + 解锁置灰原因提示——第二轮评审修复的回归守护。
     void p2UxPolishContractIsPresent();
@@ -105,6 +117,19 @@ private slots:
     // 着陆监控契约（2026-11-06）：低空读数卡 + 硬着陆致命告警 + 接地收尾摘要
     // + 中止降落快钮 + 全屏安全条读数。
     void landingMonitorContractIsPresent();
+    // 控制区信息/操作分区 + 飞控报错汉化（2026-11-27 用户决策）：
+    // 信息卡只读 / 操作卡只放按钮（宽窗左右、窄窗操作在上）；STATUSTEXT
+    // 经 components/StatustextCn.js 单一词典汉化，未命中保留英文原文。
+    void controlZoneSplitContractIsPresent();
+    // 顶栏安全检测徽章 + 告警胶囊（2026-11-27 用户决策）：起飞前检查以
+    // 图标+计数常驻顶栏（点击弹完整清单），告警只在异常时出现。
+    void topBarSafetyBadgeContractIsPresent();
+    // 消息中心（2026-11-27 用户需求）：顶栏图标 + 未读角标 + 下拉面板，
+    // 告警/飞控消息/操作结果同源；原告警时间线并入统一事件流。
+    void messageCenterContractIsPresent();
+    // 去 AI 味视觉契约（2026-11-27 用户决策）：圆角三档收敛（6/4/4，去药丸）、
+    // chrome 微渐变删除改平色、全库零渐变。
+    void deAiChromeContractIsPresent();
     // 电量分档单一真相契约（2026-11-06）：Theme.batteryTierColor 是唯一判据，
     // 徽章/电池卡/电机页/预检全部消费它，禁止再散落 20/50 字面量。
     void batteryTierSingleTruthContractIsPresent();

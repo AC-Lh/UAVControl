@@ -104,6 +104,17 @@ ParameterControl::ParameterControl(LinkManager *links, VehicleRegistry *registry
     connect(&m_timeoutTimer, &QTimer::timeout,
             this, &ParameterControl::onStepTimeout);
 
+    // 连接后自动读取的延迟窗（2026-11-27）：等心跳/遥测流稳定再发
+    // PARAM_REQUEST_LIST，避免开机瞬间与遥测流请求叠在一帧里
+    m_autoReadTimer.setSingleShot(true);
+    m_autoReadTimer.setInterval(m_autoReadDelayMs);
+    connect(&m_autoReadTimer, &QTimer::timeout, this, [this]() {
+        // 延迟窗内可能已手动读取/链路掉了：只在仍满足条件时发请求
+        if (!m_busy && m_params.isEmpty() && canControl()) {
+            requestAll();
+        }
+    });
+
     if (m_links) {
         // 多链路聚合报文流：控制类只关心报文内容，不关心来源链路
         connect(m_links, &LinkManager::messageReceived,
@@ -118,6 +129,7 @@ ParameterControl::ParameterControl(LinkManager *links, VehicleRegistry *registry
                 this, [this]() {
             watchCurrentVehicle();
             emit stateChanged();
+            maybeAutoRead();
         });
         watchCurrentVehicle();
     }
@@ -170,6 +182,37 @@ void ParameterControl::setStepTimeoutMs(int timeoutMs)
 {
     m_stepTimeoutMs = qMax(1, timeoutMs);
     m_timeoutTimer.setInterval(m_stepTimeoutMs);
+}
+
+void ParameterControl::setAutoReadOnConnect(bool on)
+{
+    m_autoReadOnConnect = on;
+    m_autoReadArmed = on;
+    if (!on) {
+        m_autoReadTimer.stop();
+    }
+    maybeAutoRead();
+}
+
+void ParameterControl::setAutoReadDelayMs(int delayMs)
+{
+    m_autoReadDelayMs = qMax(1, delayMs);
+    m_autoReadTimer.setInterval(m_autoReadDelayMs);
+}
+
+void ParameterControl::maybeAutoRead()
+{
+    // 只在"本连接会话 + 本机缓存空 + 门禁就绪"时自动读一次：
+    // 失败不重试（窄带链路不能被参数流反复占满），手动按钮兜底
+    if (!m_autoReadOnConnect || !m_autoReadArmed || m_busy
+        || m_autoReadTimer.isActive() || !m_params.isEmpty()) {
+        return;
+    }
+    if (!canControl()) {
+        return;
+    }
+    m_autoReadArmed = false;
+    m_autoReadTimer.start();
 }
 
 bool ParameterControl::selectTargetVehicle()
@@ -708,6 +751,12 @@ void ParameterControl::handleMessage(const mavlink_message_t &message)
 
 void ParameterControl::onLinksChanged()
 {
+    // 链路掉线：重新武装自动读取（重连后再次自动读一次），挂起的
+    // 延迟请求作废（否则会在断链态发一个注定失败的 PARAM_REQUEST_LIST）
+    if (!m_links || m_links->linkState() != MavlinkLink::Connected) {
+        m_autoReadArmed = m_autoReadOnConnect;
+        m_autoReadTimer.stop();
+    }
     if (m_busy) {
         MavlinkLink *l = m_registry
             ? m_registry->linkForSysid(m_targetSysid) : nullptr;
@@ -728,6 +777,7 @@ void ParameterControl::onLinksChanged()
     } else {
         emit stateChanged();
     }
+    maybeAutoRead();
 }
 
 void ParameterControl::onQuietTimeout()
@@ -862,7 +912,11 @@ void ParameterControl::watchCurrentVehicle()
         }
         m_params.clear();
         m_baseline.clear();
-        m_statusText = QStringLiteral("已切换飞机，参数缓存已清空，请重新读取");
+        // 新机缓存为空：重新武装自动读取（2026-11-27），文案随语义区分
+        m_autoReadArmed = m_autoReadOnConnect;
+        m_statusText = m_autoReadOnConnect
+            ? QStringLiteral("已切换飞机，参数缓存已清空，将自动重新读取")
+            : QStringLiteral("已切换飞机，参数缓存已清空，请重新读取");
         emit stateChanged();
     }
     m_watchedSysid = sysid;
@@ -872,4 +926,8 @@ void ParameterControl::watchCurrentVehicle()
     m_vehicleConnections.append(connect(
         vehicle, &VehicleState::heartbeatValidChanged,
         this, &ParameterControl::stateChanged));
+    // 心跳就绪是门禁放行的时刻：自动读取在此判定（链路先连、心跳后到）
+    m_vehicleConnections.append(connect(
+        vehicle, &VehicleState::heartbeatValidChanged,
+        this, &ParameterControl::maybeAutoRead));
 }

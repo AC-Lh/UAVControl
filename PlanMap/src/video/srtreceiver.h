@@ -14,9 +14,10 @@
 // 映射为 SRT streamid（mediamtx 以 path 名作为 streamid），并追加
 // mode=caller（mediamtx 为 listener 监听 8890）与 timeout（防 read 永久阻塞）。
 //
-// 停止：stop() 置原子标志，read 阻塞由 URL timeout（3s）兜底唤醒，
-// 收口最多延迟 3s。断流（read 返回错误）→ failed 信号 → VideoController
-// 走既有的指数退避重连。
+// 停止：stop() 置原子标志，并以 AVFormatContext 中断回调立即打断阻塞中的
+// open/read——srt:// 还有 URL timeout（3s）兜底，但 udp:// 是监听式打开，
+// 等首包会无限阻塞，没有中断回调时线程永远退不出（析构触发 qFatal 崩溃）。
+// 断流（read 返回错误）→ failed 信号 → VideoController 走既有的指数退避重连。
 class SrtReceiver : public QThread
 {
     Q_OBJECT
@@ -42,6 +43,9 @@ protected:
     void run() override;
 
 private:
+    // FFmpeg 中断回调：m_stop 置位即返回 1，让阻塞中的网络 IO 立刻退出
+    static int interruptCallback(void *opaque);
+
     QUrl m_url;
     std::atomic_bool m_stop{false};
     std::atomic_bool m_running{false};

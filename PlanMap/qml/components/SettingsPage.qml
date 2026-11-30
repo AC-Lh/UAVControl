@@ -83,6 +83,10 @@ Rectangle {
     // 默认值 []/null 保证测试探针不注入也能安全实例化
     property var videoPresets: []
     property var saveVideoPresets: null
+    // 视觉伴飞端连接态（2026-11-29 集成到 UAVControl）：main.qml 注入
+    // visionLink.connected；地址本体是 store.visionEndpoint（单一真相）。
+    // 组件不直接引用 context property，测试探针/嵌入形态不注入也安全
+    property bool visionConnected: false
     // 视频回放（2026-10-27）：录像器（列表/删除）与回放控制器（播放/seek），
     // 同为 null 保测试探针安全
     property var recorder: null
@@ -278,16 +282,13 @@ Rectangle {
     // ============ 头部：返回 + 标题 ============
     // G-chrome 分层：设置页是全屏覆盖层，headerBar 与主界面顶栏同属
     // "chrome 层"（全局导航），borderStrong 分隔线与工作区（surface）
-    // 一眼分层。G-layer 2026-10-23：与顶栏同步走 chrome 头部微渐变
-    //（全库唯一允许的渐变，见 Theme.qml 渐变限档）。
+    // 一眼分层。2026-11-27 去 AI 味：与顶栏同步改平色 chromeSurface
+    //（原微渐变删除，见 Theme.qml 平色限档）。
     Rectangle {
         id: headerBar
         anchors { top: parent.top; left: parent.left; right: parent.right }
         height: Math.round(44 * Theme.screenScale)
-        gradient: Gradient {
-            GradientStop { position: 0.0; color: Theme.chromeGradTop }
-            GradientStop { position: 1.0; color: Theme.chromeGradBottom }
-        }
+        color: Theme.chromeSurface
 
         Rectangle {
             anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
@@ -996,8 +997,9 @@ Rectangle {
 
                     Text {
                         // 页面级说明：协议格式与预设入口（两节共用）
-                        text: "流地址支持两种协议：srt://主机:端口/路径（抗丢包，推荐无线链路）"
-                              + "或 rtsp://用户:密码@主机:端口/路径（端口缺省 554，传输模式选 tcp/udp）。"
+                        text: "流地址支持三种协议：srt://主机:端口/路径（抗丢包，推荐无线链路）、"
+                              + "rtsp://用户:密码@主机:端口/路径（端口缺省 554，传输模式选 tcp/udp），"
+                              + "或 udp://@:端口（直收裸 UDP MPEG-TS，仿真推流用）。"
                               + "也可用环境变量 PLANMAP_VIDEO_URL 预配置。"
                         font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                         wrapMode: Text.WordWrap
@@ -1023,7 +1025,7 @@ Rectangle {
                                 text: videoStream.sourceUrl !== ""
                                       ? videoStream.sourceUrl
                                       : (store ? store.videoLastUrl : "")
-                                placeholderText: "srt://<主机IP>:8890/stream 或 rtsp://<主机IP>:8554/stream"
+                                placeholderText: "srt://<主机IP>:8890/stream、rtsp://<主机IP>:8554/stream 或 udp://@:5000"
                             }
                         }
                         RowLayout {
@@ -1071,8 +1073,9 @@ Rectangle {
                                     const url = videoUrlInput.text.trim()
                                     const lower = url.toLowerCase()
                                     if (lower.indexOf("rtsp://") !== 0
-                                            && lower.indexOf("srt://") !== 0) {
-                                        videoHint.text = "地址需以 rtsp:// 或 srt:// 开头"
+                                            && lower.indexOf("srt://") !== 0
+                                            && lower.indexOf("udp://") !== 0) {
+                                        videoHint.text = "地址需以 rtsp://、srt:// 或 udp:// 开头"
                                         return
                                     }
                                     videoHint.text = ""
@@ -1099,6 +1102,62 @@ Rectangle {
                             opacity: text !== "" ? 1 : 0
                             visible: opacity > 0
                             Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    // ---- 视觉伴飞端（2026-11-29 集成到 UAVControl）----
+                    // 视觉降落/返航入槽的状态与命令走 TCP 文本协议（8765）。
+                    // 这里是唯一配置入口：仿真 127.0.0.1:8765；真机填
+                    // <树莓派IP>:8765（电台网）。编辑完成即写 store，
+                    // main.qml 的 onVisionEndpointChanged 立即重连（不重启）。
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text { text: "视觉伴飞端"; font.pixelSize: Theme.fontHeading
+                               font.bold: true; color: Theme.textPrimary }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text { text: "控制地址"; font.pixelSize: Theme.fontBody
+                                   color: Theme.textPrimary
+                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                            ThemeField {
+                                id: visionEndpointInput
+                                Layout.fillWidth: true
+                                // store 是注入的 Qt.labs.settings；测试探针的
+                                // stub 没有该键（undefined），回默认值防
+                                // "Unable to assign [undefined] to QString"
+                                text: (store && store.visionEndpoint)
+                                      ? store.visionEndpoint : "127.0.0.1:8765"
+                                placeholderText: "127.0.0.1:8765（仿真）或 <树莓派IP>:8765"
+                                onEditingFinished: {
+                                    const v = text.trim()
+                                    if (v !== "" && store)
+                                        store.visionEndpoint = v
+                                }
+                            }
+                            // 状态点：颜色之外的图形通道，与状态文字互为冗余
+                            Rectangle {
+                                Layout.alignment: Qt.AlignVCenter
+                                width: 6; height: 6; radius: 3
+                                color: visionConnected ? Theme.success
+                                                       : Theme.textSecondary
+                            }
+                            Text {
+                                text: visionConnected ? "已连接" : "未连接"
+                                font.pixelSize: Theme.fontBody
+                                color: visionConnected ? Theme.success
+                                                       : Theme.textSecondary
+                            }
+                        }
+                        Text {
+                            text: "填视觉节点地址后，视觉降落/返航入槽的阶段、用码与"
+                                  + "入槽结论在主界面「控制 → 飞行状态」显示，任务开关在"
+                                  + "「控制操作」。图传地址另填（SRT/RTSP 各自独立）。"
+                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
@@ -1165,8 +1224,9 @@ Rectangle {
                                     const url = videoUrlInput.text.trim()
                                     const lower = url.toLowerCase()
                                     if (lower.indexOf("rtsp://") !== 0
-                                            && lower.indexOf("srt://") !== 0) {
-                                        videoHint.text = "地址需以 rtsp:// 或 srt:// 开头"
+                                            && lower.indexOf("srt://") !== 0
+                                            && lower.indexOf("udp://") !== 0) {
+                                        videoHint.text = "地址需以 rtsp://、srt:// 或 udp:// 开头"
                                         return
                                     }
                                     const name = presetNameInput.text.trim()

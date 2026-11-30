@@ -89,6 +89,14 @@ public:
 
     void setQuietTimeoutMs(int timeoutMs);
     void setStepTimeoutMs(int timeoutMs);
+    // 连接后自动读取（2026-11-27 用户决策）：链路与目标机就绪、且本机参数
+    // 缓存为空时，延迟一小段时间自动 requestAll()——操作员不必再进设置页
+    // 手点"读取全部参数"。每次（重）连接只自动读一次（失败不循环重试，
+    // 避免窄带链路被参数流占满）；切机清缓存后重新武装。手动按钮保留。
+    void setAutoReadOnConnect(bool on);
+    // 自动读取延迟（默认 1200ms）：等心跳/遥测流稳定后再发参数请求；
+    // 测试用例用小值加速。
+    void setAutoReadDelayMs(int delayMs);
 
     Q_INVOKABLE bool requestAll();
     Q_INVOKABLE bool requestRead(const QString &name);
@@ -148,6 +156,8 @@ private:
     void finishRestoreSuccess();
     void finishRestoreFailure(const QString &message);
     void watchCurrentVehicle();
+    // 自动读取判定（门禁就绪 + 缓存空 + 本会话未自动读过）
+    void maybeAutoRead();
 
     LinkManager *m_links = nullptr;
     VehicleRegistry *m_registry = nullptr;
@@ -196,6 +206,13 @@ private:
     quint8 m_targetSysid = 0;
     quint8 m_targetComponent = 1;
     int m_watchedSysid = -1;   // -1 = 尚未 watch 过任何飞机
+
+    // 连接后自动读取（2026-11-27）：m_autoReadArmed 在链路断开/切机时
+    // 重新武装；触发一次后置 false，失败不自动循环（手动按钮兜底）
+    bool m_autoReadOnConnect = false;
+    bool m_autoReadArmed = false;
+    QTimer m_autoReadTimer;
+    int m_autoReadDelayMs = 1200;
 
     QList<QMetaObject::Connection> m_vehicleConnections;
 };

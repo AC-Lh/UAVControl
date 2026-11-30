@@ -1,0 +1,50 @@
+<?xml version="1.0" ?>
+<sdf version="1.9">
+  <model name="landing_pad">
+    <static>true</static>
+    <pose>0 0 0 0 0 0</pose>
+    <link name="link">
+      <!-- 机槽台面：顶面贴 AprilTag36h11，标记实际边长 1.6m（台面 2.5m） -->
+      <visual name="deck">
+        <pose>0 0 0.03 0 0 0</pose>
+        <geometry><box><size>2.5 2.5 0.06</size></box></geometry>
+        <material>
+          <ambient>1 1 1 1</ambient>
+          <diffuse>1 1 1 1</diffuse>
+          <pbr>
+            <metal>
+              <albedo_map>model://landing_pad_dual/materials/textures/tag_dual.png</albedo_map>
+              <roughness>0.85</roughness>
+              <metalness>0.0</metalness>
+            </metal>
+          </pbr>
+        </material>
+      </visual>
+      <collision name="deck_coll">
+        <pose>0 0 0.03 0 0 0</pose>
+        <geometry><box><size>2.5 2.5 0.06</size></box></geometry>
+      </collision>
+      <!-- 机槽外框 -->
+      <visual name="rim_x1">
+        <pose>1.28 0 0.10 0 0 0</pose>
+        <geometry><box><size>0.06 2.62 0.14</size></box></geometry>
+        <material><ambient>0.1 0.1 0.1 1</ambient><diffuse>0.1 0.1 0.1 1</diffuse></material>
+      </visual>
+      <visual name="rim_x2">
+        <pose>-1.28 0 0.10 0 0 0</pose>
+        <geometry><box><size>0.06 2.62 0.14</size></box></geometry>
+        <material><ambient>0.1 0.1 0.1 1</ambient><diffuse>0.1 0.1 0.1 1</diffuse></material>
+      </visual>
+      <visual name="rim_y1">
+        <pose>0 1.28 0.10 0 0 0</pose>
+        <geometry><box><size>2.62 0.06 0.14</size></box></geometry>
+        <material><ambient>0.1 0.1 0.1 1</ambient><diffuse>0.1 0.1 0.1 1</diffuse></material>
+      </visual>
+      <visual name="rim_y2">
+        <pose>0 -1.28 0.10 0 0 0</pose>
+        <geometry><box><size>2.62 0.06 0.14</size></box></geometry>
+        <material><ambient>0.1 0.1 0.1 1</ambient><diffuse>0.1 0.1 0.1 1</diffuse></material>
+      </visual>
+    </link>
+  </model>
+</sdf>

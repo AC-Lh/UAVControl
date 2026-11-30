@@ -48,4 +48,8 @@ private slots:
     void restoreRequiresBaselineCache();
     // "仅显示已修改"：与读取全部时的基线对比
     void paramListMarksModifiedAgainstBaseline();
+    // 连接后自动读取（2026-11-27 用户决策）：链路+心跳就绪自动发
+    // PARAM_REQUEST_LIST；默认关闭（测试/嵌入形态不受打扰）
+    void autoReadsParametersAfterConnect();
+    void autoReadDisabledByDefault();
 };

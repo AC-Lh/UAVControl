@@ -108,8 +108,18 @@ void TestVideoController::nonRtspUrlRejected()
     QSignalSpy stateSpy(&controller, &VideoController::stateChanged);
     controller.start(QUrl(QStringLiteral("http://127.0.0.1:8080/x")));
     QCOMPARE(controller.statusText(),
-             QStringLiteral("地址无效（需要 rtsp:// 或 srt://...）"));
+             QStringLiteral("地址无效（需要 rtsp:// / srt:// / udp://...）"));
     QVERIFY(stateSpy.count() >= 1);
+}
+
+// udp:// 是裸 UDP MPEG-TS 直收（SrtReceiver 的 FFmpeg 通道），不是 RTSP：
+// 曾经 start() 只判 isSrt，udp:// 会掉进 RTSP 客户端路径而永远连不上。
+void TestVideoController::udpUrlUsesDirectReceiver()
+{
+    VideoController controller;
+    controller.start(QUrl(QStringLiteral("udp://@:45451")));
+    QCOMPARE(controller.statusText(), QStringLiteral("等待画面…"));
+    controller.stop();
 }
 
 void TestVideoController::stopDisablesReconnect()

@@ -59,6 +59,12 @@ void SrtReceiver::stop()
     m_stop = true;
 }
 
+int SrtReceiver::interruptCallback(void *opaque)
+{
+    auto *self = static_cast<SrtReceiver *>(opaque);
+    return self && self->m_stop.load() ? 1 : 0;
+}
+
 void SrtReceiver::run()
 {
 #ifdef HAVE_FFMPEG
@@ -75,24 +81,47 @@ void SrtReceiver::run()
     // 握手被拒（实测 "Peer rejected connection"）。QML 传
     // srt://host:port/stream 时自动补 read:；显式带 : 的（read:x /
     // publish:x）原样尊重，便于对接非 mediamtx 源
-    const QString path = url.path().startsWith(QLatin1Char('/'))
-                             ? url.path().mid(1)
-                             : url.path();
-    const QString raw = path.isEmpty() ? QStringLiteral("stream") : path;
-    const QString streamId = raw.contains(QLatin1Char(':'))
-                                 ? raw
-                                 : QStringLiteral("read:") + raw;
-    // streamid 是 query 参数值：& % # 等字符会破坏参数串，百分号编码；
-    //  ":" 保留（mediamtx 期望 read:path 原样可见）
-    const QByteArray streamIdParam = streamId.toUtf8()
-        .toPercentEncoding(QByteArrayLiteral(":"),
-                           QByteArrayLiteral("=&%#"));
-    QString ffUrl = QStringLiteral("srt://%1:%2?streamid=%3&mode=caller&timeout=3000000")
-                        .arg(url.host())
-                        .arg(url.port(8890))
-                        .arg(QString::fromLatin1(streamIdParam));
+    //
+    // udp:// 直通：WSL 侧 ffmpeg 以 MPEG-TS 推裸 UDP（udp://@:5000 = 监听任意
+    // 地址收流），无需 RTSP/SRT 服务器，FFmpeg 自己就是 demuxer
+    QString ffUrl;
+    if (url.scheme().compare(QStringLiteral("udp"), Qt::CaseInsensitive) == 0) {
+        // 空 host（udp://@:5000）在 Windows 下 FFmpeg 优先绑 IPv6 ::，而推流
+        // 侧是 IPv4（WSL/NAT 172.x）——包会被全部丢弃且不报错。显式绑
+        // 0.0.0.0 归一为 IPv4 监听（实测 5000 端口归属从 :: 变 0.0.0.0）
+        QUrl listenUrl = url;
+        if (listenUrl.host().isEmpty())
+            listenUrl.setHost(QStringLiteral("0.0.0.0"));
+        ffUrl = listenUrl.toString();
+    } else {
+        const QString path = url.path().startsWith(QLatin1Char('/'))
+                                 ? url.path().mid(1)
+                                 : url.path();
+        const QString raw = path.isEmpty() ? QStringLiteral("stream") : path;
+        const QString streamId = raw.contains(QLatin1Char(':'))
+                                     ? raw
+                                     : QStringLiteral("read:") + raw;
+        // streamid 是 query 参数值：& % # 等字符会破坏参数串，百分号编码；
+        //  ":" 保留（mediamtx 期望 read:path 原样可见）
+        const QByteArray streamIdParam = streamId.toUtf8()
+            .toPercentEncoding(QByteArrayLiteral(":"),
+                               QByteArrayLiteral("=&%#"));
+        ffUrl = QStringLiteral("srt://%1:%2?streamid=%3&mode=caller&timeout=3000000")
+                    .arg(url.host())
+                    .arg(url.port(8890))
+                    .arg(QString::fromLatin1(streamIdParam));
+    }
 
-    AVFormatContext *ctx = nullptr;
+    AVFormatContext *ctx = avformat_alloc_context();
+    if (!ctx) {
+        m_running = false;
+        return;
+    }
+    // 中断回调必须挂在手动分配的 ctx 上（avformat_open_input 内部分配的
+    // ctx 拿不到这个挂载点）：udp://@:port 监听式打开等首包会一直阻塞，
+    // stop() 只置标志位唤不醒 FFmpeg——回调让阻塞 IO 每轮都能查标志
+    ctx->interrupt_callback.callback = &SrtReceiver::interruptCallback;
+    ctx->interrupt_callback.opaque = this;
     AVDictionary *opts = nullptr;
     // SRT latency（µs 之外该参数单位是 ms）：缓冲 120ms 吸收无线链路抖动
     av_dict_set(&opts, "latency", "120000", 0); // libavformat srt: latency µs? 见下注

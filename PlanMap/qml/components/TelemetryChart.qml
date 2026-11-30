@@ -38,8 +38,10 @@ Item {
     readonly property real axisPad: 0.08
     readonly property int padL: 46
     readonly property int padR: 46
-    readonly property int padT: 8
-    readonly property int padB: 18
+    // 顶部留白 = 图例行实际高度 + 8：图例从绘图区上方独立成行（2026-11-27
+    // 布局整改，原 Canvas 右上角纵排图例压在绘图区、窄栏下与右轴刻度挤压）
+    readonly property int padT: Math.round(legendBar.height + 8)
+    readonly property int padB: 20
 
     // 抽列 + 重绘全部内置在组件里 —— 实例侧绝不能再写 onSamplesChanged：
     // QML 的实例级 handler 会覆盖组件级同名 handler（单一定义语义），
@@ -180,7 +182,15 @@ Item {
             ctx.font = axisText + "px sans-serif"
             ctx.textBaseline = "middle"
 
-            // 网格（横 4 条）+ 左右轴刻度值
+            // 网格（横 4 条）+ 有启用序列的轴的刻度值。2026-11-27 布局整改：
+            // 没有启用序列的轴不画刻度（振动图三序列全在左轴，右轴曾画一份
+            // [0,1] 兜底数字，纯噪声）；双轴都有序列时才左右各一列。
+            var hasL = false, hasR = false
+            for (var a = 0; a < root.fields.length; ++a) {
+                if (!root._fieldOn(a)) continue
+                if (root.fields[a].axis === "l") hasL = true
+                else hasR = true
+            }
             ctx.lineWidth = 1
             for (var g = 0; g <= 4; ++g) {
                 var gy = plotT + plotH * g / 4
@@ -189,10 +199,14 @@ Item {
                 ctx.moveTo(plotL, gy); ctx.lineTo(plotR, gy); ctx.stroke()
                 var fr = 1 - g / 4
                 ctx.fillStyle = Theme.textSecondary
-                ctx.textAlign = "right"
-                ctx.fillText(root._fmt(rangeL[0] + (rangeL[1] - rangeL[0]) * fr), plotL - 4, gy)
-                ctx.textAlign = "left"
-                ctx.fillText(root._fmt(rangeR[0] + (rangeR[1] - rangeR[0]) * fr), plotR + 4, gy)
+                if (hasL) {
+                    ctx.textAlign = "right"
+                    ctx.fillText(root._fmt(rangeL[0] + (rangeL[1] - rangeL[0]) * fr), plotL - 4, gy)
+                }
+                if (hasR) {
+                    ctx.textAlign = "left"
+                    ctx.fillText(root._fmt(rangeR[0] + (rangeR[1] - rangeR[0]) * fr), plotR + 4, gy)
+                }
             }
 
             var n = root.samples.length
@@ -256,23 +270,8 @@ Item {
                 }
             }
 
-            // 图例（右上角纵排）：名称 + 当前值 + 单位。
-            // 关闭的序列文字压暗 —— 色块开关是叠加在 Canvas 上的 QML 元素
-            //（见文件尾 legendBox Repeater），x 错位对齐本段文字。
-            ctx.textBaseline = "middle"
-            var ly = plotT + 4
-            ctx.font = "bold " + axisText + "px sans-serif"
-            for (var l = 0; l < root.fields.length; ++l) {
-                var fd = root.fields[l]
-                var vals2 = fd._values || []
-                var cur = vals2.length ? vals2[vals2.length - 1] : null
-                ctx.globalAlpha = root._fieldOn(l) ? 1.0 : 0.3
-                ctx.fillStyle = fd.color
-                ctx.textAlign = "right"
-                ctx.fillText(fd.name + " " + root._fmt(cur) + " " + fd.unit,
-                             plotR - 24, ly + l * (axisText + 4))
-                ctx.globalAlpha = 1.0
-            }
+            // 图例已迁到绘图区上方（QML legendBar，见文件尾）：Canvas 内
+            // 不再绘制纵排图例，绘图区只留网格/曲线/悬停浮签。
 
             // 底部时间窗说明
             if (root.windowLabel !== "") {
@@ -286,6 +285,9 @@ Item {
     // 悬停捕获：只取 x（时间维），参考线 + 浮签由 paint 绘制
     MouseArea {
         anchors.fill: parent
+        // 只覆盖绘图区（2026-11-27 布局整改）：图例行在上方，悬停图例时
+        // 不应出现参考线/浮签
+        anchors.topMargin: root.padT
         hoverEnabled: true
         acceptedButtons: Qt.NoButton
         onPositionChanged: {
@@ -299,40 +301,82 @@ Item {
         }
     }
 
-    // 图例色块开关（F-3）：叠在 Canvas 文字左侧，点击切换序列 enabled。
-    // enabled 用 !==false 语义，toggle 后直接写回 fields 元素并 refresh。
-    // 声明在 MouseArea 之后 —— 色块在上层接收自己的点击，不透传悬停层。
-    Repeater {
-        model: root.fields.length
-        Rectangle {
-            readonly property int fieldIndex: index
-            readonly property bool on: root._fieldOn(index)
-            // 与 paint 图例段同一套行距公式（axisText = max(10, h*0.062)），
-            // 保证色块与文字逐行对齐；x 在文字右侧（文字右对齐于 plotR-24）
-            readonly property real axisText: Math.max(10, root.height * 0.062)
-            x: root.width - root.padR - 16
-            y: root.padT + 4 + index * (axisText + 4) + axisText / 2 - 5
-            width: 10; height: 10
-            radius: 2
-            color: on ? root.fields[index].color : "transparent"
-            border.width: 1
-            border.color: root.fields[index].color
-            opacity: on ? 1.0 : 0.45
+    // 图例色块开关（F-3，2026-11-27 布局整改）：从 Canvas 右上角纵排迁到
+    // 绘图区上方横向排列——原图例压在绘图区里，窄栏下与右轴刻度互相挤压，
+    // 空数据时尤其杂乱。色块即开关（点击切换序列 enabled，读屏语义不变），
+    // 名称/当前值/单位同排，宽度不足时 Flow 自动折行。
+    property int _legendRevision: 0
 
-            // 读屏可达（P1 评审修复）：这是真实的点击开关（切换序列显隐），
-            // 此前读屏完全不可达。语义说明开/关状态；不加入 Tab 序——
-            // 低频操作且逐图逐序列 Tab 化会拖累键盘主路径。
-            Accessible.role: Accessible.Button
-            Accessible.name: root.fields[index].name + " 显示开关"
-            Accessible.description: on ? "当前显示，点击隐藏" : "当前隐藏，点击显示"
+    function _lastSampleValue(key) {
+        var s = root.samples       // 显式依赖：新快照引用变化触发当前值重算
+        if (!s || s.length === 0) return null
+        return s[s.length - 1][key]
+    }
 
-            MouseArea {
-                anchors.fill: parent
-                anchors.margins: root.touchHints ? -10 : -4   // 10px 色块：触摸档热区 30px
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    root.fields[fieldIndex].enabled = !root._fieldOn(fieldIndex)
-                    root.refresh()
+    Flow {
+        id: legendBar
+        anchors { left: parent.left; right: parent.right; top: parent.top }
+        spacing: Theme.spaceSM
+        // 折行改变高度 → padT 变化 → 重绘绘图区（避免图例压住网格）
+        onHeightChanged: canvas.requestPaint()
+
+        Repeater {
+            model: root.fields.length
+            delegate: Row {
+                spacing: Theme.spaceXS
+                opacity: {
+                    var r = root._legendRevision   // 显式依赖：toggle 后刷新
+                    return root._fieldOn(index) ? 1.0 : 0.4
+                }
+
+                Rectangle {
+                    width: 10; height: 10
+                    radius: 2
+                    anchors.verticalCenter: parent.verticalCenter
+                    // fields 内颜色是 JS 值：显式 String() 归一为颜色字符串，
+                    // 否则 QML 报 "Unable to assign QJSValue to QColor"
+                    color: root._fieldOn(index) ? String(root.fields[index].color)
+                                                : "transparent"
+                    border.width: 1
+                    border.color: String(root.fields[index].color)
+
+                    // 读屏可达（P1 评审修复）：真实的点击开关（切换序列显隐），
+                    // 不加入 Tab 序——低频操作，逐图逐序列 Tab 化会拖累键盘主路径
+                    Accessible.role: Accessible.Button
+                    Accessible.name: root.fields[index].name + " 显示开关"
+                    Accessible.description: root._fieldOn(index)
+                                             ? "当前显示，点击隐藏"
+                                             : "当前隐藏，点击显示"
+
+                    MouseArea {
+                        anchors.fill: parent
+                        anchors.margins: root.touchHints ? -10 : -4   // 触摸档热区 30px
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            root.fields[index].enabled = !root._fieldOn(index)
+                            root._legendRevision++
+                            root.refresh()
+                        }
+                    }
+                }
+                Text {
+                    text: root.fields[index].name
+                    font.pixelSize: Theme.fontCaption
+                    color: Theme.textSecondary
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    text: root._fmt(root._lastSampleValue(root.fields[index].key))
+                    font.pixelSize: Theme.fontCaption
+                    font.family: Theme.fontFamilyMono
+                    color: String(root.fields[index].color)
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    text: root.fields[index].unit
+                    font.pixelSize: Theme.fontCaption
+                    color: Theme.textSecondary
+                    anchors.verticalCenter: parent.verticalCenter
                 }
             }
         }

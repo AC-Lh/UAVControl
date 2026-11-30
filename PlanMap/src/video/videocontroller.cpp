@@ -345,10 +345,14 @@ void VideoController::start(const QUrl &url)
     const QUrl target = url.isValid() && !url.isEmpty() ? url : QUrl(m_sourceUrl);
     const bool isSrt = target.scheme().compare(QStringLiteral("srt"),
                                                 Qt::CaseInsensitive) == 0;
-    if (!target.isValid() || target.host().isEmpty()
-            || (!isSrt && target.scheme().compare(QStringLiteral("rtsp"),
-                                                   Qt::CaseInsensitive) != 0)) {
-        m_statusText = QStringLiteral("地址无效（需要 rtsp:// 或 srt://...）");
+    // udp:// 走同一条 FFmpeg 直收通道（MPEG-TS），host 允许为空（@ 表示监听任意地址）
+    const bool isUdp = target.scheme().compare(QStringLiteral("udp"),
+                                                Qt::CaseInsensitive) == 0;
+    if (!target.isValid() || (!isUdp && target.host().isEmpty())
+            || (!isSrt && !isUdp
+                && target.scheme().compare(QStringLiteral("rtsp"),
+                                            Qt::CaseInsensitive) != 0)) {
+        m_statusText = QStringLiteral("地址无效（需要 rtsp:// / srt:// / udp://...）");
         emit stateChanged();
         return;
     }
@@ -361,13 +365,14 @@ void VideoController::start(const QUrl &url)
     }
     setSourceUrl(target.toString());
     m_url = target;
-    m_srtMode = isSrt;
+    m_srtMode = isSrt || isUdp;
     m_statusText = QStringLiteral("连接中…");
     emit stateChanged();
 
-    if (isSrt) {
-        // SRT 模式：FFmpeg 拉流直喂解码器（无 RTSP 信令），编码假定
-        // H.264（mediamtx 该 path 的实际编码，若换 HEVC 需扩编解码协商）
+    // SRT / UDP 直收模式：FFmpeg 拉流直喂解码器（无 RTSP 信令）。udp:// 是
+    // 裸 UDP MPEG-TS 监听（仿真侧 ffmpeg 推流，PlanMap 填 udp://@:端口），
+    // 编码假定 H.264（mediamtx 该 path 的实际编码，若换 HEVC 需扩编解码协商）
+    if (isSrt || isUdp) {
         if (decoderAvailable() && !m_videoDecoder->isOpen()) {
             QString error;
             if (!m_videoDecoder->open(AvDecoder::H264, QByteArray(), &error)) {
@@ -377,8 +382,10 @@ void VideoController::start(const QUrl &url)
         }
         m_statusText = QStringLiteral("等待画面…");
         emit stateChanged();
-        emit logMessage(QStringLiteral("[CTRL] start %1 (srt)").arg(
-            target.toString()));
+        emit logMessage(QStringLiteral("[CTRL] start %1 (%2)")
+                            .arg(target.toString(),
+                                 isSrt ? QStringLiteral("srt")
+                                       : QStringLiteral("udp")));
         m_srt->start(target);
         return;
     }

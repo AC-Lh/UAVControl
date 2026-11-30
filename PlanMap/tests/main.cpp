@@ -11,6 +11,9 @@
 #include "tst_vehicleregistry.h"
 #include "tst_mapqml.h"
 #include "tst_flightcontrol.h"
+#include "tst_guidedcontrol.h"
+#include "tst_rcinput.h"
+#include "tst_visionlink.h"
 #include "tst_missioncontrol.h"
 #include "tst_missionfile.h"
 #include "tst_parametercontrol.h"
@@ -63,6 +66,9 @@ int main(int argc, char *argv[])
     runClass<TestVehicleRegistry>("TestVehicleRegistry", argc, argv);
     runClass<TestMapQml>("TestMapQml", argc, argv);
     runClass<TestFlightControl>("TestFlightControl", argc, argv);
+    runClass<TestGuidedControl>("TestGuidedControl", argc, argv);
+    runClass<TestRcInput>("TestRcInput", argc, argv);
+    runClass<TestVisionLink>("TestVisionLink", argc, argv);
     runClass<TestMissionControl>("TestMissionControl", argc, argv);
     runClass<TestMissionFile>("TestMissionFile", argc, argv);
     runClass<TestParameterControl>("TestParameterControl", argc, argv);

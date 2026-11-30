@@ -17,9 +17,12 @@
 #include <QWindow>
 
 #include "control/flightcontrol.h"
+#include "control/guidedcontrol.h"
 #include "control/missioncontrol.h"
 #include "control/parametercontrol.h"
 #include "control/compasscalibration.h"
+#include "control/rcinput.h"
+#include "control/visionlink.h"
 #include "core/chartexporter.h"
 #include "core/framelesshelper.h"
 #include "core/systemtheme.h"
@@ -291,6 +294,17 @@ int main(int argc, char *argv[])
                             new VideoImageProvider(&videoStream));
     engine.rootContext()->setContextProperty("videoStream", &videoStream);
 
+    // 视觉降落伴飞链路（WSL 侧 vision_service.py 的 TCP 控制通道）：
+    // 地面站只发 START/ABORT 并显示阶段，制导与检测在伴飞端完成
+    VisionLink visionLink;
+    engine.rootContext()->setContextProperty("visionLink", &visionLink);
+
+    // 遥控器/手柄输入（2026-11-30）：只读设备并归一化，不发任何报文——
+    // 与虚拟摇杆共用 QML 侧同一个 10Hz MANUAL_CONTROL 发送器（遥控器
+    // 有杆量时接管，摇杆盘只做实时回显）。无设备时 connected 恒 false。
+    RcInput rcInput;
+    engine.rootContext()->setContextProperty("rcInput", &rcInput);
+
     // 录像回放（2026-10-27 视频回放功能）：录制器组合在 videoStream
     // 里（videoStream.recorder），回放控制器独立装配（隔离原则：
     // 回放链路故障不影响实时图传）
@@ -352,10 +366,17 @@ int main(int argc, char *argv[])
     constexpr bool controlsEnabled = true;
     FlightControl flightControl(&linkManager, &vehicleRegistry,
                                 controlsEnabled, &app);
+    // 引导控制（2026-11-28）：地图指点飞行 / 改高 / 改速 / 绕点 / ROI /
+    // 虚拟摇杆。位置目标与 MANUAL_CONTROL 无 ACK，命令类沿用同一重发惯例
+    GuidedControl guidedControl(&linkManager, &vehicleRegistry,
+                                controlsEnabled, &app);
     MissionControl missionControl(&linkManager, &vehicleRegistry,
                                   controlsEnabled, &app);
     ParameterControl parameterControl(&linkManager, &vehicleRegistry,
                                       controlsEnabled, &app);
+    // 连接飞控后自动读取一次全部参数（2026-11-27 用户决策）：操作员不再
+    // 进设置页手点"读取全部参数"；失败不循环重试，手动按钮保留兜底
+    parameterControl.setAutoReadOnConnect(true);
     CompassCalibration compassCal(&linkManager, &vehicleRegistry,
                                   controlsEnabled, &app);
 
@@ -363,6 +384,7 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("linkManager", &linkManager);
     engine.rootContext()->setContextProperty("vehicleRegistry", &vehicleRegistry);
     engine.rootContext()->setContextProperty("flightControl", &flightControl);
+    engine.rootContext()->setContextProperty("guidedControl", &guidedControl);
     engine.rootContext()->setContextProperty("missionControl", &missionControl);
     engine.rootContext()->setContextProperty("parameterControl",
                                              &parameterControl);
@@ -446,6 +468,11 @@ int main(int argc, char *argv[])
         framelessHelper.setCaptionExcludeRight(76);
         framelessHelper.setCaptionExcludeLeft(96);
         framelessHelper.setResizeBorder(6);
+        // 上面的初始豁免会把 QML 在加载期算好的动态右端豁免（安全检测
+        // 徽章 / 告警胶囊，2026-11-27）覆盖回 76——窗口就绪后让 QML 依
+        // 当前徽章实际宽度重算一次，否则徽章点击会被 HTCAPTION 拖动区吞掉。
+        if (QObject *rootObject = engine.rootObjects().first())
+            QMetaObject::invokeMethod(rootObject, "syncAlarmBarCaptionExclude");
     }
 
     return app.exec();

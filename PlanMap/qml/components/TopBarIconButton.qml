@@ -11,14 +11,18 @@ import QtQuick.Controls 2.12
 Rectangle {
     id: root
 
-    // 图标类型："gear"（设置）| "power"（退出）
+    // 图标类型："gear"（设置）| "power"（退出）| "message"（消息中心）
     property string iconType: "gear"
     property string toolTip: ""
+    // 未读角标（消息中心）：>0 时右上角红点数字；0 隐藏
+    property int badgeCount: 0
+    // 弹层打开时抑制悬停提示（否则 ToolTip 会压在弹层标题上）
+    property bool tooltipSuppressed: false
     signal clicked()
 
     width: 28
     height: 28
-    radius: 6
+    radius: Theme.radiusControl
     // 顶栏底色上是"幽灵按钮"：常态无底，悬停提亮一档（深色提亮 / 浅色
     // 加深，与 ActionButton 同方向惯例），与顶栏背景自然融合。
     color: hover.pressed ? Theme.surfacePressed
@@ -33,7 +37,9 @@ Rectangle {
     Keys.onEnterPressed: root.clicked()
     Keys.onSpacePressed: root.clicked()
     Accessible.role: Accessible.Button
-    Accessible.name: root.toolTip
+    Accessible.name: root.badgeCount > 0
+                     ? root.toolTip + "，未读 " + root.badgeCount + " 条"
+                     : root.toolTip
     Accessible.onPressAction: root.clicked()
     Behavior on color { ColorAnimation { duration: 90 } }
 
@@ -48,12 +54,37 @@ Rectangle {
         anchors.centerIn: parent
         font.family: "Segoe MDL2 Assets"
         font.pixelSize: Math.round(15 * Theme.screenScale)
-        text: root.iconType === "gear" ? "\uE713" : "\uE7E8"
+        text: root.iconType === "gear" ? "\uE713"
+            : root.iconType === "power" ? "\uE7E8"
+            : "\uE8BD"   // 消息中心（Segoe MDL2 Message）
         color: hover.pressed || hover.containsMouse ? Theme.textPrimary : Theme.textSoft
         Behavior on color { ColorAnimation { duration: 90 } }
     }
 
+    // 未读角标：小圆点 + 数字（>99 收敛为 99+）。红色只在"有新消息"时出现，
+    // 与告警红胶囊同一语义色；数字走等宽，宽度随位数自适应。
+    Rectangle {
+        visible: root.badgeCount > 0
+        anchors { top: parent.top; right: parent.right; topMargin: 0; rightMargin: 0 }
+        width: Math.max(14, badgeText.implicitWidth + 6)
+        height: 14
+        radius: 7
+        color: Theme.danger
+        border.width: 1
+        border.color: Theme.bgDeep
+        Text {
+            id: badgeText
+            anchors.centerIn: parent
+            text: root.badgeCount > 99 ? "99+" : root.badgeCount
+            font.pixelSize: Theme.fontCaption
+            font.family: Theme.fontFamilyMono
+            font.bold: true
+            color: Theme.accentForeground
+        }
+    }
+
     ToolTip.visible: root.toolTip !== "" && hover.containsMouse
+                     && !root.tooltipSuppressed
     ToolTip.delay: 400
     ToolTip.text: root.toolTip
 

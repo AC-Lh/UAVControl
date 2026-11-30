@@ -40,6 +40,19 @@ CX577X-KQ-1W-0606-P21A2B 产品使用手册 V1.0.0.pdf
 # ---- 临时诊断输出 ----
 lint_main.txt
 
+# 说明（2026-11-30）：sim/ 必须入库——新人复现依赖 sim/*.sh 与 sim/gazebo
+#（iris_vision.sdf + landing_pad_dual）。本地运行产物另行忽略。
+sim/__pycache__/
+
+# ---- 本地临时素材（截图/日志/打包产物，不入库）----
+_snap*.jpg
+_screen.png
+_lark_plan3.txt
+mav.tlog
+mav.tlog.raw
+mav.parm
+PlanMap_release_*.zip
+
 # ---- 建设方案文档（本地交付物与截图素材，不入库）----
 地面综合指控建设方案.docx
 地面指控软件建设方案.docx

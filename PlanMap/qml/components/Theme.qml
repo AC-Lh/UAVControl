@@ -52,10 +52,10 @@ import QtQuick 2.12
 //     trackOrange、hudGold、hudWarning、cautionDeep 同族）/ 红（danger、
 //     alarm 族）；
 //   · 中性灰阶承担一切背景/文字/边框，不计入色系；
-//   · 渐变限档（G-layer 2026-10-23）—— 全库唯一允许的渐变是 chrome 头部
-//     条的同族微渐变（chromeGradTop→chromeGradBottom，明度差 ~1.1:1，
-//     近乎不可察，只为让顶栏"沉"下去）；主按钮/药丸/卡片/语义色一律
-//     平色，按压反馈走 surfacePressed 色变。装饰性渐变/发光不得回归；
+//   · 平色限档（2026-11-27 去 AI 味整改，取代原 G-layer 微渐变）—— 全库
+//     禁止渐变/发光/投影：chrome 头部（顶栏/设置页头部）用比工作区亮一档的
+//     平色 chromeSurface + 1px borderStrong 分界表达层次；主按钮/药丸/卡片/
+//     语义色一律平色，按压反馈走 surfacePressed 色变。装饰性渐变/发光不得回归；
 //   · 行业编码例外 —— 姿态仪天地纯色（hudSky/hudGround/hudHorizonGreen）
 //     与青色锚点 hudCyan 是 PFD 信息编码配色而非装饰，固定不随主题；
 //     盘面结构件（原 hudPanel/hudBezel/hudPrimary/hudMinor）自 2026-10-24
@@ -208,7 +208,7 @@ QtObject {
             gaugePanel: "#090b0e", gaugeBezel: "#2a2e35",
             gaugeTickPri: "#e6e8eb", gaugeTickSec: "#8b919a",
             healthOk: "#2900e04b", healthBad: "#33ff7070", healthUnknown: "#248b919a",
-            chromeGradTop: "#0e1013", chromeGradBottom: "#0b0d10"
+            chromeSurface: "#0e1013"
         },
         // 1 浅色(日间暖沙分层 · G-layer 2026-10-23：四层约定在浅板的形态是
         //    "越抬越亮"——深沙窗口/浅沙面板/纯白抬起组件/暖灰下陷输入框；
@@ -235,7 +235,7 @@ QtObject {
             gaugePanel: "#FFFFFF", gaugeBezel: "#C8BDAC",
             gaugeTickPri: "#211E19", gaugeTickSec: "#5A5247",
             healthOk: "#29256F47", healthBad: "#33AC4225", healthUnknown: "#245A5247",
-            chromeGradTop: "#EFE9DE", chromeGradBottom: "#E7E1D5"
+            chromeSurface: "#EFE9DE"
         },
         // 2 柔雾（Catppuccin Frappé：mantle/base/surface0 三层底 + blue 主色）
         {
@@ -259,9 +259,9 @@ QtObject {
             gaugePanel: "#262A3B", gaugeBezel: "#51576D",
             gaugeTickPri: "#C6D0F5", gaugeTickSec: "#ABB2D1",
             healthOk: "#29A6D189", healthBad: "#33F2A5AB", healthUnknown: "#24ABB2D1",
-            // chrome 头部微渐变：柔雾既有色值不动，仅按 G-layer 渐变限档
-            // 新增同族微渐变对（mantle→crust 档，明度差 ~1.1:1）
-            chromeGradTop: "#2F3243", chromeGradBottom: "#292C3C"
+            // chrome 头部平色（2026-11-27 去 AI 味：原微渐变删除，保留
+            // "比工作区亮一档"的层次）
+            chromeSurface: "#2F3243"
         }
     ]
     // 三板键集合一致性自检：缺键会在运行时以 undefined 进 _parseHex
@@ -286,11 +286,9 @@ QtObject {
     readonly property color surfaceRaised: _tok("surfaceRaised") // 悬浮块/选中药丸/嵌套卡（G-layer 四层之③"组件层"：越抬越亮，对 surface 1.35/1.11——浅板纯白抬起；输入框走 fieldBg 反向下陷）
     readonly property color selection: _tok("selection")   // 列表选中行/可飞行边框
     readonly property color overlay: _tok("overlay")       // 玻璃角标底（随主题的叠层用）
-    // chrome 头部微渐变对（G-layer 2026-10-23 渐变限档：全库唯一允许的
-    // 渐变，仅顶栏/设置页头部使用，明度差 ~1.1:1 近乎不可察——只为让
-    // chrome 层"沉"下去；其余控件一律平色，按压反馈走 surfacePressed）
-    readonly property color chromeGradTop: _tok("chromeGradTop")
-    readonly property color chromeGradBottom: _tok("chromeGradBottom")
+    // chrome 头部平色（2026-11-27 去 AI 味：渐变删除；比工作区亮一档 +
+    // 底部 1px borderStrong 分界承担"全局工具栏"的层次）
+    readonly property color chromeSurface: _tok("chromeSurface")
 
     // ---- 边框 ----
     readonly property color border: _tok("border")
@@ -534,9 +532,9 @@ QtObject {
     readonly property color hudNeedleRidge: "#FFD9D4"   // 箭头中央脊线高光
 
     // ---- 圆角 ----
-    readonly property int radiusCard: 10              // 面板/卡片/对话框
-    readonly property int radiusControl: 8            // 按钮/输入框/工具按钮
-    readonly property int radiusChip: 11              // 药丸徽章（高 22 的一半取整）
+    readonly property int radiusCard: 6               // 面板/卡片/对话框（2026-11-27 去 AI 味：10→6）
+    readonly property int radiusControl: 4            // 按钮/输入框/工具按钮（8→4，硬朗克制）
+    readonly property int radiusChip: 4               // 徽章/药丸（11→4，去胶囊化）
 
     // ---- 间距体系（4pt 网格；布局优化的单一真相，禁止散落字面量）----
     // XS=微调（图标与文字间）/ SM=角标与紧凑行 / MD=模块内行距与标准边距

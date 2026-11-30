@@ -29,3 +29,6 @@ ThemeCheckBox 1.0 ThemeCheckBox.qml
 VehicleIcon 1.0 VehicleIcon.qml
 PopupEnterTransition 1.0 PopupEnterTransition.qml
 PopupExitTransition 1.0 PopupExitTransition.qml
+PreflightBadge 1.0 PreflightBadge.qml
+VisionStatusBlock 1.0 VisionStatusBlock.qml
+JoystickPad 1.0 JoystickPad.qml

@@ -63,9 +63,12 @@ HEADERS += \
     src/link/mavlinklink.h \
     src/link/linkmanager.h \
     src/control/flightcontrol.h \
+    src/control/guidedcontrol.h \
     src/control/missioncontrol.h \
     src/control/parametercontrol.h \
     src/control/compasscalibration.h \
+    src/control/visionlink.h \
+    src/control/rcinput.h \
     src/core/chartexporter.h \
     src/core/framelesshelper.h \
     src/core/systemtheme.h \
@@ -89,9 +92,12 @@ SOURCES += \
     src/link/mavlinklink.cpp \
     src/link/linkmanager.cpp \
     src/control/flightcontrol.cpp \
+    src/control/guidedcontrol.cpp \
     src/control/missioncontrol.cpp \
     src/control/parametercontrol.cpp \
     src/control/compasscalibration.cpp \
+    src/control/visionlink.cpp \
+    src/control/rcinput.cpp \
     src/core/chartexporter.cpp \
     src/core/framelesshelper.cpp \
     src/core/systemtheme.cpp \
@@ -114,6 +120,10 @@ RESOURCES += qml.qrc
 
 # 无边框窗口（framelesshelper）：DWM 边框色/延伸控制
 LIBS += -ldwmapi
+
+# 遥控器/手柄输入（rcinput）：WinMM 的 joyGetPosEx 读 HID 摇杆（RC 发射机
+# USB 摇杆模式），XInput 走 LoadLibrary 动态加载，不在这里链接。
+win32:LIBS += -lwinmm
 
 win32:RC_FILE = PlanMap.rc
 
