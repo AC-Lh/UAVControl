@@ -63,7 +63,7 @@ private:
 
 // 链路层：只负责"字节 ↔ 报文"，不含任何业务语义（不知道什么是姿态、航点）。
 // 双传输后端（2026-10-22 串口链路落地）：
-//   · UDP —— 现状语义。上行一律发往从入站数据报学到的 peer —— mavproxy 的
+//   · UDP —— 现状语义。上行一律发往从入站数据报学到的 peer —— 上游转发器（mavlink-routerd）的
 //     --out 使用临时源端口且不监听 14550，所以不能假定对端端口固定；
 //   · 串口（HAVE_SERIALPORT 条件编译）—— 数传电台/机载电脑串口直连。
 //     流式设备无数据报边界（mavlink_parse_char 天然按字节流解析）、
@@ -138,7 +138,7 @@ public:
     // 入站数据报仅接受该来源，其余源丢弃并计入 packetsRejected，
     // 指令目标不可能被同网段伪造心跳的第三方抢占。
     // port != 0：精确锁定 ip:port（并预配置指令目标，免等待首包）。
-    // port == 0：仅按 IP 锁定（SITL/mavproxy 源端口是临时的，重启即变，
+    // port == 0：仅按 IP 锁定（SITL/mavlink-routerd 源端口是临时的，重启即变，
     //            精确端口锁定会误杀；此形态下端口从该 IP 的首包学习）。
     void setLockedPeer(const QHostAddress &addr, quint16 port);
 

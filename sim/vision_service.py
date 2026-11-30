@@ -409,7 +409,7 @@ class Fc:
     def __init__(self):
         self.mav = mavutil.mavlink_connection(MAV_CONN)
         if not self.mav.wait_heartbeat(timeout=20):
-            raise RuntimeError("未收到飞控心跳，检查 MAVProxy --out=udp:127.0.0.1:14560")
+            raise RuntimeError("未收到飞控心跳，检查 mavlink-router 是否把遥测转发到 udp:127.0.0.1:14560")
         self.mav.mav.request_data_stream_send(self.mav.target_system,
                                               self.mav.target_component, 0, 20, 1)
 
@@ -536,7 +536,7 @@ class Fc:
     def armed(self, timeout=3.0):
         """读心跳判断解锁态。
 
-        不能"读一次 + 1 s 超时"（2026-11-28 实测踩中）：mavproxy 转发的
+        不能"读一次 + 1 s 超时"（2026-11-28 实测踩中）：上游转发器转发的
         心跳在 1 s 窗口内可能恰好没有到达，会误判"未解锁"把返航任务直接
         拒掉。改为在窗口内循环，读到心跳即返回。
         """

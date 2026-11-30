@@ -818,7 +818,7 @@ void MavlinkLink::applyConfiguredPeer()
 
     // 两种形态：
     //   ip:port / [v6]:port / 主机名:port —— 精确锁定 + 预配置指令目标；
-    //   ip / [v6] / 主机名                —— 仅按来源锁定。SITL 与 mavproxy 的
+    //   ip / [v6] / 主机名                —— 仅按来源锁定。SITL 与 mavlink-routerd 的
     //      UDP 源端口是临时的（重启即变），精确端口锁定会误杀合法数据，
     //      此形态下端口从该来源首个合规数据报学习。
     //  裸 IPv6（不含方括号）不支持，与旧版一致。

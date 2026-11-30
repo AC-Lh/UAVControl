@@ -16,7 +16,7 @@ switch ($Mode) {
 Write-Host "   ArduPilot + Gazebo 仿真启动" -ForegroundColor Cyan
         Write-Host "============================================" -ForegroundColor Cyan
         Write-Host ""
-        Write-Host "  正在启动 Gazebo、SITL、MAVProxy，约需 45 秒..." -ForegroundColor Yellow
+        Write-Host "  正在启动 Gazebo、SITL、mavlink-router，约需 45 秒..." -ForegroundColor Yellow
         Write-Host ""
 
         wsl -d $distro -u root -- bash /root/start_sim.sh
@@ -38,7 +38,7 @@ Write-Host "   ArduPilot + Gazebo 仿真启动" -ForegroundColor Cyan
 
     "stop" {
         Write-Host ""
-        Write-Host "正在停止 Gazebo、SITL、MAVProxy..." -ForegroundColor Yellow
+        Write-Host "正在停止 Gazebo、SITL、mavlink-router..." -ForegroundColor Yellow
         Write-Host ""
         wsl -d $distro -u root -- bash /root/stop_sim.sh
         Write-Host ""

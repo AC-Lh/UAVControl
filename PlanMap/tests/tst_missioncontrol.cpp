@@ -394,7 +394,7 @@ void TestMissionControl::ackAcceptedCompletesUpload()
              static_cast<int>(MAVLINK_MSG_ID_MISSION_COUNT));
 
     // seq 0 用旧版 MISSION_REQUEST(40)，其余用 MISSION_REQUEST_INT(51)：
-    // 两种请求 GCS 都必须接受（ArduPilot 新版发 INT，旧版/mavproxy 发非 INT）
+    // 两种请求 GCS 都必须接受（ArduPilot 新版发 INT，旧版实现发非 INT）
     for (int seq = 0; seq < 6; ++seq) {
         inject(harness.link, harness.peer,
                seq == 0 ? missionRequest(0)

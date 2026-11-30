@@ -309,7 +309,7 @@ def main():
 
     mav = mavutil.mavlink_connection(MAV_CONN)
     if not mav.wait_heartbeat(timeout=20):
-        log("未收到心跳，检查 MAVProxy --out=udp:127.0.0.1:14560")
+        log("未收到心跳，检查 mavlink-router 是否把遥测转发到 udp:127.0.0.1:14560")
         return
     log("心跳 OK sysid=%d" % mav.target_system)
     mav.mav.request_data_stream_send(mav.target_system, mav.target_component, 0, 20, 1)

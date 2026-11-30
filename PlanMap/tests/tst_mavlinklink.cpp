@@ -321,7 +321,7 @@ void TestMavlinkLink::stopClearsPeerLock()
     QCOMPARE(link.peerText(), QStringLiteral("127.0.0.1:43000"));
 }
 
-// 仅按 IP 锁定（port=0）：同 IP 任意源端口放行（SITL/mavproxy 源端口
+// 仅按 IP 锁定（port=0）：同 IP 任意源端口放行（SITL/mavlink-routerd 源端口
 // 是临时的，重启即变），端口从首包学习；其它 IP 一律拒绝
 void TestMavlinkLink::ipOnlyLockAcceptsAnySourcePortFromSameHost()
 {

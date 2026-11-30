@@ -4,7 +4,7 @@
 
 数据流：
     vision_service(HTTP :8000) --10Hz--> 本节点（取 x/z、y/z 视线偏角）
-    本节点 --20Hz 机体系速度--> udp :14552 --mavproxy--> SITL 飞控
+    本节点 --20Hz 机体系速度--> udp :14552 --mavlink-routerd--> SITL 飞控
     PlanMap <--TCP :8765 文本协议--> 本节点（PHASE / DONE 上报）
 
 为什么只用 x/z、y/z（tan 角）而不用 PnP 的米制位置：
@@ -258,7 +258,7 @@ class Fc:
     def __init__(self, conn=MAV_CONN):
         self.mav = mavutil.mavlink_connection(conn, source_system=MAV_SRC)
         if not self.mav.wait_heartbeat(timeout=20):
-            raise RuntimeError("未收到飞控心跳，检查 mavproxy --out=udp:<树莓派>:14552")
+            raise RuntimeError("未收到飞控心跳，检查 mavlink-router 是否把遥测转发到 udp:14552")
         self._alt = None
         self._alt_ts = 0.0
         self._ned = None
@@ -267,7 +267,7 @@ class Fc:
         self._yaw_ts = 0.0
         self.hyaw = None        # 全程保持的机头角（rad），首次使用时锁存
         # 只订阅本节点真正用到的三种消息、按最低够用速率：
-        # 原实现 request_data_stream(0, 20) 让 mavproxy 转发量翻几倍，
+        # 原实现 request_data_stream(0, 20) 让上游转发量翻几倍，
         # 树莓派侧消费不及时直接在 socket 里堆成几十秒的积压。
         for mid, hz in ((mavutil.mavlink.MAVLINK_MSG_ID_ATTITUDE, 10),
                         (mavutil.mavlink.MAVLINK_MSG_ID_LOCAL_POSITION_NED, 5),
@@ -312,7 +312,7 @@ class Fc:
         return self.hyaw
 
     def _hb(self):
-        # 1 Hz 地面站心跳：让 mavproxy/飞控知道有一个 GCS 在线
+        # 1 Hz 地面站心跳：让 mavlink-router/飞控知道有一个 GCS 在线
         while True:
             try:
                 self.mav.mav.heartbeat_send(
@@ -343,7 +343,7 @@ class Fc:
     def alt(self, timeout=0.4):
         """取最新相对高度（米）。
 
-        mavproxy 会把全部遥测转发给本节点，读取速度跟不上时 socket 里会
+        mavlink-routerd 会把全部遥测转发给本节点，读取速度跟不上时 socket 里会
         积压几十秒的消息（2026-11-30 实测：att_yaw 读到的是 90° 之前的
         航向、ned 读到的是几秒前的位置，标定与闭环全被带偏）。所以所有
         读取都走 drain()：每轮非阻塞地把积压读空并只保留最新一条。

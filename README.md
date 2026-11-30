@@ -125,7 +125,7 @@ pwsh -NoProfile -File tools\deploy.ps1 -SkipLaunchCheck # 跳过启动自检
   - `MAVLINK_PEER=192.168.150.101:14550`（或 `[::1]:14550`、`主机名:端口`）：
     精确锁定——既预配置指令目标（免等待首包），又只接受该 ip:port 的入站数据报。
   - `MAVLINK_PEER=192.168.150.101`（无端口）或 `[::1]` 或纯主机名：
-    仅按来源 IP 锁定，源端口不限（端口从首个合规数据报学习）。**SITL/mavproxy
+    仅按来源 IP 锁定，源端口不限（端口从首个合规数据报学习）。**SITL/mavlink-routerd
     的 UDP 源端口是临时的（重启即变），对接它们请用此形态**，否则重启后
     数据会被全部拒收。
   - 锁定后，其它来源的数据报一律丢弃并计入 `rej` 计数（诊断日志可见）。
@@ -135,11 +135,10 @@ pwsh -NoProfile -File tools\deploy.ps1 -SkipLaunchCheck # 跳过启动自检
 
 - **SITL 仿真**：VM 内 ArduPilot SITL 侧加 `--out=udp:<宿主机IP>:14550`。
   宿主机 IP 按虚拟网络而定（VMware NAT 网卡通常是 VMnet8 的宿主侧地址）。
-  仓库自带仿真脚本：`tools\sim\start_sim.sh`（统一启动 + 四项自检）、
-  `stop_sim.sh`、`check_sim.sh`（链路一键诊断）、宿主侧部署用 `deploy-to-vm.ps1`。
-- **mavproxy 转发的坑**：非交互式 SSH 下跑 mavproxy 必须带 `--daemon`（外加
-  `nohup` 与 `< /dev/null`），否则 stdin 是管道、EOF 后立即退出——表现为
-  SITL"起来了"却一个 MAVLink 都发不出、tlog 0 字节。
+  仓库自带仿真脚本：`sim\start_sim.sh`（统一启动 + 三项自检）、
+  `sim\stop_sim.sh`；旧的 `tools\sim\*` 为历史版本，已由 `sim\` 取代。
+- **mavlink-router 转发**：仿真与真机统一用 `mavlink-routerd`（见 `sim/start_sim.sh`），
+  不再依赖 mavproxy；router 由脚本 `setsid nohup` 拉起，无需 `--daemon`。
 - **实际飞控**：数传对接到本机 UDP 14550。
 - **防火墙**：Windows 防火墙实测无需额外放行规则（UDP 入站已验证可达）。
 - 链路诊断工具：`tools\udp_probe.py`（限时抓包 + 消息类型统计 + 退出码判定）。
@@ -325,8 +324,8 @@ pwsh -NoProfile -File tools\run-tests.ps1 -Incremental -Class TestVehicleState
 | 地图全白 | OpenSSL 缺失/过老，TLS 初始化失败 | 按第 2 节重新部署，看 stderr 是否有 `TLS initialization failed` |
 | 控制按钮灰置（右栏底部控制行） | 链路未连接（控制按钮还受链路/心跳/位置等前置条件约束） | 看"起飞前检查"逐项原因，第 5 节核对数据源 |
 | 收到数据但界面没车 | 端口不一致 / SITL `--out` 指错 IP / 双实例抢端口 | 第 4、5 节逐项核对，用 udp_probe.py 抓包验证 |
-| 设置 MAVLINK_PEER 后收不到数据，诊断日志 rej 持续增长 | 锁定源与实际数据源不符（典型：SITL 对接用了 ip:port 精确形态，而 SITL 重启后源端口已变） | 第 5 节：对接 SITL/mavproxy 用无端口的仅 IP 形态；用 udp_probe.py 核对实际来源 |
-| 收不到任何数据 | mavproxy 缺 `--daemon` 已退出 | 第 5 节，VM 侧重启脚本 |
+| 设置 MAVLINK_PEER 后收不到数据，诊断日志 rej 持续增长 | 锁定源与实际数据源不符（典型：SITL 对接用了 ip:port 精确形态，而 SITL 重启后源端口已变） | 第 5 节：对接 SITL/mavlink-routerd 用无端口的仅 IP 形态；用 udp_probe.py 核对实际来源 |
+| 收不到任何数据 | mavlink-routerd 未启动 | 重跑 start_sim.sh；看 `/root/mavrouter.log` |
 | 设置页选了串口但启动后没链路 | 串口恢复失败已自动回退 UDP（看 stderr 有 `[MAVLink] serial restore failed`） | 插好 USB 飞控后自动识别建链，或设置页手动重选；确认设备未被其它程序占用 |
 | g++ 退出码 1 且零输出 | MinGW 运行库 DLL 不在 PATH | 确认用 build.ps1 构建，勿手动绕过 PATH 设置 |
 | pwsh 跑 .ps1 报语法错误 | 用了 Windows PowerShell 5.1 | 装/用 pwsh 7 |
