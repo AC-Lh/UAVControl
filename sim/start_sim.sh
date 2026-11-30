@@ -1,0 +1,94 @@
+#!/bin/bash
+# 一键启动 Gazebo + ArduPilot SITL + MAVProxy（全部在 WSL2 内，127.0.0.1 通信）
+# 用法: bash /root/start_sim.sh [世界名]
+#   世界名可选: iris_vision(默认，带视觉识别靶标) / iris_runway / iris_warehouse / zephyr_runway
+
+WORLD=${1:-iris_vision}
+# GUI_MODE=0 时只跑服务器（无界面，WSLg 下更稳定、实时率更高）
+GUI_MODE=${GUI_MODE:-1}
+# 成都信息工程大学（航空港校区）坐标：纬度,经度,海拔,航向
+HOME_POS="30.584506,103.986210,0,0"
+
+echo "=========================================="
+echo " ArduPilot + Gazebo 仿真启动"
+echo " 世界: $WORLD  (GUI_MODE=$GUI_MODE)"
+echo " 起飞点: 成都信息工程大学 $HOME_POS"
+echo "=========================================="
+
+# ---------- 清理旧进程 ----------
+pkill -f "gz sim" 2>/dev/null
+pkill -f "arducopter" 2>/dev/null
+pkill -f "mavproxy.py --master" 2>/dev/null
+sleep 3
+
+export GZ_SIM_SYSTEM_PLUGIN_PATH=/usr/local/lib/ardupilot_gazebo
+export GZ_SIM_RESOURCE_PATH=/usr/local/share/ardupilot_gazebo/models:/usr/local/share/ardupilot_gazebo/worlds
+export DISPLAY=:0
+# 关键：WSLg 默认用 llvmpipe 软件渲染（CPU 跑 3D，非常卡）
+# 指定 d3d12 后走 Windows 的 D3D12 -> Radeon 核显硬件加速
+export GALLIUM_DRIVER=d3d12
+
+# ---------- 1. Gazebo ----------
+echo "[1/3] 启动 Gazebo ($WORLD)..."
+cd /root
+if [ "$GUI_MODE" = "0" ]; then
+  setsid nohup gz sim -s -r "$WORLD.sdf" > /root/gz.log 2>&1 < /dev/null &
+else
+  setsid nohup gz sim -r "$WORLD.sdf" > /root/gz.log 2>&1 < /dev/null &
+fi
+
+for i in $(seq 1 30); do
+  sleep 1
+  if pgrep -f "gz sim (-s )?-r" > /dev/null 2>&1; then
+    break
+  fi
+done
+sleep 12
+
+if ! pgrep -f "gz sim (-s )?-r" > /dev/null 2>&1; then
+  echo "  !! Gazebo 启动失败，查看 /root/gz.log"
+  tail -5 /root/gz.log
+  exit 1
+fi
+echo "  OK (PID $(pgrep -f 'gz sim (-s )?-r' | head -1))"
+
+# ---------- 2. SITL ----------
+echo "[2/3] 启动 ArduPilot SITL (gazebo-iris, JSON 后端)..."
+cd /root/ardupilot
+setsid nohup Tools/autotest/sim_vehicle.py -v ArduCopter -f gazebo-iris \
+  --model JSON --no-rebuild -w --no-mavproxy \
+  -l "$HOME_POS" \
+  > /root/sitl.log 2>&1 < /dev/null &
+sleep 22
+
+if ! pgrep -f "bin/arducopter" > /dev/null 2>&1; then
+  echo "  !! SITL 启动失败，查看 /root/sitl.log"
+  tail -8 /root/sitl.log
+  exit 1
+fi
+echo "  OK (PID $(pgrep -f 'bin/arducopter' | head -1))"
+
+# ---------- 3. MAVProxy ----------
+WIN_GW=$(ip route | awk '/^default/ {print $3; exit}')
+echo "[3/3] 启动 MAVProxy，遥测转发到 Windows ${WIN_GW}:14550 ..."
+setsid nohup mavproxy.py --master=tcp:127.0.0.1:5760 \
+  --out=udp:${WIN_GW}:14550 \
+  --out=udp:127.0.0.1:14560 \
+  --daemon \
+  > /root/mavproxy.log 2>&1 < /dev/null &
+sleep 8
+
+if pgrep -f "mavproxy.py --master" > /dev/null 2>&1; then
+  echo "  OK (PID $(pgrep -f 'mavproxy.py --master' | head -1))"
+else
+  echo "  !! MAVProxy 未启动，查看 /root/mavproxy.log"
+  tail -5 /root/mavproxy.log
+fi
+
+echo ""
+echo "----------- 就绪 -----------"
+echo " QGC 连接:  udp://0.0.0.0:14550"
+echo " 日志文件:  /root/gz.log  /root/sitl.log  /root/mavproxy.log"
+echo " 停止仿真:  bash /root/stop_sim.sh"
+echo " Gazebo 窗口若被遮挡，Alt+Tab 切换"
+echo "----------------------------"
