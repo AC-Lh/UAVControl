@@ -1,0 +1,6 @@
+# 树莓派真机运行依赖
+# picamera2 / libcamera 由 Raspberry Pi OS 提供，不要用 pip 装：
+#   sudo apt install -y python3-picamera2 python3-opencv python3-numpy
+# 若用 venv 或 pip 覆盖，保持下面两个包的版本区间（与仿真侧 1.26.4 / 4.6.0 对齐）。
+numpy>=1.24,<2
+opencv-python>=4.6,<5

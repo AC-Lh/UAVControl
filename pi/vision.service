@@ -1,0 +1,16 @@
+[Unit]
+Description=AUV Vision Service (AprilTag detect + MJPEG + mode API)
+After=network.target
+
+[Service]
+User=zf
+WorkingDirectory=/home/zf/uavcontrol/pi
+ExecStartPre=/bin/mkdir -p /home/zf/uavcontrol/logs
+ExecStart=/usr/bin/python3 /home/zf/uavcontrol/pi/vision_service.py
+Restart=always
+RestartSec=2
+StandardOutput=append:/home/zf/uavcontrol/logs/vision_service.log
+StandardError=append:/home/zf/uavcontrol/logs/vision_service.log
+
+[Install]
+WantedBy=multi-user.target

@@ -45,6 +45,9 @@ lint_main.txt
 sim/__pycache__/
 sim/_hover.py
 
+# ---- 本地拷贝（Pi 端真机版已收编到 pi/，避免两份真相）----
+Pi_机上/
+
 # ---- 本地临时素材（截图/日志/打包产物，不入库）----
 _snap*.jpg
 _screen.png
