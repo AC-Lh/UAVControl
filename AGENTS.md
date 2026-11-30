@@ -43,6 +43,8 @@ docs\            设计规格与可视化指南
 ```
 
 **真机 vs 仿真两套伴飞端（2026-11-30 定）**：`pi/vision_service.py` = 树莓派真机（CSI 相机、HTTP :8000、组播 7008/7009、不直连飞控）；`sim/vision_service.py` = Gazebo 仿真（gz 相机、TCP :8765 文本协议、自带 MAVLink 控制）。改动前先确认改的是哪一套，禁止把一份拷到另一份上"同步"。真机同步走 Pi 侧 `git pull`（可回溯）；`tools/pi-deploy.sh` 的 rsync 只用于验证未提交改动，用完 `git checkout -- pi/` 复位。
+>
+> **录像与回放只放地面（2026-11-30 决策）**：Pi 侧一律不录像——`vision_service` 不写视频文件，`mediamtx` 的 `record` 保持关闭。唯一录制点是 PlanMap `VideoRecorder`（`rec_*.ts` + 设置页「视频回放」列表/删除/配额）。推论：图传必须能被 PlanMap 直收（rtsp/srt/单播 udp），组播 `225.0.0.22:7008` 无法直接录制；新增或改动图传方案时先过这条约束。
 
 **main.qml 结构备忘**：外层 ColumnLayout 包含 [顶栏 + mainLayout(RowLayout 两列：地图 | 右栏三行) + mapContainer + videoContainer + fullscreenSafetyBar + SettingsPage]。右栏三行结构（2026-11-17 用户决策）：第一行 = videoHost（左）+ DronePFD（右，`pfdDocked` 驻泊互换态隐藏）；第二行 = 左"详情/动力/链路/曲线/航线"竖排页签列（药丸全带文字，图三稿"格子竖着排列"）+ 内容卡 + 右 sideCardGrid 遥测四格田字（2026-11-18 用户改版：2×2 等分 = 关键遥测/电池余量/Home 距离/罗盘，368 宽 Flickable 兜底，四格 preferred/min 170——SpeedArc 矮于 170 时上刻度撞顶部注记，勿压缩）；第三行 = controlPanel 控制内容固定显示（不再藏页签，"控制"页签已删），**单卡内按「信息 | 操作」分栏（2026-11-27 用户决策）**：宽窗左「飞行状态」只读（解锁状态/当前模式/着陆读数/命令反馈/飞控消息/操作受限）+ 右「控制操作」按钮区（确认勾选/解锁/起飞/高度/应急/中止悬停/模式）；窄窗（<720）改上下且操作卡在上（飞行命令免滚动可达），中间 1px 竖分隔线、两栏等高；**起飞前检查已迁顶栏「安全检测」徽章**（图标+未就绪计数，点击弹完整清单），控制页不再铺 chips。定位用容器 Item 显式算式（勿用 GridLayout 显式单元格，见第 6 节）。顶栏右端顺序 = 消息图标（未读角标）→ 安全检测徽章 → 告警胶囊（**仅异常时出现**，无告警不再有整行绿底横幅；窄窗 <1200 折叠为图标+计数，防挤掉设置/退出）→ 分组细线 → 设置/退出。机群列已随恒单机化删除（2026-11-12）。往 mainLayout 插列要插在 rightPanel 闭合之后。videoContainer / mapContainer 都是**动态换父**的多挂载点组件，改动前先读注释。
 

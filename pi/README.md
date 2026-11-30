@@ -90,3 +90,22 @@ pwsh -NoProfile -File D:\UAVControl\tools\pi-deploy.ps1
 | 画面卡住但进程在 | `/status` 的 `fps` / 帧龄 | 相机看门狗会重建；持续异常重启服务 |
 | 地面站收不到两路流 | `ip -brief addr` 看 `UAV_IFACE` | 网卡名不是 `eth0` 时改 `env` |
 | 组播不通 | `ip maddr show` | 交换机/网卡需允许组播；跨网段要 IGMP |
+
+## 6. 录像与回放策略（2026-11-30 决策：只放地面）
+
+**唯一录制点 = PlanMap 地面站**，Pi 侧不录像、不落盘：
+
+- `vision_service.py` 是纯实时转发器（`start_recording` 是 picamera2 编码会话，不是写文件），组播发完即弃；
+- `mediamtx` 的 `record` 保持关闭（Pi 上不生成录像文件，避免写 SD 卡）；
+- 地面站侧用 `VideoRecorder`：文件 `rec_<时间戳>.ts`，设置页「视频回放」可看列表、删除、配额（`videoRecordBudgetMb`，64~32768 MB），支持播放/seek。
+
+**由此产生的硬约束**：地面站必须能直接收到实时流，否则录像必然断档。
+
+| 图传方案 | PlanMap 能否直收 | 结论 |
+|---|---|---|
+| `rtsp://<Pi>:8850/stream` | 能（tcp/udp 可选） | 可用 |
+| `srt://<Pi>:8890/stream` | 能（抗丢包） | 可用，无线优先 |
+| 单播 `udp://<地面站IP>:端口` | 能（需推流目标改成地面站 IP） | 可用，需改 vision_service 发送目标 |
+| 组播 `225.0.0.22:7008` | **不能**（PlanMap 只支持 `udp://@:端口` 本机收） | 不可直接用，须改单播或加转发 |
+
+也就是说：只要最终要"在地面回放"，图传就不能停留在组播形态——这是选型的硬条件，不是偏好。
