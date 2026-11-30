@@ -1,5 +1,5 @@
 #!/bin/bash
-# 一键启动 Gazebo + ArduPilot SITL + MAVProxy（全部在 WSL2 内，127.0.0.1 通信）
+# 一键启动 Gazebo + ArduPilot SITL + mavlink-router（全部在 WSL2 内，127.0.0.1 通信）
 # 用法: bash /root/start_sim.sh [世界名]
 #   世界名可选: iris_vision(默认，带视觉识别靶标) / iris_runway / iris_warehouse / zephyr_runway
 
@@ -18,7 +18,7 @@ echo "=========================================="
 # ---------- 清理旧进程 ----------
 pkill -f "gz sim" 2>/dev/null
 pkill -f "arducopter" 2>/dev/null
-pkill -f "mavproxy.py --master" 2>/dev/null
+pkill -f "mavlink-routerd" 2>/dev/null
 sleep 3
 
 export GZ_SIM_SYSTEM_PLUGIN_PATH=/usr/local/lib/ardupilot_gazebo
@@ -68,27 +68,32 @@ if ! pgrep -f "bin/arducopter" > /dev/null 2>&1; then
 fi
 echo "  OK (PID $(pgrep -f 'bin/arducopter' | head -1))"
 
-# ---------- 3. MAVProxy ----------
+# ---------- 3. mavlink-router ----------
+# 2026-11-30 与真机对齐：仿真也用 mavlink-router（真机 Pi 上同一个守护进程），
+# 不再用 mavproxy。SITL 的 5760 是 TCP server，router 作 TCP 客户端连入；
+# 出口用 UDP normal 主动发：Windows 地面站 14550 + 本机伴飞端 14560。
 WIN_GW=$(ip route | awk '/^default/ {print $3; exit}')
-echo "[3/3] 启动 MAVProxy，遥测转发到 Windows ${WIN_GW}:14550 ..."
-setsid nohup mavproxy.py --master=tcp:127.0.0.1:5760 \
-  --out=udp:${WIN_GW}:14550 \
-  --out=udp:127.0.0.1:14560 \
-  --daemon \
-  > /root/mavproxy.log 2>&1 < /dev/null &
-sleep 8
+echo "[3/3] 启动 mavlink-router，遥测转发到 Windows ${WIN_GW}:14550 ..."
+setsid nohup mavlink-routerd \
+  -t 0 \
+  -p 127.0.0.1:5760 \
+  -e "${WIN_GW}:14550" \
+  -e 127.0.0.1:14560 \
+  -g info \
+  > /root/mavrouter.log 2>&1 < /dev/null &
+sleep 5
 
-if pgrep -f "mavproxy.py --master" > /dev/null 2>&1; then
-  echo "  OK (PID $(pgrep -f 'mavproxy.py --master' | head -1))"
+if pgrep -f "mavlink-routerd" > /dev/null 2>&1; then
+  echo "  OK (PID $(pgrep -f 'mavlink-routerd' | head -1))"
 else
-  echo "  !! MAVProxy 未启动，查看 /root/mavproxy.log"
-  tail -5 /root/mavproxy.log
+  echo "  !! mavlink-router 未启动，查看 /root/mavrouter.log"
+  tail -5 /root/mavrouter.log
 fi
 
 echo ""
 echo "----------- 就绪 -----------"
 echo " QGC 连接:  udp://0.0.0.0:14550"
-echo " 日志文件:  /root/gz.log  /root/sitl.log  /root/mavproxy.log"
+echo " 日志文件:  /root/gz.log  /root/sitl.log  /root/mavrouter.log"
 echo " 停止仿真:  bash /root/stop_sim.sh"
 echo " Gazebo 窗口若被遮挡，Alt+Tab 切换"
 echo "----------------------------"
