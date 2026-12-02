@@ -167,7 +167,10 @@ QAbstractNetworkCache *g_tileCache = nullptr;
 QAbstractNetworkCache *sharedTileCache()
 {
     if (!g_tileCache) {
-        auto *disk = new QNetworkDiskCache(qApp);
+        // backend 不挂父对象：它由 LockedDiskCache 独占持有并在析构里释放。
+        // 曾同时把 qApp 设为 backend 的父对象，导致 qApp 先删 backend、
+        // wrapper 析构再 delete 一次（正常退出即堆破坏）。
+        auto *disk = new QNetworkDiskCache(nullptr);
         disk->setCacheDirectory(QStandardPaths::writableLocation(
                                     QStandardPaths::CacheLocation)
                                 + QStringLiteral("/tiles"));
@@ -267,6 +270,13 @@ int main(int argc, char *argv[])
     QObject::connect(&videoStream, &VideoController::logMessage,
                      [](const QString &line) { qInfo() << qPrintable(line); });
 
+    // 录像回放（2026-10-27 视频回放功能）：录制器组合在 videoStream
+    // 里（videoStream.recorder），回放控制器独立装配（隔离原则：
+    // 回放链路故障不影响实时图传）。
+    // 与 videoStream 同理声明在 engine 之前：栈析构逆序保证 engine（及其
+    // 拥有的 PlaybackImageProvider）先死，provider 不会摸到悬垂的 controller。
+    PlaybackController playback;
+
     // NAM 工厂：声明在 engine 之前（栈析构逆序 → factory 比 engine 后死）。
     // 必须在 engine.load() 之前安装：QML 的 Image 网络请求是在引擎初始化时
     // 取用该工厂的，装晚了就不生效。栈对象——引擎文档明确不接管工厂所有权，
@@ -305,10 +315,8 @@ int main(int argc, char *argv[])
     RcInput rcInput;
     engine.rootContext()->setContextProperty("rcInput", &rcInput);
 
-    // 录像回放（2026-10-27 视频回放功能）：录制器组合在 videoStream
-    // 里（videoStream.recorder），回放控制器独立装配（隔离原则：
-    // 回放链路故障不影响实时图传）
-    PlaybackController playback;
+    // 回放控制器的上下文属性与图像 provider 注册（对象本身已在 engine
+    // 之前声明，见上方注释）
     engine.rootContext()->setContextProperty("playback", &playback);
     engine.addImageProvider(QStringLiteral("playback"),
                             playback.createImageProvider());

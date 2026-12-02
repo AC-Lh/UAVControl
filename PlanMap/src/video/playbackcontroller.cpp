@@ -37,6 +37,12 @@ public:
     QImage requestImage(const QString &, QSize *size,
                         const QSize &) override
     {
+        // 退出序列里 engine 可能先于 controller 析构，provider 仍会收到
+        // 一次 requestImage（QML 渲染线程）——判空避免悬垂访问
+        if (!m_controller) {
+            if (size) *size = QSize();
+            return QImage();
+        }
         const QImage img = m_controller->frame();
         if (size) *size = img.size();
         return img;
