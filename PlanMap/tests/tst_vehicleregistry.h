@@ -9,6 +9,8 @@ private slots:
     void createsOneStatePerSysid();
     void firstHeartbeatBecomesCurrent();
     void ignoresGroundStationHeartbeat();
+    // 伴飞端/机载计算机心跳不得抢占当前机（2026-12-02 审查 S-07）
+    void nonAutopilotHeartbeatDoesNotBecomeCurrent();
     void expiresDataForEveryVehicle();
     void vehiclesAreDestroyedWithRegistry();
     void silentVehicleIsRemovedAfterGracePeriod();

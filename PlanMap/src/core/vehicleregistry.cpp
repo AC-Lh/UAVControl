@@ -5,6 +5,26 @@
 
 #include <QDebug>
 
+namespace {
+
+// 当前机只认"飞控心跳"：伴飞端/机载计算机/地面站也会发心跳，若按先到
+// 先得抢占 current，界面会指向一个空状态机且因其心跳不停永不回收
+//（2026-12-02 审查 S-07）。
+bool heartbeatLooksLikeAutopilot(const mavlink_message_t &msg)
+{
+    if (msg.msgid != MAVLINK_MSG_ID_HEARTBEAT) {
+        return false;
+    }
+    const uint8_t type = mavlink_msg_heartbeat_get_type(&msg);
+    const uint8_t autopilot = mavlink_msg_heartbeat_get_autopilot(&msg);
+    if (autopilot == MAV_AUTOPILOT_INVALID) {
+        return false;
+    }
+    return type != MAV_TYPE_GCS && type != MAV_TYPE_ONBOARD_CONTROLLER;
+}
+
+} // namespace
+
 VehicleRegistry::VehicleRegistry(QObject *parent)
     : QObject(parent)
 {
@@ -158,7 +178,7 @@ void VehicleRegistry::handleMessage(const mavlink_message_t &msg,
 
     state->handleMessage(msg);
 
-    if (!m_current && msg.msgid == MAVLINK_MSG_ID_HEARTBEAT) {
+    if (!m_current && heartbeatLooksLikeAutopilot(msg)) {
         m_current = state;
         qInfo() << "[Registry] current vehicle -> sysid" << state->sysid();
         emit currentChanged();

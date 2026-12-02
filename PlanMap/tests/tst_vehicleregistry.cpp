@@ -59,6 +59,22 @@ void TestVehicleRegistry::ignoresGroundStationHeartbeat()
     QVERIFY(registry.vehicle(255) == nullptr);
 }
 
+void TestVehicleRegistry::nonAutopilotHeartbeatDoesNotBecomeCurrent()
+{
+    // 伴飞端（sysid 252）以 GCS 类型 + autopilot INVALID 发 1Hz 心跳：
+    // 它先上线时不能把 current 抢走，否则界面全空且永不回收
+    VehicleRegistry registry;
+    mavlink_message_t companion{};
+    mavlink_msg_heartbeat_pack(252, 191, &companion, MAV_TYPE_GCS,
+                               MAV_AUTOPILOT_INVALID, 0, 0, 0);
+    registry.handleMessage(companion);
+    QVERIFY(registry.current() == nullptr);
+
+    // 飞控心跳随后到达：当前机必须是飞控
+    registry.handleMessage(heartbeat(1));
+    QCOMPARE(registry.current(), registry.vehicle(1));
+}
+
 void TestVehicleRegistry::expiresDataForEveryVehicle()
 {
     VehicleRegistry registry;
