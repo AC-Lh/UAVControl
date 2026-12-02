@@ -49,8 +49,14 @@ TileDownloader::TileDownloader(QAbstractNetworkCache *sharedCache,
     // 公开 CDN，证书异常时以可用性优先，显式忽略并留日志
     connect(&m_nam, &QNetworkAccessManager::sslErrors, this,
             [](QNetworkReply *reply, const QList<QSslError> &errors) {
-        qWarning() << "[SSL] tile download cert issue ignored, errors ="
-                   << errors.count();
+        const QUrl url = reply->url();
+        if (!TileDownloader::sslErrorsIgnorable(url, errors)) {
+            qWarning() << "[SSL] tile cert refused for" << url.host()
+                       << (errors.isEmpty() ? QString()
+                                            : errors.first().errorString());
+            return;   // 不忽略 → 请求失败，走既有失败/重试路径
+        }
+        qWarning() << "[SSL] tile cert issue ignored for" << url.host();
         reply->ignoreSslErrors();
     });
     m_paceTimer.setSingleShot(true);
@@ -64,6 +70,45 @@ TileDownloader::TileDownloader(QAbstractNetworkCache *sharedCache,
     m_retryTimer.setSingleShot(true);
     connect(&m_retryTimer, &QTimer::timeout,
             this, &TileDownloader::downloadNext);
+}
+
+bool TileDownloader::sslErrorsIgnorable(const QUrl &url,
+                                        const QList<QSslError> &errors)
+{
+    static const QStringList kHosts = {
+        QStringLiteral("autonavi.com"),
+        QStringLiteral("amap.com"),
+        QStringLiteral("bing.com"),
+        QStringLiteral("virtualearth.net"),
+        QStringLiteral("google.com"),
+        QStringLiteral("googleapis.com"),
+        QStringLiteral("gstatic.com"),
+        QStringLiteral("tianditu.gov.cn")
+    };
+    const QString host = url.host().toLower();
+    bool hostAllowed = false;
+    for (const QString &suffix : kHosts) {
+        if (host == suffix
+                || host.endsWith(QLatin1Char('.') + suffix)) {
+            hostAllowed = true;
+            break;
+        }
+    }
+    if (!hostAllowed) {
+        return false;
+    }
+    for (const QSslError &error : errors) {
+        switch (error.error()) {
+        case QSslError::CertificateExpired:
+        case QSslError::CertificateNotYetValid:
+        case QSslError::SelfSignedCertificate:
+        case QSslError::SelfSignedCertificateInChain:
+            break;   // 现场时间漂移/自签节点：可用性优先
+        default:
+            return false;   // 主机名不符、链被替换等：直接失败
+        }
+    }
+    return true;
 }
 
 TileDownloader::TileRange TileDownloader::rangeForRadius(double lat, double lon,
@@ -255,10 +300,18 @@ void TileDownloader::downloadNext()
 
             // 内容校验：200 但非图片 = 服务端异常页 —— QNAM 已把它写进共享缓存，
             // 必须立即 remove，否则显示层 PreferCache 命中即用、不重下，坏数据永久呈现。
-            const bool ok = reply->error() == QNetworkReply::NoError
+            bool ok = reply->error() == QNetworkReply::NoError
                 && isTileContentOk(reply->header(QNetworkRequest::ContentTypeHeader)
                                        .toString(),
                                    reply->bytesAvailable());
+            // 落盘校验（S-19）：网络成功 ≠ 写进磁盘。缓存目录不可写/磁盘满时
+            // QNetworkDiskCache 静默失败，界面却会显示"离线包已就绪"
+            if (ok && m_nam.cache() && !m_nam.cache()->metaData(url).isValid()) {
+                ok = false;
+                qWarning("[Tiles] cache write missed z=%d x=%d y=%d",
+                         m_queue.at(m_index).z, m_queue.at(m_index).x,
+                         m_queue.at(m_index).y);
+            }
             if (!ok && reply->error() == QNetworkReply::NoError
                 && m_nam.cache()) {
                 m_nam.cache()->remove(url);

@@ -197,8 +197,14 @@ public:
         // 地图可用性优先——显式忽略并留日志
         QObject::connect(nam, &QNetworkAccessManager::sslErrors, nam,
                          [](QNetworkReply *reply, const QList<QSslError> &errors) {
-            qWarning() << "[SSL] tile request cert issue ignored, errors ="
-                       << errors.count();
+            const QUrl url = reply->url();
+            if (!TileDownloader::sslErrorsIgnorable(url, errors)) {
+                qWarning() << "[SSL] tile cert refused for" << url.host()
+                           << (errors.isEmpty() ? QString()
+                                                : errors.first().errorString());
+                return;   // 不忽略：请求失败并进入显示层失败计数
+            }
+            qWarning() << "[SSL] tile cert issue ignored for" << url.host();
             reply->ignoreSslErrors();
         });
         return nam;

@@ -1,8 +1,10 @@
 #pragma once
 
 #include <QAbstractNetworkCache>
+#include <QList>
 #include <QNetworkAccessManager>
 #include <QObject>
+#include <QSslError>
 #include <QTimer>
 #include <QUrl>
 #include <QVector>
@@ -72,6 +74,12 @@ public:
     // 高德限流/封禁时可能返回 200 + HTML/JSON 错误页 —— QNAM 会把 200
     // 自动写入共享缓存，显示层 PreferCache 命中即用、不重下，坏数据就永久呈现。
     static bool isTileContentOk(const QString &contentType, qint64 bytes);
+
+    // 瓦片源 SSL 例外策略（2026-12-02 审查 S-21）：只有白名单图源主机 +
+    // 已知现场场景（证书过期/未生效、自签名/链内自签名）才允许忽略证书
+    // 错误；主机名不符/证书链被替换等一律失败并记录，防中间人篡改底图。
+    // 显示层（main.cpp 的 NAM）与离线包下载共用同一策略。
+    static bool sslErrorsIgnorable(const QUrl &url, const QList<QSslError> &errors);
 
     // Web Mercator 换算（与 main.qml lngToPixelX/latToPixelY 同公式）。
     // 独立成静态方法便于单测。
