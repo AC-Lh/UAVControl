@@ -525,6 +525,24 @@ void TestVehicleState::computesHomeDistanceAndBearing()
     QVERIFY(qAbs(state.property("homeBearing").toDouble() - 90.0) < 0.01);
 }
 
+void TestVehicleState::homeNavigationInvalidatesWhenPositionStale()
+{
+    // Home 卡有效性 = homeValid && positionValid。位置过期后必须翻假并通知；
+    // 原实现先赋值再比较，翻转判据恒假，QML 卡片会一直停在旧距离/方位
+    VehicleState state;
+    state.setStaleTimeoutMs(20);
+    state.handleMessage(homeMessage());
+    state.handleMessage(positionMessage());
+    QVERIFY(state.homeNavigationValid());
+
+    QSignalSpy navSpy(&state, &VehicleState::homeNavigationChanged);
+    QTest::qWait(60);
+    state.expireStaleData();
+
+    QVERIFY(!state.homeNavigationValid());
+    QCOMPARE(navSpy.count(), 1);
+}
+
 void TestVehicleState::zeroCoordinateHomePacketIsRejected()
 {
     // 零坐标哨兵（2026-10-26 评审 M2）：ArduPilot 无 EKF 原点时 home=(0,0)，

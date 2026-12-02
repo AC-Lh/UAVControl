@@ -516,7 +516,6 @@ void VehicleState::handleMessage(const mavlink_message_t &msg)
         m_homeLat = home.latitude / 1.0e7;
         m_homeLon = home.longitude / 1.0e7;
         m_homeValid = true;
-        m_homeAge.start();
         emit homeChanged();
         updateHomeNavigation();
         break;
@@ -611,6 +610,9 @@ void VehicleState::markAttitudeStale()
 void VehicleState::updateHomeNavigation()
 {
     const bool valid = m_homeValid && m_positionValid;
+    // 必须在赋值前取旧值：先写 m_homeNavigationValid 再比较会让翻转判据恒假，
+    // 位置失效后 homeNavigationChanged 永不发射，Home 卡停留在旧读数
+    const bool wasValid = m_homeNavigationValid;
     double distance = m_homeDistance;
     double bearing = m_homeBearing;
     if (valid) {
@@ -638,7 +640,7 @@ void VehicleState::updateHomeNavigation()
     // 无条件 emit 会让 QML 指北针绑定每秒重算十次。valid 翻转必发；
     // valid 期间距离 0.1m / 方位 0.5° 阈值内视为未变
     const double dBearing = std::abs(bearing - m_homeBearing);
-    const bool changed = m_homeNavigationValid != valid
+    const bool changed = wasValid != valid
         || (valid && (std::abs(distance - m_homeDistance) > 0.1
                       || qMin(dBearing, 360.0 - dBearing) > 0.5));
     if (changed) {

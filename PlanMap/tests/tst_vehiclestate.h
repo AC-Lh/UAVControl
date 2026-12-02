@@ -25,6 +25,8 @@ private slots:
     void navControllerOutputUpdatesTarget();
     void navigationTargetBecomesStale();
     void computesHomeDistanceAndBearing();
+    // Home 卡有效性的翻转必须发通知（2026-12-02 审查 S-01：原判据恒假）
+    void homeNavigationInvalidatesWhenPositionStale();
     void zeroCoordinateHomePacketIsRejected();
     void staleAttitudeBecomesInvalid();
     void staleNavigationBecomesInvalid();

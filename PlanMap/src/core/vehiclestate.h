@@ -446,8 +446,10 @@ private:
 
     double m_homeLat = 0.0;
     double m_homeLon = 0.0;
+    // HOME_POSITION 是边沿消息（仅 Home 变化时下发），不做 stale 过期：
+    // 过期会误伤长时间静止的 Home（见 tst_vehiclestate homeRemainsValidWithoutRepeat）。
+    // Home 卡的有效性由 homeValid && positionValid 派生，位置失效即翻假。
     bool m_homeValid = false;
-    QElapsedTimer m_homeAge;
 
     bool m_homeNavigationValid = false;
     double m_homeDistance = 0.0;
