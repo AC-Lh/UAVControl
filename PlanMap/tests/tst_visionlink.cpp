@@ -74,6 +74,27 @@ void TestVisionLink::startAndAbortSendProtocolLines()
     QCOMPARE(harness.readLine(), QStringLiteral("ABORT"));
 }
 
+void TestVisionLink::offlineAbortIsQueuedAndResentOnReconnect()
+{
+    // 声明顺序必须 harness 在前、link 在后：栈析构逆序保证 link 先于
+    // 替身析构（Qt 5.12 下 server 删仍连接的 peer 会堆校验崩溃）
+    Harness harness;
+    VisionLink link;
+    // 端口 1 无监听：保持离线
+    link.setEndpoint(QStringLiteral("127.0.0.1:1"));
+    QTest::qWait(50);
+    QVERIFY(!link.isConnected());
+
+    link.abortVision();
+    QVERIFY(link.lastMessage().contains(QStringLiteral("未连接")));
+
+    harness.accept(link);
+    QTRY_VERIFY_WITH_TIMEOUT(harness.peer->bytesAvailable() > 0, 3000);
+    QCOMPARE(QString::fromUtf8(harness.peer->readLine()).trimmed(),
+             QStringLiteral("ABORT"));
+    QVERIFY(link.lastMessage().contains(QStringLiteral("补发")));
+}
+
 // 说明：PHASE/DONE 的"服务端→客户端"解析用例未纳入。Qt 5.12(MinGW) 下
 // 测试替身 QTcpServer 析构删除仍带读缓冲的 peer 会触发堆校验 fastfail
 //（gdb 栈：~QTcpServer → ~QTcpSocket → disconnectFromHost），与产品路径

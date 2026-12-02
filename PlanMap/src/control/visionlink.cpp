@@ -92,6 +92,13 @@ void VisionLink::onConnected()
 {
     qInfo() << "[VISION] 伴飞服务已连接" << m_endpoint;
     m_phase = QStringLiteral("IDLE");
+    // 断线期间积压的 ABORT 优先补发（逃生动作不能因为一次断线丢失）
+    if (m_abortPending) {
+        m_abortPending = false;
+        if (sendLine(QByteArrayLiteral("ABORT"))) {
+            m_last = QStringLiteral("已补发：中止");
+        }
+    }
     emit changed();
 }
 
@@ -112,41 +119,56 @@ void VisionLink::onSocketError()
     }
 }
 
-void VisionLink::sendLine(const QByteArray &line)
+bool VisionLink::sendLine(const QByteArray &line)
 {
     if (m_socket.state() != QAbstractSocket::ConnectedState) {
         connectToService();
-        return;
+        return false;
     }
-    m_socket.write(line + '\n');
+    if (m_socket.write(line + '\n') < 0) {
+        return false;
+    }
     m_socket.flush();
+    return true;
 }
 
 void VisionLink::startVisionLanding()
 {
+    if (!sendLine(QByteArrayLiteral("START"))) {
+        m_last = QStringLiteral("未连接：开始指令未发送");
+        emit changed();
+        return;
+    }
     m_last = QStringLiteral("已下发：开始视觉降落");
     m_taskSeconds = 0;
     m_taskClock.start();
     m_tick.start();
     emit changed();
-    sendLine(QByteArrayLiteral("START"));
 }
 
 void VisionLink::startReturnDocking()
 {
+    if (!sendLine(QByteArrayLiteral("RETURN"))) {
+        m_last = QStringLiteral("未连接：返航入槽指令未发送");
+        emit changed();
+        return;
+    }
     m_last = QStringLiteral("已下发：返航入槽");
     m_taskSeconds = 0;
     m_taskClock.start();
     m_tick.start();
     emit changed();
-    sendLine(QByteArrayLiteral("RETURN"));
 }
 
 void VisionLink::abortVision()
 {
-    m_last = QStringLiteral("已下发：中止");
+    if (sendLine(QByteArrayLiteral("ABORT"))) {
+        m_last = QStringLiteral("已下发：中止");
+    } else {
+        m_abortPending = true;
+        m_last = QStringLiteral("未连接：中止指令未发送，重连后补发");
+    }
     emit changed();
-    sendLine(QByteArrayLiteral("ABORT"));
 }
 
 void VisionLink::onReadyRead()

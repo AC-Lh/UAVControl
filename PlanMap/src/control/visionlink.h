@@ -73,7 +73,9 @@ private slots:
     void onSocketError();
 
 private:
-    void sendLine(const QByteArray &line);
+    // 返回是否真正写出：未连接时返回 false（调用方必须据此改写提示，
+    // 不能先报"已下发"再丢弃命令——2026-12-02 审查 S-06）
+    bool sendLine(const QByteArray &line);
     void handleLine(const QString &line);
     void splitEndpoint(QString *host, quint16 *port) const;
 
@@ -86,6 +88,8 @@ private:
     QElapsedTimer m_taskClock;
     int m_taskSeconds = 0;
     QString m_last;
+    // 断线期间收到的 ABORT：中止是逃生动作，不能丢——重连成功后补发一次
+    bool m_abortPending = false;
     double m_alt;
     double m_err;
     double m_range;
