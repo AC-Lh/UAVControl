@@ -55,6 +55,11 @@ Rectangle {
 
     // ---- 注入（实例化处绑定）----
     property var store: null              // Qt.labs.settings 对象（落盘真相）
+    // 无边框窗口左端豁免带（S-08）：按「‹ 返回」实际右缘计算，随
+    // screenScale 缩放——固定 96px 在 1.4 档会被放大的按钮越过，
+    // 落在 HTCAPTION 拖动区里的点击会被系统消费。main.qml 打开本页时读取。
+    readonly property real captionExcludeLeft:
+        backButton.mapToItem(null, backButton.width, 0).x
     property var currentVehicle: null     // 当前在控飞机（main.qml 注入，传感器兼容面板只读）
     // EKF 位定义（2026-11-13 飞控核心卡迁入）：单一真相在 main.qml
     // root.ekfCellDefs，本页只消费——不复制位表（防两处漂移）
@@ -302,6 +307,7 @@ Rectangle {
             spacing: Theme.spaceMD
 
             ActionButton {
+                id: backButton
                 text: "‹ 返回"
                 implicitHeight: Math.round(28 * Theme.screenScale)
                 font.pixelSize: Theme.fontBody

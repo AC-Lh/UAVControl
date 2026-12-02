@@ -40,8 +40,9 @@ public:
     // 标题栏左端排除区宽度（逻辑像素）：设置页等全窗覆盖层若把可交互
     // 按钮放在窗口左上角（如设置页"‹ 返回"），落在拖动区内的点击会被
     // 系统消费，必须豁免。主界面顶栏左端对应区域为 logo/标题（非交互），
-    // 拖动区损失可忽略
-    void setCaptionExcludeLeft(int logicalPx) { m_excludeLeft = logicalPx; }
+    // 拖动区损失可忽略。
+    // Q_INVOKABLE：豁免带必须按实际控件右缘动态设置（2026-12-02 审查 S-08）
+    Q_INVOKABLE void setCaptionExcludeLeft(int logicalPx) { m_excludeLeft = logicalPx; }
     // 边缘缩放命中带宽度（逻辑像素）
     void setResizeBorder(int logicalPx) { m_resizeBorder = logicalPx; }
 

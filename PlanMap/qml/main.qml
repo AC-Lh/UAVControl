@@ -1143,6 +1143,21 @@ ApplicationWindow {
         framelessHelper.setCaptionExcludeRight(width)
     }
 
+    // 左端豁免带（S-08，2026-12-02 审查）：主界面按顶栏"链路丢失/未连接 ·
+    // 点击重启"可点文本的实际右缘计算；设置页覆盖时按「‹ 返回」右缘计算
+    //（后者随 screenScale 缩放，固定 96px 在 1.4 档会被按钮越过）。
+    function syncCaptionExcludeLeft() {
+        if (typeof framelessHelper === "undefined") return
+        var left = 0
+        if (settingsPage.visible) {
+            left = Math.round(settingsPage.captionExcludeLeft)
+        } else if (linkStatusText.restartable) {
+            left = Math.round(linkStatusText.mapToItem(
+                                  null, linkStatusText.width, 0).x)
+        }
+        framelessHelper.setCaptionExcludeLeft(left)
+    }
+
     // 传感器健康摘要（2026-10-19 设计图对齐：告警条右端速读）。
     // 返回 [文本, 全正常]：EKF2 核心位判据与详情页 EKF 行同一语义
     // （bit0-6 全 1 = 收敛）；罗盘/GPS 按 name 匹配 SYS_STATUS 健康列表
@@ -2533,6 +2548,7 @@ ApplicationWindow {
                         color: Theme.textPrimary
                     }
                     Text {
+                        id: linkStatusText
                         // 链路状态用"符号 + 文字"双重编码，不靠颜色单独表意。
                         // 丢失/未连接态可点 = 一键重启全部链路（critique 控制项
                         // 3 分，应激场景少翻层）。2026-10-26 路线 B 多链路：
@@ -2558,6 +2574,11 @@ ApplicationWindow {
                         Keys.onReturnPressed: if (restartable) linkManager.restartAll()
                         Keys.onEnterPressed: if (restartable) linkManager.restartAll()
                         Keys.onSpacePressed: if (restartable) linkManager.restartAll()
+                        // 左端豁免带随可点文本的实际右缘变化（S-08）：固定 96px
+                        // 时"链路丢失 · 点击重启"整块落在 HTCAPTION 拖动区里
+                        onWidthChanged: root.syncCaptionExcludeLeft()
+                        onXChanged: root.syncCaptionExcludeLeft()
+                        onRestartableChanged: root.syncCaptionExcludeLeft()
 
                         MouseArea {
                             anchors.fill: parent
@@ -7992,10 +8013,17 @@ exit: PopupExitTransition { }
     // property "chartExporter"，直接写 `chartExporter: chartExporter` 是
     // 自引用绑定环（2026-11-13 曲线配置迁设置页时按 playback 的坑预防）
     readonly property var chartExporterRef: chartExporter
+    // 屏幕分档变化（uiScale 绑定写入 Theme.screenScale）时重算左端豁免带：
+    // 设置页返回按钮宽度随 screenScale 缩放（S-08）
+    Connections {
+        target: Theme
+        onScreenScaleChanged: root.syncCaptionExcludeLeft()
+    }
     SettingsPage {
         id: settingsPage
         anchors.fill: parent
         z: 60
+        onVisibleChanged: root.syncCaptionExcludeLeft()
         store: appSettings
         currentVehicle: root.vehicle
         // 视觉伴飞端连接态（设置页「图传」分类的视觉地址行只做回显）
