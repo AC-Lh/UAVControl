@@ -12,9 +12,23 @@
 #include <libavcodec/avcodec.h>
 #endif
 
+// 码流枚举漂移守卫（S-30）：Depacketizer / AvDecoder / Recorder 三处枚举
+// 目前同构，转换点按名字桥接；编号一旦漂移，任何残留的 int 转换都会静默
+// 走错分支——这里让漂移在编译期就失败
+static_assert(int(RtpDepacketizer::H264) == int(AvDecoder::H264)
+              && int(RtpDepacketizer::H265) == int(AvDecoder::H265)
+              && int(RtpDepacketizer::AAC) == int(AvDecoder::AAC),
+              "video codec enums drifted: update conversion sites");
+static_assert(int(VideoRecorder::CodecH264) == int(RtpDepacketizer::H264)
+              && int(VideoRecorder::CodecH265) == int(RtpDepacketizer::H265),
+              "recorder codec enum drifted: update onFrame call");
+
 namespace {
 const int kReconnectBaseMs = 2000;
 const int kReconnectCapMs = 30000;
+// 无帧看门狗阈值（S-29）：首次帧前允许连接/握手占用同一窗口，
+// 5s 覆盖 RTSP DESCRIBE/SETUP 与 SRT 握手；首帧后 5s 无新帧即判断流
+const int kNoFrameTimeoutMs = 5000;
 }
 
 VideoController::VideoController(QObject *parent)
@@ -76,6 +90,23 @@ VideoController::VideoController(QObject *parent)
     m_reconnectTimer.setSingleShot(true);
     connect(&m_reconnectTimer, &QTimer::timeout,
             this, &VideoController::attemptReconnect);
+
+    // 无帧看门狗（S-29）：画面冻结/推流停发时状态不能一直停在"已连接"。
+    // 首帧到达前用 start 时刻做宽限起点，首帧后改用最近解码时间。
+    m_frameWatchdog.setInterval(1000);
+    connect(&m_frameWatchdog, &QTimer::timeout, this, [this]() {
+        if (m_userStopped || m_reconnectTimer.isActive())
+            return;
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        const qint64 base = m_lastFrameMs > 0 ? m_lastFrameMs : m_watchdogStartMs;
+        if (base <= 0 || now - base < kNoFrameTimeoutMs)
+            return;
+        finishFailure(m_lastFrameMs > 0
+            ? QStringLiteral("图传中断：%1 秒无新画面")
+                  .arg(kNoFrameTimeoutMs / 1000)
+            : QStringLiteral("图传无画面：%1 秒未解码出帧")
+                  .arg(kNoFrameTimeoutMs / 1000));
+    });
 
     // ---- RTSP 信令事件 ----
     connect(m_rtsp, &RtspClient::logMessage, this, [this](const QString &line) {
@@ -226,6 +257,7 @@ VideoController::VideoController(QObject *parent)
         ++m_frameId;
         ++m_frameCount;
         m_frameTimesMs.append(QDateTime::currentMSecsSinceEpoch());
+        m_lastFrameMs = QDateTime::currentMSecsSinceEpoch();
         if (m_statusText != QStringLiteral("已连接")) {
             m_statusText = QStringLiteral("已连接");
             emit stateChanged();
@@ -271,20 +303,20 @@ QString VideoController::transportText() const
 
 void VideoController::setTransportText(const QString &text)
 {
-    m_transport = text.compare(QStringLiteral("udp"), Qt::CaseInsensitive) == 0
-        ? RtspClient::UdpUnicast : RtspClient::TcpInterleaved;
+    const RtspClient::Transport next =
+        text.compare(QStringLiteral("udp"), Qt::CaseInsensitive) == 0
+            ? RtspClient::UdpUnicast : RtspClient::TcpInterleaved;
+    if (next == m_transport)
+        return;
+    m_transport = next;
+    emit transportChanged();
 }
 
-int VideoController::bitrateKbps()
+int VideoController::bitrateKbps() const
 {
+    // 只读：窗口修剪已下沉到喂包路径（bytesReceived）与 1s 统计定时器，
+    // getter 不得带副作用（QML 绑定重算会改数据，2026-12-02 审查 S-29）
     if (m_srtMode) {
-        // SRT 模式：1s 字节滑动窗（无 RTP 序号统计可依赖）
-        const qint64 cutoff = QDateTime::currentMSecsSinceEpoch() - 1000;
-        while (!m_srtRateTimesMs.isEmpty() && m_srtRateTimesMs.first() < cutoff) {
-            m_srtRateTotal -= m_srtRateBytes.first();
-            m_srtRateTimesMs.removeFirst();
-            m_srtRateBytes.removeFirst();
-        }
         return int(m_srtRateTotal * 8 / 1000);
     }
     return m_rtp->bitrateKbps();
@@ -318,7 +350,7 @@ QImage VideoController::frame() const
     return m_frame;
 }
 
-int VideoController::decodeFps()
+int VideoController::decodeFps() const
 {
     return m_frameTimesMs.size();
 }
@@ -332,7 +364,7 @@ bool VideoController::decoderAvailable() const
 #endif
 }
 
-bool VideoController::rtpActive()
+bool VideoController::rtpActive() const
 {
     return m_rtp->hasStream();
 }
@@ -367,6 +399,10 @@ void VideoController::start(const QUrl &url)
     m_url = target;
     m_srtMode = isSrt || isUdp;
     m_statusText = QStringLiteral("连接中…");
+    // 看门狗重新计时：首帧前的宽限从本次 start 起算（S-29）
+    m_lastFrameMs = 0;
+    m_watchdogStartMs = QDateTime::currentMSecsSinceEpoch();
+    m_frameWatchdog.start();
     emit stateChanged();
 
     // SRT / UDP 直收模式：FFmpeg 拉流直喂解码器（无 RTSP 信令）。udp:// 是
@@ -406,6 +442,7 @@ void VideoController::stop()
 {
     m_userStopped = true;
     m_reconnectTimer.stop();
+    m_frameWatchdog.stop();
     resetPipeline();
     m_rtsp->abortConnection();
     m_srt->stop(); // SRT 置停止标志（迟到信号由 bytesReceived 守卫过滤）
@@ -418,7 +455,11 @@ void VideoController::stop()
 
 void VideoController::clearFrame()
 {
-    m_frame = QImage();
+    {
+        // 渲染线程可能正在 requestImage 读 m_frame（S-29）
+        QMutexLocker locker(&m_frameMutex);
+        m_frame = QImage();
+    }
     m_frameCount = 0;
     m_frameTimesMs.clear();
     // frameId 是 QML 的 cache-buster（"image://video/<id>"）：复位为 0 可能
@@ -450,6 +491,7 @@ void VideoController::resetPipeline()
 
 void VideoController::finishFailure(const QString &message)
 {
+    m_frameWatchdog.stop();
     m_rtsp->abortConnection();
     m_srt->stop(); // SRT 通道同步收口（幂等）
     resetPipeline();

@@ -122,6 +122,22 @@ void TestVideoController::udpUrlUsesDirectReceiver()
     controller.stop();
 }
 
+void TestVideoController::transportPropertyNotifies()
+{
+    VideoController controller;
+    QSignalSpy spy(&controller, &VideoController::transportChanged);
+    QCOMPARE(controller.transportText(), QStringLiteral("tcp"));
+
+    controller.setTransportText(QStringLiteral("udp"));
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(controller.transportText(), QStringLiteral("udp"));
+
+    // 同值重复设置不得重复通知：QML 绑定重算不应被无变化写入抖动
+    controller.setTransportText(QStringLiteral("udp"));
+    QCOMPARE(spy.count(), 1);
+}
+
+
 void TestVideoController::stopDisablesReconnect()
 {
     RtspServerMock server;

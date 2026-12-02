@@ -37,7 +37,8 @@ class VideoController : public QObject
     Q_PROPERTY(QString sourceUrl READ sourceUrl WRITE setSourceUrl
                    NOTIFY sourceUrlChanged)
     // "tcp" / "udp"（传输模式，start 前设置）
-    Q_PROPERTY(QString transport READ transportText WRITE setTransportText)
+    Q_PROPERTY(QString transport READ transportText WRITE setTransportText
+                   NOTIFY transportChanged)
     // 每解出一帧 +1：QML Image 绑定 "image://video/<frameId>" 驱动重取
     Q_PROPERTY(quint64 frameId READ frameId NOTIFY frameIdChanged)
     Q_PROPERTY(int frameCount READ frameCount NOTIFY frameIdChanged)
@@ -66,14 +67,14 @@ public:
     void setTransportText(const QString &text);
     quint64 frameId() const { return m_frameId; }
     int frameCount() const { return m_frameCount; }
-    int bitrateKbps();
+    int bitrateKbps() const;
     double packetLossPercent() const;
     quint64 packetsReceived() const;
     quint64 packetsLost() const;
     double jitterMs() const;
-    int decodeFps();
+    int decodeFps() const;
     bool decoderAvailable() const;
-    bool rtpActive();
+    bool rtpActive() const;
     // 最新解码帧（无帧时空 QImage）。QML 渲染线程经 VideoImageProvider
     // 调用——与主线程写侧跨线程，M7（2026-10-26 评审）加锁
     QImage frame() const;
@@ -91,6 +92,7 @@ public:
 signals:
     void stateChanged();
     void sourceUrlChanged();
+    void transportChanged();
     void frameIdChanged();
     void statsChanged();
     // 解码出的视频帧（ImageProvider 之外，供全屏截图/测试用）
@@ -151,6 +153,12 @@ private:
 
     QTimer m_statsTimer;               // 1s 周期刷指标
     QTimer m_reconnectTimer;           // 重连退避
+    // 无帧看门狗（S-29）：推流停发时 av_read 可能长时间不返回/画面上冻，
+    // 只靠 SRT 的读超时不够（RTSP 链路没有等价兜底）。首次帧前的连接
+    // 宽限与首帧后的断流判据共用同一阈值。
+    QTimer m_frameWatchdog;
+    qint64 m_lastFrameMs = 0;          // 最近一次解码出帧（0 = 尚无）
+    qint64 m_watchdogStartMs = 0;      // 本次 start 时间（首帧前宽限起点）
     int m_reconnectAttempt = 0;
     QString m_lastFailure;
 };

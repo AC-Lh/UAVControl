@@ -17,4 +17,6 @@ private slots:
     void udpUrlUsesDirectReceiver();
     // stop() 之后不再自动重连
     void stopDisablesReconnect();
+    // transport 属性必须有 NOTIFY 且同值不重复通知（S-29）
+    void transportPropertyNotifies();
 };
