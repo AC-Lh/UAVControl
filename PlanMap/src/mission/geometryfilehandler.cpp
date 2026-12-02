@@ -23,8 +23,36 @@ bool itemFieldsValid(const QJsonObject &obj, const QString &type)
             && obj.contains(QStringLiteral("lon"))
             && coordOk(obj[QStringLiteral("lat")].toDouble(),
                        obj[QStringLiteral("lon")].toDouble());
-    if (type == QStringLiteral("line"))
-        return obj[QStringLiteral("linePath")].toArray().size() >= 2;
+    if (type == QStringLiteral("line")) {
+        // 线段必须逐点校验：其他类型都做了有限性/经纬度域检查，唯独 line
+        // 只看点数，NaN/越界坐标会直接进地图模型（2026-12-02 审查 S-20）
+        const QJsonArray path = obj[QStringLiteral("linePath")].toArray();
+        if (path.size() < 2)
+            return false;
+        for (const QJsonValue &value : path) {
+            double lat = 0.0;
+            double lon = 0.0;
+            if (value.isObject()) {
+                const QJsonObject p = value.toObject();
+                if (!p.contains(QStringLiteral("lat"))
+                        || !p.contains(QStringLiteral("lon")))
+                    return false;
+                lat = p.value(QStringLiteral("lat")).toDouble();
+                lon = p.value(QStringLiteral("lon")).toDouble();
+            } else if (value.isArray()) {
+                const QJsonArray p = value.toArray();
+                if (p.size() < 2)
+                    return false;
+                lat = p.at(0).toDouble();
+                lon = p.at(1).toDouble();
+            } else {
+                return false;
+            }
+            if (!coordOk(lat, lon))
+                return false;
+        }
+        return qIsFinite(obj.value(QStringLiteral("lineDistance")).toDouble());
+    }
     if (type == QStringLiteral("circle"))
         return obj[QStringLiteral("radius")].toDouble() > 0
             && obj.contains(QStringLiteral("centerLat"))

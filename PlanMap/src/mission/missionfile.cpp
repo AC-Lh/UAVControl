@@ -440,12 +440,20 @@ QVariantList MissionFile::loadPlan(const QString &droneKey, const QString &name)
             ++skipped;
             continue;
         }
+        // 类型必须先判 isDouble：对字符串/null 调 toDouble() 会静默得 0，
+        // "lat 变 0、lon 有效"的航点会被当合法接收（2026-12-02 审查 S-20）
+        if (!params.at(4).isDouble() || !params.at(5).isDouble()
+                || !params.at(6).isDouble()) {
+            ++skipped;
+            continue;
+        }
         const double lat = params.at(4).toDouble();
         const double lon = params.at(5).toDouble();
         const double alt = params.at(6).toDouble();
-        // (0,0) 是缺失占位，不是有效航点
+        // (0,0) 是缺失占位，不是有效航点；高度补合理域上限
         if (lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0
-                || (lat == 0.0 && lon == 0.0)) {
+                || (lat == 0.0 && lon == 0.0)
+                || !qIsFinite(alt) || alt < 0.0 || alt > 1000.0) {
             ++skipped;
             continue;
         }
