@@ -57,6 +57,10 @@ private:
     QStringList m_queue;               // 待试探 "port|baud" 队列
     QString m_probingPort;             // 试探中的口（空 = 空闲）
     int m_probingBaud = 0;
+    // 探测心跳的发送序列号状态：必须用 worker 本地 status，不能借道
+    // MAVLINK_COMM_0——pack() 内部固定用全局 COMM_0 的 current_tx_seq，
+    // 与主线程心跳/控制指令并发读改写会产生重复 seq（2026-12-02 审查 S-04）
+    mavlink_status_t m_txStatus{};
     bool m_enabled = false;
 };
 #endif

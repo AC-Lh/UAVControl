@@ -64,11 +64,24 @@ MavlinkLink::~MavlinkLink()
 {
 #ifdef HAVE_SERIALPORT
     // 停 worker 线程：quit 后 worker 经 finished→deleteLater 销毁，
-    // 指针必须置空（后续 stop()/setTransport 不得再访问悬垂对象）
+    // 指针必须置空（后续 stop()/setTransport 不得再访问悬垂对象）。
+    // wait 必须判结果：worker 可能阻塞在不可中断的串口 open 上，超时后
+    // ~QThread 对运行中线程会直接 qFatal（2026-12-02 审查 S-05）
     if (m_probeThread) {
         m_probeThread->quit();
-        m_probeThread->wait(3000);
+        if (!m_probeThread->wait(3000)) {
+            qWarning() << "[MAVLink] probe thread did not stop in 3000 ms;"
+                       << "terminating to avoid QThread destruction abort";
+            m_probeThread->terminate();
+            if (!m_probeThread->wait(1000)) {
+                // 仍无法收口：解除父子关系交给进程退出回收，宁可泄漏
+                // 也不能在析构链上触发 qFatal
+                qWarning() << "[MAVLink] probe thread still running; detaching";
+                m_probeThread->setParent(nullptr);
+            }
+        }
         m_probeWorker = nullptr;
+        m_probeThread = nullptr;
     }
 #endif
     stop();
@@ -541,10 +554,12 @@ bool MavlinkProbeWorker::probeStartCandidate(const QString &portName,
     // 没试探"与"试探了但没收到有效帧"（每个候选口一行 / 2s）
     qInfo() << "[MAVLink] autoconnect: probing" << portName << "@" << baudRate;
     // 立即发一帧 GCS 心跳：部分飞控 CDC 串口收到数据才开始回包；
-    // 数传电台透传同样需要 GCS 侧先有流量
+    // 数传电台透传同样需要 GCS 侧先有流量。
+    // 走 _pack_status + worker 本地 status：pack() 内部固定用 COMM_0 的
+    // 全局 current_tx_seq，与主线程并发会重复 seq（见头文件成员注释）
     mavlink_message_t hb{};
-    mavlink_msg_heartbeat_pack(255, 190, &hb, MAV_TYPE_GCS,
-                               MAV_AUTOPILOT_INVALID, 0, 0, 0);
+    mavlink_msg_heartbeat_pack_status(255, 190, &m_txStatus, &hb, MAV_TYPE_GCS,
+                                      MAV_AUTOPILOT_INVALID, 0, 0, 0);
     unsigned char buf[MAVLINK_MAX_PACKET_LEN] = {};
     const uint16_t len = mavlink_msg_to_send_buffer(buf, &hb);
     m_serial->write(reinterpret_cast<const char *>(buf), len);
