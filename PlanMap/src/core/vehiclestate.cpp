@@ -10,6 +10,28 @@
 
 namespace {
 
+// 球面距离（米）：Home 距离与轨迹去重共用同一实现（2026-12-02 审查 S-39）
+double haversineMeters(double lat1Deg, double lon1Deg,
+                       double lat2Deg, double lon2Deg)
+{
+    constexpr double kEarthRadiusM = 6371000.0;
+    const double lat1 = qDegreesToRadians(lat1Deg);
+    const double lat2 = qDegreesToRadians(lat2Deg);
+    const double dLat = lat2 - lat1;
+    const double dLon = qDegreesToRadians(lon2Deg - lon1Deg);
+    const double sinLatHalf = std::sin(dLat / 2.0);
+    const double sinLonHalf = std::sin(dLon / 2.0);
+    const double a = sinLatHalf * sinLatHalf
+        + std::cos(lat1) * std::cos(lat2) * sinLonHalf * sinLonHalf;
+    return kEarthRadiusM * 2.0 * std::atan2(std::sqrt(a), std::sqrt(1.0 - a));
+}
+
+// 过期判据统一入口（S-38）：valid && 计时器有效 && 超时
+bool staleExpired(const QElapsedTimer &age, bool valid, int timeoutMs)
+{
+    return valid && age.isValid() && age.elapsed() > timeoutMs;
+}
+
 // 稳定传感器顺序：UI 与测试都依赖此排列
 struct SensorHealthBit {
     quint32 bit;
@@ -651,18 +673,11 @@ void VehicleState::updateHomeNavigation()
     double distance = m_homeDistance;
     double bearing = m_homeBearing;
     if (valid) {
-        // 球面 haversine，R = 6371000 m；方位角 atan2 归一化到 [0, 360)
-        constexpr double kEarthRadiusM = 6371000.0;
+        // 球面 haversine（共用 haversineMeters）；方位角 atan2 归一化到 [0, 360)
+        distance = haversineMeters(m_homeLat, m_homeLon, m_lat, m_lon);
         const double lat1 = qDegreesToRadians(m_homeLat);
         const double lat2 = qDegreesToRadians(m_lat);
-        const double dLat = lat2 - lat1;
         const double dLon = qDegreesToRadians(m_lon - m_homeLon);
-        const double sinLatHalf = std::sin(dLat / 2.0);
-        const double sinLonHalf = std::sin(dLon / 2.0);
-        const double a = sinLatHalf * sinLatHalf
-            + std::cos(lat1) * std::cos(lat2) * sinLonHalf * sinLonHalf;
-        distance = kEarthRadiusM * 2.0
-            * std::atan2(std::sqrt(a), std::sqrt(1.0 - a));
         const double y = std::sin(dLon) * std::cos(lat2);
         const double x = std::cos(lat1) * std::sin(lat2)
             - std::sin(lat1) * std::cos(lat2) * std::cos(dLon);
@@ -700,18 +715,9 @@ void VehicleState::appendTrailPoint(double lat, double lon)
     // 不设阈值会让静止目标把缓冲灌满低价值点。
     if (!m_trail.isEmpty()) {
         const QVariantMap last = m_trail.last().toMap();
-        constexpr double kEarthRadiusM = 6371000.0;
-        const double lat1 = qDegreesToRadians(last.value(QStringLiteral("lat")).toDouble());
-        const double lat2 = qDegreesToRadians(lat);
-        const double dLat = lat2 - lat1;
-        const double dLon = qDegreesToRadians(lon
-            - last.value(QStringLiteral("lon")).toDouble());
-        const double sinLatHalf = std::sin(dLat / 2.0);
-        const double sinLonHalf = std::sin(dLon / 2.0);
-        const double a = sinLatHalf * sinLatHalf
-            + std::cos(lat1) * std::cos(lat2) * sinLonHalf * sinLonHalf;
-        const double distanceM = kEarthRadiusM * 2.0
-            * std::atan2(std::sqrt(a), std::sqrt(1.0 - a));
+        const double distanceM = haversineMeters(
+            last.value(QStringLiteral("lat")).toDouble(),
+            last.value(QStringLiteral("lon")).toDouble(), lat, lon);
         if (distanceM < 0.3) {
             return;
         }
@@ -868,57 +874,46 @@ QVariantList VehicleState::batteries() const
 
 void VehicleState::expireStaleData()
 {
-    if (m_navigationValid && m_navigationAge.isValid()
-        && m_navigationAge.elapsed() > m_staleTimeoutMs) {
+    if (staleExpired(m_navigationAge, m_navigationValid, m_staleTimeoutMs)) {
         m_navigationValid = false;
         emit navigationValidChanged();
         emit navigationChanged();
     }
-    if (m_throttleValid && m_throttleAge.isValid()
-        && m_throttleAge.elapsed() > m_staleTimeoutMs) {
+    if (staleExpired(m_throttleAge, m_throttleValid, m_staleTimeoutMs)) {
         m_throttleValid = false;
         emit throttleValidChanged();
     }
-    if (m_missionCurrentValid && m_missionCurrentAge.isValid()
-        && m_missionCurrentAge.elapsed() > m_staleTimeoutMs) {
+    if (staleExpired(m_missionCurrentAge, m_missionCurrentValid, m_staleTimeoutMs)) {
         m_missionCurrentValid = false;
         emit missionChanged();
     }
-    if (m_radioStatusValid && m_radioStatusAge.isValid()
-        && m_radioStatusAge.elapsed() > m_staleTimeoutMs) {
+    if (staleExpired(m_radioStatusAge, m_radioStatusValid, m_staleTimeoutMs)) {
         m_radioStatusValid = false;
         emit radioStatusChanged();
     }
-    if (m_sysStatusValid && m_sysStatusAge.isValid()
-        && m_sysStatusAge.elapsed() > m_staleTimeoutMs) {
+    if (staleExpired(m_sysStatusAge, m_sysStatusValid, m_staleTimeoutMs)) {
         m_sysStatusValid = false;
         markSensorsUnknown();
         emit sysStatusChanged();
     }
-    if (m_ekfStatusValid && m_ekfStatusAge.isValid()
-        && m_ekfStatusAge.elapsed() > m_staleTimeoutMs) {
+    if (staleExpired(m_ekfStatusAge, m_ekfStatusValid, m_staleTimeoutMs)) {
         m_ekfStatusValid = false;
         emit ekfStatusChanged();
     }
-    if (m_navigationTargetValid && m_navigationTargetAge.isValid()
-        && m_navigationTargetAge.elapsed() > m_staleTimeoutMs) {
+    if (staleExpired(m_navigationTargetAge, m_navigationTargetValid, m_staleTimeoutMs)) {
         m_navigationTargetValid = false;
         emit navigationTargetChanged();
     }
-    if (m_attitudeValid && m_attitudeAge.isValid()
-        && m_attitudeAge.elapsed() > m_staleTimeoutMs) {
+    if (staleExpired(m_attitudeAge, m_attitudeValid, m_staleTimeoutMs)) {
         markAttitudeStale();
     }
-    if (m_positionValid && m_positionAge.isValid()
-        && m_positionAge.elapsed() > m_staleTimeoutMs) {
+    if (staleExpired(m_positionAge, m_positionValid, m_staleTimeoutMs)) {
         markPositionStale();
     }
-    if (m_heartbeatValid && m_heartbeatAge.isValid()
-        && m_heartbeatAge.elapsed() > m_staleTimeoutMs) {
+    if (staleExpired(m_heartbeatAge, m_heartbeatValid, m_staleTimeoutMs)) {
         markHeartbeatStale();
     }
-    if (m_gpsValid && m_gpsAge.isValid()
-        && m_gpsAge.elapsed() > m_staleTimeoutMs) {
+    if (staleExpired(m_gpsAge, m_gpsValid, m_staleTimeoutMs)) {
         m_gpsValid = false;
         m_hdopValid = false;
         emit gpsValidChanged();
@@ -935,14 +930,12 @@ void VehicleState::expireStaleData()
     if (batteryInvalidated) {
         emit batteriesChanged();
     }
-    if (m_batteryValid && m_batteryAge.isValid()
-        && m_batteryAge.elapsed() > m_staleTimeoutMs) {
+    if (staleExpired(m_batteryAge, m_batteryValid, m_staleTimeoutMs)) {
         m_batteryValid = false;
         emit batteryValidChanged();
         emit batteryChanged();
     }
-    if (m_landedStateValid && m_landedStateAge.isValid()
-        && m_landedStateAge.elapsed() > m_staleTimeoutMs) {
+    if (staleExpired(m_landedStateAge, m_landedStateValid, m_staleTimeoutMs)) {
         m_landedState = MAV_LANDED_STATE_UNDEFINED;
         m_landedStateValid = false;
         emit landedStateChanged();
@@ -952,8 +945,7 @@ void VehicleState::expireStaleData()
     if (m_motorsValid) {
         updateMotors();
     }
-    if (m_vibrationValid && m_vibrationAge.isValid()
-        && m_vibrationAge.elapsed() > m_staleTimeoutMs) {
+    if (staleExpired(m_vibrationAge, m_vibrationValid, m_staleTimeoutMs)) {
         m_vibrationValid = false;
         emit vibrationChanged();
     }
