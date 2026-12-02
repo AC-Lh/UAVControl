@@ -80,8 +80,10 @@ public:
     // ---- 帧流入口（VideoController 转发）----
     // SRT：TS 包直写
     void onTsPacket(const QByteArray &packet);
-    // RTP：Annex-B 裸流 mux
-    void onFrame(int codec, const QByteArray &annexb, qint64 timestamp);
+    // RTP：Annex-B 裸流 mux。codec 用具名枚举而非 int：三处码流枚举
+    // （Depacketizer/AvDecoder/Recorder）编号恰好同构，int 桥接会让重排
+    // 编号静默走错分支（2026-12-02 审查 S-30）
+    void onFrame(StreamCodec codec, const QByteArray &annexb, qint64 timestamp);
 
 signals:
     void stateChanged();

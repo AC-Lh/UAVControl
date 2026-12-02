@@ -114,18 +114,18 @@ void TestVideoRecorder::muxModeWaitsForKeyFrameThenWrites()
 
     QVERIFY(rec.start());
     // 非关键帧先到：等 IDR（起录门控），文件尚未创建
-    rec.onFrame(int(VideoRecorder::CodecH264), nonKeyFrame(), 90000);
+    rec.onFrame(VideoRecorder::CodecH264, nonKeyFrame(), 90000);
     QVERIFY(rec.waitingKey());
     QVERIFY(!QFile::exists(rec.filePath()));
 
     // IDR 到达：起录（含 SPS/PPS + IDR 合帧）。起录后文件存在但可能
     // 0 字节——avformat 的 IO 缓冲未刷，stop 的 avio_closep 统一落盘
-    rec.onFrame(int(VideoRecorder::CodecH264), keyFrame(), 99000);
+    rec.onFrame(VideoRecorder::CodecH264, keyFrame(), 99000);
     QVERIFY(!rec.waitingKey());
     QVERIFY(QFile::exists(rec.filePath()));
 
     // 后续 P 帧继续写
-    rec.onFrame(int(VideoRecorder::CodecH264), nonKeyFrame(), 108000);
+    rec.onFrame(VideoRecorder::CodecH264, nonKeyFrame(), 108000);
     rec.stop();
     QVERIFY(!rec.recording());
     QVERIFY(QFile::exists(rec.filePath()));
@@ -191,7 +191,7 @@ void TestVideoRecorder::playbackReceivesDecodedFrames()
         "gAAAAWWIhAS//vet34FNwys1a7pXOLSVreQDky2wRNS/AAAAAWdkEAqsuI9gIgAAAwACAAADABQI"
         "AAAAAWjuDyyLAAABZYiCAX/+99S3zLLuByK2C6j3opyMge4MGVGifIJ4AAAAAWdkEAqsuI9gIgAA"
         "AwACAAADABQIAAAAAWjuDyyLAAABZYiEBf/+99S3zLLuByK2C6j3opyMge4MGVGifIJ5"));
-    rec.onFrame(int(VideoRecorder::CodecH264), annexb, 90000);
+    rec.onFrame(VideoRecorder::CodecH264, annexb, 90000);
     rec.stop();
     QVERIFY2(QFileInfo(rec.filePath()).size() > 0, "录制样本没有落盘");
 

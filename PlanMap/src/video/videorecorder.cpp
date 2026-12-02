@@ -252,18 +252,18 @@ bool VideoRecorder::annexbHasKeyFrame(const QByteArray &data, bool h265)
     return false;
 }
 
-void VideoRecorder::onFrame(int codec, const QByteArray &annexb,
+void VideoRecorder::onFrame(StreamCodec codec, const QByteArray &annexb,
                             qint64 timestamp)
 {
     if (!m_recording) {
         return;
     }
 #ifdef HAVE_FFMPEG
-    const bool h265 = (codec == int(CodecH265));
+    const bool h265 = (codec == CodecH265);
     // 等关键帧：H264/H265 从 IDR 起录（P 帧开头解不出来）；其他编码
     // （测试用 mpeg4 等，无 Annex-B NAL 语义）首帧即写
     if (m_fmt == nullptr) {
-        if (codec == int(CodecH264) || codec == int(CodecH265)) {
+        if (codec == CodecH264 || codec == CodecH265) {
             if (!m_waitingKey) {
                 m_waitingKey = true;
                 setStatus(QStringLiteral("等待关键帧"));
@@ -276,7 +276,7 @@ void VideoRecorder::onFrame(int codec, const QByteArray &annexb,
         m_waitingKey = false;
 
         const AVCodecID codecId = h265 ? AV_CODEC_ID_H265 : AV_CODEC_ID_H264;
-        if (codec == int(CodecOther)) {
+        if (codec == CodecOther) {
             // CodecOther 只用于测试直写回环，mux 上下文无法按裸数据
             // 建流——直接走直写文件兜底
             onTsPacket(annexb);
