@@ -1489,31 +1489,68 @@ ApplicationWindow {
     // enabled/axis 可被用户改（配置弹窗/图例开关），key/name/color/unit 固定。
     // 图表实例绑定此属性（不写内联数组）——否则配置改了曲线不跟。
     property var chartAltFields: [
-        { key: "alt",  name: "高度", color: Theme.accent, unit: "m",   axis: "l" },
-        { key: "spd",  name: "地速", color: Theme.warning, unit: "m/s", axis: "r" },
-        { key: "climb",name: "升降", color: Theme.success, unit: "m/s", axis: "r" }
+        { key: "alt",  name: "高度", colorKey: "accent",  color: Theme.accent,  unit: "m",   axis: "l" },
+        { key: "spd",  name: "地速", colorKey: "warning", color: Theme.warning, unit: "m/s", axis: "r" },
+        { key: "climb",name: "升降", colorKey: "success", color: Theme.success, unit: "m/s", axis: "r" }
     ]
     property var chartVoltFields: [
-        { key: "volt", name: "电压", color: Theme.danger, unit: "V", axis: "l" },
-        { key: "rem",  name: "剩余", color: Theme.success, unit: "%", axis: "r" }
+        { key: "volt", name: "电压", colorKey: "danger",  color: Theme.danger,  unit: "V", axis: "l" },
+        { key: "rem",  name: "剩余", colorKey: "success", color: Theme.success, unit: "%", axis: "r" }
     ]
     property var chartLinkFields: [
-        { key: "rssi",    name: "RSSI", color: Theme.accent, unit: "%", axis: "l" },
-        { key: "remrssi", name: "远端", color: Theme.chartSecondary, unit: "%", axis: "r" }
+        { key: "rssi",    name: "RSSI", colorKey: "accent",    color: Theme.accent, unit: "%", axis: "l" },
+        { key: "remrssi", name: "远端", colorKey: "secondary", color: Theme.chartSecondary, unit: "%", axis: "r" }
     ]
     // L3 机体振动：VIBRATION 三轴原值（m/s²）。序列色沿用飞行图三色系
     //（accent/warning/success），同一色系跨图同语义不新增色板
     property var chartVibFields: [
-        { key: "vibx", name: "X", color: Theme.accent,  unit: "m/s²", axis: "l" },
-        { key: "viby", name: "Y", color: Theme.warning, unit: "m/s²", axis: "l" },
-        { key: "vibz", name: "Z", color: Theme.success, unit: "m/s²", axis: "l" }
+        { key: "vibx", name: "X", colorKey: "accent",  color: Theme.accent,  unit: "m/s²", axis: "l" },
+        { key: "viby", name: "Y", colorKey: "warning", color: Theme.warning, unit: "m/s²", axis: "l" },
+        { key: "vibz", name: "Z", colorKey: "success", color: Theme.success, unit: "m/s²", axis: "l" }
     ]
+
+    // 语义色档 → 当前主题令牌（S-41）：序列只持久化 colorKey，切主题时
+    // 重新解析取色；直接存 Theme.accent 的求值快照会永远停在旧色板
+    function seriesColor(key) {
+        switch (key) {
+        case "warning":   return Theme.warning
+        case "success":   return Theme.success
+        case "danger":    return Theme.danger
+        case "secondary": return Theme.chartSecondary
+        default:          return Theme.accent
+        }
+    }
+    function _resolveFieldColors(defs) {
+        var out = []
+        for (var i = 0; i < defs.length; ++i) {
+            var d = defs[i]
+            var ck = d.colorKey !== undefined ? d.colorKey : "accent"
+            out.push({ key: d.key, name: d.name, colorKey: ck,
+                       color: root.seriesColor(ck), unit: d.unit,
+                       axis: d.axis, enabled: d.enabled })
+        }
+        return out
+    }
+    function refreshChartColors() {
+        // 主题过渡期间随 themeProgress 反复重解析；抑制持久化回写
+        root._restoringChartConfig = true
+        root.chartAltFields  = root._resolveFieldColors(root.chartAltFields)
+        root.chartVoltFields = root._resolveFieldColors(root.chartVoltFields)
+        root.chartLinkFields = root._resolveFieldColors(root.chartLinkFields)
+        root.chartVibFields  = root._resolveFieldColors(root.chartVibFields)
+        root._restoringChartConfig = false
+    }
+    Connections {
+        target: Theme
+        onThemeProgressChanged: root.refreshChartColors()
+    }
 
     // ---- 曲线配置写入口（2026-11-13 页签减负：配置迁设置页「遥测曲线」）----
     // 设置页只编辑注入的数组副本，经这里赋值 root 单一真相并持久化——
     // 跨文件运行态归 main.qml 的惯例（与 setMapSourceRequested 同构）。
     function applyChartFields(group, defs) {
-        var copy = defs.slice()
+        // 设置页只改轴/开关，取色按 colorKey 运行时解析（S-41）
+        var copy = root._resolveFieldColors(defs)
         if (group === "alt") chartAltFields = copy
         else if (group === "volt") chartVoltFields = copy
         else if (group === "link") chartLinkFields = copy
@@ -1679,7 +1716,7 @@ ApplicationWindow {
         var out = []
         for (var i = 0; i < defs.length; ++i) {
             var d = defs[i]
-            out.push({ key: d.key, name: d.name, color: d.color,
+            out.push({ key: d.key, name: d.name, colorKey: d.colorKey,
                        unit: d.unit, axis: d.axis, enabled: d.enabled })
         }
         return out
@@ -1715,6 +1752,8 @@ ApplicationWindow {
                 if (cfg.volt && cfg.volt.length) root.chartVoltFields = cfg.volt
                 if (cfg.link && cfg.link.length) root.chartLinkFields = cfg.link
                 if (cfg.vib  && cfg.vib.length)  root.chartVibFields  = cfg.vib
+                // 旧配置里存的是色值快照：按语义档重新解析，切主题才跟随（S-41）
+                root.refreshChartColors()
             } catch (e) {
                 // 坏配置忽略，保持默认序列定义
             }
@@ -3140,7 +3179,6 @@ ApplicationWindow {
             // z:100 盖在 mapContainer（动态换父到本 Item、anchors.fill）之上；
             // 全屏态（地图/视频独占）右栏不可见，分界线随之隐藏。
             Rectangle {
-                id: panelDivider
                 anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
                 width: 1
                 z: 100
@@ -3391,6 +3429,9 @@ ApplicationWindow {
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
+                        // 内容卡最小宽（S-40）：田字格收缩后仍要给三卡并排
+                        // 留出可读宽度，防止被挤成几十像素
+                        Layout.minimumWidth: 300
                         // 数据区保底（2026-10-21 三区比例协调）：窗口矮时
                         // 挤压顺序=视频区先让（min 160 兜底），页签内容区
                         // 不再被仪表簇顶到不可读（200 档区别于曲线三图的
@@ -3766,7 +3807,6 @@ ApplicationWindow {
                             // 卡片由 motorsRevision 驱动显式刷新（组件内实现）。
                             // 2026-11-18 去滚动：Flickable 兜底退役，直挂直览。
                             ColumnLayout {
-                                id: powerCol
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 spacing: Theme.spaceMD
@@ -3968,13 +4008,12 @@ ApplicationWindow {
                                     Layout.fillHeight: true
 
                                     TelemetryChart {
-                                        id: flightChart
                                         anchors.fill: parent
                                         touchHints: root.touchMode
                                         visible: root.chartIndex === 0
                                         opacity: visible ? 1 : 0
                                         Behavior on opacity {
-                                            NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+                                            NumberAnimation { duration: Theme.reduceMotion ? 0 : 150; easing.type: Easing.OutCubic }
                                         }
                                         samples: root.chartWindowedSamples
                                         windowLabel: "相对高度 / 地速"
@@ -3993,7 +4032,7 @@ ApplicationWindow {
                                         visible: root.chartIndex === 1
                                         opacity: visible ? 1 : 0
                                         Behavior on opacity {
-                                            NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+                                            NumberAnimation { duration: Theme.reduceMotion ? 0 : 150; easing.type: Easing.OutCubic }
                                         }
                                         samples: root.chartWindowedSamples
                                         windowLabel: "电池电压 / 剩余电量"
@@ -4010,7 +4049,7 @@ ApplicationWindow {
                                         visible: root.chartIndex === 2
                                         opacity: visible ? 1 : 0
                                         Behavior on opacity {
-                                            NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+                                            NumberAnimation { duration: Theme.reduceMotion ? 0 : 150; easing.type: Easing.OutCubic }
                                         }
                                         samples: root.chartWindowedSamples
                                         windowLabel: "链路 RSSI"
@@ -4027,7 +4066,7 @@ ApplicationWindow {
                                         visible: root.chartIndex === 3
                                         opacity: visible ? 1 : 0
                                         Behavior on opacity {
-                                            NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+                                            NumberAnimation { duration: Theme.reduceMotion ? 0 : 150; easing.type: Easing.OutCubic }
                                         }
                                         samples: root.chartWindowedSamples
                                         windowLabel: "机体振动 X/Y/Z"
@@ -4895,12 +4934,21 @@ exit: PopupExitTransition { }
                     // GridLayout 隐式宽 = 2×180+8 = 368，与公式自洽。
                     // 0.31 比例：955 宽档 → 296，让内容卡拿到 555（三列阈值
                     // 528 + margins），三卡才能并排显示全部 7 行。
-                    readonly property int cardW:
-                        Math.round(Math.min(368, Math.max(220, rightPanel.width * 0.31)))
+                    // 宽度按"剩余可用"反算（S-40）：原 220 硬地板在 1024
+                    // 最小窗（地图优先 0.66 档右栏约 344）把内容卡挤到 ~30px。
+                    // 下限收到 170（单列仪表仍可读），上限 368（2×180+8）。
+                    readonly property int cardW: {
+                        var avail = rightPanel.width
+                                    - Math.round(70 * Theme.screenScale)
+                                    - 300 - Theme.spaceLG * 2
+                        return Math.round(Math.max(170, Math.min(368, avail)))
+                    }
                     Layout.preferredWidth: cardW
                     Layout.maximumWidth: cardW
+                    Layout.minimumWidth: 170
                     Layout.fillHeight: true
-                    columns: 2
+                    // 窄宽档单列（S-40）：两列时每格不足 85px，仪表降级失效
+                    columns: cardW < 300 ? 1 : 2
                     columnSpacing: Theme.spaceSM
                     rowSpacing: Theme.spaceSM
 
@@ -5204,15 +5252,19 @@ exit: PopupExitTransition { }
                 // 一超就要滑动（用户实测仍在滚）。52% 把基础档全部与
                 // 常见动态行兜住；极端叠加（着陆卡 + 全部状态行）仍由
                 // controlFlick 兜底滚动，不裁切（安全信息优先可达）。
-                Layout.preferredHeight: Math.max(180, Math.min(
-                    Math.round(controlFlick.contentHeight) + Theme.spaceSM * 2,
+                Layout.preferredHeight: Math.min(
+                    Math.max(150, Math.round(controlFlick.contentHeight) + Theme.spaceSM * 2),
                     rightPanel.colAvailH * 0.52,
                     // 溢出修复上限（2026-11-18）：给第二行留出 midRowMinH
                     // 生存高（动力 254 / 链路 264 页需求 + 内容卡边距），本行
                     // 装不下的部分走 controlFlick 滚动兜底——第二行信息区
                     // 优先直览不裁切，安全操作仍可达。
-                    rightPanel.colAvailH - rightTopArea.row1H
+                    // S-40：预算不足时不再被 Math.max(180) 抬回 180 并把缺口
+                    // 转嫁给第二行，改为保底 150（控制按钮仍可达）
+                    Math.max(150, rightPanel.colAvailH - rightTopArea.row1H
                         - Theme.spaceXL * 2 - rightPanel.midRowMinH))
+                // 显式最小高（S-40）：原先只有 preferred，矮窗会被压到 ~105
+                Layout.minimumHeight: 150
                 color: Theme.bgDeep
 
                 Flickable {
@@ -7052,8 +7104,8 @@ exit: PopupExitTransition { }
             id: mapInfoBadge
             anchors.left: parent.left; anchors.top: parent.top; anchors.margins: Theme.spaceSM
             width: mapInfoRow.width + 16; height: mapInfoRow.height + 6
-            color: Theme.overlay; radius: Theme.radiusControl
-            border.width: 1; border.color: Theme.border
+            color: Theme.overlayDark; radius: Theme.radiusControl
+            border.width: 1; border.color: Theme.overlayBorder
             // 编辑模式必须持续可见 —— 规范要求"持续指示运行模式"。
             // 模式是持续性状态，不能只在按下按钮的一瞬间反馈。
             // "● 编辑中"是独立元素而非拼接空格：颜色已单独走 warning，
@@ -7067,7 +7119,7 @@ exit: PopupExitTransition { }
                           + (missionModel.count > 1 ? " · " + root.fmtDistance(root.missionDistanceM) : "")
                           + " · " + root.mapSourceName
                     font.pixelSize: Theme.fontBody
-                    color: Theme.textPrimary
+                    color: Theme.overlayForeground
                 }
                 Text {
                     visible: root.waypointEditMode
@@ -7094,7 +7146,7 @@ exit: PopupExitTransition { }
             Rectangle {
                 visible: root.tileFailCount > 0
                 width: tileFailText.width + 16; height: tileFailText.height + 6
-                color: Theme.overlay; radius: Theme.radiusControl
+                color: Theme.overlayDark; radius: Theme.radiusControl
                 border.width: 1; border.color: Theme.warning
                 Text {
                     id: tileFailText
@@ -7114,7 +7166,7 @@ exit: PopupExitTransition { }
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.top; anchors.topMargin: Theme.spaceSM
             width: measureChipText.width + 16; height: measureChipText.height + 8
-            color: Theme.overlay; radius: Theme.radiusControl
+            color: Theme.overlayDark; radius: Theme.radiusControl
             border.width: 1; border.color: Theme.warning
             Text {
                 id: measureChipText
@@ -7124,7 +7176,7 @@ exit: PopupExitTransition { }
                       : "测距总长 " + root.fmtDistance(root.measureTotalM())
                         + " · " + root.measurePoints.length + " 点 · 单击加点，Esc 结束"
                 font.pixelSize: Theme.fontBody
-                color: Theme.textPrimary
+                color: Theme.overlayForeground
             }
             Accessible.role: Accessible.StatusBar
             Accessible.name: measureChipText.text
@@ -7142,8 +7194,8 @@ exit: PopupExitTransition { }
             anchors.leftMargin: Theme.spaceSM
             anchors.bottomMargin: Theme.spaceSM
             width: scaleBarRow.width + 16; height: scaleBarRow.height + 8
-            color: Theme.overlay; radius: Theme.radiusControl
-            border.width: 1; border.color: Theme.border
+            color: Theme.overlayDark; radius: Theme.radiusControl
+            border.width: 1; border.color: Theme.overlayBorder
             Row {
                 id: scaleBarRow
                 anchors.centerIn: parent
@@ -7152,7 +7204,7 @@ exit: PopupExitTransition { }
                     text: root.fmtDistance(scaleBarChip.barMeters)
                     font.pixelSize: Theme.fontLabel
                     font.family: Theme.fontFamilyMono
-                    color: Theme.textPrimary
+                    color: Theme.overlayForeground
                 }
                 Item {
                     width: Math.max(8, scaleBarChip.barPx); height: 8
@@ -7161,10 +7213,10 @@ exit: PopupExitTransition { }
                     Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width; height: 2
-                        color: Theme.textPrimary
+                        color: Theme.overlayForeground
                     }
-                    Rectangle { anchors.left: parent.left; width: 1; height: 8; color: Theme.textPrimary }
-                    Rectangle { anchors.right: parent.right; width: 1; height: 8; color: Theme.textPrimary }
+                    Rectangle { anchors.left: parent.left; width: 1; height: 8; color: Theme.overlayForeground }
+                    Rectangle { anchors.right: parent.right; width: 1; height: 8; color: Theme.overlayForeground }
                 }
             }
             Accessible.role: Accessible.Graphic
@@ -7176,12 +7228,12 @@ exit: PopupExitTransition { }
             id: coordChip
             anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: Theme.spaceSM
             width: coordText.width + 16; height: coordText.height + 8
-            color: Theme.overlay; radius: Theme.radiusControl
-            border.width: 1; border.color: Theme.border
+            color: Theme.overlayDark; radius: Theme.radiusControl
+            border.width: 1; border.color: Theme.overlayBorder
             Text { id: coordText; anchors.centerIn: parent
-                // 文字随主题（Theme.overlay 浅色板是白玻璃，固定白字会消失）
+                // 压影像叠层走固定暗玻璃组（与比例尺/地图角标同组），文字用固定浅色
                 text: "Lat: " + cursorLat.toFixed(6) + "  Lon: " + cursorLon.toFixed(6) + "  Zoom: " + mapZoom
-                font.pixelSize: Theme.fontBody; font.family: Theme.fontFamilyMono; color: Theme.textPrimary }
+                font.pixelSize: Theme.fontBody; font.family: Theme.fontFamilyMono; color: Theme.overlayForeground }
         }
 
         // ============ 地图工具（右上；互换态两列）============

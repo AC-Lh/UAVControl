@@ -398,6 +398,10 @@ QtObject {
     // 蓝灰系加深，描边翻 mapRoute 亮蓝 —— 与选中语义色一致，三主题恒定
     //（压影像元素不随 UI 主题翻转，同 overlayDark 组惯例）
     readonly property color overlayBtnChecked: "#CC1D3B63"
+    // Canvas 图表（BarChart/PieChart/TelemetryChart）共用：网格线与浮签底。
+    // Canvas 内没有 QML 绑定链，统一从令牌取值避免 rgba 字面量散落（S-41）
+    readonly property color chartGridLine: "#4094A3B8"
+    readonly property color chartTipBg: "#E00B1020"
     // 识别色块描边：顶栏当前飞机色块与航线文件对话框共用（压在任意
     // 主题底色上的深描边，让操作员识别色块边界清晰——固定不随主题）
     readonly property color markerEdge: "#101010"

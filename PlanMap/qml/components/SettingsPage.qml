@@ -187,8 +187,8 @@ Rectangle {
         var copy = []
         for (var i = 0; i < src.length; ++i) {
             var d = src[i]
-            copy.push({ key: d.key, name: d.name, color: d.color, unit: d.unit,
-                        axis: i === index ? axis : d.axis,
+            copy.push({ key: d.key, name: d.name, colorKey: d.colorKey,
+                        unit: d.unit, axis: i === index ? axis : d.axis,
                         enabled: i === index ? axis !== "off" : d.enabled !== false })
         }
         if (applyChartFields) applyChartFields(group, copy)
@@ -515,7 +515,7 @@ Rectangle {
                             Item { Layout.fillWidth: true }
                         }
                         Text {
-                            text: "「跟随系统」随 Windows 深浅色设置自动切换；「柔雾」为低对比暗色板（Catppuccin Frappé）。四档改动立即生效并持久化，下次启动恢复所选档。"
+                            text: "「跟随系统」按启动时 Windows 的深浅色决定（运行中改系统主题需重启生效）；「柔雾」为低对比暗色板（Catppuccin Frappé）。四档改动立即生效并持久化，下次启动恢复所选档。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true

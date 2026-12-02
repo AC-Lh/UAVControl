@@ -81,7 +81,7 @@ Item {
 
             // 左内边距按轴刻度文字宽度自适应：固定 padX=10 时右对齐于 padX-2
             // 的刻度值（如 "120.0"）左端越出画布被裁剪（排查轮缺陷 B3）
-            ctx.font = Math.max(10, h * 0.07) + "px sans-serif"
+            ctx.font = Math.max(10, h * 0.07) + "px " + Theme.fontFamilyUi
             var axisW = Math.max(ctx.measureText(root._fmtAxis(effMax)).width,
                                  ctx.measureText(root._fmtAxis(effMax / 2)).width)
             var padX = Math.max(10, Math.ceil(axisW) + 6)
@@ -101,7 +101,7 @@ Item {
             ctx.beginPath()
             ctx.moveTo(padX, baseY); ctx.lineTo(padX + plotW, baseY); ctx.stroke()
             ctx.setLineDash([3, 3])
-            ctx.strokeStyle = "rgba(148,163,184,0.25)"
+            ctx.strokeStyle = Theme.chartGridLine
             var midY = padT + plotH * 0.5
             var topY = padT
             ctx.beginPath()
@@ -110,7 +110,7 @@ Item {
             ctx.moveTo(padX, topY); ctx.lineTo(padX + plotW, topY); ctx.stroke()
             ctx.setLineDash([])
 
-            ctx.font = Math.max(10, h * 0.07) + "px sans-serif"
+            ctx.font = Math.max(10, h * 0.07) + "px " + Theme.fontFamilyUi
             ctx.textBaseline = "middle"
             ctx.fillStyle = Theme.textSecondary
             ctx.textAlign = "right"
@@ -161,11 +161,11 @@ Item {
                 var tipText = (hs.label || "") + " "
                               + ((typeof hs.display === "string" && hs.display !== "")
                                  ? hs.display : String(root._finiteValue(hs.value)))
-                ctx.font = Math.max(11, h * 0.075) + "px sans-serif"
+                ctx.font = Math.max(11, h * 0.075) + "px " + Theme.fontFamilyUi
                 var tipW = ctx.measureText(tipText).width + 10
                 var hx = padX + slot * root._hoverIndex + slot / 2
                 var bx = Math.min(Math.max(padX, hx - tipW / 2), w - tipW - 2)
-                ctx.fillStyle = "rgba(11,16,32,0.88)"
+                ctx.fillStyle = Theme.chartTipBg
                 ctx.fillRect(bx, 2, tipW, 16)
                 ctx.fillStyle = Theme.textPrimary
                 ctx.textAlign = "left"

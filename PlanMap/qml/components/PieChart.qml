@@ -80,7 +80,7 @@ Item {
             var rowH = Math.max(16, h / Math.max(4, root.segments.length + 1))
             var ly = Math.max(10, (h - rowH * root.segments.length) / 2)
             ctx.textBaseline = "middle"
-            ctx.font = Math.max(11, h * 0.075) + "px sans-serif"
+            ctx.font = Math.max(11, h * 0.075) + "px " + Theme.fontFamilyUi
             for (var i = 0; i < root.segments.length; ++i) {
                 var s = root.segments[i]
                 var v = root._finiteValue(s.value)
@@ -120,7 +120,7 @@ Item {
                 ctx.setLineDash([])
                 ctx.fillStyle = Theme.textSecondary
                 ctx.textAlign = "center"; ctx.textBaseline = "middle"
-                ctx.font = Math.max(11, h * 0.08) + "px sans-serif"
+                ctx.font = Math.max(11, h * 0.08) + "px " + Theme.fontFamilyUi
                 ctx.fillText(root.valid ? "无占比数据" : "无数据", cx, cy)
                 _legend(ctx, w, h, null)
                 return
@@ -150,17 +150,17 @@ Item {
             // 环心文字：悬停命中段时显示该段明细（钻取层），否则默认标题
             ctx.textAlign = "center"; ctx.textBaseline = "middle"
             ctx.fillStyle = Theme.textPrimary
-            ctx.font = "bold " + Math.max(13, h * 0.10) + "px sans-serif"
+            ctx.font = "bold " + Math.max(13, h * 0.10) + "px " + Theme.fontFamilyUi
             if (hoverSeg && root._finiteValue(hoverSeg.value) > 0) {
                 var pct = Math.round(root._finiteValue(hoverSeg.value) / root.total * 100)
                 ctx.fillText(hoverSeg.label, cx, cy - 8)
-                ctx.font = Math.max(11, h * 0.075) + "px sans-serif"
+                ctx.font = Math.max(11, h * 0.075) + "px " + Theme.fontFamilyUi
                 ctx.fillStyle = Theme.textSecondary
                 ctx.fillText(pct + "% · " + root._finiteValue(hoverSeg.value), cx, cy + 12)
             } else {
                 if (root.centerTitle !== "") ctx.fillText(root.centerTitle, cx, cy - 8)
                 if (root.centerSubtitle !== "") {
-                    ctx.font = Math.max(10, h * 0.066) + "px sans-serif"
+                    ctx.font = Math.max(10, h * 0.066) + "px " + Theme.fontFamilyUi
                     ctx.fillStyle = Theme.textSecondary
                     ctx.fillText(root.centerSubtitle, cx, cy + 12)
                 }

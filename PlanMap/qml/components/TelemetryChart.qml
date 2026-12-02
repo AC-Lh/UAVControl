@@ -179,7 +179,7 @@ Item {
             var rangeL = root._axisRange("l")
             var rangeR = root._axisRange("r")
             var axisText = Math.max(10, h * 0.062)
-            ctx.font = axisText + "px sans-serif"
+            ctx.font = axisText + "px " + Theme.fontFamilyMono
             ctx.textBaseline = "middle"
 
             // 网格（横 4 条）+ 有启用序列的轴的刻度值。2026-11-27 布局整改：
@@ -262,7 +262,7 @@ Item {
                     if (tv === null || tv === undefined || !isFinite(tv)) continue
                     var tipText = root.fields[t].name + " " + root._fmt(tv) + " " + root.fields[t].unit
                     var tipW = ctx.measureText(tipText).width + 10
-                    ctx.fillStyle = "rgba(11,16,32,0.88)"
+                    ctx.fillStyle = Theme.chartTipBg
                     ctx.fillRect(Math.min(hx + 4, plotR - tipW), tipY, tipW, axisText + 6)
                     ctx.fillStyle = root.fields[t].color
                     ctx.fillText(tipText, Math.min(hx + 9, plotR - tipW + 5), tipY + (axisText + 6) / 2)
