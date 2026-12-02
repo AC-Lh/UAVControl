@@ -329,8 +329,10 @@ ApplicationWindow {
     // 注：HUD 走独立属性而不是 ListModel —— QML 里用 get(i) 读 ListModel
     // 不会建立依赖，值变了界面不刷新；ListModel 只有在 Repeater delegate 内
     // 按 model.role 访问才具备响应性（关键遥测行退役前的既有教训）。
-    property var vehicle: (typeof vehicleRegistry !== "undefined")
-                          ? vehicleRegistry.current : null
+    // 只读投影：当前机是 registry 的派生值，禁止命令式赋值（那会永久打断
+    // 绑定，两套机制维护同一事实，2026-12-02 审查 S-23）
+    readonly property var vehicle: (typeof vehicleRegistry !== "undefined")
+                                   ? vehicleRegistry.current : null
     property string hudHeading:
         vehicle && vehicle.navigationValid ? Math.round(vehicle.heading).toString() : "—"
     property string hudAltitude:
@@ -939,7 +941,7 @@ ApplicationWindow {
     Connections {
         target: vehicleRegistry
         onCurrentChanged: {
-            root.vehicle = vehicleRegistry.current
+            // 绑定已覆盖 vehicle 本身，这里只做会话隔离副作用
             // 曲线缓冲按飞机会话隔离：上一架的历史画在新机的图里是假趋势
             root.clearChartSamples()
             root.refreshTelemetryModels()
@@ -2864,7 +2866,7 @@ ApplicationWindow {
                     onWidthChanged: root.syncAlarmBarCaptionExclude()
                     Connections {
                         target: alarmModel
-                        function onCountChanged() { root.syncAlarmBarCaptionExclude() }
+                        onCountChanged: root.syncAlarmBarCaptionExclude()
                     }
 
                     // 致命告警呼吸脉冲：700ms 完整往复（1 → 0.55 → 1）。
@@ -3000,25 +3002,47 @@ ApplicationWindow {
                                 font.bold: true
                                 color: Theme.alarmText
                             }
-                            Repeater {
-                                model: alarmModel
-                                RowLayout {
-                                    Layout.fillWidth: true
+                            // 告警多时内部滚动（S-28）：原先 Repeater 直接平铺在
+                            // ColumnLayout 里，超过约 6 条会被压缩/裁切，而弹层是
+                            // "看全当前告警"的唯一入口
+                            Flickable {
+                                id: alarmScroll
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                contentWidth: width
+                                contentHeight: alarmRows.implicitHeight
+                                clip: true
+                                boundsBehavior: Flickable.StopAtBounds
+                                ScrollBar.vertical: ScrollBar {
+                                    policy: ScrollBar.AsNeeded
+                                }
+
+                                ColumnLayout {
+                                    id: alarmRows
+                                    width: alarmScroll.width
                                     spacing: Theme.spacePill
-                                    Rectangle {
-                                        width: 6; height: 6; radius: 3
-                                        color: Theme.danger
-                                        Layout.alignment: Qt.AlignVCenter
-                                    }
-                                    Text {
-                                        // 飞控 STATUSTEXT 透传进告警文本：显式
-                                        // PlainText，防富文本自动检测伪造 UI 内容
-                                        text: model.text
-                                        textFormat: Text.PlainText
-                                        font.pixelSize: Theme.fontBody
-                                        color: Theme.textPrimary
-                                        Layout.fillWidth: true
-                                        wrapMode: Text.WordWrap
+
+                                    Repeater {
+                                        model: alarmModel
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: Theme.spacePill
+                                            Rectangle {
+                                                width: 6; height: 6; radius: 3
+                                                color: Theme.danger
+                                                Layout.alignment: Qt.AlignVCenter
+                                            }
+                                            Text {
+                                                // 飞控 STATUSTEXT 透传进告警文本：显式
+                                                // PlainText，防富文本自动检测伪造 UI 内容
+                                                text: model.text
+                                                textFormat: Text.PlainText
+                                                font.pixelSize: Theme.fontBody
+                                                color: Theme.textPrimary
+                                                Layout.fillWidth: true
+                                                wrapMode: Text.WordWrap
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -4637,7 +4661,12 @@ exit: PopupExitTransition { }
                                     }
 
                                     Text {
-                                        anchors.centerIn: parent
+                                        // 声明在 ListView 内的子项会被重挂到 contentItem，
+                                        // 而空模型时 contentItem 尺寸为 0——必须锚到视图
+                                        // 本身才能居中（S-28，原先 centerIn: parent 会落在
+                                        // 左上角并随内容滚动）
+                                        anchors.centerIn: wpListView
+                                        z: 2
                                         visible: missionModel.count === 0
                                         text: "航线为空 — 打开「编辑航线」后单击地图添加航点"
                                         font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
@@ -6766,6 +6795,10 @@ exit: PopupExitTransition { }
                     Row {
                         width: parent.width
                         spacing: Theme.spaceMD
+                        // 高度必须含组件外置的 caption（S-26）：JoystickPad 的
+                        // 标签锚在自身 bottom 之外、不计入 implicitHeight，
+                        // 不补会让下一条提示文字压在标签上
+                        height: leftStick.height + Theme.fontCaption + 4
                         JoystickPad {
                             id: leftStick
                             width: Math.round(112 * Theme.screenScale)
@@ -7269,6 +7302,12 @@ exit: PopupExitTransition { }
                     // 完成（无中间帧），避免悬浮面板叠在互换后的地图上。
                     if (root.videoFloating || root.videoDocking)
                         videoContainer.dockNow()
+                    // 全屏归一化（S-25）：地图全屏时右栏隐藏，直接互换会把
+                    // 地图挂进不可见的右栏，留下"没有地图的全屏视频"
+                    if (root.mapFullscreen)
+                        root.mapFullscreen = false
+                    if (root.videoFullscreen)
+                        root.videoFullscreen = false
                     contentSwapped = !contentSwapped
                 }
             }

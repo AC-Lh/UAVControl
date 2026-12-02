@@ -39,7 +39,12 @@ Rectangle {
     onDividersChanged: _applyRowStyles()
     onStretchRowsChanged: _applyRowStyles()
     onMaxRowHeightChanged: _applyRowStyles()
-    onChildrenChanged: _applyRowStyles()
+    // 动态行（Repeater delegate）加进的是 bodyCol.data，不是本组件的
+    // children —— 监听根 children 永远不会触发（2026-12-02 审查 S-27）
+    Connections {
+        target: bodyCol
+        onChildrenChanged: section._applyRowStyles()
+    }
     Component.onCompleted: _applyRowStyles()
     function _applyRowStyles() {
         // 深度优先按声明序找到"首行"——首行不画线，其余行画线

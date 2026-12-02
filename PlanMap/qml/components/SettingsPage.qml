@@ -790,10 +790,14 @@ Rectangle {
                                 onEditingFinished: {
                                     if (!store) return
                                     var v = parseInt(text, 10)
-                                    if (!(v >= 10 && v <= 40))
-                                        v = store.fleetLowBatteryPct
+                                    if (!(v >= 10 && v <= 40)) {
+                                        // 仅在非法输入时还原为持久值；合法输入
+                                        // 不回写控件（S-24：回写会摘掉与 store
+                                        // 的绑定，外部改值后界面停在旧数字）
+                                        text = store.fleetLowBatteryPct
+                                        return
+                                    }
                                     store.fleetLowBatteryPct = v
-                                    text = v
                                 }
                             }
                             Text { text: "%（10~40）"; font.pixelSize: Theme.fontBody
@@ -1452,11 +1456,13 @@ Rectangle {
                                 onEditingFinished: {
                                     if (!store) return
                                     var v = parseInt(text, 10)
-                                    if (!(v >= 256 && v <= 8192))
-                                        v = store.videoRecordBudgetMb
+                                    if (!(v >= 256 && v <= 8192)) {
+                                        // 非法输入还原为持久值（S-24，理由同上）
+                                        text = store.videoRecordBudgetMb
+                                        return
+                                    }
                                     store.videoRecordBudgetMb = v
                                     if (recorder) recorder.budgetMb = v
-                                    text = v
                                 }
                             }
                             Text {
