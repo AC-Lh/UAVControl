@@ -209,7 +209,14 @@ int LinkManager::linkState() const
 
 bool LinkManager::serialAvailable() const
 {
-    return m_links.isEmpty() ? false : m_links.first().link->serialAvailable();
+    // 只回答编译形态能力，与当前是否已建链路无关：原实现在 m_links 为空时
+    // 返回 false，UDP bind 失败销毁链路后会把设置页串口入口永久隐藏
+    //（恰是最需要串口的场景，2026-12-02 审查 S-13）
+#ifdef HAVE_SERIALPORT
+    return true;
+#else
+    return false;
+#endif
 }
 
 bool LinkManager::autoConnectEnabled() const
