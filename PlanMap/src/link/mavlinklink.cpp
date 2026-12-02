@@ -649,7 +649,7 @@ void MavlinkLink::handleDatagram(const QByteArray &data,
         && (sender != m_peerAddress
             || (m_lockPort != 0 && senderPort != m_lockPort))) {
         ++m_packetsRejected;
-        emit statisticsChanged();
+        emitStatisticsChanged();
         return;
     }
 
@@ -666,7 +666,7 @@ void MavlinkLink::handleDatagram(const QByteArray &data,
         }
         if (!allowed) {
             ++m_packetsRejected;
-            emit statisticsChanged();
+            emitStatisticsChanged();
             return;
         }
     }
@@ -711,13 +711,13 @@ void MavlinkLink::feedBytes(const QByteArray &data)
                 }
             }
             emit messageReceived(m_rxMsg);
-            emit statisticsChanged();
+            emitStatisticsChanged();
         }
 
         if (chanStatus->parse_error != 0) {
             m_packetsDropped += chanStatus->parse_error;
             chanStatus->parse_error = 0; // 取走，避免同一错误被下一个字节重复计入
-            emit statisticsChanged();
+            emitStatisticsChanged();
         }
     }
 }
@@ -796,6 +796,15 @@ void MavlinkLink::sendTelemetryStreamRequests(uint8_t sysid, uint8_t compid)
                                       0, 0, 0, 0, 0);
         sendMessage(cmd);
     }
+}
+
+void MavlinkLink::emitStatisticsChanged()
+{
+    constexpr qint64 kMergeWindowMs = 250;
+    if (m_statsEmitAge.isValid() && m_statsEmitAge.elapsed() < kMergeWindowMs)
+        return;
+    m_statsEmitAge.start();
+    emit statisticsChanged();
 }
 
 void MavlinkLink::sendGcsHeartbeat()

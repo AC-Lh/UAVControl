@@ -211,6 +211,9 @@ private:
     void rememberPeer(const QHostAddress &addr, quint16 port);
     void resetParser();
     void applyConfiguredPeer();
+    // 统计信号合并（S-36）：解析循环里每报文都发会让 30~50 包/秒变成
+    // 信号风暴，且全仓只有 5s 诊断快照消费——250ms 合并一次
+    void emitStatisticsChanged();
 
     QUdpSocket *m_socket = nullptr;
     // 自动识别开关无条件成员：内联读（autoConnectEnabled）在无串口
@@ -227,6 +230,7 @@ private:
 #endif
     QTimer *m_heartbeatTimer = nullptr;
     QTimer *m_stateTimer = nullptr;
+    QElapsedTimer m_statsEmitAge;   // 统计信号合并窗口（S-36）
     // 首跳遥测流请求的补发定时器（单发 2s，见 sendTelemetryStreamRetry）
     QTimer *m_streamRetryTimer = nullptr;
     quint8 m_streamSysid = 0;    // 首跳心跳的来源（补发目标）
