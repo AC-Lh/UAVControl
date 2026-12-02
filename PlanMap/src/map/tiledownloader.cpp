@@ -70,6 +70,11 @@ TileDownloader::TileDownloader(QAbstractNetworkCache *sharedCache,
     m_retryTimer.setSingleShot(true);
     connect(&m_retryTimer, &QTimer::timeout,
             this, &TileDownloader::downloadNext);
+
+    // 缓存占用分片扫描（S-37）：0ms 间隔的链式单发，每 tick 处理固定条目
+    m_sizeScanTimer.setInterval(0);
+    connect(&m_sizeScanTimer, &QTimer::timeout,
+            this, &TileDownloader::scanCacheSizeChunk);
 }
 
 bool TileDownloader::sslErrorsIgnorable(const QUrl &url,
@@ -242,22 +247,58 @@ void TileDownloader::clearTileCache()
         m_nam.cache()->clear();
         qInfo() << "[Tiles] tile cache cleared by user";
     }
+    // 缓存清空后占用归零，进行中的统计作废（S-37）
+    m_sizeScanTimer.stop();
+    m_sizeIterator.reset();
+    m_sizeScanBytes = 0;
+    if (m_cacheSizeMb != 0) {
+        m_cacheSizeMb = 0;
+        emit cacheSizeMbChanged();
+    }
 }
 
 int TileDownloader::cacheSizeMB() const
 {
-    if (m_cacheDir.isEmpty())
-        return 0;
-    qint64 bytes = 0;
-    QDirIterator it(m_cacheDir, QDir::Files | QDir::NoDotAndDotDot,
-                    QDirIterator::Subdirectories);
-    // 必须先 next() 再取 fileInfo——只判 hasNext() 不推进迭代器，
-    // fileInfo() 永远返回同一条目 = 无限循环（设置页打开即冻结的根因）
-    while (it.hasNext()) {
-        it.next();
-        bytes += it.fileInfo().size();
+    // 保留同步接口的语义已改为"读最近结果"（见头文件）；真正统计走
+    // refreshCacheSize() 的分片扫描（S-37），打开设置页不再冻结主线程
+    return m_cacheSizeMb;
+}
+
+void TileDownloader::refreshCacheSize()
+{
+    if (!m_sizeIterator.isNull()) {
+        return;   // 已在统计：重复调用不重置进度
     }
-    return static_cast<int>(bytes / (1024 * 1024));
+    if (m_cacheDir.isEmpty()) {
+        m_cacheSizeMb = 0;
+        emit cacheSizeMbChanged();
+        return;
+    }
+    m_sizeScanBytes = 0;
+    m_sizeIterator.reset(new QDirIterator(
+        m_cacheDir, QDir::Files | QDir::NoDotAndDotDot,
+        QDirIterator::Subdirectories));
+    emit cacheSizeMbChanged();   // computing 状态变化
+    m_sizeScanTimer.start();
+}
+
+void TileDownloader::scanCacheSizeChunk()
+{
+    // 每 tick 2000 条：数万文件的目录分几十个事件循环切片完成，
+    // 单片耗时可忽略；迭代推进必须先 next() 再取 fileInfo()
+    const int kChunk = 2000;
+    for (int i = 0; i < kChunk && !m_sizeIterator.isNull()
+                         && m_sizeIterator->hasNext(); ++i) {
+        m_sizeIterator->next();
+        m_sizeScanBytes += m_sizeIterator->fileInfo().size();
+    }
+    if (!m_sizeIterator.isNull() && m_sizeIterator->hasNext()) {
+        return;
+    }
+    m_sizeIterator.reset();
+    m_sizeScanTimer.stop();
+    m_cacheSizeMb = static_cast<int>(m_sizeScanBytes / (1024 * 1024));
+    emit cacheSizeMbChanged();
 }
 
 void TileDownloader::downloadNext()

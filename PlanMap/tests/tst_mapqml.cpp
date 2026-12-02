@@ -1256,7 +1256,8 @@ void TestMapQml::settingsPageContractIsPresent()
     QVERIFY(page.contains(QStringLiteral("{ key: \"about\",   name: \"关于\"")));
     // 缓存自愈入口复用 TileDownloader（与离线包对话框同一实例）
     QVERIFY(page.contains(QStringLiteral("tileDownloader.clearTileCache()")));
-    QVERIFY(page.contains(QStringLiteral("cacheSizeMB()")));
+    QVERIFY(page.contains(QStringLiteral("tileDownloader.refreshCacheSize()")));
+    QVERIFY(page.contains(QStringLiteral("tileDownloader.cacheSizeMb")));
     // 离线包入口走跨文件信号（对话框本体在 main.qml）
     QVERIFY(page.contains(QStringLiteral("signal requestOfflinePack()")));
     QVERIFY(source.contains(QStringLiteral("onRequestOfflinePack:")));
@@ -1308,7 +1309,7 @@ void TestMapQml::settingsPageLoadsAndApplies()
     QQmlEngine engine;
 
     // ---- 第一阶段：stub 树（objectName 供 C++ 侧注册 context property）----
-    // cacheSizeMB 返回哨兵值 42，验证跨对象调用链。
+    // cacheSizeMb 固定 42，验证跨对象绑定链（S-37 异步统计）。
     const char *stubQml =
         "import QtQml 2.12\n"
         "QtObject {\n"
@@ -1337,7 +1338,8 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "    objectName: \"tileDownloader\"\n"
         "    property bool downloading: false\n"
         "    property string cacheDirectory: \"C:/stub/tiles\"\n"
-        "    property var cacheSizeMB: function() { return 42 }\n"
+        "    property int cacheSizeMb: 42\n"
+        "    property var refreshCacheSize: function() { }\n"
         "    property var clearTileCache: function() { }\n"
         "  }\n"
         "  property QtObject videoStream: QtObject {\n"
@@ -3027,7 +3029,9 @@ void TestMapQml::messageCenterContractIsPresent()
     QVERIFY(source.contains(
         QStringLiteral("tooltipSuppressed: messageCenterPopup.opened")));
     QVERIFY(source.contains(QStringLiteral("id: messageCenterPopup")));
-    QVERIFY(source.contains(QStringLiteral("onOpened: root.unreadMessageCount = 0")));
+    // 打开即清未读并同步展示行（S-32：面板关闭期间不重建展示模型）
+    QVERIFY(source.contains(QStringLiteral("root.unreadMessageCount = 0")));
+    QVERIFY(source.contains(QStringLiteral("root.refreshMessageRows()")));
     QVERIFY(source.contains(QStringLiteral("text: \"消息中心\"")));
 
     // ---- 过滤（全部/告警/飞控/操作）+ 清空 + 空态 ----

@@ -536,9 +536,24 @@ ColumnLayout {
     }
 
     Component.onCompleted: refreshParams()
+    // 批量读取时 C++ 每收一条 PARAM_VALUE 就发 stateChanged（约上千次），
+    // 每次全表重建是 O(n²)（S-31）：合并到 200ms 一次；读取结束立即刷新
+    Timer {
+        id: refreshThrottle
+        interval: 200
+        repeat: false
+        onTriggered: root.refreshParams()
+    }
     Connections {
         target: parameterControl
         // 隐式语法（Qt 5.12；function 语法 5.15 才支持）
-        onStateChanged: root.refreshParams()
+        onStateChanged: {
+            if (!parameterControl.busy) {
+                refreshThrottle.stop()
+                root.refreshParams()
+            } else if (!refreshThrottle.running) {
+                refreshThrottle.start()
+            }
+        }
     }
 }

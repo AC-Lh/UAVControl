@@ -2678,8 +2678,12 @@ ApplicationWindow {
                         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
                         enter: PopupEnterTransition { }
                         exit: PopupExitTransition { }
-                        // 打开即视为已读（角标清零）；事件流本身保留供回溯
-                        onOpened: root.unreadMessageCount = 0
+                        // 打开即视为已读（角标清零）；事件流本身保留供回溯。
+                        // 关闭期间只累计事件、不重建展示行（S-32）
+                        onOpened: {
+                            root.unreadMessageCount = 0
+                            root.refreshMessageRows()
+                        }
 
                         background: Rectangle {
                             color: Theme.surface
@@ -2752,76 +2756,72 @@ ApplicationWindow {
                                 color: Theme.border
                             }
 
-                            Flickable {
+                            ListView {
+                                // ListView 虚拟化（S-32）：原 Column+Repeater 会
+                                // 为最多 100 条全部实例化委托，且每次消息都重建
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
+                                visible: root.messageRows.length > 0
                                 clip: true
-                                contentWidth: width
-                                contentHeight: messageCol.implicitHeight
+                                model: root.messageRows
+                                spacing: Theme.spacePill
                                 boundsBehavior: Flickable.StopAtBounds
                                 ScrollBar.vertical: ScrollBar { }
 
-                                Column {
-                                    id: messageCol
-                                    width: parent.width
-                                    spacing: Theme.spacePill
+                                delegate: RowLayout {
+                                    width: ListView.view ? ListView.view.width : 0
+                                    spacing: Theme.spaceXS
 
-                                    Repeater {
-                                        model: root.messageRows
-                                        delegate: RowLayout {
-                                            width: messageCol.width
-                                            spacing: Theme.spaceXS
-
-                                            Rectangle {
-                                                width: 6; height: 6; radius: 3
-                                                Layout.alignment: Qt.AlignTop
-                                                Layout.topMargin: 5
-                                                color: root.levelColor(modelData.level)
-                                            }
-                                            Text {
-                                                text: modelData.time
-                                                font.pixelSize: Theme.fontCaption
-                                                font.family: Theme.fontFamilyMono
-                                                color: Theme.textSecondary
-                                                Layout.alignment: Qt.AlignTop
-                                            }
-                                            ColumnLayout {
-                                                Layout.fillWidth: true
-                                                spacing: 0
-                                                Text {
-                                                    Layout.fillWidth: true
-                                                    // 飞控原文/告警文本：PlainText 防富文本伪造
-                                                    text: modelData.text
-                                                    textFormat: Text.PlainText
-                                                    font.pixelSize: Theme.fontBody
-                                                    color: modelData.resolved
-                                                           ? Theme.success
-                                                           : (modelData.level === "info"
-                                                              ? Theme.textSecondary
-                                                              : Theme.textPrimary)
-                                                    wrapMode: Text.WordWrap
-                                                }
-                                                Text {
-                                                    // 类型角标（告警本身已语义自明，不再标注）
-                                                    visible: modelData.kind !== "alarm"
-                                                    text: root.messageKindLabel(modelData.kind)
-                                                    font.pixelSize: Theme.fontCaption
-                                                    color: Theme.textSoft
-                                                }
-                                            }
+                                    Rectangle {
+                                        width: 6; height: 6; radius: 3
+                                        Layout.alignment: Qt.AlignTop
+                                        Layout.topMargin: 5
+                                        color: root.levelColor(modelData.level)
+                                    }
+                                    Text {
+                                        text: modelData.time
+                                        font.pixelSize: Theme.fontCaption
+                                        font.family: Theme.fontFamilyMono
+                                        color: Theme.textSecondary
+                                        Layout.alignment: Qt.AlignTop
+                                    }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 0
+                                        Text {
+                                            Layout.fillWidth: true
+                                            // 飞控原文/告警文本：PlainText 防富文本伪造
+                                            text: modelData.text
+                                            textFormat: Text.PlainText
+                                            font.pixelSize: Theme.fontBody
+                                            color: modelData.resolved
+                                                   ? Theme.success
+                                                   : (modelData.level === "info"
+                                                      ? Theme.textSecondary
+                                                      : Theme.textPrimary)
+                                            wrapMode: Text.WordWrap
+                                        }
+                                        Text {
+                                            // 类型角标（告警本身已语义自明，不再标注）
+                                            visible: modelData.kind !== "alarm"
+                                            text: root.messageKindLabel(modelData.kind)
+                                            font.pixelSize: Theme.fontCaption
+                                            color: Theme.textSoft
                                         }
                                     }
-
-                                    Text {
-                                        width: parent.width
-                                        visible: root.messageRows.length === 0
-                                        text: "暂无消息"
-                                        font.pixelSize: Theme.fontBody
-                                        color: Theme.textSecondary
-                                        horizontalAlignment: Text.AlignHCenter
-                                        topPadding: Theme.spaceLG
-                                    }
                                 }
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                visible: root.messageRows.length === 0
+                                text: "暂无消息"
+                                font.pixelSize: Theme.fontBody
+                                color: Theme.textSecondary
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                topPadding: Theme.spaceLG
                             }
                         }
                     }
@@ -6350,7 +6350,16 @@ exit: PopupExitTransition { }
                 id: lineRepaintTimer
                 interval: 33
                 repeat: false
-                onTriggered: lineCanvas.requestPaint()
+                onTriggered: {
+                    // 无内容不重绘（S-34）：空画布 30fps 重栅格化 + 纹理上传
+                    // 是纯开销（画布按视口对角线分配，面积约为视口 2.5 倍）
+                    var trail = root.vehicle ? root.vehicle.flightTrail : null
+                    var hasTrail = trail && trail.length > 1
+                    if (hasTrail || missionModel.count >= 2
+                            || root.measureRev > 0 || root.fcRouteRev > 0
+                            || (root.vehicle && root.vehicle.positionValid))
+                        lineCanvas.requestPaint()
+                }
             }
             on_TriggerChanged: lineRepaintTimer.restart()
 
@@ -6558,7 +6567,13 @@ exit: PopupExitTransition { }
                                                           wpItem.y + mouse.y)
                         missionModel.setProperty(index, "lon", dw[1])
                         missionModel.setProperty(index, "lat", dw[0])
-                        root.missionRevision++
+                        // 拖动过程中不自增 missionRevision（S-33）：航点表
+                        // "距上一点"列依赖它，逐鼠标事件自增会让整表委托重算
+                    }
+                    onReleased: {
+                        // 拖拽结束统一刷新一次航线相关派生值（总长/逐段距离）
+                        if (moved)
+                            root.missionRevision++
                     }
                 }
 
@@ -8350,7 +8365,10 @@ exit: PopupExitTransition { }
             messageModel.remove(messageModel.count - 1)
         if (!panelOpen)
             root.unreadMessageCount++
-        root.refreshMessageRows()
+        // 面板关闭时只累计数据：每条消息都重建 100 行委托是无收益的
+        // （S-32），打开时 onOpened 一次性同步
+        if (panelOpen)
+            root.refreshMessageRows()
     }
 
     function clearMessages() {

@@ -104,7 +104,8 @@ Rectangle {
 
     // 缓存占用（MB）：打开设置页/清缓存/下载完成后手动刷新，
     // 不做绑定——遍历缓存目录是全目录 IO，绑到属性会高频重算。
-    property int cacheSizeMb: 0
+    // 缓存占用：异步统计结果（S-37），由 C++ 分片扫描后回传
+    readonly property int cacheSizeMb: tileDownloader ? tileDownloader.cacheSizeMb : 0
     readonly property int cacheLimitMb: 2048
 
     // ---- 录像存储（2026-11-06 设置页可配）----
@@ -199,7 +200,8 @@ Rectangle {
     }
 
     function refreshCacheSize() {
-        cacheSizeMb = tileDownloader.cacheSizeMB()
+        // 触发异步统计，结果经 cacheSizeMb 绑定回传（S-37）
+        if (tileDownloader) tileDownloader.refreshCacheSize()
     }
 
     // 主题应用：与 main.qml 启动逻辑同一套语义（手动档直用含柔雾，
