@@ -6630,7 +6630,7 @@ exit: PopupExitTransition { }
                                       ? Theme.cautionDeepPressed
                                       : Theme.surfacePressed
                         enabled: root.joystickEnabled
-                                 || guidedControl.manualControlAllowed()
+                                 || guidedControl.manualControlAllowed
                         onClicked: {
                             root.joystickEnabled = !root.joystickEnabled
                             if (!root.joystickEnabled) releaseSticks()
@@ -6657,7 +6657,7 @@ exit: PopupExitTransition { }
                                           : Theme.surfacePressed
                             enabled: rcInput.enabled
                                      || (rcInput.connected
-                                         && guidedControl.manualControlAllowed())
+                                         && guidedControl.manualControlAllowed)
                             onClicked: {
                                 rcInput.enabled = !rcInput.enabled
                                 if (!rcInput.enabled) {
@@ -6765,7 +6765,7 @@ exit: PopupExitTransition { }
                         width: parent.width
                         text: root.rcDriving ? "遥控器接管中 — 摇杆盘为实时回显"
                               : root.joystickEnabled ? "松开回中；油门中位 = 悬停"
-                              : guidedControl.manualControlHint()
+                              : guidedControl.manualControlHint
                         font.pixelSize: Theme.fontCaption
                         color: root.rcDriving || root.joystickEnabled
                                ? Theme.success : Theme.warning
@@ -6796,7 +6796,7 @@ exit: PopupExitTransition { }
                 running: root.joystickPanelOpen
                          && (root.joystickEnabled || root.rcDriving)
                 onTriggered: {
-                    if (!guidedControl.manualControlAllowed()) {
+                    if (!guidedControl.manualControlAllowed) {
                         root.joystickEnabled = false
                         rcInput.enabled = false
                         root.rcDroveLast = false
@@ -6845,7 +6845,7 @@ exit: PopupExitTransition { }
             }
 
             function releaseSticks() {
-                if (guidedControl.manualControlAllowed())
+                if (guidedControl.manualControlAllowed)
                     guidedControl.manualControl(0, 0, 500, 0)
             }
         }
