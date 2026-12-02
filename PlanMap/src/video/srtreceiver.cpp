@@ -31,10 +31,19 @@ SrtReceiver::SrtReceiver(QObject *parent)
 SrtReceiver::~SrtReceiver()
 {
     stop();
-    wait(kStopWaitMs);
+    if (!wait(kStopWaitMs)) {
+        // 运行中的 QThread 被析构会 qFatal 终止进程（Qt 5.12）：宁可强制
+        // 终止不可中断的阻塞段，也要把退出路径走完（2026-12-02 审查 S-09）
+        qWarning() << "[SRT] 拉流线程未在" << kStopWaitMs
+                   << "ms 内退出，强制终止";
+        terminate();
+        if (!wait(1000)) {
+            qWarning() << "[SRT] 终止后线程仍未退出";
+        }
+    }
 }
 
-void SrtReceiver::start(const QUrl &url)
+bool SrtReceiver::start(const QUrl &url)
 {
     // join 判据必须用 QThread 自身运行态：m_running 在 run() 内部才置位，
     // QThread::start() 之后、run() 执行前的窗口内它还是 false——快速重连
@@ -46,12 +55,13 @@ void SrtReceiver::start(const QUrl &url)
             // 拒绝本次启动并交由上层重连逻辑重试
             qWarning() << "[SRT] 旧拉流线程未在" << kStopWaitMs
                        << "ms 内退出，拒绝本次 start";
-            return;
+            return false;
         }
     }
     m_url = url;
     m_stop = false;
     QThread::start();
+    return true;
 }
 
 void SrtReceiver::stop()
@@ -126,6 +136,11 @@ void SrtReceiver::run()
     // SRT latency（µs 之外该参数单位是 ms）：缓冲 120ms 吸收无线链路抖动
     av_dict_set(&opts, "latency", "120000", 0); // libavformat srt: latency µs? 见下注
     // 注：ffmpeg srt 协议的 latency 参数单位为 µs（内部 /1000 传给 libsrt 的 ms）
+    if (url.scheme().compare(QStringLiteral("udp"), Qt::CaseInsensitive) == 0) {
+        // udp:// 无读超时：推流停发后 av_read_frame 会永久阻塞，画面冻结
+        // 且状态仍显示"已连接"。5s 无数据即返回错误，交给重连（S-09）
+        av_dict_set(&opts, "timeout", "5000000", 0);
+    }
 
     int ret = avformat_open_input(&ctx, ffUrl.toUtf8().constData(),
                                   nullptr, &opts);

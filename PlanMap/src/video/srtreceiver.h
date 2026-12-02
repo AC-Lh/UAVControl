@@ -25,8 +25,10 @@ public:
     explicit SrtReceiver(QObject *parent = nullptr);
     ~SrtReceiver() override;
 
-    // 启动拉流（已在跑则先等旧循环退出，最多 3.5s）
-    void start(const QUrl &url);
+    // 启动拉流（已在跑则先等旧循环退出，最多 3.5s）。
+    // 返回 false = 旧线程未收口，本次未启动；调用方必须走失败/重连路径，
+    // 不能当成功（2026-12-02 审查 S-09）
+    bool start(const QUrl &url);
     void stop();
     bool isRunning() const { return m_running.load(); }
 

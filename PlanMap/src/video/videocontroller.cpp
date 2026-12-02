@@ -386,7 +386,11 @@ void VideoController::start(const QUrl &url)
                             .arg(target.toString(),
                                  isSrt ? QStringLiteral("srt")
                                        : QStringLiteral("udp")));
-        m_srt->start(target);
+        if (!m_srt->start(target)) {
+            // 旧线程未收口：不能停在"等待画面…"的死态，走统一失败/重连
+            finishFailure(QStringLiteral("接收器未就绪，正在重试"));
+            return;
+        }
         return;
     }
 
