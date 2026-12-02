@@ -4,30 +4,25 @@
 #include "../core/vehiclestate.h"
 #include "../link/mavlinklink.h"
 
-#include <QHash>
 #include <QtGlobal>
 
 namespace {
 
-const QHash<QString, quint32> &modeTable()
+// 允许地面站切换的模式白名单（业务策略，与模式数值映射分离）。
+// 数值一律取自 VehicleState 的单一权威表（S-15），这里只决定"允许哪些"。
+const QStringList &approvedModeNames()
 {
-    static const QHash<QString, quint32> table = {
-        {QStringLiteral("STABILIZE"), 0},
-        {QStringLiteral("ALT_HOLD"), 2},
-        {QStringLiteral("GUIDED"), 4},
-        {QStringLiteral("LOITER"), 5},
-        // 任务模式：上传航线后手动切 AUTO（custom_mode=3）按航线飞行
-        {QStringLiteral("AUTO"), 3},
-        // RTL 兜底：MAV_CMD_NAV_RETURN_TO_LAUNCH 路径被 homeValid 门禁拦
-        //（HOME_POSITION 未到流时 rtl() 拒绝），真机紧急返航不能只有一条
-        // 路——DO_SET_MODE 模式切换不依赖 homeValid（2026-10-26 风险评估 H2）。
-        // custom_mode=6 与 flightModeName 的 SITL 实测映射一致（11 是
-        // DRIFT，发错会被飞控拒绝）
-        {QStringLiteral("RTL"), 6},
-        {QStringLiteral("POSHOLD"), 16},
-        {QStringLiteral("BRAKE"), 17}
+    static const QStringList names = {
+        QStringLiteral("STABILIZE"),
+        QStringLiteral("ALT_HOLD"),
+        QStringLiteral("LOITER"),
+        QStringLiteral("GUIDED"),
+        QStringLiteral("AUTO"),
+        QStringLiteral("RTL"),
+        QStringLiteral("POSHOLD"),
+        QStringLiteral("BRAKE")
     };
-    return table;
+    return names;
 }
 
 } // namespace
@@ -80,7 +75,7 @@ QString FlightControl::blockReason() const
     }
     // 双层链路判定（路线 B）：聚合级（无 sysid 依赖，恢复单链路时代的
     // 首查语义）→ 目标机绑定级（需 current 的 sysid，后置）
-    if (!m_registry || m_links->linkState() != MavlinkLink::Connected) {
+    if (!m_registry || !m_links || m_links->linkState() != MavlinkLink::Connected) {
         return QStringLiteral("MAVLink 链路未连接");
     }
     if (!m_registry->current()) {
@@ -102,16 +97,7 @@ QString FlightControl::blockReason() const
 
 QStringList FlightControl::availableModes() const
 {
-    return {
-        QStringLiteral("STABILIZE"),
-        QStringLiteral("ALT_HOLD"),
-        QStringLiteral("LOITER"),
-        QStringLiteral("GUIDED"),
-        QStringLiteral("AUTO"),
-        QStringLiteral("RTL"),
-        QStringLiteral("POSHOLD"),
-        QStringLiteral("BRAKE")
-    };
+    return approvedModeNames();
 }
 
 void FlightControl::setAckTimeoutMs(int timeoutMs)
@@ -209,7 +195,8 @@ bool FlightControl::takeoff(double altitudeMeters)
     }
     // 按数值 custom_mode 判定而非 UI 展示串：flightMode() 由 flightModeName()
     // 派生（含 "MODE %1" 兜底分支），展示词一改这里就静默失效
-    if (vehicle->customMode() != modeTable().value(QStringLiteral("GUIDED"))) {
+    if (vehicle->customMode()
+            != VehicleState::customModeForName(QStringLiteral("GUIDED"))) {
         finishFailure(QStringLiteral("起飞前必须切换到 引导(GUIDED) 模式"));
         return false;
     }
@@ -320,11 +307,16 @@ bool FlightControl::sendCommandLong(const QString &label, uint16_t command,
 
 bool FlightControl::modeValue(const QString &mode, quint32 *customMode) const
 {
-    const auto it = modeTable().constFind(mode);
-    if (it == modeTable().constEnd()) {
+    // 白名单是第一道门：ACRO/LAND 等虽在权威表里有数值，也不允许地面站
+    // 切入（业务策略）。白名单之外直接拒绝，数值再查权威表。
+    if (!approvedModeNames().contains(mode, Qt::CaseInsensitive)) {
         return false;
     }
-    *customMode = it.value();
+    const quint32 value = VehicleState::customModeForName(mode);
+    if (value == 0xFFFFFFFFu) {
+        return false;
+    }
+    *customMode = value;
     return true;
 }
 

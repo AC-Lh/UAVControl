@@ -709,6 +709,22 @@ void TestVehicleState::sysStatusIsSingleBatteryFallback()
     QCOMPARE(batteries.at(0).toMap().value("voltage").toDouble(), 7.4);
 }
 
+void TestVehicleState::sysStatusFallbackEmitsBatteriesChanged()
+{
+    // S-12：batteries 回退项由 SYS_STATUS 字段合成，字段更新必须通知列表，
+    // 否则 QML 声明式绑定会停在首帧值
+    VehicleState state;
+    QSignalSpy spy(&state, &VehicleState::batteriesChanged);
+    state.handleMessage(sysStatusBatteryMessage(11800, 1500, 80));
+    QCOMPARE(spy.count(), 1);
+
+    // BATTERY_STATUS 到达后列表归该分支管，SYS_STATUS 不再重复通知
+    state.handleMessage(batteryStatusMessage(0, 7400, 800, -1, 40));
+    const int afterStatus = spy.count();
+    state.handleMessage(sysStatusBatteryMessage(9999, 99, 99));
+    QCOMPARE(spy.count(), afterStatus);
+}
+
 void TestVehicleState::batteryCurrentUsesCentiampUnits()
 {
     // BATTERY_STATUS current_battery 为 cA：1234 cA = 12.34 A

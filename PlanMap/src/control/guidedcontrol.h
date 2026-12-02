@@ -81,7 +81,9 @@ public:
     Q_INVOKABLE bool roiClear();
 
     // ---- 流式手动控制（虚拟摇杆）----
+    // 参数顺序即签名顺序：pitch / roll / throttle / yaw。
     // pitch/roll/yaw ∈ [-1000, 1000]，throttle ∈ [0, 1000]（500 ≈ 悬停中位）
+    //（2026-12-02 审查 S-17：原注释顺序与签名相反，错位传参不会编译报错）
     Q_INVOKABLE bool manualControl(int pitch, int roll, int throttle, int yaw);
     bool manualControlAllowed() const;
     QString manualControlHint() const;

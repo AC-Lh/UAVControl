@@ -157,7 +157,11 @@ public:
     void expireStaleData();
     void checkStale() { expireStaleData(); }
 
+    // 飞行模式单一权威表（2026-12-02 审查 S-15）：名字↔custom_mode 的
+    // 双向映射只在本类维护，控制类一律查表，禁止各自复制
     static QString flightModeName(quint32 customMode);
+    // 名字→custom_mode；未知名字返回 0xFFFFFFFF
+    static quint32 customModeForName(const QString &name);
 
     int sysid() const { return m_sysid; }
     int componentId() const { return m_componentId; }

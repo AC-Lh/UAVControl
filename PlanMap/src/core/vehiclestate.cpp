@@ -71,31 +71,60 @@ VehicleState::VehicleState(quint8 sysid, QObject *parent)
     m_flightTicker.start();
 }
 
+namespace {
+
+// 飞行模式单一权威表（S-15）：flightModeName / customModeForName 与全部
+// 控制类共用。ArduCopter custom_mode 数值来自 SITL 实测映射。
+struct FlightModeEntry {
+    const char *name;
+    quint32 customMode;
+};
+
+const FlightModeEntry kFlightModes[] = {
+    { "STABILIZE",    0 },
+    { "ACRO",         1 },
+    { "ALT_HOLD",     2 },
+    { "AUTO",         3 },
+    { "GUIDED",       4 },
+    { "LOITER",       5 },
+    { "RTL",          6 },
+    { "CIRCLE",       7 },
+    { "LAND",         9 },
+    { "POSHOLD",     16 },
+    { "BRAKE",       17 },
+    { "THROW",       18 },
+    { "AVOID_ADSB",  19 },
+    { "GUIDED_NOGPS", 20 },
+    { "SMART_RTL",   21 },
+    { "FLOWHOLD",    22 },
+    { "FOLLOW",      23 },
+    { "ZIGZAG",      24 },
+    { "SYSTEMID",    25 },
+    { "AUTOTUNE",    26 }
+};
+
+constexpr quint32 kUnknownMode = 0xFFFFFFFFu;
+
+} // namespace
+
 QString VehicleState::flightModeName(quint32 customMode)
 {
-    switch (customMode) {
-    case 0: return QStringLiteral("STABILIZE");
-    case 1: return QStringLiteral("ACRO");
-    case 2: return QStringLiteral("ALT_HOLD");
-    case 3: return QStringLiteral("AUTO");
-    case 4: return QStringLiteral("GUIDED");
-    case 5: return QStringLiteral("LOITER");
-    case 6: return QStringLiteral("RTL");
-    case 7: return QStringLiteral("CIRCLE");
-    case 9: return QStringLiteral("LAND");
-    case 16: return QStringLiteral("POSHOLD");
-    case 17: return QStringLiteral("BRAKE");
-    case 18: return QStringLiteral("THROW");
-    case 19: return QStringLiteral("AVOID_ADSB");
-    case 20: return QStringLiteral("GUIDED_NOGPS");
-    case 21: return QStringLiteral("SMART_RTL");
-    case 22: return QStringLiteral("FLOWHOLD");
-    case 23: return QStringLiteral("FOLLOW");
-    case 24: return QStringLiteral("ZIGZAG");
-    case 25: return QStringLiteral("SYSTEMID");
-    case 26: return QStringLiteral("AUTOTUNE");
-    default: return QStringLiteral("MODE %1").arg(customMode);
+    for (const FlightModeEntry &entry : kFlightModes) {
+        if (entry.customMode == customMode) {
+            return QString::fromLatin1(entry.name);
+        }
     }
+    return QStringLiteral("MODE %1").arg(customMode);
+}
+
+quint32 VehicleState::customModeForName(const QString &name)
+{
+    for (const FlightModeEntry &entry : kFlightModes) {
+        if (name.compare(QLatin1String(entry.name), Qt::CaseInsensitive) == 0) {
+            return entry.customMode;
+        }
+    }
+    return kUnknownMode;
 }
 
 void VehicleState::setStaleTimeoutMs(int timeoutMs)
@@ -302,6 +331,12 @@ void VehicleState::handleMessage(const mavlink_message_t &msg)
             emit batteryValidChanged();
         }
         emit batteryChanged();
+        // batteries() 在尚无 BATTERY_STATUS 时由上面三个字段合成回退项，
+        // 字段更新必须同步通知列表；BATTERY_STATUS 到达后由该分支负责，
+        // 这里不再重复发（2026-12-02 审查 S-12）
+        if (!m_batteryStatusSeen) {
+            emit batteriesChanged();
+        }
         // 传感器健康位图：present/enabled/health 三张位图各解释一种状态
         updateSensorHealth(status.onboard_control_sensors_present,
                            status.onboard_control_sensors_enabled,

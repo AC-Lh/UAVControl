@@ -49,6 +49,8 @@ private slots:
     void batteriesRemainSeparatedById();
     void batterySentinelsStayUnavailable();
     void sysStatusIsSingleBatteryFallback();
+    // 回退项的来源字段在 SYS_STATUS 更新，列表信号必须同发（S-12）
+    void sysStatusFallbackEmitsBatteriesChanged();
     void batteryCurrentUsesCentiampUnits();
     void gpsHdopSentinelIsUnavailable();
     void twoDFixDoesNotValidateGps();

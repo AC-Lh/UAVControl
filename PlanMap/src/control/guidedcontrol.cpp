@@ -18,8 +18,6 @@ constexpr uint16_t kPositionOnlyMask =
     | POSITION_TARGET_TYPEMASK_YAW_IGNORE
     | POSITION_TARGET_TYPEMASK_YAW_RATE_IGNORE;
 
-constexpr quint32 kGuidedCustomMode = 4;   // ArduCopter GUIDED
-
 // 绕点参数：固定地速沿圆周推进（与 QGC Orbit 的默认观感一致）
 constexpr double kOrbitSpeedMps = 3.0;
 constexpr int kOrbitTickMs = 500;
@@ -129,7 +127,8 @@ QString GuidedControl::guidedModeHint() const
     if (!vehicle->armed()) {
         return QStringLiteral("需要先解锁");
     }
-    if (vehicle->customMode() != kGuidedCustomMode) {
+    if (vehicle->customMode()
+            != VehicleState::customModeForName(QStringLiteral("GUIDED"))) {
         return QStringLiteral("需要先切换到 引导(GUIDED) 模式");
     }
     if (!vehicle->gpsValid() || !vehicle->positionValid()) {
