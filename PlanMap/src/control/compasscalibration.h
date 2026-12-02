@@ -131,6 +131,11 @@ private:
     quint8 m_targetSysid = 0;
     quint8 m_targetComponent = 1;
     uint16_t m_pendingCommand = 0;
+    // ACK 未回时的重发（项目硬约束：最多 2 次；收到 ACK 即停）
+    static constexpr int kMaxRetries = 2;
+    int m_retries = 0;
+    mavlink_message_t m_pendingMessage{};
+    bool m_hasPendingMessage = false;
     int m_calStatus = 0;        // MAG_CAL_STATUS 枚举值（聚合：任一失败取失败码，否则最慢态）
     int m_progressPct = 0;       // 0-100（聚合：最慢罗盘）
     double m_fitness = 0.0;     // 聚合：最差罗盘
