@@ -54,8 +54,19 @@ ApplicationWindow {
     // （ToolTip/ScrollBar/Popup 都有内部计时器）。这里只做了针对自己代码的
     // 确定性清理；若日后该警告变频繁，需要另找来源。
     // 影响面：仅退出时一行 stderr，不影响运行。
-    onClosing: {
+    // 退出收口唯一入口（S-11）：Alt+F4 走 onClosing、顶栏「退出」走
+    // Qt.quit()——后者不产生 Close 事件，onClosing 不会执行。清理必须
+    // 抽成函数由两条路径共用，否则防抖窗口内的航线编辑不落盘、appClosing
+    // 不置位、根级 Timer 在 C++ 上下文对象析构后继续回调。
+    function beginShutdown() {
+        root.appClosing = true
+        chartTimer.stop()
+        telemetryCoalesceTimer.stop()
+        windowResTimer.stop()
+        mapViewSaveTimer.stop()
+        mapClickTimer.stop()
         lineRepaintTimer.stop()
+        stickTimer.stop()
         // 草稿 flush（2026-10-27 航线 bug 修复）：防抖窗口（2s）内的
         // 最后编辑若不落盘，重启后恢复的是旧草稿——"删了航点重开又
         // 出现"的第二根因。空模型走 removeDraft（清空草稿语义）。
@@ -63,11 +74,8 @@ ApplicationWindow {
             draftTimer.stop()
             root.saveDraft()
         }
-        // 退出时序守卫：析构期 linkManager 的 linkStatesChanged 仍会触发
-        // refreshTelemetryModels，而 vehicleRegistry 可能已销毁——
-        // 调 fleetSnapshot() 会抛 TypeError（退出 stderr 噪音，实测）。
-        root.appClosing = true
     }
+    onClosing: root.beginShutdown()
     property bool appClosing: false
 
     // ---- 航点编辑状态 ----
@@ -8908,7 +8916,11 @@ exit: PopupExitTransition { }
                     font.pixelSize: Theme.fontLabel
                     baseColor: Theme.dangerDeep
                     pressedColor: Theme.dangerDeepPressed
-                    onClicked: Qt.quit()
+                    onClicked: {
+                        // 与 Alt+F4 同一条清理路径（S-11），再退事件循环
+                        root.beginShutdown()
+                        Qt.quit()
+                    }
                 }
             }
         }
