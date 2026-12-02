@@ -152,7 +152,7 @@ QString ParameterControl::blockReason() const
     // 首查语义）→ 目标机绑定级（需 current 的 sysid，后置）。旧实现只有
     // 绑定级却报聚合级文案"MAVLink 链路未连接"，操作员无法区分
     // "整条链路断了"与"目标机绑定链路断了"（2026-10-27 评审 R4 同构）
-    if (!m_registry || m_links->linkState() != MavlinkLink::Connected) {
+    if (!m_registry || !m_links || m_links->linkState() != MavlinkLink::Connected) {
         return QStringLiteral("MAVLink 链路未连接");
     }
     if (!m_registry->current()) {
@@ -449,7 +449,16 @@ bool ParameterControl::exportParams(const QString &fileName)
             << '\n';
     }
     out.flush();
+    // 写后校验（S-19）：磁盘满/权限丢失时 QTextStream 会静默失败，
+    // 不检查就会把截断文件当成功备份，航前恢复只写回一部分参数
+    const bool writeOk = out.status() == QTextStream::Ok;
     file.close();
+    if (!writeOk || file.error() != QFileDevice::NoError) {
+        m_statusText = QStringLiteral("参数导出写入失败：%1")
+                           .arg(QFileInfo(path).fileName());
+        emit stateChanged();
+        return false;
+    }
     m_statusText = QStringLiteral("已导出 %1 项参数到 %2")
                        .arg(m_params.size())
                        .arg(QFileInfo(path).fileName());

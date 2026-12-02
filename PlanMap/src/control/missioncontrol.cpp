@@ -58,7 +58,7 @@ QString MissionControl::blockReason() const
     }
     // 双层链路判定（路线 B）：聚合级（无 sysid 依赖，恢复单链路时代的
     // 首查语义）→ 目标机绑定级（需 current 的 sysid，后置）
-    if (!m_registry || m_links->linkState() != MavlinkLink::Connected) {
+    if (!m_registry || !m_links || m_links->linkState() != MavlinkLink::Connected) {
         return QStringLiteral("MAVLink 链路未连接");
     }
     if (!m_registry->current()) {

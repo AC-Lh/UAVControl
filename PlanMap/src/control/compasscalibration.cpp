@@ -54,7 +54,7 @@ QString CompassCalibration::blockReason() const
     // 首查语义）→ 目标机绑定级（需 current 的 sysid，后置）。档位与文案
     // 同 FlightControl/MissionControl 四档同构（2026-10-27 评审 R4：
     // 旧实现只有绑定级且文案"MAVLink 链路未就绪"与姊妹类措辞漂移）
-    if (!m_registry || m_links->linkState() != MavlinkLink::Connected) {
+    if (!m_registry || !m_links || m_links->linkState() != MavlinkLink::Connected) {
         return QStringLiteral("MAVLink 链路未连接");
     }
     if (!m_registry->current()) {
@@ -186,6 +186,12 @@ bool CompassCalibration::sendCommandLong(const QString &label, uint16_t command,
         finishFailure(QStringLiteral("%1：MAVLink 报文发送失败").arg(label));
         return false;
     }
+    // 保存报文供 ACK 超时重发；重发不能走 sendCommandLong（beginPending 后
+    // ensureReady 会因 m_busy 拒绝），也绝不能重复触发校准动作——只在
+    // 收不到任何 ACK 时补发，收到 IN_PROGRESS 后由 ACK 分支清空
+    m_pendingMessage = message;
+    m_hasPendingMessage = true;
+    m_retries = 0;
     beginPending(label, command);
     return true;
 }
@@ -226,6 +232,8 @@ void CompassCalibration::finishSuccess(const QString &message)
     m_busy = false;
     m_calibrating = false;
     m_pendingCommand = 0;
+    m_hasPendingMessage = false;
+    m_retries = 0;
     m_statusCode = Succeeded;
     m_statusText = message;
     m_timeoutTimer.stop();
@@ -237,6 +245,8 @@ void CompassCalibration::finishFailure(const QString &message)
     m_busy = false;
     m_calibrating = false;
     m_pendingCommand = 0;
+    m_hasPendingMessage = false;
+    m_retries = 0;
     m_statusCode = Failed;
     m_statusText = message;
     m_timeoutTimer.stop();
@@ -290,6 +300,8 @@ void CompassCalibration::handleMessage(const mavlink_message_t &message)
         if (ack.command != m_pendingCommand) {
             return;
         }
+        // 收到任何 ACK 即停止重发（含 IN_PROGRESS：执行中再重发会重复触发）
+        m_hasPendingMessage = false;
         if (ack.result == MAV_RESULT_ACCEPTED) {
             // 命令被接受；如果是 START，进入校准中状态，等 PROGRESS 驱动
             if (m_pendingCommand == MAV_CMD_DO_START_MAG_CAL) {
@@ -507,6 +519,21 @@ void CompassCalibration::onTimeout()
         return;
     }
     if (m_busy || m_statusCode == Pending) {
+        // ACK 超时：先按硬约束重发（最多 2 次），仍无响应才判失败
+        if (m_hasPendingMessage && m_retries < kMaxRetries) {
+            ++m_retries;
+            m_statusText = QStringLiteral("%1：飞控未确认，重发 %2/%3")
+                               .arg(m_lastCommand)
+                               .arg(m_retries)
+                               .arg(kMaxRetries);
+            emit stateChanged();
+            if (m_registry
+                    && m_registry->sendToSysid(m_targetSysid, m_pendingMessage)) {
+                m_timeoutTimer.setInterval(m_ackTimeoutMs);
+                m_timeoutTimer.start();
+                return;
+            }
+        }
         finishFailure(QStringLiteral("%1：飞控未确认（超时）").arg(m_lastCommand));
         return;
     }
