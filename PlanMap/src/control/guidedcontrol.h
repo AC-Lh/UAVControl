@@ -39,6 +39,11 @@ class GuidedControl : public QObject
     Q_PROPERTY(StatusCode statusCode READ statusCode NOTIFY stateChanged)
     Q_PROPERTY(bool orbitActive READ orbitActive NOTIFY orbitChanged)
     Q_PROPERTY(double orbitRadius READ orbitRadius NOTIFY orbitChanged)
+    // 虚拟摇杆门禁与提示：必须做成 Q_PROPERTY（NOTIFY stateChanged），
+    // 否则 QML 绑定只在启动时求值一次——链路连上/解锁后不会刷新，
+    // "启用摇杆"会永远置灰、提示语永远停在"未连接"（2026-12-01 实证）。
+    Q_PROPERTY(bool manualControlAllowed READ manualControlAllowed NOTIFY stateChanged)
+    Q_PROPERTY(QString manualControlHint READ manualControlHint NOTIFY stateChanged)
 
 public:
     enum StatusCode {
@@ -78,8 +83,8 @@ public:
     // ---- 流式手动控制（虚拟摇杆）----
     // pitch/roll/yaw ∈ [-1000, 1000]，throttle ∈ [0, 1000]（500 ≈ 悬停中位）
     Q_INVOKABLE bool manualControl(int pitch, int roll, int throttle, int yaw);
-    Q_INVOKABLE bool manualControlAllowed() const;
-    Q_INVOKABLE QString manualControlHint() const;
+    bool manualControlAllowed() const;
+    QString manualControlHint() const;
 
     Q_INVOKABLE void clearStatus();
 

@@ -3198,7 +3198,7 @@ void TestMapQml::guidedOpsContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("id: leftStick")));
     QVERIFY(source.contains(QStringLiteral("id: rightStick")));
     QVERIFY(source.contains(QStringLiteral("guidedControl.manualControl(")));
-    QVERIFY(source.contains(QStringLiteral("guidedControl.manualControlAllowed()")));
+    QVERIFY(source.contains(QStringLiteral("guidedControl.manualControlAllowed")));
     QVERIFY(source.contains(QStringLiteral("interval: 100")));
 
     // ---- 防复活：位置目标不得退回 DO_REPOSITION / DO_ORBIT ----
@@ -3334,7 +3334,7 @@ void TestMapQml::rcInputContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("Math.round(rcInput.pitch * 1000)")));
     QVERIFY(source.contains(QStringLiteral("Math.round(rcInput.throttle * 1000)")));
     // 门禁一票否决：模式切走/上锁时两源一起停用（不许继续盲发 RC 覆盖）
-    QVERIFY(source.contains(QStringLiteral("if (!guidedControl.manualControlAllowed())")));
+    QVERIFY(source.contains(QStringLiteral("if (!guidedControl.manualControlAllowed)")));
 
     // ---- 回显：接管期摇杆盘禁拖，松杆归中 ----
     QVERIFY(source.contains(QStringLiteral("interactive: !root.rcDriving")));
