@@ -98,6 +98,9 @@ private:
     bool m_directMode = false;         // true=TS 直写（SRT），false=mux（RTP）
     QString m_filePath;
     QString m_statusText;
+    // 失败收口：失败文案先寄存，stop() 不得用"已录制 N 秒"覆盖
+    //（2026-12-02 审查 S-10）
+    QString m_pendingFailure;
     QElapsedTimer m_elapsed;
     bool m_elapsedValid = false;
 

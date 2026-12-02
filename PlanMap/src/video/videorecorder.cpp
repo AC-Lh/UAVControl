@@ -141,7 +141,11 @@ void VideoRecorder::stop()
         m_directFile.close();
     }
     const bool wroteData = m_bytesWritten > 0;
-    if (!wroteData) {
+    if (!m_pendingFailure.isEmpty()) {
+        // 失败收口：保留错误文案，禁止被"已录制 N 秒"覆盖成成功假象
+        setStatus(m_pendingFailure);
+        m_pendingFailure.clear();
+    } else if (!wroteData) {
         // 未等到任何数据（没等到关键帧就停/流没出图）——不落空文件
         QFile::remove(m_filePath);
         m_filePath.clear();
@@ -164,8 +168,8 @@ void VideoRecorder::onTsPacket(const QByteArray &packet)
         // SRT 首包到达：从 mux 模式切直写模式
         m_directFile.setFileName(m_filePath);
         if (!m_directFile.open(QIODevice::WriteOnly)) {
-            setStatus(QStringLiteral("无法创建录像文件：%1")
-                          .arg(m_directFile.errorString()));
+            m_pendingFailure = QStringLiteral("无法创建录像文件：%1")
+                                   .arg(m_directFile.errorString());
             stop();
             return;
         }
@@ -177,8 +181,8 @@ void VideoRecorder::onTsPacket(const QByteArray &packet)
     const qint64 written = m_directFile.write(packet);
     if (written != packet.size()) {
         // 磁盘满/权限丢失：必须显式收口，否则界面仍显示"录制中"而数据已丢
-        setStatus(QStringLiteral("录像写入失败：%1")
-                      .arg(m_directFile.errorString()));
+        m_pendingFailure = QStringLiteral("录像写入失败：%1")
+                               .arg(m_directFile.errorString());
         stop();
         return;
     }
@@ -282,13 +286,13 @@ void VideoRecorder::onFrame(int codec, const QByteArray &annexb,
                                            QStringLiteral("mpegts").toUtf8().constData(),
                                            m_filePath.toUtf8().constData()) < 0
                 || m_fmt == nullptr) {
-            setStatus(QStringLiteral("无法创建录像封装"));
+            m_pendingFailure = QStringLiteral("无法创建录像封装");
             stop();
             return;
         }
         AVStream *stream = avformat_new_stream(m_fmt, nullptr);
         if (stream == nullptr) {
-            setStatus(QStringLiteral("无法创建录像流"));
+            m_pendingFailure = QStringLiteral("无法创建录像流");
             stop();
             return;
         }
@@ -299,13 +303,13 @@ void VideoRecorder::onFrame(int codec, const QByteArray &annexb,
         if (!(m_fmt->oformat->flags & AVFMT_NOFILE)) {
             if (avio_open(&m_fmt->pb, m_filePath.toUtf8().constData(),
                           AVIO_FLAG_WRITE) < 0) {
-                setStatus(QStringLiteral("无法创建录像文件"));
+                m_pendingFailure = QStringLiteral("无法创建录像文件");
                 stop();
                 return;
             }
         }
         if (avformat_write_header(m_fmt, nullptr) < 0) {
-            setStatus(QStringLiteral("录像头写入失败"));
+            m_pendingFailure = QStringLiteral("录像头写入失败");
             stop();
             return;
         }
@@ -319,7 +323,7 @@ void VideoRecorder::onFrame(int codec, const QByteArray &annexb,
     // （独立 repro 实测 fastfail）。每帧 ~10KB 的一次 memcpy 可忽略
     AVPacket *pkt = av_packet_alloc();
     if (pkt == nullptr) {
-        setStatus(QStringLiteral("录像分配失败，已停止"));
+        m_pendingFailure = QStringLiteral("录像分配失败，已停止");
         stop();
         return;
     }
@@ -333,7 +337,7 @@ void VideoRecorder::onFrame(int codec, const QByteArray &annexb,
         //（实测文件只有 PAT/PMT 头 1316 字节，帧全滞留内存）
         if (av_write_frame(m_fmt, pkt) < 0) {
             av_packet_free(&pkt);
-            setStatus(QStringLiteral("录像写入失败，已停止"));
+            m_pendingFailure = QStringLiteral("录像写入失败，已停止");
             stop();
             return;
         }
