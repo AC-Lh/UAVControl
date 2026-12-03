@@ -716,8 +716,10 @@ void TestMapQml::visualizationMidTermContractsPresent()
     QVERIFY(source.contains(
         QStringLiteral("function pushMessage(text, level, kind, resolved)")));
     QVERIFY(source.contains(QStringLiteral("root.lastAlarmKeys = currentKeys")));
-    // 恢复事件可视化区分（绿色）
-    QVERIFY(source.contains(QStringLiteral("modelData.resolved")));
+    // 恢复事件可视化区分（绿色）——展示行随消息中心迁入独立组件（S-43）
+    QVERIFY(source.contains(QStringLiteral("modelData.resolved"))
+            || qmlSource(QStringLiteral(":/qml/components/MessageCenterPopup.qml"))
+                   .contains(QStringLiteral("modelData.resolved")));
 
     // ---- M4：CSV 导出（导出函数 + ChartExporter 接线 + 结果反馈）----
     QVERIFY(source.contains(QStringLiteral("function exportChartCsv()")));
@@ -1752,7 +1754,9 @@ void TestMapQml::typesetTokenContractIsPresent()
     // fontBody 计数在下方单独守），main.qml 内联 fontBody 字面量随之减少；
     // 真正的"零裸字号"契约由末尾 mainBareFontRx 守卫兜底，此处阈值下调到
     // 35 仅作"令牌广泛使用"的弱回归哨兵（防大面积退回内联裸写）。
-    QVERIFY(source.count(QStringLiteral("font.pixelSize: Theme.fontBody")) >= 35);
+    QVERIFY(source.count(QStringLiteral("font.pixelSize: Theme.fontBody"))
+            + qmlSource(QStringLiteral(":/qml/components/MessageCenterPopup.qml"))
+                  .count(QStringLiteral("font.pixelSize: Theme.fontBody")) >= 35);
     // fontHeading 阈值：详情页六分节标题迁入 DetailSection 组件（框化收编）、
     // 图传/曲线两个配置对话框迁设置页（2026-11-13），main.qml 现 8 处；
     // 2026-11-30 控制确认弹窗删除（其标题占 1 处）→ 7 处
@@ -1847,8 +1851,13 @@ void TestMapQml::fleetDrawerContractIsPresent()
     // 全库 11 组快捷键此前无界面入口；本分类是唯一可发现性来源，
     // 键位文字必须与 main.qml 的 Shortcut 声明同步
     QVERIFY(page2.contains(QStringLiteral("{ key: \"shortcut\", name: \"快捷键\"")));
-    QVERIFY(page2.contains(QStringLiteral("// ================= 快捷键 =================")));
-    QVERIFY(page2.contains(QStringLiteral("Ctrl+Shift+方向键")));
+    // 快捷键页已拆为独立组件（S-44）：实例化与内容分处两文件
+    QVERIFY(page2.contains(QStringLiteral("SettingsShortcutPage { }")));
+    const QString shortcutPage = qmlSource(
+        QStringLiteral(":/qml/components/SettingsShortcutPage.qml"));
+    QVERIFY2(!shortcutPage.isEmpty(),
+             "SettingsShortcutPage.qml must be available to the test");
+    QVERIFY(shortcutPage.contains(QStringLiteral("Ctrl+Shift+方向键")));
 
     // ---- 低电告警阈值消费点保留（键名不迁移，Theme.batteryTier 唯一输入）----
     QVERIFY(source.contains(QStringLiteral("appSettings.fleetLowBatteryPct")));
@@ -1877,8 +1886,13 @@ void TestMapQml::motionContractIsPresent()
     // 方案存档三个对话框删除后由 11 降为 9；2026-11-27 消息中心 +1 → 10；
     // 2026-11-30 控制确认弹窗与全屏告警浮层删除 → 8；
     // 内联 Transition 逐字节复制已消灭，内联应为零）
-    QVERIFY(mainSrc.count(QStringLiteral("enter: PopupEnterTransition")) == 8);
-    QVERIFY(mainSrc.count(QStringLiteral("exit: PopupExitTransition")) == 8);
+    // 消息中心弹层已拆为独立组件（S-43）：过渡计数跨 main + 组件
+    const QString motionMsgPopup = qmlSource(
+        QStringLiteral(":/qml/components/MessageCenterPopup.qml"));
+    QVERIFY(mainSrc.count(QStringLiteral("enter: PopupEnterTransition"))
+            + motionMsgPopup.count(QStringLiteral("enter: PopupEnterTransition")) == 8);
+    QVERIFY(mainSrc.count(QStringLiteral("exit: PopupExitTransition"))
+            + motionMsgPopup.count(QStringLiteral("exit: PopupExitTransition")) == 8);
     QVERIFY(mainSrc.count(QStringLiteral("enter: Transition")) == 0);
     QVERIFY(mainSrc.count(QStringLiteral("exit: Transition")) == 0);
     // 主界面页签切换淡入
@@ -2996,7 +3010,10 @@ void TestMapQml::topBarSafetyBadgeContractIsPresent()
 void TestMapQml::messageCenterContractIsPresent()
 {
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
+    const QString popupSrc = qmlSource(
+        QStringLiteral(":/qml/components/MessageCenterPopup.qml"));
     QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+    QVERIFY2(!popupSrc.isEmpty(), "MessageCenterPopup.qml must be available to the test");
 
     // ---- 统一事件流 + 唯一写入口 ----
     QVERIFY(source.contains(QStringLiteral("ListModel { id: messageModel }")));
@@ -3005,7 +3022,8 @@ void TestMapQml::messageCenterContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("while (messageModel.count > 100)")));
     QVERIFY(source.contains(QStringLiteral("property int unreadMessageCount: 0")));
     QVERIFY(source.contains(QStringLiteral("property string messageFilter: \"all\"")));
-    QVERIFY(source.contains(QStringLiteral("function refreshMessageRows()")));
+    // 展示行构建已随组件拆分迁入 MessageCenterPopup（S-43）
+    QVERIFY(popupSrc.contains(QStringLiteral("function refresh()")));
     QVERIFY(source.contains(QStringLiteral("function clearMessages()")));
 
     // ---- 三类事件同源（不新建第二个历史模型）----
@@ -3029,15 +3047,15 @@ void TestMapQml::messageCenterContractIsPresent()
     QVERIFY(source.contains(
         QStringLiteral("tooltipSuppressed: messageCenterPopup.opened")));
     QVERIFY(source.contains(QStringLiteral("id: messageCenterPopup")));
-    // 打开即清未读并同步展示行（S-32：面板关闭期间不重建展示模型）
+    // 打开即清未读并同步展示行（S-32/S-43：展示行在组件内构建）
     QVERIFY(source.contains(QStringLiteral("root.unreadMessageCount = 0")));
-    QVERIFY(source.contains(QStringLiteral("root.refreshMessageRows()")));
-    QVERIFY(source.contains(QStringLiteral("text: \"消息中心\"")));
+    QVERIFY(source.contains(QStringLiteral("messageCenterPopup.refresh()")));
+    QVERIFY(popupSrc.contains(QStringLiteral("text: \"消息中心\"")));
 
     // ---- 过滤（全部/告警/飞控/操作）+ 清空 + 空态 ----
-    QVERIFY(source.contains(QStringLiteral("[\"all\", \"全部\"], [\"alarm\", \"告警\"]")));
-    QVERIFY(source.contains(QStringLiteral("root.messageFilter = modelData[0]")));
-    QVERIFY(source.contains(QStringLiteral("text: \"暂无消息\"")));
+    QVERIFY(popupSrc.contains(QStringLiteral("[\"all\", \"全部\"], [\"alarm\", \"告警\"]")));
+    QVERIFY(popupSrc.contains(QStringLiteral("root.filterRequested(modelData[0])")));
+    QVERIFY(popupSrc.contains(QStringLiteral("text: \"暂无消息\"")));
     // 告警弹层不再重复历史列表，改为引导到消息中心
     QVERIFY(source.contains(QStringLiteral("打开消息中心（")));
 

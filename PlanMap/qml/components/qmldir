@@ -30,5 +30,8 @@ VehicleIcon 1.0 VehicleIcon.qml
 PopupEnterTransition 1.0 PopupEnterTransition.qml
 PopupExitTransition 1.0 PopupExitTransition.qml
 PreflightBadge 1.0 PreflightBadge.qml
+MessageCenterPopup 1.0 MessageCenterPopup.qml
+SettingsShortcutPage 1.0 SettingsShortcutPage.qml
+SettingsAboutPage 1.0 SettingsAboutPage.qml
 VisionStatusBlock 1.0 VisionStatusBlock.qml
 JoystickPad 1.0 JoystickPad.qml

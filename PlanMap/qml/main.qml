@@ -2705,168 +2705,25 @@ ApplicationWindow {
                                    : messageCenterPopup.open()
                     }
 
-                    Popup {
+                    MessageCenterPopup {
                         id: messageCenterPopup
                         // 右对齐到消息图标下方（顶栏 32 高，弹层从 y≈32 起）
                         x: messageButton.width - width
                         y: messageButton.height + 4
-                        width: Math.round(420 * uiScale)
-                        height: Math.round(460 * uiScale)
-                        padding: Theme.spaceMD
-                        modal: false
-                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-                        enter: PopupEnterTransition { }
-                        exit: PopupExitTransition { }
-                        // 打开即视为已读（角标清零）；事件流本身保留供回溯。
-                        // 关闭期间只累计事件、不重建展示行（S-32）
+                        uiScaleValue: uiScale
+                        msgModel: messageModel
+                        filterKey: root.messageFilter
+                        accent: root.accentColor
+                        // 打开即视为已读（角标清零）；展示行此时一次性同步
                         onOpened: {
                             root.unreadMessageCount = 0
-                            root.refreshMessageRows()
+                            refresh()
                         }
-
-                        background: Rectangle {
-                            color: Theme.surface
-                            radius: Theme.radiusControl
-                            border.width: 1
-                            border.color: Theme.borderStrong
-                        }
-
-                        contentItem: ColumnLayout {
-                            spacing: Theme.spacePill
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: Theme.spacePill
-                                Text {
-                                    text: "消息中心"
-                                    font.pixelSize: Theme.fontEmphasis
-                                    font.bold: true
-                                    color: Theme.textPrimary
-                                    Layout.fillWidth: true
-                                }
-                                Text {
-                                    text: messageModel.count + " 条"
-                                    font.pixelSize: Theme.fontCaption
-                                    font.family: Theme.fontFamilyMono
-                                    color: Theme.textSecondary
-                                }
-                                ActionButton {
-                                    text: "清空"
-                                    implicitHeight: 24
-                                    font.pixelSize: Theme.fontCaption
-                                    Layout.preferredWidth: Math.round(52 * uiScale)
-                                    enabled: messageModel.count > 0
-                                    baseColor: Theme.border
-                                    pressedColor: Theme.surfacePressed
-                                    Accessible.name: "清空全部消息记录"
-                                    onClicked: root.clearMessages()
-                                }
-                            }
-
-                            // 过滤档：全部 / 告警 / 飞控 / 操作（kind 单一判据）
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: Theme.spaceXS
-                                Repeater {
-                                    model: [["all", "全部"], ["alarm", "告警"],
-                                            ["statustext", "飞控"], ["command", "操作"]]
-                                    delegate: ActionButton {
-                                        text: modelData[1]
-                                        implicitHeight: 22
-                                        font.pixelSize: Theme.fontCaption
-                                        Layout.fillWidth: true
-                                        readonly property bool isCurrent:
-                                            root.messageFilter === modelData[0]
-                                        baseColor: isCurrent ? root.accentColor : Theme.border
-                                        pressedColor: isCurrent ? Theme.accentBright
-                                                                : Theme.surfacePressed
-                                        Accessible.name: "筛选" + modelData[1] + "消息"
-                                        onClicked: {
-                                            root.messageFilter = modelData[0]
-                                            root.refreshMessageRows()
-                                        }
-                                    }
-                                }
-                            }
-
-                            Rectangle {
-                                Layout.fillWidth: true
-                                height: 1
-                                color: Theme.border
-                            }
-
-                            ListView {
-                                // ListView 虚拟化（S-32）：原 Column+Repeater 会
-                                // 为最多 100 条全部实例化委托，且每次消息都重建
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                visible: root.messageRows.length > 0
-                                clip: true
-                                model: root.messageRows
-                                spacing: Theme.spacePill
-                                boundsBehavior: Flickable.StopAtBounds
-                                ScrollBar.vertical: ScrollBar { }
-
-                                delegate: RowLayout {
-                                    width: ListView.view ? ListView.view.width : 0
-                                    spacing: Theme.spaceXS
-
-                                    Rectangle {
-                                        width: 6; height: 6; radius: 3
-                                        Layout.alignment: Qt.AlignTop
-                                        Layout.topMargin: 5
-                                        color: root.levelColor(modelData.level)
-                                    }
-                                    Text {
-                                        text: modelData.time
-                                        font.pixelSize: Theme.fontCaption
-                                        font.family: Theme.fontFamilyMono
-                                        color: Theme.textSecondary
-                                        Layout.alignment: Qt.AlignTop
-                                    }
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 0
-                                        Text {
-                                            Layout.fillWidth: true
-                                            // 飞控原文/告警文本：PlainText 防富文本伪造
-                                            text: modelData.text
-                                            textFormat: Text.PlainText
-                                            font.pixelSize: Theme.fontBody
-                                            color: modelData.resolved
-                                                   ? Theme.success
-                                                   : (modelData.level === "info"
-                                                      ? Theme.textSecondary
-                                                      : Theme.textPrimary)
-                                            wrapMode: Text.WordWrap
-                                        }
-                                        Text {
-                                            // 类型角标（告警本身已语义自明，不再标注）
-                                            visible: modelData.kind !== "alarm"
-                                            text: root.messageKindLabel(modelData.kind)
-                                            font.pixelSize: Theme.fontCaption
-                                            color: Theme.textSoft
-                                        }
-                                    }
-                                }
-                            }
-
-                            Text {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                visible: root.messageRows.length === 0
-                                text: "暂无消息"
-                                font.pixelSize: Theme.fontBody
-                                color: Theme.textSecondary
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                                topPadding: Theme.spaceLG
-                            }
-                        }
+                        onFilterRequested: root.messageFilter = key
+                        onClearRequested: root.clearMessages()
                     }
-                }
 
-                // ============ 安全检测徽章（2026-11-27 用户决策）============
+                                // ============ 安全检测徽章（2026-11-27 用户决策）============
                 // 起飞前检查从控制页迁入顶栏：图标 + 计数常驻，点击弹完整
                 // 清单（名称/状态/未就绪原因/子系统摘要）。判据单一真相仍是
                 // root.preflightChecks()——本组件只做呈现，不复制任何门禁。
@@ -8368,38 +8225,6 @@ exit: PopupExitTransition { }
     property int unreadMessageCount: 0
     // 过滤档：all / alarm（系统告警）/ statustext（飞控消息）/ command（操作结果）
     property string messageFilter: "all"
-    // 过滤后的展示行（ListModel 的 get(i) 不建立绑定依赖，显式刷新）
-    property var messageRows: []
-
-    function levelColor(level) {
-        return level === "fatal" ? Theme.danger
-             : level === "warn" ? Theme.warning
-             : Theme.textSecondary
-    }
-
-    function messageKindLabel(kind) {
-        return kind === "alarm" ? "告警"
-             : kind === "statustext" ? "飞控"
-             : kind === "command" ? "操作"
-             : "系统"
-    }
-
-    function refreshMessageRows() {
-        var rows = []
-        for (var i = 0; i < messageModel.count; ++i) {
-            var m = messageModel.get(i)
-            if (root.messageFilter !== "all" && m.kind !== root.messageFilter)
-                continue
-            rows.push({
-                text: m.text,
-                time: m.time,
-                level: m.level,
-                kind: m.kind,
-                resolved: m.resolved
-            })
-        }
-        root.messageRows = rows
-    }
 
     // 唯一写入入口（告警出现/恢复、飞控 STATUSTEXT、命令与任务结果同源）：
     // level = fatal|warn|info；kind = alarm|statustext|command。
@@ -8417,15 +8242,14 @@ exit: PopupExitTransition { }
             messageModel.remove(messageModel.count - 1)
         if (!panelOpen)
             root.unreadMessageCount++
-        // 面板关闭时只累计数据：每条消息都重建 100 行委托是无收益的
-        // （S-32），打开时 onOpened 一次性同步
+        // 面板关闭时只累计数据；打开时面板自身经 count 变化/onOpened 同步
+        // （展示行构建已随组件拆分迁入 MessageCenterPopup，S-43）
         if (panelOpen)
-            root.refreshMessageRows()
+            messageCenterPopup.refresh()
     }
 
     function clearMessages() {
         messageModel.clear()
-        root.messageRows = []
         root.unreadMessageCount = 0
         // 清空后同文本 statustext 可再次入流（去重集合同步复位）
         root.statustextTimelineKeys = []

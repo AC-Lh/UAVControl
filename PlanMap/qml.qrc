@@ -35,6 +35,9 @@
         <file>qml/components/PopupEnterTransition.qml</file>
         <file>qml/components/PopupExitTransition.qml</file>
         <file>qml/components/PreflightBadge.qml</file>
+        <file>qml/components/MessageCenterPopup.qml</file>
+        <file>qml/components/SettingsShortcutPage.qml</file>
+        <file>qml/components/SettingsAboutPage.qml</file>
         <file>qml/components/TimeFmt.js</file>
         <file>qml/components/Coords.js</file>
         <file>qml/components/StatustextCn.js</file>
