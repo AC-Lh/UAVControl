@@ -40,8 +40,9 @@ public:
     // 标题栏左端排除区宽度（逻辑像素）：设置页等全窗覆盖层若把可交互
     // 按钮放在窗口左上角（如设置页"‹ 返回"），落在拖动区内的点击会被
     // 系统消费，必须豁免。主界面顶栏左端对应区域为 logo/标题（非交互），
-    // 拖动区损失可忽略
-    void setCaptionExcludeLeft(int logicalPx) { m_excludeLeft = logicalPx; }
+    // 拖动区损失可忽略。
+    // Q_INVOKABLE：豁免带必须按实际控件右缘动态设置（2026-12-02 审查 S-08）
+    Q_INVOKABLE void setCaptionExcludeLeft(int logicalPx) { m_excludeLeft = logicalPx; }
     // 边缘缩放命中带宽度（逻辑像素）
     void setResizeBorder(int logicalPx) { m_resizeBorder = logicalPx; }
 
@@ -49,6 +50,14 @@ public:
                            long *result) override;
 
 private:
+    // ---- 原生消息分支（R12 2026-12-03 纯搬移，几何逻辑一行未改）----
+    // 参数沿用 nativeEventFilter 的 message/result：实现内才转成 MSG*，
+    // 头文件因此不需要引入 <windows.h>。返回 true = 已处理并写入 *result。
+    // 注：代码中不存在 WM_GETMINMAXINFO 分支（尺寸限制由系统按 WS_THICKFRAME
+    // 默认策略处理），因此未新增空分支——那会改变"未处理"语义。
+    bool onNcCalcSize(void *message, long *result);
+    bool onNcHitTest(void *message, long *result);
+
     QPointer<QWindow> m_window;
     int m_titleBarHeight = 32;
     int m_excludeRight = 144;

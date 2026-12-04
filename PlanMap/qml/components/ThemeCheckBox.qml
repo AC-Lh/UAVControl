@@ -25,8 +25,8 @@ CheckBox {
         implicitHeight: implicitWidth
         x: control.leftPadding
         y: control.height / 2 - height / 2
-        // 指示器小方圆角 4：radiusControl(8) 在 18px 方上近圆成药丸，
-        // 取控件档的一半（几何细节，非字号/间距魔数体系）
+        // 指示器小方圆角 4：与 radiusControl 同档（2026-11-27 去 AI 味后
+        // 控件圆角 4，18px 方上不再出现药丸感）
         radius: 4
         color: control.checked ? Theme.accent : Theme.fieldBg
         border.width: control.visualFocus ? 2 : 1

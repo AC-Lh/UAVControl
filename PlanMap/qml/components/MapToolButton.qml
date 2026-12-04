@@ -15,6 +15,9 @@ Rectangle {
     // 热区缩放（B-2）：32px 在 1080P 鼠标场景够用，大屏（uiScale>1）随档
     // 放大保持与整体尺度一致；调用方传 root.uiScale
     property real toolScale: 1.0
+    // 激活态（checkable 开关：跟随机头/测距等持续性模式）：亮蓝描边 +
+    // 加深玻璃底，与 hover/press 三态并列
+    property bool checked: false
     signal clicked()
 
     implicitWidth: Math.round(32 * toolScale)
@@ -26,13 +29,15 @@ Rectangle {
     // 浅色主题下翻成白玻璃会在亮影像上消失 —— 地图叠层跟随影像而非 UI。
     color: hover.pressed ? Theme.overlayBtnPressed
          : hover.containsMouse ? Theme.overlayBtnHover
+         : root.checked ? Theme.overlayBtnChecked
          : Theme.overlayDark
     // 键盘可达（C2/WCAG 2.1.1 + 2.4.7）：glyph（"⌖""⤓"）对键盘/读屏用户
     // 不自明 —— Tab 进入 + 回车/空格触发 + 焦点环，Accessible.name 用 toolTip 中文说明。
     // 禁用态（如跟随按钮无位置数据）由 Item.enabled 统一拦截鼠标与按键。
     activeFocusOnTab: true
     border.width: activeFocus ? 2 : 1
-    border.color: activeFocus ? Theme.mapRoute : Theme.overlayBorder
+    border.color: activeFocus ? Theme.mapRoute
+                : root.checked ? Theme.mapRoute : Theme.overlayBorder
     Keys.onReturnPressed: root.clicked()
     Keys.onEnterPressed: root.clicked()
     Keys.onSpacePressed: root.clicked()

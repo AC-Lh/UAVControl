@@ -7,6 +7,7 @@ class TestParameterControl : public QObject
     Q_OBJECT
 
 private slots:
+    void singleReadRetriesTwiceBeforeFailing();
     // 门禁
     void rejectsWithoutConnectedVehicle();
     // 超长名截断到线上宽度（15 字符），不整条拒绝
@@ -40,4 +41,15 @@ private slots:
     void vehicleRemovedAbortsActiveOperation();
     // 整型经 float 通道往返
     void integerRoundTrip();
+    // 参数备份/恢复（2026-11-06 设置页）：文本导出 + 批量顺序写入
+    void exportWritesParamFile();
+    void restoreWritesChangedParamsSequentially();
+    void restoreSkipsUnknownAndSameWithoutWriting();
+    void restoreRequiresBaselineCache();
+    // "仅显示已修改"：与读取全部时的基线对比
+    void paramListMarksModifiedAgainstBaseline();
+    // 连接后自动读取（2026-11-27 用户决策）：链路+心跳就绪自动发
+    // PARAM_REQUEST_LIST；默认关闭（测试/嵌入形态不受打扰）
+    void autoReadsParametersAfterConnect();
+    void autoReadDisabledByDefault();
 };

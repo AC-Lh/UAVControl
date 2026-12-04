@@ -3,8 +3,12 @@
 #include "control/parametercontrol.h"
 #include "core/vehicleregistry.h"
 #include "core/vehiclestate.h"
+#include "link/linkmanager.h"
 #include "link/mavlinklink.h"
 
+#include <QDir>
+#include <QFile>
+#include <QStandardPaths>
 #include <QUdpSocket>
 #include <QVariantMap>
 #include <QtTest>
@@ -94,7 +98,8 @@ bool receiveMessage(QUdpSocket &peer, mavlink_message_t *message)
         if (candidate.msgid == MAVLINK_MSG_ID_COMMAND_LONG) {
             mavlink_command_long_t c;
             mavlink_msg_command_long_decode(&candidate, &c);
-            if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL) {
+            if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL
+                        || c.command == MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES) {
                 continue;   // 遥测流请求噪声（COMMAND_LONG 载体）
             }
         }
@@ -129,7 +134,8 @@ bool noUnexpectedMessages(QUdpSocket &peer)
                 if (message.msgid == MAVLINK_MSG_ID_COMMAND_LONG) {
                     mavlink_command_long_t c;
                     mavlink_msg_command_long_decode(&message, &c);
-                    if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL) {
+                    if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL
+                        || c.command == MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES) {
                         continue;   // 遥测流请求噪声
                     }
                 }
@@ -144,19 +150,25 @@ bool noUnexpectedMessages(QUdpSocket &peer)
 struct Harness
 {
     QUdpSocket peer;
-    MavlinkLink link;
+    LinkManager links;
+    // 引用别名：全文既有 harness.link 调用点零改动（2026-10-26 路线 B）
+    MavlinkLink &link;
     VehicleRegistry registry;
     ParameterControl params;
 
     explicit Harness(bool enabled = true)
-        : params(&link, &registry, enabled)
+        : link(*[this]() { return links.ensureUdpLink(0) ? links.primaryLink()
+                                                      : nullptr; }())
+        , params(&links, &registry, enabled)
     {
         peer.bind(QHostAddress(QHostAddress::LocalHost),
                   static_cast<quint16>(0));
         link.setHeartbeatIntervalMs(60000);
-        link.start(0);
+        // 路线 B：注入走双参 handleMessage 建 sysid→链路绑定
         QObject::connect(&link, &MavlinkLink::messageReceived,
-                         &registry, &VehicleRegistry::handleMessage);
+                         [this](const mavlink_message_t &msg) {
+            registry.handleMessage(msg, &link);
+        });
     }
 
     void connectVehicle(bool armed = false, quint32 mode = 0)
@@ -167,7 +179,43 @@ struct Harness
 
 } // namespace
 
-// ===== 门禁 =====
+// M6（2026-10-26 评审）：单条读未获回包时补 2 次重发（共 3 次请求），
+// 耗尽才收口失败——窄带数传首包丢失不再让操作员手动重试
+void TestParameterControl::singleReadRetriesTwiceBeforeFailing()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setStepTimeoutMs(80);
+
+    QVERIFY(harness.params.requestRead(QStringLiteral("BATT_CAPACITY")));
+
+    // 等 3 个超时窗（80ms × 3）+ 余量：初次 + 2 次重发全部发出
+    QTest::qWait(420);
+
+    // 数 peer 收到的 PARAM_REQUEST_READ：初次 + 重发 = 3 条
+    int requestCount = 0;
+    while (harness.peer.hasPendingDatagrams()) {
+        QByteArray datagram;
+        datagram.resize(static_cast<int>(harness.peer.pendingDatagramSize()));
+        harness.peer.readDatagram(datagram.data(), datagram.size());
+        mavlink_message_t m{};
+        mavlink_status_t st{};
+        for (const char byte : datagram) {
+            if (mavlink_parse_char(MAVLINK_COMM_2,
+                                   static_cast<uint8_t>(byte),
+                                   &m, &st) != MAVLINK_FRAMING_OK) {
+                continue;
+            }
+            if (m.msgid == MAVLINK_MSG_ID_PARAM_REQUEST_READ) {
+                ++requestCount;
+            }
+        }
+    }
+    QCOMPARE(requestCount, 3);
+    QCOMPARE(harness.params.singleState(),
+             static_cast<int>(ParameterControl::SingleFailed));
+    QVERIFY(harness.params.statusText().contains(QStringLiteral("超时")));
+}
 
 void TestParameterControl::rejectsWithoutConnectedVehicle()
 {
@@ -663,4 +711,220 @@ void TestParameterControl::integerRoundTrip()
     QCOMPARE(harness.params.singleState(),
              static_cast<int>(ParameterControl::SingleSucceeded));
     QCOMPARE(harness.params.paramValue(QStringLiteral("ARMING_CHECK")), 1.0);
+}
+
+// ===== 参数备份/恢复（2026-11-06 设置页）=====
+
+void TestParameterControl::exportWritesParamFile()
+{
+    QStandardPaths::setTestModeEnabled(true);
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setQuietTimeoutMs(20);
+    QDir(harness.params.paramsRoot()).removeRecursively();
+
+    QVERIFY(harness.params.requestAll());
+    mavlink_message_t drained{};
+    QVERIFY(receiveMessage(harness.peer, &drained));
+    inject(harness.link, harness.peer,
+           paramValue("A_PARAM", 1.5f, MAV_PARAM_TYPE_REAL32, 2, 0));
+    inject(harness.link, harness.peer,
+           paramValue("B_PARAM", 42.0f, MAV_PARAM_TYPE_INT32, 2, 1));
+    QTest::qWait(150);
+    QCOMPARE(harness.params.paramCount(), 2);
+
+    // 文件名净化：空白与路径分隔符替换为下划线，自动补 .param
+    QVERIFY(harness.params.exportParams(QStringLiteral("备份 A/1")));
+    const QString path = harness.params.paramsRoot()
+        + QStringLiteral("/备份_A_1.param");
+    QVERIFY(QFile::exists(path));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString content = QString::fromUtf8(file.readAll());
+    file.close();
+    QVERIFY(content.contains(QStringLiteral("# PlanMap")));
+    QVERIFY(content.contains(QStringLiteral("A_PARAM,1.5")));
+    QVERIFY(content.contains(QStringLiteral("B_PARAM,42")));
+
+    // 列表能看到刚导出的文件（恢复对话框的数据源）
+    const QVariantList files = harness.params.listParamFiles();
+    QCOMPARE(files.size(), 1);
+    QCOMPARE(files.at(0).toMap().value(QStringLiteral("name")).toString(),
+             QStringLiteral("备份_A_1.param"));
+    QDir(harness.params.paramsRoot()).removeRecursively();
+}
+
+void TestParameterControl::restoreWritesChangedParamsSequentially()
+{
+    QStandardPaths::setTestModeEnabled(true);
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setQuietTimeoutMs(20);
+    harness.params.setStepTimeoutMs(200);
+    QDir(harness.params.paramsRoot()).removeRecursively();
+
+    // 建立缓存基线：A=1 / B=2
+    QVERIFY(harness.params.requestAll());
+    mavlink_message_t drained{};
+    QVERIFY(receiveMessage(harness.peer, &drained));
+    inject(harness.link, harness.peer,
+           paramValue("A_PARAM", 1.0f, MAV_PARAM_TYPE_REAL32, 2, 0));
+    inject(harness.link, harness.peer,
+           paramValue("B_PARAM", 2.0f, MAV_PARAM_TYPE_REAL32, 2, 1));
+    QTest::qWait(150);
+    QCOMPARE(harness.params.paramCount(), 2);
+
+    // 恢复文件：A 需写、B 与飞控一致（跳过）、Z 不在飞控（跳过）
+    const QString path = harness.params.paramsRoot()
+        + QStringLiteral("/restore.param");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+    file.write(QStringLiteral(
+        "# backup\nA_PARAM,5\nB_PARAM,2  # 一致\nZ_UNKNOWN,9\n").toUtf8());
+    file.close();
+
+    QVERIFY(harness.params.startRestore(QStringLiteral("restore")));
+    QCOMPARE(harness.params.restoreState(),
+             static_cast<int>(ParameterControl::RestoreRunning));
+    QCOMPARE(harness.params.restoreTotal(), 1);   // 只有 A 需要写
+
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_PARAM_SET));
+    mavlink_param_set_t set{};
+    mavlink_msg_param_set_decode(&message, &set);
+    QCOMPARE(QByteArray(set.param_id), QByteArray("A_PARAM"));
+    QCOMPARE(set.param_value, 5.0f);
+
+    inject(harness.link, harness.peer,
+           paramValue("A_PARAM", 5.0f, MAV_PARAM_TYPE_REAL32, 2, 0));
+    QCOMPARE(harness.params.restoreState(),
+             static_cast<int>(ParameterControl::RestoreSucceeded));
+    QCOMPARE(harness.params.restoreDone(), 1);
+    QCOMPARE(harness.params.paramValue(QStringLiteral("A_PARAM")), 5.0);
+    QVERIFY(!harness.params.busy());
+
+    // 一致/未知项不产生任何 PARAM_SET
+    QVERIFY(noUnexpectedMessages(harness.peer));
+    QDir(harness.params.paramsRoot()).removeRecursively();
+}
+
+void TestParameterControl::restoreSkipsUnknownAndSameWithoutWriting()
+{
+    QStandardPaths::setTestModeEnabled(true);
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setQuietTimeoutMs(20);
+    QDir(harness.params.paramsRoot()).removeRecursively();
+
+    QVERIFY(harness.params.requestAll());
+    mavlink_message_t drained{};
+    QVERIFY(receiveMessage(harness.peer, &drained));
+    inject(harness.link, harness.peer,
+           paramValue("A_PARAM", 1.0f, MAV_PARAM_TYPE_REAL32, 1, 0));
+    QTest::qWait(150);
+
+    const QString path = harness.params.paramsRoot()
+        + QStringLiteral("/skip.param");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+    file.write(QStringLiteral(
+        "# 全部无需写入\nA_PARAM,1\nZ_UNKNOWN,9\nbrokenline\n").toUtf8());
+    file.close();
+
+    QVERIFY(harness.params.startRestore(QStringLiteral("skip")));
+    QCOMPARE(harness.params.restoreState(),
+             static_cast<int>(ParameterControl::RestoreSucceeded));
+    QCOMPARE(harness.params.restoreTotal(), 0);
+    QVERIFY(harness.params.statusText().contains(QStringLiteral("无需写入")));
+    QVERIFY(harness.params.statusText().contains(QStringLiteral("无法解析")));
+    QVERIFY(noUnexpectedMessages(harness.peer));
+    QDir(harness.params.paramsRoot()).removeRecursively();
+}
+
+void TestParameterControl::restoreRequiresBaselineCache()
+{
+    Harness harness;
+    harness.connectVehicle();
+    // 未读取过参数：PARAM_SET 的类型无从得知，必须拒绝并给出明确指引
+    QVERIFY(!harness.params.startRestore(QStringLiteral("anything")));
+    QCOMPARE(harness.params.restoreState(),
+             static_cast<int>(ParameterControl::RestoreFailed));
+    QVERIFY(harness.params.statusText().contains(
+        QStringLiteral("请先读取全部参数")));
+    QVERIFY(!harness.params.busy());
+}
+
+void TestParameterControl::paramListMarksModifiedAgainstBaseline()
+{
+    Harness harness;
+    harness.connectVehicle();
+    harness.params.setQuietTimeoutMs(20);
+    harness.params.setStepTimeoutMs(200);
+
+    QVERIFY(harness.params.requestAll());
+    mavlink_message_t drained{};
+    QVERIFY(receiveMessage(harness.peer, &drained));
+    inject(harness.link, harness.peer,
+           paramValue("A_PARAM", 1.0f, MAV_PARAM_TYPE_REAL32, 2, 0));
+    inject(harness.link, harness.peer,
+           paramValue("B_PARAM", 2.0f, MAV_PARAM_TYPE_REAL32, 2, 1));
+    QTest::qWait(150);
+
+    auto modifiedOf = [&harness](const QString &name) {
+        const QVariantList list = harness.params.paramList(QString());
+        for (const QVariant &entry : list) {
+            const QVariantMap row = entry.toMap();
+            if (row.value(QStringLiteral("name")).toString() == name) {
+                return row.value(QStringLiteral("modified")).toBool();
+            }
+        }
+        return true;   // 找不到按"已修改"处理，让断言失败可见
+    };
+    QVERIFY(!modifiedOf(QStringLiteral("A_PARAM")));
+    QVERIFY(!modifiedOf(QStringLiteral("B_PARAM")));
+
+    // 写 A 到 9 并确认 → 基线仍是读取时的 1，modified 变 true
+    QVERIFY(harness.params.setParam(QStringLiteral("A_PARAM"), 9.0));
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    inject(harness.link, harness.peer,
+           paramValue("A_PARAM", 9.0f, MAV_PARAM_TYPE_REAL32, 2, 0));
+    QCOMPARE(harness.params.singleState(),
+             static_cast<int>(ParameterControl::SingleSucceeded));
+
+    QVERIFY(modifiedOf(QStringLiteral("A_PARAM")));
+    QVERIFY(!modifiedOf(QStringLiteral("B_PARAM")));
+}
+
+// 连接后自动读取（2026-11-27 用户决策）：链路 + 心跳门禁就绪后，
+// 延迟窗一到就自动发 PARAM_REQUEST_LIST，操作员不必手点"读取全部参数"。
+void TestParameterControl::autoReadsParametersAfterConnect()
+{
+    Harness harness;
+    harness.params.setAutoReadOnConnect(true);
+    harness.params.setAutoReadDelayMs(50);
+    harness.connectVehicle();
+
+    // 跳过心跳触发的遥测流请求噪声，取第一条真实报文
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_PARAM_REQUEST_LIST));
+    QCOMPARE(harness.params.bulkState(),
+             static_cast<int>(ParameterControl::BulkReading));
+}
+
+// 默认不自动读取：嵌入形态/测试用例不被参数流打扰；手动按钮永远是
+// 显式入口（自动读取只是"连接后的一次便利"，不是常驻轮询）。
+void TestParameterControl::autoReadDisabledByDefault()
+{
+    Harness harness;
+    harness.params.setAutoReadDelayMs(30);
+    harness.connectVehicle();
+    QTest::qWait(250);
+    QVERIFY(noUnexpectedMessages(harness.peer));
+    QCOMPARE(harness.params.bulkState(),
+             static_cast<int>(ParameterControl::BulkIdle));
 }

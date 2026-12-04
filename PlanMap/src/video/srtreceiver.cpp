@@ -3,6 +3,8 @@
 #include <QDebug>
 #include <QDateTime>
 
+#include <cstring>
+
 #ifdef HAVE_FFMPEG
 extern "C" {
 #include <libavformat/avformat.h>
@@ -23,6 +25,42 @@ static QString srtAvErr(int errnum)
 #endif
 }
 
+namespace {
+// 解析 Pi 写在 JPEG COM(FFFE) 段的 PLMAP_TS=<monotonic_ns>；无则返回 0。
+// 只读 JPEG 头段，不依赖编解码器；H.264 包直接返回 0。
+qint64 jpegStampNs(const unsigned char *data, int size)
+{
+    if (!data || size < 4 || data[0] != 0xFF || data[1] != 0xD8)
+        return 0;
+    int i = 2;
+    while (i + 4 <= size) {
+        if (data[i] != 0xFF)
+            break;
+        const int marker = data[i + 1];
+        if (marker == 0xDA || marker == 0xD9)   // SOS / EOI
+            break;
+        const int len = (data[i + 2] << 8) | data[i + 3];
+        if (len < 2 || i + 2 + len > size)
+            break;
+        if (marker == 0xFE && len > 2) {        // COM
+            const char *p = reinterpret_cast<const char *>(data + i + 4);
+            const int n = len - 2;
+            static const char kPrefix[] = "PLMAP_TS=";
+            const int plen = int(sizeof(kPrefix) - 1);
+            if (n > plen && std::memcmp(p, kPrefix, size_t(plen)) == 0) {
+                bool ok = false;
+                const qint64 v = QByteArray(p + plen, n - plen)
+                                     .toLongLong(&ok);
+                if (ok)
+                    return v;
+            }
+        }
+        i += 2 + len;
+    }
+    return 0;
+}
+} // namespace
+
 SrtReceiver::SrtReceiver(QObject *parent)
     : QThread(parent)
 {
@@ -31,10 +69,19 @@ SrtReceiver::SrtReceiver(QObject *parent)
 SrtReceiver::~SrtReceiver()
 {
     stop();
-    wait(kStopWaitMs);
+    if (!wait(kStopWaitMs)) {
+        // 运行中的 QThread 被析构会 qFatal 终止进程（Qt 5.12）：宁可强制
+        // 终止不可中断的阻塞段，也要把退出路径走完（2026-12-02 审查 S-09）
+        qWarning() << "[SRT] 拉流线程未在" << kStopWaitMs
+                   << "ms 内退出，强制终止";
+        terminate();
+        if (!wait(1000)) {
+            qWarning() << "[SRT] 终止后线程仍未退出";
+        }
+    }
 }
 
-void SrtReceiver::start(const QUrl &url)
+bool SrtReceiver::start(const QUrl &url)
 {
     // join 判据必须用 QThread 自身运行态：m_running 在 run() 内部才置位，
     // QThread::start() 之后、run() 执行前的窗口内它还是 false——快速重连
@@ -46,17 +93,24 @@ void SrtReceiver::start(const QUrl &url)
             // 拒绝本次启动并交由上层重连逻辑重试
             qWarning() << "[SRT] 旧拉流线程未在" << kStopWaitMs
                        << "ms 内退出，拒绝本次 start";
-            return;
+            return false;
         }
     }
     m_url = url;
     m_stop = false;
     QThread::start();
+    return true;
 }
 
 void SrtReceiver::stop()
 {
     m_stop = true;
+}
+
+int SrtReceiver::interruptCallback(void *opaque)
+{
+    auto *self = static_cast<SrtReceiver *>(opaque);
+    return self && self->m_stop.load() ? 1 : 0;
 }
 
 void SrtReceiver::run()
@@ -69,12 +123,65 @@ void SrtReceiver::run()
     // 线程内自持 URL 副本：此后主线程对 m_url 的任何写入都不再影响本循环
     const QUrl url = m_url;
 
-    // srt://host:port?streamid=<id>&mode=caller&timeout=3000000
-    // streamid 走 mediamtx 约定：`read:<path>` 拉流 / `publish:<path>` 推流，
-    // 裸 path 会被 mediamtx 当成推流请求——与已有 RTSP 推流冲突，
-    // 握手被拒（实测 "Peer rejected connection"）。QML 传
-    // srt://host:port/stream 时自动补 read:；显式带 : 的（read:x /
-    // publish:x）原样尊重，便于对接非 mediamtx 源
+    AVFormatContext *ctx = nullptr;
+    QString openError;
+    VideoFailure openCode = VideoFailure::Unknown;
+    if (!openInput(buildFfmpegUrl(url), url, &ctx, &openError, &openCode)) {
+        m_running = false;
+        // 空串 = 上下文分配失败（原有实现此处静默返回，不发失败信号）
+        if (!m_stop && !openError.isEmpty())
+            emit failed(openCode, openError);
+        return;
+    }
+
+    int videoIndex = -1;
+    int codecId = 0;
+    QString probeError;
+    VideoFailure probeCode = VideoFailure::Unknown;
+    if (!probeStreams(ctx, &videoIndex, &codecId, &probeError, &probeCode)) {
+        avformat_close_input(&ctx);
+        m_running = false;
+        if (!m_stop)
+            emit failed(probeCode, probeError);
+        return;
+    }
+
+    readLoop(ctx, videoIndex, codecId);
+
+    avformat_close_input(&ctx);
+    m_running = false;
+    if (!m_stop)
+        emit failed(VideoFailure::Media, QStringLiteral("SRT 流已断开"));
+#else
+    m_running = false;
+    emit failed(VideoFailure::Decoder,
+                QStringLiteral("解码库未启用：third_party/ffmpeg 缺失"));
+#endif
+}
+
+#ifdef HAVE_FFMPEG
+
+// 用户 URL → FFmpeg URL。
+// srt://host:port?streamid=<id>&mode=caller&timeout=3000000
+// streamid 走 mediamtx 约定：`read:<path>` 拉流 / `publish:<path>` 推流，
+// 裸 path 会被 mediamtx 当成推流请求——与已有 RTSP 推流冲突，
+// 握手被拒（实测 "Peer rejected connection"）。QML 传
+// srt://host:port/stream 时自动补 read:；显式带 : 的（read:x /
+// publish:x）原样尊重，便于对接非 mediamtx 源
+//
+// udp:// 直通：WSL 侧 ffmpeg 以 MPEG-TS 推裸 UDP（udp://@:5000 = 监听任意
+// 地址收流），无需 RTSP/SRT 服务器，FFmpeg 自己就是 demuxer
+QString SrtReceiver::buildFfmpegUrl(const QUrl &url) const
+{
+    if (url.scheme().compare(QStringLiteral("udp"), Qt::CaseInsensitive) == 0) {
+        // 空 host（udp://@:5000）在 Windows 下 FFmpeg 优先绑 IPv6 ::，而推流
+        // 侧是 IPv4（WSL/NAT 172.x）——包会被全部丢弃且不报错。显式绑
+        // 0.0.0.0 归一为 IPv4 监听（实测 5000 端口归属从 :: 变 0.0.0.0）
+        QUrl listenUrl = url;
+        if (listenUrl.host().isEmpty())
+            listenUrl.setHost(QStringLiteral("0.0.0.0"));
+        return listenUrl.toString();
+    }
     const QString path = url.path().startsWith(QLatin1Char('/'))
                              ? url.path().mid(1)
                              : url.path();
@@ -87,46 +194,85 @@ void SrtReceiver::run()
     const QByteArray streamIdParam = streamId.toUtf8()
         .toPercentEncoding(QByteArrayLiteral(":"),
                            QByteArrayLiteral("=&%#"));
-    QString ffUrl = QStringLiteral("srt://%1:%2?streamid=%3&mode=caller&timeout=3000000")
-                        .arg(url.host())
-                        .arg(url.port(8890))
-                        .arg(QString::fromLatin1(streamIdParam));
+    return QStringLiteral("srt://%1:%2?streamid=%3&mode=caller&timeout=3000000")
+        .arg(url.host())
+        .arg(url.port(8890))
+        .arg(QString::fromLatin1(streamIdParam));
+}
 
-    AVFormatContext *ctx = nullptr;
+bool SrtReceiver::openInput(const QString &ffUrl, const QUrl &url,
+                            AVFormatContext **ctxOut, QString *error,
+                            VideoFailure *code)
+{
+    AVFormatContext *ctx = avformat_alloc_context();
+    if (!ctx)
+        return false;   // *error 留空：与拆分前一致，不发失败信号
+    // 中断回调必须挂在手动分配的 ctx 上（avformat_open_input 内部分配的
+    // ctx 拿不到这个挂载点）：udp://@:port 监听式打开等首包会一直阻塞，
+    // stop() 只置标志位唤不醒 FFmpeg——回调让阻塞 IO 每轮都能查标志
+    ctx->interrupt_callback.callback = &SrtReceiver::interruptCallback;
+    ctx->interrupt_callback.opaque = this;
     AVDictionary *opts = nullptr;
     // SRT latency（µs 之外该参数单位是 ms）：缓冲 120ms 吸收无线链路抖动
     av_dict_set(&opts, "latency", "120000", 0); // libavformat srt: latency µs? 见下注
     // 注：ffmpeg srt 协议的 latency 参数单位为 µs（内部 /1000 传给 libsrt 的 ms）
+    if (url.scheme().compare(QStringLiteral("udp"), Qt::CaseInsensitive) == 0) {
+        // udp:// 无读超时：推流停发后 av_read_frame 会永久阻塞，画面冻结
+        // 且状态仍显示"已连接"。5s 无数据即返回错误，交给重连（S-09）
+        av_dict_set(&opts, "timeout", "5000000", 0);
+    }
 
-    int ret = avformat_open_input(&ctx, ffUrl.toUtf8().constData(),
-                                  nullptr, &opts);
+    const int ret = avformat_open_input(&ctx, ffUrl.toUtf8().constData(),
+                                        nullptr, &opts);
     av_dict_free(&opts);
     if (ret < 0) {
-        m_running = false;
-        if (!m_stop) // 用户已 stop：迟到的失败信号不再打扰状态显示
-            emit failed(QStringLiteral("SRT 连接失败：%1").arg(srtAvErr(ret)));
-        return;
+        if (error)
+            *error = QStringLiteral("SRT 连接失败：%1").arg(srtAvErr(ret));
+        if (code)
+            *code = VideoFailure::Network;
+        return false;
     }
+    *ctxOut = ctx;
+    return true;
+}
+
+bool SrtReceiver::probeStreams(AVFormatContext *ctx, int *videoIndex,
+                               int *codecIdOut, QString *error,
+                               VideoFailure *code)
+{
     if (avformat_find_stream_info(ctx, nullptr) < 0) {
-        avformat_close_input(&ctx);
-        m_running = false;
-        if (!m_stop)
-            emit failed(QStringLiteral("SRT 流信息探测失败"));
-        return;
+        if (error)
+            *error = QStringLiteral("SRT 流信息探测失败");
+        if (code)
+            *code = VideoFailure::Media;
+        return false;
     }
     const int vidx = av_find_best_stream(ctx, AVMEDIA_TYPE_VIDEO, -1, -1,
                                          nullptr, 0);
     if (vidx < 0) {
-        avformat_close_input(&ctx);
-        m_running = false;
-        if (!m_stop)
-            emit failed(QStringLiteral("SRT 流中无视频轨"));
-        return;
+        if (error)
+            *error = QStringLiteral("SRT 流中无视频轨");
+        if (code)
+            *code = VideoFailure::NoVideo;
+        return false;
     }
 
+    // 让上层在首帧到达前按真实 codec 选解码器（Pi 路B 是裸 MJPEG，
+    // 与路A 的 H.264 共用同一条 udp:// 直收通道）
+    const AVCodecID codecId = ctx->streams[vidx]->codecpar->codec_id;
+    if (const AVCodecParameters *par = ctx->streams[vidx]->codecpar) {
+        emit codecDetected(QString::fromLatin1(avcodec_get_name(par->codec_id)));
+    }
+    *videoIndex = vidx;
+    *codecIdOut = static_cast<int>(codecId);
+    return true;
+}
+
+void SrtReceiver::readLoop(AVFormatContext *ctx, int videoIndex, int codecId)
+{
     AVPacket *pkt = av_packet_alloc();
     while (!m_stop) {
-        ret = av_read_frame(ctx, pkt);
+        const int ret = av_read_frame(ctx, pkt);
         if (ret < 0) {
             if (ret == AVERROR(EAGAIN)) {
                 av_usleep(10 * 1000);
@@ -135,25 +281,20 @@ void SrtReceiver::run()
             av_packet_unref(pkt);
             break; // 断流/超时 → 收口走重连
         }
-        if (pkt->stream_index == vidx && pkt->size > 0) {
+        if (pkt->stream_index == videoIndex && pkt->size > 0) {
             // emit 前复查停止标志：stop() 后不再向已收口的管线投递
             if (!m_stop) {
-                emit frameReady(
-                    QByteArray(reinterpret_cast<const char *>(pkt->data),
-                               pkt->size),
-                    pkt->pts);
+                const QByteArray bytes(
+                    reinterpret_cast<const char *>(pkt->data), pkt->size);
+                const qint64 stampNs = (codecId == static_cast<int>(AV_CODEC_ID_MJPEG))
+                    ? jpegStampNs(pkt->data, pkt->size) : 0;
+                emit frameReady(bytes, pkt->pts, stampNs);
                 emit bytesReceived(pkt->size);
             }
         }
         av_packet_unref(pkt);
     }
     av_packet_free(&pkt);
-    avformat_close_input(&ctx);
-    m_running = false;
-    if (!m_stop)
-        emit failed(QStringLiteral("SRT 流已断开"));
-#else
-    m_running = false;
-    emit failed(QStringLiteral("解码库未启用：third_party/ffmpeg 缺失"));
-#endif
 }
+
+#endif // HAVE_FFMPEG

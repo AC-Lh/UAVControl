@@ -20,7 +20,9 @@ import QtQuick.Shapes 1.12
 //     令牌钳制下限——106 槽位按参考件 500 盘等比换算后刻度/字母过细。
 //
 // 业务契约（与 main.qml 绑定、tst_mapqml 锚定一致）：
-//   valid=false 不是"航向未知读数"，必须显示"无航向数据"遮罩。
+//   valid=false 不是"航向未知读数"，必须显示"无航向数据"提示
+//   （2026-10-24 用户决策去遮罩：整盘暗玻璃已删，仅保留盘心文字，
+//   指针与 HEADING 读数按 valid 隐藏，刻度骨架照常）。
 //   homeBearing（返航方位）用绝对方位角，-1 = 无数据——盘面白环已按
 //   用户要求退役（2026-10-23），数值仍经 Accessible 语义层报告。
 //   航点方位标记已按用户要求退役（2026-10-22），"该往哪飞"由地图
@@ -35,8 +37,9 @@ Item {
     implicitWidth: 106
     implicitHeight: 106
 
-    // 色板统一走 Theme 单例（视觉体系单一真相）
-    readonly property color cTick:       Theme.hudPrimary      // 刻度/方位字母/箭头白描边
+    // 色板统一走 Theme 单例（视觉体系单一真相）。盘面/刻度 2026-10-24
+    // 起随主题（gauge* 令牌）；红箭头三件是行业编码保持固定。
+    readonly property color cTick:       Theme.gaugeTickPri   // 刻度/方位字母/箭头描边
     readonly property color cNeedle:     Theme.hudNeedle       // 箭头受光瓣（亮红）
     readonly property color cNeedleDeep: Theme.hudNeedleDeep   // 箭头背光瓣（暗红）
     readonly property color cRidge:      Theme.hudNeedleRidge  // 箭头中央脊线高光
@@ -92,7 +95,7 @@ Item {
     onValidChanged: if (valid) _dispHeading = heading
 
     // 盘面（仪表族纯色近黑圆 + 描边）。invalid 态同样画完整盘面
-    //（刻度/字母），由上层遮罩表达状态——箭头与读数按 valid 隐藏，
+    //（刻度/字母），由盘心"无航向数据"文字表达状态——箭头与读数按 valid 隐藏，
     // 不伪装读数。
     Rectangle {
         x: root._cx - width / 2
@@ -100,14 +103,65 @@ Item {
         width: root._R * 2 + 2
         height: width
         radius: width / 2
-        color: Theme.hudPanel
+        color: Theme.gaugePanel
         border.width: 2
-        border.color: Theme.hudBezel
+        border.color: Theme.gaugeBezel
+
+        // 内亮环（2026-10-24 立体边框二轮：双线 bezel 内线，圆随盘）
+        Rectangle {
+            anchors.centerIn: parent
+            width: parent.width - 4
+            height: width
+            radius: width / 2
+            color: "transparent"
+            border.width: 1
+            border.color: Theme.gaugeWellRim
+        }
+    }
+
+    // ---- 盘缘弧向明暗（2026-10-24 立体感）----
+    // 凹陷盘面假设：上缘背光（黑叠层）、下缘受光（白叠层），低透明平色
+    // 半弧叠层非渐变；uCenter 钉在盘心（盘心不在 item 几何中心——底部
+    // 留了读数行）。画在刻度层之下、盘面之上。
+    ShaderEffect {
+        anchors.fill: parent
+        property real percent: 1
+        property color arcColor: "#42000000"
+        property color trackColor: "transparent"
+        property real ringWidth: 3 / root._R
+        property real span: 0.5
+        property real uStart: 0.75
+        property point uCenter: Qt.point(root._cx / root.width, root._cy / root.height)
+        property size uSizePx: Qt.size(width, height)
+        property real uRingR: root._R
+        fragmentShader: "qrc:/qml/shaders/ring.frag"
+    }
+    ShaderEffect {
+        anchors.fill: parent
+        property real percent: 1
+        property color arcColor: "#28FFFFFF"
+        property color trackColor: "transparent"
+        property real ringWidth: 3 / root._R
+        property real span: 0.5
+        property real uStart: 0.25
+        property point uCenter: Qt.point(root._cx / root.width, root._cy / root.height)
+        property size uSizePx: Qt.size(width, height)
+        property real uRingR: root._R
+        fragmentShader: "qrc:/qml/shaders/ring.frag"
     }
 
     // ---- 固定刻度盘（north-up，不随 heading 旋转，零动画零重绘）----
     // 每 30° 一条白色短刻度（共 12 条，参考件极简刻度）：中心落在极坐标
-    // 0.91R 上，自身旋转 a 保持径向朝向
+    // 0.91R 上，自身旋转 a 保持径向朝向。
+    // 刻度线收进超采样层（2026-10-24 丝滑边线，同 RingGauge：2x 纹理渲染
+    // + 线性降采样；方位字母/箭头留在层外保持原生锐度，箭头是 Shapes 几何
+    // 走整窗 MSAA）
+    Item {
+        anchors.fill: parent
+        layer.enabled: true
+        layer.smooth: true
+        layer.textureSize: Qt.size(Math.ceil(width) * 2, Math.ceil(height) * 2)
+
     Repeater {
         model: 12
         delegate: Rectangle {
@@ -121,6 +175,7 @@ Item {
             rotation: a
         }
     }
+    }   // 刻度超采样层结束
 
     // 主方位字母 N/E/S/W（固定水平不旋转——标签进旋转子树会被双重变换
     // 到 2×deg 方向且文字倒置，前版实证的坑，标签必须留在极坐标定位层）
@@ -206,23 +261,19 @@ Item {
         font.pixelSize: Theme.fontGaugeTick
         font.bold: true
         font.family: Theme.fontFamilyMono
-        color: Theme.hudMinor
+        color: Theme.gaugeTickSec
     }
 
-    // 无效遮罩（测试锚定："无航向数据"字符串不得改动）。
-    // 用 hudMask 固定暗玻璃：仪表球本身不随主题，遮罩跟着翻会在浅色
-    // 主题下变成白玻璃压暗盘的怪异混搭。
-    Rectangle {
-        anchors.fill: parent
-        radius: width / 2
-        color: Theme.hudMask
+    // 无效提示（测试锚定："无航向数据"字符串不得改动）。
+    // 2026-10-24 用户决策去遮罩：原 hudMask 整盘暗玻璃已删——指针与
+    // 底部 HEADING 读数的 valid 门控 + 盘心文字已足量传达无效态，
+    // 刻度骨架照常；gaugeTickSec 对三主题盘面色均可辨。
+    Text {
         visible: !root.valid
-        Text {
-            anchors.centerIn: parent
-            text: "无航向数据"
-            font.pixelSize: Theme.fontGaugeTick
-            font.bold: true
-            color: Theme.hudMaskText
-        }
+        anchors.centerIn: parent
+        text: "无航向数据"
+        font.pixelSize: Theme.fontGaugeTick
+        font.bold: true
+        color: Theme.gaugeTickSec
     }
 }

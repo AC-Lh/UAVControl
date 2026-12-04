@@ -33,10 +33,14 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$QtBin    = 'D:\Qt\5.12.12\mingw73_64\bin'
-$MingwBin = 'D:\Qt\Tools\mingw730_64\bin'
+# E-2：工具链路径可用环境变量覆盖，默认保持本机原路径。
+# 新机器/CI 只需设置 PLANMAP_QT_BIN、PLANMAP_MINGW_BIN，不再改脚本。
+$QtBin = $env:PLANMAP_QT_BIN
+if (-not $QtBin) { $QtBin = 'D:\Qt\5.12.12\mingw73_64\bin' }
+$MingwBin = $env:PLANMAP_MINGW_BIN
+if (-not $MingwBin) { $MingwBin = 'D:\Qt\Tools\mingw730_64\bin' }
 foreach ($p in @($MingwBin, $QtBin)) {
-    if (-not (Test-Path -LiteralPath $p)) { throw "缺少工具链目录：$p" }
+    if (-not (Test-Path -LiteralPath $p)) { throw "缺少工具链目录：$p（可用 PLANMAP_QT_BIN / PLANMAP_MINGW_BIN 覆盖）" }
 }
 $env:PATH = "$MingwBin;$QtBin;$env:PATH"
 
@@ -44,6 +48,24 @@ $root    = Split-Path -Parent $PSScriptRoot
 $projDir = Join-Path $root 'PlanMap'
 $build   = Join-Path $root 'build-release'
 $sub     = if ($Config -eq 'debug') { 'debug' } else { 'release' }
+
+# E-5（2026-12-04）：qmake 只在 qml.qrc 本身 mtime 变化时重跑 rcc。
+# 只改 .qml 内容时增量构建会继续嵌入旧 QML（release 冒烟假绿）。
+# 构建前若发现 qml/js 比 qml.qrc 新，就刷新 qml.qrc 时间戳，强制 rcc 重编。
+function Sync-QmlQrcStamp {
+    $qmlRoot = Join-Path $projDir 'qml'
+    $qrc = Join-Path $projDir 'qml.qrc'
+    if (-not (Test-Path -LiteralPath $qmlRoot) -or -not (Test-Path -LiteralPath $qrc)) {
+        return
+    }
+    $newest = Get-ChildItem -LiteralPath $qmlRoot -Recurse -File -Include *.qml,*.js -ErrorAction SilentlyContinue |
+              Sort-Object LastWriteTimeUtc -Descending |
+              Select-Object -First 1
+    if ($newest -and (Get-Item -LiteralPath $qrc).LastWriteTimeUtc -lt $newest.LastWriteTimeUtc) {
+        (Get-Item -LiteralPath $qrc).LastWriteTime = Get-Date
+        Write-Host "qml.qrc 时间戳已刷新（$($newest.Name) 比 qrc 新），强制 rcc 重编"
+    }
+}
 
 # ---- -Purge：整目录删除（会连部署一起删掉），必须显式 -Force ----
 if ($Purge) {
@@ -86,6 +108,7 @@ if ($Jobs -le 0) { $Jobs = [Environment]::ProcessorCount }
 
 Push-Location $build
 try {
+    Sync-QmlQrcStamp
     Write-Host "[1/2] qmake（$Config）"
     & qmake.exe (Join-Path $projDir 'PlanMap.pro') "CONFIG+=$Config"
     if ($LASTEXITCODE -ne 0) { throw "qmake 失败（退出码 $LASTEXITCODE）" }

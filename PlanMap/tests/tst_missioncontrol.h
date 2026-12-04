@@ -30,10 +30,13 @@ private slots:
     void downloadCountZeroSucceedsWithEmptyList();
     void downloadTimeoutResendsRequestList();
     void downloadItemTimeoutResendsSameRequest();
-    void downloadWaitForAckTimesOutWithoutRetry();
+    // 收齐即由 GCS 回 MISSION_ACK 并成功（下载方向 ACK 由接收方发出；
+    // ArduPilot 不会在最后一项后补发——等它必超时，2026-11-13 实测）
+    void downloadSendsAckAndSucceedsWhenComplete();
     void rejectedAckFailsDownload();
     void linkLossAbortsDownload();
     void downloadRejectsWhileUploading();
+    // 机群任务轮询用例已随恒单机化退役（2026-11-12，downloadMissionFor 删除）
 
     // 步骤 6：清除任务与设置当前航点（COMMAND_LONG + COMMAND_ACK）
     void clearRejectsWithoutConnectedVehicle();

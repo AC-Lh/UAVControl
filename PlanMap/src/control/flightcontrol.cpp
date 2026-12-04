@@ -3,48 +3,53 @@
 #include "../core/vehicleregistry.h"
 #include "../core/vehiclestate.h"
 #include "../link/mavlinklink.h"
+#include "../link/mavlinkmsgutils.h"
 
-#include <QHash>
 #include <QtGlobal>
 
 namespace {
 
-const QHash<QString, quint32> &modeTable()
+// 允许地面站切换的模式白名单（业务策略，与模式数值映射分离）。
+// 数值一律取自 VehicleState 的单一权威表（S-15），这里只决定"允许哪些"。
+const QStringList &approvedModeNames()
 {
-    static const QHash<QString, quint32> table = {
-        {QStringLiteral("STABILIZE"), 0},
-        {QStringLiteral("ALT_HOLD"), 2},
-        {QStringLiteral("GUIDED"), 4},
-        {QStringLiteral("LOITER"), 5},
-        // 任务模式：上传航线后手动切 AUTO（custom_mode=3）按航线飞行
-        {QStringLiteral("AUTO"), 3},
-        {QStringLiteral("POSHOLD"), 16},
-        {QStringLiteral("BRAKE"), 17}
+    static const QStringList names = {
+        QStringLiteral("STABILIZE"),
+        QStringLiteral("ALT_HOLD"),
+        QStringLiteral("LOITER"),
+        QStringLiteral("GUIDED"),
+        QStringLiteral("AUTO"),
+        QStringLiteral("RTL"),
+        QStringLiteral("POSHOLD"),
+        QStringLiteral("BRAKE")
     };
-    return table;
+    return names;
 }
 
 } // namespace
 
-FlightControl::FlightControl(MavlinkLink *link, VehicleRegistry *registry,
+FlightControl::FlightControl(LinkManager *links, VehicleRegistry *registry,
                              bool enabled, QObject *parent)
     : QObject(parent)
-    , m_link(link)
+    , m_links(links)
     , m_registry(registry)
     , m_enabled(enabled)
 {
     m_statusText = enabled
         ? QStringLiteral("等待 MAVLink 链路")
-        : QStringLiteral("控制功能未启用，仅限 SITL：请设置 PLANMAP_SITL_CONTROLS=1");
+        : QStringLiteral("控制功能未启用");
     m_timeoutTimer.setSingleShot(true);
     connect(&m_timeoutTimer, &QTimer::timeout,
             this, &FlightControl::onTimeout);
 
-    if (m_link) {
-        connect(m_link, &MavlinkLink::messageReceived,
-                this, &FlightControl::handleMessage);
-        connect(m_link, &MavlinkLink::linkStateChanged,
-                this, &FlightControl::onLinkStateChanged);
+    if (m_links) {
+        // 多链路聚合报文流：控制类只关心报文内容，不关心来源链路
+        connect(m_links, &LinkManager::messageReceived,
+                this, [this](const mavlink_message_t &msg, MavlinkLink *) {
+            handleMessage(msg);
+        });
+        connect(m_links, &LinkManager::linkStatesChanged,
+                this, &FlightControl::onLinksChanged);
     }
     if (m_registry) {
         connect(m_registry, &VehicleRegistry::currentChanged,
@@ -64,16 +69,23 @@ bool FlightControl::canControl() const
 QString FlightControl::blockReason() const
 {
     if (!m_enabled) {
-        return QStringLiteral("控制功能未启用，仅限 SITL");
+        return QStringLiteral("控制功能未启用");
     }
     if (m_busy) {
         return QStringLiteral("上一条控制指令仍在等待确认");
     }
-    if (!m_link || m_link->linkState() != MavlinkLink::Connected) {
+    // 双层链路判定（路线 B）：聚合级（无 sysid 依赖，恢复单链路时代的
+    // 首查语义）→ 目标机绑定级（需 current 的 sysid，后置）
+    if (!m_registry || !m_links || m_links->linkState() != MavlinkLink::Connected) {
         return QStringLiteral("MAVLink 链路未连接");
     }
-    if (!m_registry || !m_registry->current()) {
+    if (!m_registry->current()) {
         return QStringLiteral("没有当前飞机");
+    }
+    MavlinkLink *l = m_registry->linkForSysid(
+        static_cast<quint8>(m_registry->current()->sysid()));
+    if (!l || l->linkState() != MavlinkLink::Connected) {
+        return QStringLiteral("目标机链路未连接");
     }
     if (!m_registry->current()->heartbeatValid()) {
         return QStringLiteral("当前飞机心跳无效");
@@ -86,15 +98,7 @@ QString FlightControl::blockReason() const
 
 QStringList FlightControl::availableModes() const
 {
-    return {
-        QStringLiteral("STABILIZE"),
-        QStringLiteral("ALT_HOLD"),
-        QStringLiteral("LOITER"),
-        QStringLiteral("GUIDED"),
-        QStringLiteral("AUTO"),
-        QStringLiteral("POSHOLD"),
-        QStringLiteral("BRAKE")
-    };
+    return approvedModeNames();
 }
 
 void FlightControl::setAckTimeoutMs(int timeoutMs)
@@ -110,6 +114,11 @@ void FlightControl::setModeTimeoutMs(int timeoutMs)
 void FlightControl::setExecutingTimeoutMs(int timeoutMs)
 {
     m_executingTimeoutMs = qMax(1, timeoutMs);
+}
+
+void FlightControl::setMaxRetries(int retries)
+{
+    m_maxRetries = qMax(0, retries);
 }
 
 bool FlightControl::ensureReady()
@@ -187,7 +196,8 @@ bool FlightControl::takeoff(double altitudeMeters)
     }
     // 按数值 custom_mode 判定而非 UI 展示串：flightMode() 由 flightModeName()
     // 派生（含 "MODE %1" 兜底分支），展示词一改这里就静默失效
-    if (vehicle->customMode() != modeTable().value(QStringLiteral("GUIDED"))) {
+    if (vehicle->customMode()
+            != VehicleState::customModeForName(QStringLiteral("GUIDED"))) {
         finishFailure(QStringLiteral("起飞前必须切换到 引导(GUIDED) 模式"));
         return false;
     }
@@ -247,6 +257,43 @@ bool FlightControl::land()
     return sendCommandLong(QStringLiteral("降落"), MAV_CMD_NAV_LAND);
 }
 
+// 重设 Home（UX-EF-05 地图右键）：MAV_CMD_DO_SET_HOME，p1=0 使用指定
+// 坐标（p2/p3 十进制度、p4 海拔米）。三条约束与界面门禁同源：
+//   · 仅未解锁（地面规划语义；空中改 Home 会让 RTL 目标突然跳变）；
+//   · 需要有效 GPS（飞控侧 set_home 依赖定位参考）；
+//   · 坐标必须有限且在合法经纬度范围内（防 NaN/坏点击直达飞控）。
+bool FlightControl::setHome(double lat, double lon, double altMsl)
+{
+    if (!ensureReady()) {
+        return false;
+    }
+    VehicleState *vehicle = m_registry->current();
+    if (vehicle->armed()) {
+        finishFailure(QStringLiteral("重设 Home 仅允许未解锁时"));
+        return false;
+    }
+    if (!vehicle->gpsValid()) {
+        finishFailure(QStringLiteral("重设 Home 需要有效 GPS"));
+        return false;
+    }
+    if (!qIsFinite(lat) || !qIsFinite(lon)
+            || qAbs(lat) > 90.0 || qAbs(lon) > 180.0
+            || (qFuzzyIsNull(lat) && qFuzzyIsNull(lon))) {
+        finishFailure(QStringLiteral("重设 Home 的坐标无效"));
+        return false;
+    }
+    // 高度缺失不猜 0（0 m 海拔会把 Home 拉到海平面）：用当前 AMSL 兜底，
+    // 飞控侧只把它当作 Home 的高度基准，不改变相对高度语义。
+    if (!qIsFinite(altMsl)) {
+        altMsl = vehicle->altMsl();
+    }
+    return sendCommandLong(QStringLiteral("重设 Home"), MAV_CMD_DO_SET_HOME,
+                           0.0f,
+                           static_cast<float>(lat),
+                           static_cast<float>(lon),
+                           static_cast<float>(altMsl));
+}
+
 void FlightControl::clearStatus()
 {
     if (m_busy) {
@@ -255,7 +302,7 @@ void FlightControl::clearStatus()
     m_statusCode = Idle;
     m_statusText = m_enabled
         ? QStringLiteral("暂无控制命令")
-        : QStringLiteral("控制功能未启用，仅限 SITL");
+        : QStringLiteral("控制功能未启用");
     m_lastCommand.clear();
     emit stateChanged();
 }
@@ -277,22 +324,37 @@ bool FlightControl::sendCommandLong(const QString &label, uint16_t command,
         255, 190, &message,
         m_targetSysid, m_targetComponent, command, 0,
         p1, p2, p3, p4, p5, p6, p7);
-    if (!m_link->sendMessage(message)) {
+    // 路线 B：目标机绑定链路缺失时给明确文案，不落"报文发送失败"的
+    // 笼统失败（无绑定 = 该机从未在本站任何链路上注册过）
+    if (!m_registry->linkForSysid(m_targetSysid)) {
+        finishFailure(QStringLiteral("目标机链路未连接"));
+        return false;
+    }
+    if (!m_registry->sendToSysid(m_targetSysid, message)) {
         m_lastCommand = label;
         finishFailure(QStringLiteral("%1：MAVLink 报文发送失败").arg(label));
         return false;
     }
+    // 保存最后一条报文供超时重发（重发不能复用 sendCommandLong：它会因
+    // m_busy 再走 ensureReady 被门禁拒绝）
+    m_pendingMessage = message;
+    m_hasPendingMessage = true;
     beginPending(label, command);
     return true;
 }
 
 bool FlightControl::modeValue(const QString &mode, quint32 *customMode) const
 {
-    const auto it = modeTable().constFind(mode);
-    if (it == modeTable().constEnd()) {
+    // 白名单是第一道门：ACRO/LAND 等虽在权威表里有数值，也不允许地面站
+    // 切入（业务策略）。白名单之外直接拒绝，数值再查权威表。
+    if (!approvedModeNames().contains(mode, Qt::CaseInsensitive)) {
         return false;
     }
-    *customMode = it.value();
+    const quint32 value = VehicleState::customModeForName(mode);
+    if (value == 0xFFFFFFFFu) {
+        return false;
+    }
+    *customMode = value;
     return true;
 }
 
@@ -330,6 +392,8 @@ void FlightControl::watchCurrentVehicle()
 void FlightControl::beginPending(const QString &label, uint16_t command)
 {
     m_busy = true;
+    m_retries = 0;
+    m_acknowledgedInProgress = false;
     m_waitingForMode = command == MAV_CMD_DO_SET_MODE;
     m_pendingCommand = command;
     m_lastCommand = label;
@@ -346,6 +410,8 @@ void FlightControl::finishSuccess(const QString &message)
 {
     m_timeoutTimer.stop();
     m_busy = false;
+    m_hasPendingMessage = false;
+    m_acknowledgedInProgress = false;
     m_waitingForMode = false;
     m_statusCode = Succeeded;
     m_statusText = message;
@@ -356,26 +422,12 @@ void FlightControl::finishFailure(const QString &message)
 {
     m_timeoutTimer.stop();
     m_busy = false;
+    m_hasPendingMessage = false;
+    m_acknowledgedInProgress = false;
     m_waitingForMode = false;
     m_statusCode = Failed;
     m_statusText = message;
     emit stateChanged();
-}
-
-QString FlightControl::commandResultText(uint8_t result) const
-{
-    switch (result) {
-    case MAV_RESULT_TEMPORARILY_REJECTED:
-        return QStringLiteral("暂时拒绝");
-    case MAV_RESULT_DENIED:
-        return QStringLiteral("拒绝");
-    case MAV_RESULT_UNSUPPORTED:
-        return QStringLiteral("不支持");
-    case MAV_RESULT_FAILED:
-        return QStringLiteral("执行失败");
-    default:
-        return QStringLiteral("失败");
-    }
 }
 
 QString FlightControl::normalizedMode(const QString &mode) const
@@ -385,8 +437,7 @@ QString FlightControl::normalizedMode(const QString &mode) const
 
 void FlightControl::handleMessage(const mavlink_message_t &message)
 {
-    if (message.sysid != m_targetSysid
-        || message.compid != m_targetComponent) {
+    if (!MavlinkMsgUtils::fromTarget(message, m_targetSysid, m_targetComponent)) {
         return;
     }
 
@@ -398,10 +449,9 @@ void FlightControl::handleMessage(const mavlink_message_t &message)
         }
         if (ack.result == MAV_RESULT_IN_PROGRESS) {
             m_statusText = QStringLiteral("%1 执行中").arg(m_lastCommand);
-            // 飞控已受理、正在执行：确认窗口切换到更长的执行超时。
-            // 只用 ackTimeout 会让 arm/takeoff 的数秒前摇被误判超时失败，
-            // 随后真正的 ACCEPTED 因 busy=false 被丢弃 —— UI 报失败而
-            // 飞机实际执行，状态背离（与 MissionControl 同规则）。
+            // 飞控已受理、正在执行：确认窗口切换到更长的执行超时，
+            // 并禁止后续重发（重复的 arm/takeoff 会造成重复动作）。
+            m_acknowledgedInProgress = true;
             m_timeoutTimer.setInterval(m_executingTimeoutMs);
             m_timeoutTimer.start();
             emit stateChanged();
@@ -409,7 +459,8 @@ void FlightControl::handleMessage(const mavlink_message_t &message)
         }
         if (ack.result != MAV_RESULT_ACCEPTED) {
             finishFailure(QStringLiteral("%1：%2")
-                          .arg(m_lastCommand, commandResultText(ack.result)));
+                          .arg(m_lastCommand,
+                               MavlinkMsgUtils::flightAckText(ack.result)));
             return;
         }
         if (m_pendingCommand == MAV_CMD_DO_SET_MODE) {
@@ -431,10 +482,16 @@ void FlightControl::handleMessage(const mavlink_message_t &message)
     }
 }
 
-void FlightControl::onLinkStateChanged(MavlinkLink::LinkState state)
+void FlightControl::onLinksChanged()
 {
-    if (state != MavlinkLink::Connected && m_busy) {
-        finishFailure(QStringLiteral("MAVLink 链路丢失，控制指令未确认"));
+    if (m_busy) {
+        MavlinkLink *l = m_registry
+            ? m_registry->linkForSysid(m_targetSysid) : nullptr;
+        if (!l || l->linkState() != MavlinkLink::Connected) {
+            finishFailure(QStringLiteral("MAVLink 链路丢失，控制指令未确认"));
+        } else {
+            emit stateChanged();
+        }
     } else {
         emit stateChanged();
     }
@@ -444,6 +501,21 @@ void FlightControl::onTimeout()
 {
     if (!m_busy) {
         return;
+    }
+    // 真机链路丢包自愈（与 MissionControl 同一惯例）：只有在"一个 ACK 都
+    // 没收到"时才重发最后一条报文；飞控回过 IN_PROGRESS 说明已在执行，
+    // 重发会触发重复动作（arm/takeoff/land），必须直接判超时。
+    if (!m_acknowledgedInProgress && m_hasPendingMessage
+            && m_retries < m_maxRetries) {
+        ++m_retries;
+        if (m_registry
+                && m_registry->sendToSysid(m_targetSysid, m_pendingMessage)) {
+            m_statusText = QStringLiteral("%1：等待确认超时，重发第 %2 次")
+                               .arg(m_lastCommand).arg(m_retries);
+            m_timeoutTimer.start();
+            emit stateChanged();
+            return;
+        }
     }
     if (m_waitingForMode) {
         // 用 setMode 时保存的待确认模式名：从 label 反解会与文案格式耦合，

@@ -41,6 +41,11 @@ class VehicleState : public QObject
     // 空速卡按本位门控显示 "—"，不把无数据伪装成 0 m/s（真实状态优先）。
     Q_PROPERTY(bool airspeedValid READ airspeedValid NOTIFY sysStatusChanged)
     Q_PROPERTY(double throttle READ throttle NOTIFY navigationChanged)
+    // 油门有效性（真实状态优先）：throttle 唯一来源是 VFR_HUD，navigationValid
+    // 会被 GLOBAL_POSITION_INT 单独点亮——不区分的话，飞控不发 VFR_HUD 时
+    // 油门柱显示假 0% 而非"无数据"。独立 valid 位 + 独立 stale 计时
+    //（同 radioStatusValid 模式）。
+    Q_PROPERTY(bool throttleValid READ throttleValid NOTIFY throttleValidChanged)
     Q_PROPERTY(double climbRate READ climbRate NOTIFY navigationChanged)
     Q_PROPERTY(double altitude READ altitude NOTIFY navigationChanged)
     Q_PROPERTY(bool navigationValid READ navigationValid NOTIFY navigationValidChanged)
@@ -102,6 +107,11 @@ class VehicleState : public QObject
 
     Q_PROPERTY(QString lastStatustext READ lastStatustext NOTIFY statustextChanged)
     Q_PROPERTY(int statustextSeverity READ statustextSeverity NOTIFY statustextChanged)
+    // 近期 statustext 历史（2026-10-26 评审 M5）：PreArm 检查失败常连发
+    // 多条，只留最后一条会让操作员漏看前因。环形缓冲容量 5，条目
+    // {text, severity}，QML 告警时间线消费完整序列（告警条仍显示最后一条）
+    Q_PROPERTY(QVariantList statustextHistory READ statustextHistory
+               NOTIFY statustextChanged)
 
     // 固件识别（AUTOPILOT_VERSION，注册沿主动索取）。静态事实语义：
     // 不随 stale 计时失效（同 autopilotType），车辆对象回收重连后
@@ -147,7 +157,11 @@ public:
     void expireStaleData();
     void checkStale() { expireStaleData(); }
 
+    // 飞行模式单一权威表（2026-12-02 审查 S-15）：名字↔custom_mode 的
+    // 双向映射只在本类维护，控制类一律查表，禁止各自复制
     static QString flightModeName(quint32 customMode);
+    // 名字→custom_mode；未知名字返回 0xFFFFFFFF
+    static quint32 customModeForName(const QString &name);
 
     int sysid() const { return m_sysid; }
     int componentId() const { return m_componentId; }
@@ -177,6 +191,7 @@ public:
     double airspeed() const { return m_airspeed; }
     bool airspeedValid() const { return m_airspeedValid; }
     double throttle() const { return m_throttle; }
+    bool throttleValid() const { return m_throttleValid; }
     double climbRate() const { return m_climbRate; }
     double altitude() const { return m_altitude; }
     bool navigationValid() const { return m_navigationValid; }
@@ -239,6 +254,7 @@ public:
 
     QString lastStatustext() const { return m_lastStatustext; }
     int statustextSeverity() const { return m_statustextSeverity; }
+    QVariantList statustextHistory() const;
 
     bool firmwareValid() const { return m_firmwareValid; }
     QString firmwareVersion() const { return m_firmwareVersion; }
@@ -265,6 +281,7 @@ signals:
     void attitudeValidChanged();
     void navigationChanged();
     void navigationValidChanged();
+    void throttleValidChanged();
     void missionChanged();
     void navigationTargetChanged();
     void homeNavigationChanged();
@@ -318,6 +335,33 @@ private:
     };
 
     void updateIdentity(const mavlink_message_t &msg);
+    // ---- 入站消息按类型分派（R1 2026-12-03 拆分）----
+    // 顶层 switch 只做分派；每个 handler 只负责"解析 → 赋值 → 新鲜度计时 →
+    // 有效性翻转 → 发信号"，且顺序必须与本文件拆分前逐行一致（同类型消息内的
+    // 赋值/emit 顺序是 QML 刷新契约）。
+    void handleHeartbeat(const mavlink_message_t &msg);
+    void handleAttitude(const mavlink_message_t &msg);
+    void handleVfrHud(const mavlink_message_t &msg);
+    void handleGlobalPositionInt(const mavlink_message_t &msg);
+    void handleGpsRawInt(const mavlink_message_t &msg);
+    void handleSysStatus(const mavlink_message_t &msg);
+    void handleRadioStatus(const mavlink_message_t &msg);
+    void handleEkfStatusReport(const mavlink_message_t &msg);
+    void handleFlightInformation(const mavlink_message_t &msg);
+    void handleBatteryStatus(const mavlink_message_t &msg);
+    // 单条 BATTERY_STATUS → 电池记录（cells 回传给调用方维护电芯数）
+    void updateBatteryRecord(BatteryRecord *rec,
+                             const mavlink_battery_status_t &battery,
+                             QVariantList *cells);
+    void handleMissionCurrent(const mavlink_message_t &msg);
+    void handleNavControllerOutput(const mavlink_message_t &msg);
+    void handleServoOutputRaw(const mavlink_message_t &msg);
+    void handleEscTelemetry(const mavlink_message_t &msg);
+    void handleVibration(const mavlink_message_t &msg);
+    void handleHomePosition(const mavlink_message_t &msg);
+    void handleExtendedSysState(const mavlink_message_t &msg);
+    void handleStatustext(const mavlink_message_t &msg);
+    void handleAutopilotVersion(const mavlink_message_t &msg);
     BatteryRecord *batteryRecordById(int id);
     void updateSensorHealth(quint32 present, quint32 enabled, quint32 health);
     void markSensorsUnknown();
@@ -354,6 +398,8 @@ private:
     double m_airspeed = 0.0;
     bool m_airspeedValid = false;
     double m_throttle = 0.0;
+    bool m_throttleValid = false;
+    QElapsedTimer m_throttleAge;
     double m_climbRate = 0.0;
     double m_altitude = 0.0;
     bool m_navigationValid = false;
@@ -431,8 +477,10 @@ private:
 
     double m_homeLat = 0.0;
     double m_homeLon = 0.0;
+    // HOME_POSITION 是边沿消息（仅 Home 变化时下发），不做 stale 过期：
+    // 过期会误伤长时间静止的 Home（见 tst_vehiclestate homeRemainsValidWithoutRepeat）。
+    // Home 卡的有效性由 homeValid && positionValid 派生，位置失效即翻假。
     bool m_homeValid = false;
-    QElapsedTimer m_homeAge;
 
     bool m_homeNavigationValid = false;
     double m_homeDistance = 0.0;
@@ -444,6 +492,14 @@ private:
 
     QString m_lastStatustext;
     int m_statustextSeverity = 0;
+
+    // statustext 历史环形缓冲（M5）：新条目尾插，超限丢最旧
+    struct StatustextRecord {
+        QString text;
+        int severity = 0;
+    };
+    static constexpr int kMaxStatustextHistory = 5;
+    QVector<StatustextRecord> m_statustextHistory;
 
     bool m_firmwareValid = false;
     QString m_firmwareVersion;

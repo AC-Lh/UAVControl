@@ -1,7 +1,8 @@
-#pragma once
+#include "videofailure.h"
 
 #include <QAbstractSocket>
 #include <QByteArray>
+#include <QList>
 #include <QObject>
 #include <QString>
 #include <QUrl>
@@ -97,7 +98,7 @@ signals:
     void playOk();
     void teardownOk();
     // 唯一失败出口：协议错误/超时/网络断/4xx5xx（socket 已关闭）
-    void failed(const QString &message);
+    void failed(VideoFailure code, const QString &message);
     // TCP interleaved 数据（RTP channel=偶，RTCP=奇）
     void interleavedData(int channel, const QByteArray &data);
     // UDP 模式的 RTP/RTCP 数据报
@@ -114,7 +115,7 @@ private slots:
 
 private:
     void advanceTo(State next);
-    void finishFailure(const QString &message);
+    void finishFailure(VideoFailure code, const QString &message);
     void sendOptions();
     void sendDescribe();
     void sendSetup();
@@ -128,6 +129,29 @@ private:
                                const QByteArray &method) const;
     bool consumeInterleavedFrame();
     bool parseOneResponse();
+    // 一条 RTSP 响应在解析段之间传递的中间结果（R7 2026-12-03 拆分）：
+    // 只做数据载体，不持有状态；缓冲截断仍只发生在 consumeResponseHead 内
+    struct Response {
+        QByteArray statusLine;   // 首行（已 trim）
+        QByteArray body;         // Content-Length 指定的响应体
+        QByteArray wwwAuth;      // WWW-Authenticate 原文
+        QByteArray sessionField; // Session 原文（含 ;timeout 后缀）
+        int contentLength = 0;
+        int code = 0;
+        int cseq = -1;
+    };
+
+    enum class HeadOutcome {
+        NeedMore,   // 数据不完整，等更多字节
+        Discarded,  // 丢弃了一段非 RTSP 脏数据，调用方继续解析
+        Fatal,      // 已走失败收口（畸形 Content-Length）
+        Parsed      // 响应头/体已就绪并从缓冲移除
+    };
+
+    HeadOutcome consumeResponseHead(Response *resp);
+    static void parseHeaders(const QList<QByteArray> &lines, Response *resp);
+    static void parseStatusLine(const QList<QByteArray> &lines, Response *resp);
+    void dispatchSuccessResponse(const Response &resp);
     void parseSdp(const QByteArray &body);
     void startStepTimer();
     quint16 bindUdpPorts();

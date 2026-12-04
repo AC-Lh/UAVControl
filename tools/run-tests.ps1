@@ -34,10 +34,13 @@ if ($Function -and -not $Class) {
     throw "-Function 必须与 -Class 同时使用：QtTest 的位置过滤在多类可执行文件里会终止进程。"
 }
 
-$QtBin    = 'D:\Qt\5.12.12\mingw73_64\bin'
-$MingwBin = 'D:\Qt\Tools\mingw730_64\bin'
+# E-2：工具链路径可用环境变量覆盖，默认保持本机原路径。
+$QtBin = $env:PLANMAP_QT_BIN
+if (-not $QtBin) { $QtBin = 'D:\Qt\5.12.12\mingw73_64\bin' }
+$MingwBin = $env:PLANMAP_MINGW_BIN
+if (-not $MingwBin) { $MingwBin = 'D:\Qt\Tools\mingw730_64\bin' }
 foreach ($p in @($MingwBin, $QtBin)) {
-    if (-not (Test-Path -LiteralPath $p)) { throw "缺少工具链目录：$p" }
+    if (-not (Test-Path -LiteralPath $p)) { throw "缺少工具链目录：$p（可用 PLANMAP_QT_BIN / PLANMAP_MINGW_BIN 覆盖）" }
 }
 $env:PATH = "$MingwBin;$QtBin;$env:PATH"
 
@@ -60,6 +63,24 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "测试构建失败（退出码 $LASTEXITCODE）" }
 } finally {
     Pop-Location
+}
+
+# ffmpeg 运行时 DLL：tests.pro 链接的是 import 库，运行期仍需要对应共享库。
+# 默认全新构建会清空 build-tests\，手动拷入的 DLL 随之消失（实测 0xC0000135、
+# 无任何输出）——这里在每次构建后自动从 PlanMap\third_party\ffmpeg\bin 重拷，
+# 不再需要人工补拷。
+# 2026-11-12 起目录缺失不再硬性中止：与 tests.pro 的探测语义一致（缺失时
+# AvDecoder 走桩分支、解码用例自动 QSKIP），只警告继续跑。
+$ffmpegBin  = Join-Path $root 'PlanMap\third_party\ffmpeg\bin'
+$releaseDir = Join-Path $build 'release'
+New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
+if (Test-Path -LiteralPath $ffmpegBin) {
+    # 注意 -Path（非 -LiteralPath）：要拷的是 *.dll 通配符集合，LiteralPath
+    # 不展开通配符会报"找不到路径"（2026-10-24 实测）。
+    Copy-Item -Path (Join-Path $ffmpegBin '*.dll') -Destination $releaseDir -Force
+    Write-Host "已重拷 ffmpeg 运行时 DLL 到 $releaseDir"
+} else {
+    Write-Warning "未找到 $ffmpegBin —— 解码用例将 QSKIP（与 tests.pro 降级语义一致）"
 }
 
 $exe = Join-Path $build 'release\planmap_tests.exe'

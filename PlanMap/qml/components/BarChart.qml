@@ -1,4 +1,5 @@
 import QtQuick 2.12
+import QtQuick.Window 2.12
 
 // 对比柱状图（Canvas 自绘）——组内横向对比场景（多电池剩余电量等）。
 //
@@ -64,16 +65,23 @@ Item {
         anchors.fill: parent
         antialiasing: true
         onAvailableChanged: requestPaint()
+        // 高 DPI 锐化（同 TelemetryChart）：物理像素画布 + 绝对变换缩回逻辑坐标
+        readonly property real dpr: Screen.devicePixelRatio > 0
+                                    ? Screen.devicePixelRatio : 1
+        canvasSize: Qt.size(Math.max(1, Math.round(width * dpr)),
+                            Math.max(1, Math.round(height * dpr)))
 
         onPaint: {
             var ctx = getContext("2d")
             var w = width, h = height
-            ctx.clearRect(0, 0, w, h)
+            ctx.setTransform(1, 0, 0, 1, 0, 0)
+            ctx.clearRect(0, 0, canvasSize.width, canvasSize.height)
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
             var effMax = root._effMax()
 
             // 左内边距按轴刻度文字宽度自适应：固定 padX=10 时右对齐于 padX-2
             // 的刻度值（如 "120.0"）左端越出画布被裁剪（排查轮缺陷 B3）
-            ctx.font = Math.max(10, h * 0.07) + "px sans-serif"
+            ctx.font = Math.max(10, h * 0.07) + "px " + Theme.fontFamilyUi
             var axisW = Math.max(ctx.measureText(root._fmtAxis(effMax)).width,
                                  ctx.measureText(root._fmtAxis(effMax / 2)).width)
             var padX = Math.max(10, Math.ceil(axisW) + 6)
@@ -93,7 +101,7 @@ Item {
             ctx.beginPath()
             ctx.moveTo(padX, baseY); ctx.lineTo(padX + plotW, baseY); ctx.stroke()
             ctx.setLineDash([3, 3])
-            ctx.strokeStyle = "rgba(148,163,184,0.25)"
+            ctx.strokeStyle = Theme.chartGridLine
             var midY = padT + plotH * 0.5
             var topY = padT
             ctx.beginPath()
@@ -102,7 +110,7 @@ Item {
             ctx.moveTo(padX, topY); ctx.lineTo(padX + plotW, topY); ctx.stroke()
             ctx.setLineDash([])
 
-            ctx.font = Math.max(10, h * 0.07) + "px sans-serif"
+            ctx.font = Math.max(10, h * 0.07) + "px " + Theme.fontFamilyUi
             ctx.textBaseline = "middle"
             ctx.fillStyle = Theme.textSecondary
             ctx.textAlign = "right"
@@ -153,11 +161,11 @@ Item {
                 var tipText = (hs.label || "") + " "
                               + ((typeof hs.display === "string" && hs.display !== "")
                                  ? hs.display : String(root._finiteValue(hs.value)))
-                ctx.font = Math.max(11, h * 0.075) + "px sans-serif"
+                ctx.font = Math.max(11, h * 0.075) + "px " + Theme.fontFamilyUi
                 var tipW = ctx.measureText(tipText).width + 10
                 var hx = padX + slot * root._hoverIndex + slot / 2
                 var bx = Math.min(Math.max(padX, hx - tipW / 2), w - tipW - 2)
-                ctx.fillStyle = "rgba(11,16,32,0.88)"
+                ctx.fillStyle = Theme.chartTipBg
                 ctx.fillRect(bx, 2, tipW, 16)
                 ctx.fillStyle = Theme.textPrimary
                 ctx.textAlign = "left"

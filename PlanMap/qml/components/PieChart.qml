@@ -1,4 +1,5 @@
 import QtQuick 2.12
+import QtQuick.Window 2.12
 
 // 环形占比图（Canvas 自绘）。
 // 为什么自绘：与 TelemetryChart 同理——Qt 5.12 的 Charts 属可选安装包且
@@ -65,6 +66,11 @@ Item {
         anchors.fill: parent
         antialiasing: true
         onAvailableChanged: requestPaint()
+        // 高 DPI 锐化（同 TelemetryChart）：物理像素画布 + 绝对变换缩回逻辑坐标
+        readonly property real dpr: Screen.devicePixelRatio > 0
+                                    ? Screen.devicePixelRatio : 1
+        canvasSize: Qt.size(Math.max(1, Math.round(width * dpr)),
+                            Math.max(1, Math.round(height * dpr)))
 
         // 图例：右半区纵排（色块 + 名称 + 占比），与 TelemetryChart 图例同构。
         // 画布太窄放不下时整体省略（环体优先）。
@@ -74,7 +80,7 @@ Item {
             var rowH = Math.max(16, h / Math.max(4, root.segments.length + 1))
             var ly = Math.max(10, (h - rowH * root.segments.length) / 2)
             ctx.textBaseline = "middle"
-            ctx.font = Math.max(11, h * 0.075) + "px sans-serif"
+            ctx.font = Math.max(11, h * 0.075) + "px " + Theme.fontFamilyUi
             for (var i = 0; i < root.segments.length; ++i) {
                 var s = root.segments[i]
                 var v = root._finiteValue(s.value)
@@ -93,7 +99,9 @@ Item {
         onPaint: {
             var ctx = getContext("2d")
             var w = width, h = height
-            ctx.clearRect(0, 0, w, h)
+            ctx.setTransform(1, 0, 0, 1, 0, 0)
+            ctx.clearRect(0, 0, canvasSize.width, canvasSize.height)
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
             // 窄画布（<80px，排查轮 D4）：环体居中而不是偏左——
             // 偏左公式 cx=0.3w 会让空态文字与环体越出左缘
             var cx = (w < 80) ? w / 2 : Math.min(w * 0.30, h / 2)
@@ -112,7 +120,7 @@ Item {
                 ctx.setLineDash([])
                 ctx.fillStyle = Theme.textSecondary
                 ctx.textAlign = "center"; ctx.textBaseline = "middle"
-                ctx.font = Math.max(11, h * 0.08) + "px sans-serif"
+                ctx.font = Math.max(11, h * 0.08) + "px " + Theme.fontFamilyUi
                 ctx.fillText(root.valid ? "无占比数据" : "无数据", cx, cy)
                 _legend(ctx, w, h, null)
                 return
@@ -142,17 +150,17 @@ Item {
             // 环心文字：悬停命中段时显示该段明细（钻取层），否则默认标题
             ctx.textAlign = "center"; ctx.textBaseline = "middle"
             ctx.fillStyle = Theme.textPrimary
-            ctx.font = "bold " + Math.max(13, h * 0.10) + "px sans-serif"
+            ctx.font = "bold " + Math.max(13, h * 0.10) + "px " + Theme.fontFamilyUi
             if (hoverSeg && root._finiteValue(hoverSeg.value) > 0) {
                 var pct = Math.round(root._finiteValue(hoverSeg.value) / root.total * 100)
                 ctx.fillText(hoverSeg.label, cx, cy - 8)
-                ctx.font = Math.max(11, h * 0.075) + "px sans-serif"
+                ctx.font = Math.max(11, h * 0.075) + "px " + Theme.fontFamilyUi
                 ctx.fillStyle = Theme.textSecondary
                 ctx.fillText(pct + "% · " + root._finiteValue(hoverSeg.value), cx, cy + 12)
             } else {
                 if (root.centerTitle !== "") ctx.fillText(root.centerTitle, cx, cy - 8)
                 if (root.centerSubtitle !== "") {
-                    ctx.font = Math.max(10, h * 0.066) + "px sans-serif"
+                    ctx.font = Math.max(10, h * 0.066) + "px " + Theme.fontFamilyUi
                     ctx.fillStyle = Theme.textSecondary
                     ctx.fillText(root.centerSubtitle, cx, cy + 12)
                 }

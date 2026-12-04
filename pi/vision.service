@@ -1,0 +1,30 @@
+[Unit]
+Description=AUV Vision Service (AprilTag detect + MJPEG + mode API)
+# 推流/图传依赖网卡就绪（eth0 拿到 IPv4）；只在 network.target 之后启动
+# 会在无 IP 时进入退避（stream_a/b 线程取不到本机地址）。
+Wants=network-online.target
+After=network-online.target
+# ARCH-03：armed 时拒绝启动会让 unit 进 failed；限次避免无脑重启风暴
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+User=zf
+WorkingDirectory=/home/zf/uavcontrol/pi
+# 运行参数模板见 pi/env.example；缺失时服务仍按代码默认值启动。
+EnvironmentFile=-/etc/default/vision
+ExecStartPre=/bin/mkdir -p /home/zf/uavcontrol/logs
+# ARCH-03 空中重启保护：Mission START 写 logs/armed，DONE/ABORT 清除。
+# 空中崩溃/断电后若 armed 仍在，这里拒绝自动启动，避免"重启=任务清零/失控"。
+# 确认飞机已落地后手工 `rm /home/zf/uavcontrol/logs/armed` 再 start；
+# 需要临时关闭保护时在 /etc/default/vision 设 UAV_RESTART_GUARD=0。
+ExecStartPre=/bin/sh -c 'if [ "$$UAV_RESTART_GUARD" != "0" ] && [ -f /home/zf/uavcontrol/logs/armed ]; then echo "vision.service: 检测到 armed 标记（视觉任务进行中），拒绝自动启动。确认飞机已落地后删除 /home/zf/uavcontrol/logs/armed 再启动；或设 UAV_RESTART_GUARD=0 关闭保护。" >&2; exit 1; fi'
+ExecStart=/usr/bin/python3 /home/zf/uavcontrol/pi/vision_service.py
+# ARCH-03：只在异常退出时重启；正常 stop 不拉起
+Restart=on-failure
+RestartSec=2
+StandardOutput=append:/home/zf/uavcontrol/logs/vision_service.log
+StandardError=append:/home/zf/uavcontrol/logs/vision_service.log
+
+[Install]
+WantedBy=multi-user.target

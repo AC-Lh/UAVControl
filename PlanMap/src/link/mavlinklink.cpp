@@ -52,17 +52,36 @@ MavlinkLink::MavlinkLink(QObject *parent)
     m_stateTimer->setInterval(100);
     connect(m_stateTimer, &QTimer::timeout,
             this, &MavlinkLink::checkHeartbeatTimeout);
+
+    m_streamRetryTimer = new QTimer(this);
+    m_streamRetryTimer->setSingleShot(true);
+    m_streamRetryTimer->setInterval(2000);
+    connect(m_streamRetryTimer, &QTimer::timeout,
+            this, &MavlinkLink::sendTelemetryStreamRetry);
 }
 
 MavlinkLink::~MavlinkLink()
 {
 #ifdef HAVE_SERIALPORT
     // 停 worker 线程：quit 后 worker 经 finished→deleteLater 销毁，
-    // 指针必须置空（后续 stop()/setTransport 不得再访问悬垂对象）
+    // 指针必须置空（后续 stop()/setTransport 不得再访问悬垂对象）。
+    // wait 必须判结果：worker 可能阻塞在不可中断的串口 open 上，超时后
+    // ~QThread 对运行中线程会直接 qFatal（2026-12-02 审查 S-05）
     if (m_probeThread) {
         m_probeThread->quit();
-        m_probeThread->wait(3000);
+        if (!m_probeThread->wait(3000)) {
+            qWarning() << "[MAVLink] probe thread did not stop in 3000 ms;"
+                       << "terminating to avoid QThread destruction abort";
+            m_probeThread->terminate();
+            if (!m_probeThread->wait(1000)) {
+                // 仍无法收口：解除父子关系交给进程退出回收，宁可泄漏
+                // 也不能在析构链上触发 qFatal
+                qWarning() << "[MAVLink] probe thread still running; detaching";
+                m_probeThread->setParent(nullptr);
+            }
+        }
         m_probeWorker = nullptr;
+        m_probeThread = nullptr;
     }
 #endif
     stop();
@@ -145,7 +164,7 @@ bool MavlinkLink::startSerial(const QString &portName, int baudRate)
 #endif
 }
 
-QVariantList MavlinkLink::availableSerialPorts() const
+QVariantList MavlinkLink::enumerateSerialPorts()
 {
     QVariantList list;
 #ifdef HAVE_SERIALPORT
@@ -160,6 +179,12 @@ QVariantList MavlinkLink::availableSerialPorts() const
     qInfo() << "[MAVLink] availableSerialPorts:" << list.size() << "ports";
 #endif
     return list;
+}
+
+QVariantList MavlinkLink::availableSerialPorts() const
+{
+    // 实例接口保留给 QML 历史调用；实际枚举不依赖本对象状态。
+    return enumerateSerialPorts();
 }
 
 bool MavlinkLink::serialAvailable() const
@@ -199,6 +224,9 @@ void MavlinkLink::stop()
     m_peerPort = 0;
     m_lastHeartbeat.invalidate();
     m_streamsRequested = false;   // 新会话重新请求遥测流
+    if (m_streamRetryTimer) {
+        m_streamRetryTimer->stop();
+    }
     resetParser();
     setLinkState(Disconnected);
 }
@@ -275,6 +303,37 @@ void MavlinkLink::setLockedPeer(const QHostAddress &addr, quint16 port)
 quint16 MavlinkLink::localPort() const
 {
     return m_socket->localPort();
+}
+
+void MavlinkLink::setAllowedPeers(const QStringList &addrs)
+{
+    m_allowedPeers.clear();
+    for (const QString &text : addrs) {
+        const QHostAddress addr(text.trimmed());
+        if (addr.isNull()) {
+            qWarning() << "[MAVLink] whitelist ignores invalid address:"
+                       << text;
+            continue;
+        }
+        m_allowedPeers.append(addr);
+    }
+    qInfo() << "[MAVLink] udp source whitelist ->"
+            << m_allowedPeers.size() << "entries"
+            << (m_allowedPeers.isEmpty()
+                    ? "(empty = auto-learn, no restriction)"
+                    : "(only listed sources accepted)");
+}
+
+void MavlinkLink::onPeerHostResolved(const QHostInfo &info)
+{
+    if (info.error() != QHostInfo::NoError || info.addresses().isEmpty()) {
+        // lookupId 兜底标识本次解析（QHostInfo 不回带查询名）
+        qWarning() << "[MAVLink] cannot resolve MAVLINK_PEER host:"
+                   << "lookup" << info.lookupId()
+                   << "-" << info.errorString();
+        return;
+    }
+    setLockedPeer(info.addresses().first(), m_pendingPeerPort);
 }
 
 QString MavlinkLink::peerText() const
@@ -501,10 +560,12 @@ bool MavlinkProbeWorker::probeStartCandidate(const QString &portName,
     // 没试探"与"试探了但没收到有效帧"（每个候选口一行 / 2s）
     qInfo() << "[MAVLink] autoconnect: probing" << portName << "@" << baudRate;
     // 立即发一帧 GCS 心跳：部分飞控 CDC 串口收到数据才开始回包；
-    // 数传电台透传同样需要 GCS 侧先有流量
+    // 数传电台透传同样需要 GCS 侧先有流量。
+    // 走 _pack_status + worker 本地 status：pack() 内部固定用 COMM_0 的
+    // 全局 current_tx_seq，与主线程并发会重复 seq（见头文件成员注释）
     mavlink_message_t hb{};
-    mavlink_msg_heartbeat_pack(255, 190, &hb, MAV_TYPE_GCS,
-                               MAV_AUTOPILOT_INVALID, 0, 0, 0);
+    mavlink_msg_heartbeat_pack_status(255, 190, &m_txStatus, &hb, MAV_TYPE_GCS,
+                                      MAV_AUTOPILOT_INVALID, 0, 0, 0);
     unsigned char buf[MAVLINK_MAX_PACKET_LEN] = {};
     const uint16_t len = mavlink_msg_to_send_buffer(buf, &hb);
     m_serial->write(reinterpret_cast<const char *>(buf), len);
@@ -594,8 +655,26 @@ void MavlinkLink::handleDatagram(const QByteArray &data,
         && (sender != m_peerAddress
             || (m_lockPort != 0 && senderPort != m_lockPort))) {
         ++m_packetsRejected;
-        emit statisticsChanged();
+        emitStatisticsChanged();
         return;
+    }
+
+    // 来源白名单（未锁定 peer 时的第二道闸，2026-10-29 评审【中】项）：
+    // 仅用户显式信任的来源有资格成为指令目标；锁定模式下不重复判定
+    //（锁定已把来源收敛到单一地址，语义上是白名单的严格子集）。
+    if (!m_peerLocked && !m_allowedPeers.isEmpty()) {
+        bool allowed = false;
+        for (const QHostAddress &addr : m_allowedPeers) {
+            if (addr == sender) {
+                allowed = true;
+                break;
+            }
+        }
+        if (!allowed) {
+            ++m_packetsRejected;
+            emitStatisticsChanged();
+            return;
+        }
     }
 
     rememberPeer(sender, senderPort);
@@ -638,13 +717,13 @@ void MavlinkLink::feedBytes(const QByteArray &data)
                 }
             }
             emit messageReceived(m_rxMsg);
-            emit statisticsChanged();
+            emitStatisticsChanged();
         }
 
         if (chanStatus->parse_error != 0) {
             m_packetsDropped += chanStatus->parse_error;
             chanStatus->parse_error = 0; // 取走，避免同一错误被下一个字节重复计入
-            emit statisticsChanged();
+            emitStatisticsChanged();
         }
     }
 }
@@ -657,6 +736,27 @@ void MavlinkLink::feedBytes(const QByteArray &data)
 //      报文为指定间隔（REQUEST_DATA_STREAM 的 4Hz 对姿态/位置偏慢）。
 // 幂等：每链会话只发一次（m_streamsRequested 守卫，stop() 复位）。
 void MavlinkLink::requestTelemetryStreams(uint8_t sysid, uint8_t compid)
+{
+    m_streamSysid = sysid;
+    m_streamCompid = compid;
+    sendTelemetryStreamRequests(sysid, compid);
+    // 首跳补发（2026-10-26 评审）：8 条突发 ~200B 在窄带（数传 3KB/s）
+    // 同窗口内可能部分丢失，丢失后本会话只剩心跳。2s 后补发一轮兜底，
+    // SET_MESSAGE_INTERVAL 重设同值幂等无害；链路已断则槽内放弃（重连
+    // 会话经 stop() 复位 m_streamsRequested 重新走首跳路径）
+    m_streamRetryTimer->start();
+}
+
+void MavlinkLink::sendTelemetryStreamRetry()
+{
+    if (m_state != Connected) {
+        return;
+    }
+    qInfo() << "[MAVLink] telemetry stream request retry";
+    sendTelemetryStreamRequests(m_streamSysid, m_streamCompid);
+}
+
+void MavlinkLink::sendTelemetryStreamRequests(uint8_t sysid, uint8_t compid)
 {
     // 旧固件路径：MAV_DATA_STREAM_ALL = 0，4Hz，start_stop=1
     mavlink_message_t req{};
@@ -680,6 +780,17 @@ void MavlinkLink::requestTelemetryStreams(uint8_t sysid, uint8_t compid)
         { MAVLINK_MSG_ID_GPS_RAW_INT, 500000 },
         { MAVLINK_MSG_ID_BATTERY_STATUS, 1000000 },
         { MAVLINK_MSG_ID_VIBRATION, 1000000 },
+        // EXTENDED_SYS_STATE（落地状态）与 HOME_POSITION（Home 点）是安全
+        // 操作的数据前置：disarm 门禁要 landedStateValid、RTL 门禁要
+        // homeValid，vehiclestate 仅从这两条消息置有效位。ArduPilot 默认
+        // 不流式发送，不请求则真机上"上锁/返航"永久灰置
+        //（2026-10-26 真机测试风险评估 H1/H2）
+        { MAVLINK_MSG_ID_EXTENDED_SYS_STATE, 1000000 },
+        { MAVLINK_MSG_ID_HOME_POSITION, 1000000 },
+        // EKF 状态报告：详情页 HealthMatrix 的数据源（vehiclestate 消费）。
+        // ArduPilot 只在 EKF 状态变化时偶发，不请求则健康矩阵全程无数据
+        //（2026-10-26 第二轮评审 M1）
+        { MAVLINK_MSG_ID_EKF_STATUS_REPORT, 1000000 },
     };
     for (const Interval &iv : intervals) {
         mavlink_message_t cmd{};
@@ -691,6 +802,15 @@ void MavlinkLink::requestTelemetryStreams(uint8_t sysid, uint8_t compid)
                                       0, 0, 0, 0, 0);
         sendMessage(cmd);
     }
+}
+
+void MavlinkLink::emitStatisticsChanged()
+{
+    constexpr qint64 kMergeWindowMs = 250;
+    if (m_statsEmitAge.isValid() && m_statsEmitAge.elapsed() < kMergeWindowMs)
+        return;
+    m_statsEmitAge.start();
+    emit statisticsChanged();
 }
 
 void MavlinkLink::sendGcsHeartbeat()
@@ -728,7 +848,7 @@ void MavlinkLink::applyConfiguredPeer()
 
     // 两种形态：
     //   ip:port / [v6]:port / 主机名:port —— 精确锁定 + 预配置指令目标；
-    //   ip / [v6] / 主机名                —— 仅按来源锁定。SITL 与 mavproxy 的
+    //   ip / [v6] / 主机名                —— 仅按来源锁定。SITL 与 mavlink-routerd 的
     //      UDP 源端口是临时的（重启即变），精确端口锁定会误杀合法数据，
     //      此形态下端口从该来源首个合规数据报学习。
     //  裸 IPv6（不含方括号）不支持，与旧版一致。
@@ -776,13 +896,14 @@ void MavlinkLink::applyConfiguredPeer()
 
     QHostAddress address(hostText);
     if (address.isNull()) {
-        const QHostInfo info = QHostInfo::fromName(hostText);
-        if (!info.addresses().isEmpty()) {
-            address = info.addresses().first();
-        }
-    }
-    if (address.isNull()) {
-        qWarning() << "[MAVLink] cannot resolve MAVLINK_PEER:" << value;
+        // 主机名形态走异步解析（2026-10-27 评审【低】项）：fromName 是
+        // 同步 DNS，主线程最长可卡数秒（无 DNS 服务器时等超时）。端口
+        // 存挂起成员，结果经 onPeerHostResolved 回主线程后再锁定。
+        // lookupHost 只排任务，构造期（事件循环未启动）调用安全。
+        m_pendingPeerPort = port;
+        qInfo() << "[MAVLink] resolving MAVLINK_PEER host async:" << hostText;
+        QHostInfo::lookupHost(hostText, this,
+                              SLOT(onPeerHostResolved(QHostInfo)));
         return;
     }
     // 显式配置对端 = 语义升级为"锁定"：既预配置指令目标（带端口时），

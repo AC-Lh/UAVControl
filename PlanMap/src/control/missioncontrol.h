@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../link/mavlinkchannel.h"
-#include "../link/mavlinklink.h"
+#include "../link/linkmanager.h"
 
 #include <QTimer>
 #include <QVariantList>
@@ -12,7 +12,7 @@ class VehicleState;
 
 // 任务上传/下载控制（MAVLink Mission Protocol 双向）。
 //
-// 与 FlightControl 同构：同一 SITL 门禁（enabled）、同一发送方约定（sysid=255,
+// 与 FlightControl 同构：同一控制门禁（enabled，运行时恒启用）、同一发送方约定（sysid=255,
 // compid=190）、同一 finishSuccess/finishFailure 文案风格。上传是主动控制指令，
 // 不应绕开安全开关。
 //
@@ -79,7 +79,7 @@ public:
     };
     Q_ENUM(CommandState)
 
-    MissionControl(MavlinkLink *link, VehicleRegistry *registry,
+    MissionControl(LinkManager *links, VehicleRegistry *registry,
                    bool enabled, QObject *parent = nullptr);
 
     bool enabled() const { return m_enabled; }
@@ -101,6 +101,8 @@ public:
 
     Q_INVOKABLE bool uploadMission(const QVariantList &waypoints);
     Q_INVOKABLE bool downloadMission();
+    // 机群任务轮询（downloadMissionFor / fleetMissionReceived）已随恒单机化
+    // 退役（2026-11-12）：QML 侧地图不再读他机任务，主状态机不变
     Q_INVOKABLE bool clearMission();
     Q_INVOKABLE bool setCurrentItem(int seq);
     // 操作员主动取消在途传输（上传/下载/清除/命令方向均可）：
@@ -115,7 +117,7 @@ signals:
 
 private slots:
     void handleMessage(const mavlink_message_t &message);
-    void onLinkStateChanged(MavlinkLink::LinkState state);
+    void onLinksChanged();
     void onTimeout();
 
 private:
@@ -151,6 +153,9 @@ private:
     void sendItem(uint16_t seq);
     void sendRequestList();
     void sendRequestInt(uint16_t seq);
+    // 收齐后由 GCS 回 MISSION_ACK 结束下载会话（MAVLink 协议方向：
+    // 下载的 ACK 由接收方发出，ArduPilot 不会在最后一项后主动补发）
+    void sendDownloadAck();
     void sendClearAll();
     bool beginCommand(const QString &successText, uint16_t command,
                       float param1);
@@ -163,14 +168,16 @@ private:
     void handleDownloadMessage(const mavlink_message_t &message);
     void onDownloadTimeout();
     void finishCommandSuccess();
+    // 以已收到的下载项收口（剥 home、数量差异明示）。两条路径共用：
+    // ①收齐后 GCS 主动结束；②飞控提前补发 ACK（部分固件行为）
+    void finishDownloadAccepted();
     void finishDownloadSuccess(const QString &message,
                                const QVariantList &waypoints);
     void finishSuccess(const QString &message);
     void finishFailure(const QString &message);
-    QString missionAckText(uint8_t type) const;
     void watchCurrentVehicle();
 
-    MavlinkLink *m_link = nullptr;
+    LinkManager *m_links = nullptr;
     VehicleRegistry *m_registry = nullptr;
     bool m_enabled = false;
     bool m_busy = false;
@@ -191,7 +198,6 @@ private:
     int m_progressReceived = 0;
     int m_downloadTotal = 0;
     int m_downloadSeq = 0;               // 下一个要请求的 seq
-    bool m_downloadAwaitingAck = false;  // 收齐全部 item，等 MISSION_ACK
     QVector<MissionItemRecord> m_downloaded;
 
     // 命令方向（清除/设置当前航点）状态；应答匹配按 command id 严格过滤

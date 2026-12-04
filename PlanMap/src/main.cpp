@@ -8,7 +8,6 @@
 #include <QNetworkDiskCache>
 #include <QNetworkReply>
 #include <QNetworkRequest>
-#include <QStandardPaths>
 #include <QDebug>
 #include <QFont>
 #include <QTimer>
@@ -17,18 +16,25 @@
 #include <QWindow>
 
 #include "control/flightcontrol.h"
+#include "control/guidedcontrol.h"
 #include "control/missioncontrol.h"
 #include "control/parametercontrol.h"
 #include "control/compasscalibration.h"
+#include "control/rcinput.h"
+#include "control/visionlink.h"
+#include "core/apppaths.h"
+#include "core/alertsound.h"
 #include "core/chartexporter.h"
 #include "core/framelesshelper.h"
 #include "core/systemtheme.h"
 #include "core/vehicleregistry.h"
 #include "core/vehiclestate.h"
+#include "link/linkmanager.h"
 #include "link/mavlinklink.h"
 #include "map/tiledownloader.h"
 #include "mission/geometryfilehandler.h"
 #include "mission/missionfile.h"
+#include "video/playbackcontroller.h"
 #include "video/videocontroller.h"
 #include "video/videoimageprovider.h"
 
@@ -126,14 +132,13 @@ private:
     QNetworkDiskCache *m_backend;
 };
 
-} // namespace
-
 // Qt 5.12 已知良性警告：QNetworkDiskCache + PreferCache/AlwaysCache 命中缓存时，
 // _q_startOperation 会同时走"缓存后端同步完成"与"常规启动"两条路径，
 // 于是每个缓存瓦片打一条日志。瓦片照常出图，Qt 5.12 已 EOL 不会再修。
 // 这里按完整消息文本精确过滤这一条，其余日志原样转发给默认处理器 ——
 // 本应用里 QNetworkReplyImpl 只有瓦片一个用户，不会误吞别处的真实问题。
 QtMessageHandler g_defaultMessageHandler = nullptr;
+
 void tileCacheWarningFilter(QtMsgType type, const QMessageLogContext &context,
                             const QString &message)
 {
@@ -159,13 +164,20 @@ void tileCacheWarningFilter(QtMsgType type, const QMessageLogContext &context,
 // 串行化——backend 内部的容量过期 timer 仍有极小窗口（Qt 5.12 无从根治），
 // 但高频 per-tile 路径的竞争面已消除。
 QAbstractNetworkCache *g_tileCache = nullptr;
+
+QString tileCacheDir()
+{
+    return AppPaths::tileCacheDir();
+}
+
 QAbstractNetworkCache *sharedTileCache()
 {
     if (!g_tileCache) {
-        auto *disk = new QNetworkDiskCache(qApp);
-        disk->setCacheDirectory(QStandardPaths::writableLocation(
-                                    QStandardPaths::CacheLocation)
-                                + QStringLiteral("/tiles"));
+        // backend 不挂父对象：它由 LockedDiskCache 独占持有并在析构里释放。
+        // 曾同时把 qApp 设为 backend 的父对象，导致 qApp 先删 backend、
+        // wrapper 析构再 delete 一次（正常退出即堆破坏）。
+        auto *disk = new QNetworkDiskCache(nullptr);
+        disk->setCacheDirectory(tileCacheDir());
         // QNetworkDiskCache 默认只有 50 MB，对瓦片地图远远不够。
         // 一张瓦片约 30-80 KB，2 GB 可存数万张，足以覆盖常用作业区域。
         disk->setMaximumCacheSize(2LL * 1024 * 1024 * 1024);
@@ -189,18 +201,26 @@ public:
         // 地图可用性优先——显式忽略并留日志
         QObject::connect(nam, &QNetworkAccessManager::sslErrors, nam,
                          [](QNetworkReply *reply, const QList<QSslError> &errors) {
-            qWarning() << "[SSL] tile request cert issue ignored, errors ="
-                       << errors.count();
+            const QUrl url = reply->url();
+            if (!TileDownloader::sslErrorsIgnorable(url, errors)) {
+                qWarning() << "[SSL] tile cert refused for" << url.host()
+                           << (errors.isEmpty() ? QString()
+                                                : errors.first().errorString());
+                return;   // 不忽略：请求失败并进入显示层失败计数
+            }
+            qWarning() << "[SSL] tile cert issue ignored for" << url.host();
             reply->ignoreSslErrors();
         });
         return nam;
     }
 };
 
-int main(int argc, char *argv[])
+// ---------------- 启动阶段辅助函数 ----------------
+
+// PlanMap.exe.manifest 声明了 dpiAware=true，即由程序自己承担缩放。
+// 必须在构造 QGuiApplication 之前开启，否则高 DPI 屏上界面会异常偏小。
+void configureUiAttributes()
 {
-    // PlanMap.exe.manifest 声明了 dpiAware=true，即由程序自己承担缩放。
-    // 必须在构造 QGuiApplication 之前开启，否则高 DPI 屏上界面会异常偏小。
     QGuiApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QGuiApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
 
@@ -211,27 +231,37 @@ int main(int argc, char *argv[])
     //   · 所有旋转图元：姿态仪天地/地平线/刻度梯（DronePFD）是滚转旋转
     //     的矩形，非轴向直边在 0 sample 下硬边锯齿 + 滚转时闪烁爬行。
     // 8x MSAA 在桌面 GPU 上开销可忽略（整窗一块多重采样 FBO，非逐元素）。
-    // 必须在 QGuiApplication 构造前设置默认格式才生效。
+    // 现场核显/4K 可经 PLANMAP_MSAA=0/2/4 降档（0 = 关闭）。
     QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
-    fmt.setSamples(8);
+    int msaaSamples = 8;
+    bool msaaOk = false;
+    const int envSamples = qEnvironmentVariableIntValue("PLANMAP_MSAA", &msaaOk);
+    if (msaaOk && (envSamples == 0 || envSamples == 2
+                   || envSamples == 4 || envSamples == 8)) {
+        msaaSamples = envSamples;
+    }
+    fmt.setSamples(msaaSamples);
     QSurfaceFormat::setDefaultFormat(fmt);
+}
 
-    // QSettings（Qt.labs.settings 持久化）的标识：不设这两个值，
-    // QSettings 初始化失败，全部配置保存静默失效（启动日志有
-    // "Failed to initialize QSettings" 警告）
+// QSettings（Qt.labs.settings 持久化）的标识：不设这两个值，
+// QSettings 初始化失败，全部配置保存静默失效。
+void configureApplicationIdentity()
+{
     QCoreApplication::setOrganizationName(QStringLiteral("PlanMap"));
     QCoreApplication::setApplicationName(QStringLiteral("PlanMap"));
+}
 
-    // Controls 2 不需要 QtWidgets，故用 QGuiApplication（M2 步骤一已完成控件迁移）。
-    QGuiApplication app(argc, argv);
-    app.setFont(QFont("Microsoft YaHei"));
-    // 装在引擎初始化之前，保证首批瓦片请求就已经在过滤之下（见过滤函数注释）。
+void installTileCacheMessageFilter()
+{
     g_defaultMessageHandler = qInstallMessageHandler(tileCacheWarningFilter);
+}
 
-    // 在线瓦片（高德）是 HTTPS-only，TLS 是硬依赖。Qt 官方不附带 OpenSSL 二进制，
-    // 缺失时表现为「地图全白且无任何报错」，极难排查 —— 所以启动就把实情打出来。
-    // 日志一律用 ASCII：Windows 控制台默认按 GBK 解码，中文 qInfo 会变成乱码，
-    // 而这段信息恰恰是现场排查时最需要看清楚的。
+// 在线瓦片（高德）是 HTTPS-only，TLS 是硬依赖。Qt 官方不附带 OpenSSL 二进制，
+// 缺失时表现为「地图全白且无任何报错」——启动就把实情打出来。
+// 日志一律用 ASCII：Windows 控制台默认按 GBK 解码，中文 qInfo 会变成乱码。
+void logSslSupport()
+{
     qInfo() << "[SSL] supportsSsl   =" << QSslSocket::supportsSsl();
     qInfo() << "[SSL] build-time ver=" << QSslSocket::sslLibraryBuildVersionString();
     qInfo() << "[SSL] runtime  ver=" << QSslSocket::sslLibraryVersionString();
@@ -240,163 +270,230 @@ int main(int argc, char *argv[])
                    << "(offline MBTiles is unaffected). Put OpenSSL DLLs matching the"
                    << "build-time version above next to the exe.";
     }
+}
 
-    // 图传链路（M5）：RTSP → RTP → 组帧 → FFmpeg 解码。声明在 engine
-    // 之前：栈析构逆序保证 engine（及其拥有的 VideoImageProvider）先死，
-    // provider 不会摸到悬垂的 controller。
-    VideoController videoStream;
-    // 现场部署可环境变量预配置：
-    //   PLANMAP_VIDEO_URL=rtsp://[user:pass@]树莓派IP:554/stream
+quint16 mavlinkPortFromEnv()
+{
+    bool portOk = false;
+    const int configuredPort = qEnvironmentVariableIntValue("MAVLINK_PORT", &portOk);
+    if (portOk && configuredPort > 0 && configuredPort <= 65535)
+        return static_cast<quint16>(configuredPort);
+    return 14550;
+}
+
+// 现场部署可环境变量预配置：
+//   PLANMAP_VIDEO_URL=rtsp://[user:pass@]树莓派IP:554/stream
+void configureVideoStream(VideoController &videoStream)
+{
     const QString envVideoUrl = qEnvironmentVariable("PLANMAP_VIDEO_URL");
     if (!envVideoUrl.isEmpty())
         videoStream.setSourceUrl(envVideoUrl);
     QObject::connect(&videoStream, &VideoController::logMessage,
                      [](const QString &line) { qInfo() << qPrintable(line); });
+}
 
-    // NAM 工厂：声明在 engine 之前（栈析构逆序 → factory 比 engine 后死）。
-    // 必须在 engine.load() 之前安装：QML 的 Image 网络请求是在引擎初始化时
-    // 取用该工厂的，装晚了就不生效。栈对象——引擎文档明确不接管工厂所有权，
-    // 裸 new 是进程级泄漏
-    CachingNetworkAccessManagerFactory namFactory;
-    QQmlApplicationEngine engine;
-    engine.setNetworkAccessManagerFactory(&namFactory);
+// 无边框参数绑定（load 后主窗口才存在）：
+//   标题栏 32 = 顶部状态栏高度；整条 HTCAPTION 可拖动；
+//   左端豁免 96 = 设置页"‹ 返回"按钮；右端初始豁免 76 = 顶栏系统按钮组。
+// 初始豁免会覆盖 QML 在加载期算好的动态右端豁免（安全检测徽章/告警胶囊），
+// 窗口就绪后让 QML 依当前徽章实际宽度重算一次。
+void applyFramelessWindow(FramelessHelper &helper, QQmlApplicationEngine &engine)
+{
+    QWindow *mainWindow = qobject_cast<QWindow *>(engine.rootObjects().first());
+    if (!mainWindow)
+        return;
+    helper.setWindow(mainWindow);
+    helper.setTitleBarHeight(32);
+    helper.setCaptionExcludeRight(76);
+    helper.setCaptionExcludeLeft(96);
+    helper.setResizeBorder(6);
+    if (QObject *rootObject = engine.rootObjects().first())
+        QMetaObject::invokeMethod(rootObject, "syncAlarmBarCaptionExclude");
+}
 
-    // 系统深浅色探测（主题跟随系统用）：首启 QML 读 appUsesDarkTheme
-    // 决定初始主题。必须先于 load() 注册——main.qml 顶层 onCompleted 就读它。
+// ---------------- 引擎加载后的服务集合 ----------------
+//
+// 声明顺序即析构逆序：本对象在 engine 之后构造、之前析构，
+// 保证 image provider 不会摸到已析构的 controller/link 对象。
+struct AppServices {
+    explicit AppServices(QGuiApplication &app);
+
     SystemThemeProbe systemTheme;
-    engine.rootContext()->setContextProperty("systemTheme", &systemTheme);
-
-    // 无边框窗口（P3）：WM_NCCALCSIZE 吃掉系统标题栏，QML 顶部状态栏即
-    // 自绘标题栏。native 事件让拖动/8 向缩放/Aero Snap 保持系统级体验
-    //（Qt 5.12 无 startSystemMove，QML 手写不可行——见类注释）。
     FramelessHelper framelessHelper;
-    app.installNativeEventFilter(&framelessHelper);
-    // 暴露给 QML：告警条迁入顶栏后按告警状态动态调右端豁免带
-    //（setCaptionExcludeRight，见 framelesshelper.h 注释）
-    engine.rootContext()->setContextProperty("framelessHelper", &framelessHelper);
-
-    // addImageProvider 接管 provider 所有权（heap 构造，勿用栈对象）
-    engine.addImageProvider(QStringLiteral("video"),
-                            new VideoImageProvider(&videoStream));
-    engine.rootContext()->setContextProperty("videoStream", &videoStream);
-
+    AlertSound alertSound;
+    VisionLink visionLink;
+    RcInput rcInput;
     GeometryFileHandler fileHandler;
-    engine.rootContext()->setContextProperty("geometryFileHandler", &fileHandler);
-
     MissionFile missionFile;
-    engine.rootContext()->setContextProperty("missionFile", &missionFile);
+    ChartExporter chartExporter;
+    TileDownloader tileDownloader;
+    LinkManager linkManager;
+    VehicleRegistry vehicleRegistry;
+    FlightControl flightControl;
+    GuidedControl guidedControl;
+    MissionControl missionControl;
+    ParameterControl parameterControl;
+    CompassCalibration compassCal;
+    QTimer staleTimer;
+    QTimer diagnosticsTimer;
+};
+
+AppServices::AppServices(QGuiApplication &app)
+    : tileDownloader(sharedTileCache(), tileCacheDir(), &app)
+    , linkManager(&app)
+    , vehicleRegistry(&app)
+    , flightControl(&linkManager, &vehicleRegistry, true, &app)
+    , guidedControl(&linkManager, &vehicleRegistry, true, &app)
+    , missionControl(&linkManager, &vehicleRegistry, true, &app)
+    , parameterControl(&linkManager, &vehicleRegistry, true, &app)
+    , compassCal(&linkManager, &vehicleRegistry, true, &app)
+{
     qInfo() << "[Mission] root =" << missionFile.missionsRoot() << "(每机一个子目录)";
 
-    ChartExporter chartExporter;
-    engine.rootContext()->setContextProperty("chartExporter", &chartExporter);
+    // 链路管理器（恒单机化 2026-11-12）：单 UDP 常驻链路，先建链再装配，
+    // primaryLink 才有值可注入
+    if (!linkManager.ensureUdpLink(mavlinkPortFromEnv())) {
+        qWarning() << "[MAVLink] UDP listener unavailable; telemetry disabled";
+    }
 
-    TileDownloader tileDownloader(sharedTileCache(),
-                                  QStandardPaths::writableLocation(
-                                      QStandardPaths::CacheLocation)
-                                      + QStringLiteral("/tiles"), &app);
-    engine.rootContext()->setContextProperty("tileDownloader", &tileDownloader);
-
-    MavlinkLink mavlinkLink(&app);
-    VehicleRegistry vehicleRegistry(&app);
-    QObject::connect(&mavlinkLink, &MavlinkLink::messageReceived,
-                     &vehicleRegistry, &VehicleRegistry::handleMessage);
-    // 注册沿索取 AUTOPILOT_VERSION（详情页固件识别数据源）
-    vehicleRegistry.setLink(&mavlinkLink);
-
-    const bool sitlControlsEnabled =
-        qEnvironmentVariable("PLANMAP_SITL_CONTROLS") == QStringLiteral("1");
-    FlightControl flightControl(&mavlinkLink, &vehicleRegistry,
-                                sitlControlsEnabled, &app);
-    MissionControl missionControl(&mavlinkLink, &vehicleRegistry,
-                                  sitlControlsEnabled, &app);
-    ParameterControl parameterControl(&mavlinkLink, &vehicleRegistry,
-                                      sitlControlsEnabled, &app);
-    CompassCalibration compassCal(&mavlinkLink, &vehicleRegistry,
-                                  sitlControlsEnabled, &app);
-
-    engine.rootContext()->setContextProperty("mavlinkLink", &mavlinkLink);
-    engine.rootContext()->setContextProperty("vehicleRegistry", &vehicleRegistry);
-    engine.rootContext()->setContextProperty("flightControl", &flightControl);
-    engine.rootContext()->setContextProperty("missionControl", &missionControl);
-    engine.rootContext()->setContextProperty("parameterControl",
-                                             &parameterControl);
-    engine.rootContext()->setContextProperty("compassCal", &compassCal);
-    engine.rootContext()->setContextProperty("currentVehicle",
-                                             vehicleRegistry.currentObject());
-    qInfo() << "[Control] SITL controls enabled =" << sitlControlsEnabled;
-
-    QObject::connect(&vehicleRegistry, &VehicleRegistry::currentChanged,
-                     &engine, [&engine, &vehicleRegistry]() {
-        engine.rootContext()->setContextProperty(
-            "currentVehicle", vehicleRegistry.currentObject());
+    // 聚合报文流接注册表：handleMessage 有单参/双参重载，函数指针绑定
+    // 二义性，走 lambda 显式选双参形态（from 用于 sysid→链路绑定路由）
+    QObject::connect(&linkManager, &LinkManager::messageReceived,
+                     &vehicleRegistry,
+                     [this](const mavlink_message_t &msg, MavlinkLink *from) {
+        vehicleRegistry.handleMessage(msg, from);
     });
+    // 注册沿索取 AUTOPILOT_VERSION（详情页固件识别数据源）：主链路。
+    if (MavlinkLink *primary = linkManager.primaryLink())
+        vehicleRegistry.setLink(primary);
 
-    QTimer staleTimer;
+    // 连接飞控后自动读取一次全部参数（2026-11-27 用户决策）：操作员不再
+    // 进设置页手点"读取全部参数"；失败不循环重试，手动按钮保留兜底
+    parameterControl.setAutoReadOnConnect(true);
+    qInfo() << "[Control] command gate = always enabled";
+
     staleTimer.setInterval(1000);
     QObject::connect(&staleTimer, &QTimer::timeout,
-                     &vehicleRegistry, [&vehicleRegistry]() {
+                     &vehicleRegistry, [this]() {
         vehicleRegistry.expireStaleData();
     });
     staleTimer.start();
 
-    QTimer diagnosticsTimer;
     diagnosticsTimer.setInterval(5000);
     QObject::connect(&diagnosticsTimer, &QTimer::timeout,
-                     &app, [&mavlinkLink, &vehicleRegistry]() {
+                     &app, [this]() {
         const VehicleState *vehicle = vehicleRegistry.current();
-        qInfo("[MAVLink] state=%d rx=%llu drop=%llu rej=%llu last=%u peer=%s "
-              "sysid=%d mode=%s armed=%d",
-              static_cast<int>(mavlinkLink.linkState()),
-              static_cast<unsigned long long>(mavlinkLink.packetsReceived()),
-              static_cast<unsigned long long>(mavlinkLink.packetsDropped()),
-              static_cast<unsigned long long>(mavlinkLink.packetsRejected()),
-              mavlinkLink.lastMessageId(),
-              qPrintable(mavlinkLink.peerText()),
+        qInfo("[MAVLink] state=%d sysid=%d mode=%s armed=%d vehicles=%d",
+              linkManager.linkState(),
               vehicle ? vehicle->sysid() : -1,
               vehicle ? qPrintable(vehicle->flightMode()) : "-",
-              vehicle && vehicle->armed() ? 1 : 0);
+              vehicle && vehicle->armed() ? 1 : 0,
+              vehicleRegistry.vehicleCount());
+        const QVariantList snapshot = linkManager.linksSnapshot();
+        for (const QVariant &entry : snapshot) {
+            const QVariantMap l = entry.toMap();
+            qInfo("[MAVLink] link=%s state=%d rx=%llu drop=%llu rej=%llu "
+                  "peer=%s%s",
+                  qPrintable(l.value("id").toString()),
+                  l.value("state").toInt(),
+                  static_cast<unsigned long long>(
+                      l.value("packetsReceived").toULongLong()),
+                  static_cast<unsigned long long>(
+                      l.value("packetsDropped").toULongLong()),
+                  static_cast<unsigned long long>(
+                      l.value("packetsRejected").toULongLong()),
+                  qPrintable(l.value("peerText").toString()),
+                  l.value("primary").toBool() ? " [primary]" : "");
+        }
     });
     diagnosticsTimer.start();
+}
 
-    bool portOk = false;
-    const int configuredPort = qEnvironmentVariableIntValue("MAVLINK_PORT", &portOk);
-    const quint16 mavlinkPort = portOk && configuredPort > 0
-        && configuredPort <= 65535
-        ? static_cast<quint16>(configuredPort)
-        : 14550;
-    if (!mavlinkLink.start(mavlinkPort)) {
-        qWarning() << "[MAVLink] UDP listener unavailable; telemetry disabled";
-    }
+// 把服务对象注册给 QML（必须在 engine.load 之前调用）。
+void registerQmlContext(QQmlApplicationEngine &engine, VideoController &videoStream,
+                        PlaybackController &playback, AppServices &services)
+{
+    engine.rootContext()->setContextProperty("systemTheme", &services.systemTheme);
+    engine.rootContext()->setContextProperty("framelessHelper",
+                                             &services.framelessHelper);
+    // addImageProvider 接管 provider 所有权（heap 构造，勿用栈对象）
+    engine.addImageProvider(QStringLiteral("video"),
+                            new VideoImageProvider(&videoStream));
+    engine.rootContext()->setContextProperty("videoStream", &videoStream);
+    engine.rootContext()->setContextProperty("visionLink", &services.visionLink);
+    engine.rootContext()->setContextProperty("rcInput", &services.rcInput);
+    engine.rootContext()->setContextProperty("playback", &playback);
+    engine.addImageProvider(QStringLiteral("playback"),
+                            playback.createImageProvider());
+    engine.rootContext()->setContextProperty("geometryFileHandler",
+                                             &services.fileHandler);
+    engine.rootContext()->setContextProperty("missionFile", &services.missionFile);
+    engine.rootContext()->setContextProperty("chartExporter",
+                                             &services.chartExporter);
+    engine.rootContext()->setContextProperty("tileDownloader",
+                                             &services.tileDownloader);
+    engine.rootContext()->setContextProperty("linkManager", &services.linkManager);
+    engine.rootContext()->setContextProperty("vehicleRegistry",
+                                             &services.vehicleRegistry);
+    engine.rootContext()->setContextProperty("flightControl",
+                                             &services.flightControl);
+    engine.rootContext()->setContextProperty("guidedControl",
+                                             &services.guidedControl);
+    engine.rootContext()->setContextProperty("missionControl",
+                                             &services.missionControl);
+    engine.rootContext()->setContextProperty("parameterControl",
+                                             &services.parameterControl);
+    engine.rootContext()->setContextProperty("compassCal", &services.compassCal);
+    // UX-EM-04：声音提示（去重/档位策略在 main.qml noteAlarmSounds）
+    engine.rootContext()->setContextProperty("alertSound", &services.alertSound);
+    engine.rootContext()->setContextProperty("currentVehicle",
+                                             services.vehicleRegistry.currentObject());
+    QObject::connect(&services.vehicleRegistry, &VehicleRegistry::currentChanged,
+                     &engine, [&engine, &services]() {
+        engine.rootContext()->setContextProperty(
+            "currentVehicle", services.vehicleRegistry.currentObject());
+    });
+}
+
+} // namespace
+
+int main(int argc, char *argv[])
+{
+    configureUiAttributes();
+    configureApplicationIdentity();
+
+    // Controls 2 不需要 QtWidgets，故用 QGuiApplication。
+    QGuiApplication app(argc, argv);
+    app.setFont(QFont("Microsoft YaHei"));
+    // 装在引擎初始化之前，保证首批瓦片请求就已经在过滤之下。
+    installTileCacheMessageFilter();
+    logSslSupport();
+
+    // 图传链路：RTSP → RTP → 组帧 → FFmpeg 解码。声明在 engine 之前：
+    // 栈析构逆序保证 engine（及其拥有的 VideoImageProvider）先死。
+    VideoController videoStream;
+    configureVideoStream(videoStream);
+
+    // 录像回放控制器独立装配（隔离原则：回放故障不影响实时图传）。
+    PlaybackController playback;
+
+    // NAM 工厂：声明在 engine 之前（栈析构逆序 → factory 比 engine 后死），
+    // 且必须在 engine.load() 之前安装。
+    CachingNetworkAccessManagerFactory namFactory;
+    QQmlApplicationEngine engine;
+    engine.setNetworkAccessManagerFactory(&namFactory);
+
+    // 引擎之后构造、之前析构：系统主题、无边框、视觉/遥控链路、链路与各控制类。
+    AppServices services(app);
+    app.installNativeEventFilter(&services.framelessHelper);
+    registerQmlContext(engine, videoStream, playback, services);
 
     engine.load(QUrl(QStringLiteral("qrc:/qml/main.qml")));
-
     if (engine.rootObjects().isEmpty()) {
         qCritical() << "Failed to load QML!";
         return -1;
     }
 
-    // 无边框参数绑定（load 后主窗口才存在）：
-    //   标题栏 32 = 顶部状态栏高度（与 main.qml 顶栏 implicitHeight 同步，
-    //   2026-10-16 G-chrome 优化 30→32，对齐市面 GCS 顶栏下限；整条
-    //   HTCAPTION 可拖动，双击最大化、
-    //   贴边分屏、最大化后拖拽还原均为系统原生行为）；窗口三钮已于
-    //   2026-10-11 移除，退出走顶栏"退出"图标按钮（带确认框，2026-10-16
-    //   从右栏标题行迁入顶栏右端）或 Alt+F4 / Alt+Space 系统菜单（原生
-    //   保留）；左端豁免
-    //   96 逻辑像素 = 设置页"‹ 返回"按钮（12+68+边距，Theme.spaceMD 起）
-    //   ——设置页 headerBar 在窗口顶部 y<32 内，不豁免点击会被拖动区
-    //   消费（返回按钮点不动的根因）；主界面顶栏左端同区域为 logo/
-    //   标题（非交互），拖动区损失可忽略；边缘命中带 6 逻辑像素。
-    if (QWindow *mainWindow = qobject_cast<QWindow *>(engine.rootObjects().first())) {
-        framelessHelper.setWindow(mainWindow);
-        framelessHelper.setTitleBarHeight(32);
-        // 顶栏右端豁免 76 逻辑像素 = 顶栏系统按钮组（设置/退出图标按钮，
-        // 2026-10-16 从右栏标题行迁入：右边距 12 + 28 + 4 + 28 留 4 缓冲）。
-        // 豁免区内不返回 HTCAPTION，QML 按钮才能收到点击；其余顶栏仍整条可拖动。
-        framelessHelper.setCaptionExcludeRight(76);
-        framelessHelper.setCaptionExcludeLeft(96);
-        framelessHelper.setResizeBorder(6);
-    }
-
+    applyFramelessWindow(services.framelessHelper, engine);
     return app.exec();
 }

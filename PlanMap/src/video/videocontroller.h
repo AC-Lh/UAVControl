@@ -2,6 +2,7 @@
 
 #include <QElapsedTimer>
 #include <QImage>
+#include <QMutex>
 #include <QObject>
 #include <QTimer>
 #include <QUrl>
@@ -9,10 +10,13 @@
 
 #include "rtpdepacketizer.h"
 #include "rtspclient.h"
+#include "videofailure.h"
 
 class AvDecoder;
+class ClockSync;
 class RtpSession;
 class SrtReceiver;
+class VideoRecorder;
 
 // 图传链路编排器：RTSP 信令 → RTP 收流 → 组帧 → 解码 → 帧信号，
 // 外加自动重连、流质量指标聚合与统一日志。
@@ -32,10 +36,16 @@ class VideoController : public QObject
     // streaming 仅在"已解码出至少一帧视频"后为真（与 QML 折叠联动）
     Q_PROPERTY(bool streaming READ streaming NOTIFY stateChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
+    // 失败分类（ER-02）：none/url/network/auth/noVideo/timeout/media/decoder/unknown
+    // 单一真相在 C++；QML 只按 kind 展示建议，不再自己解析 statusText。
+    Q_PROPERTY(QString failureKind READ failureKind NOTIFY stateChanged)
+    // 对应分类的处置建议（中文，QML 直接展示）
+    Q_PROPERTY(QString failureHint READ failureHint NOTIFY stateChanged)
     Q_PROPERTY(QString sourceUrl READ sourceUrl WRITE setSourceUrl
                    NOTIFY sourceUrlChanged)
     // "tcp" / "udp"（传输模式，start 前设置）
-    Q_PROPERTY(QString transport READ transportText WRITE setTransportText)
+    Q_PROPERTY(QString transport READ transportText WRITE setTransportText
+                   NOTIFY transportChanged)
     // 每解出一帧 +1：QML Image 绑定 "image://video/<frameId>" 驱动重取
     Q_PROPERTY(quint64 frameId READ frameId NOTIFY frameIdChanged)
     Q_PROPERTY(int frameCount READ frameCount NOTIFY frameIdChanged)
@@ -45,10 +55,17 @@ class VideoController : public QObject
     Q_PROPERTY(quint64 packetsLost READ packetsLost NOTIFY statsChanged)
     Q_PROPERTY(double jitterMs READ jitterMs NOTIFY statsChanged)
     Q_PROPERTY(int decodeFps READ decodeFps NOTIFY statsChanged)
+    // 精确图传延迟（ms）：Pi 帧内嵌采集时刻 + UDP 时钟同步；-1=未测到
+    Q_PROPERTY(double latencyMs READ latencyMs NOTIFY statsChanged)
+    // 时钟同步目标（Pi IP；由 QML 从视觉伴飞端地址注入）
+    Q_PROPERTY(QString clockHost READ clockHost WRITE setClockHost
+                   NOTIFY clockHostChanged)
     // HAVE_FFMPEG 编译开关（QML 据此提示"解码库未启用"）
     Q_PROPERTY(bool decoderAvailable READ decoderAvailable CONSTANT)
     // 统计是否已有 RTP 流数据（区分"信令通但无媒体"）
     Q_PROPERTY(bool rtpActive READ rtpActive NOTIFY statsChanged)
+    // 录像器（2026-10-27 视频回放）：QML 经 videoStream.recorder 消费
+    Q_PROPERTY(QObject *recorder READ recorder CONSTANT)
 
 public:
     explicit VideoController(QObject *parent = nullptr);
@@ -56,24 +73,32 @@ public:
 
     bool streaming() const { return m_streaming; }
     QString statusText() const { return m_statusText; }
+    QString failureKind() const { return videoFailureKind(m_failureCode); }
+    QString failureHint() const;
     QString sourceUrl() const { return m_sourceUrl; }
     void setSourceUrl(const QString &url);
     QString transportText() const;
     void setTransportText(const QString &text);
     quint64 frameId() const { return m_frameId; }
     int frameCount() const { return m_frameCount; }
-    int bitrateKbps();
+    int bitrateKbps() const;
     double packetLossPercent() const;
     quint64 packetsReceived() const;
     quint64 packetsLost() const;
     double jitterMs() const;
-    int decodeFps();
+    int decodeFps() const;
+    double latencyMs() const { return m_latencyMs; }
+    QString clockHost() const { return m_clockHost; }
+    void setClockHost(const QString &host);
     bool decoderAvailable() const;
-    bool rtpActive();
-    // 最新解码帧（无帧时空 QImage）
-    QImage frame() const { return m_frame; }
+    bool rtpActive() const;
+    // 最新解码帧（无帧时空 QImage）。QML 渲染线程经 VideoImageProvider
+    // 调用——与主线程写侧跨线程，M7（2026-10-26 评审）加锁
+    QImage frame() const;
     // 当前 URL 是否为 SRT 模式（srt:// 前缀）
     bool isSrtMode() const { return m_srtMode; }
+    // 实现在 cpp：前置声明类向上转型需完整类型（AGENTS 第 6 节坑）
+    QObject *recorder() const;
 
     // 连接 rtsp://[user:pass@]host[:554]/path。空参用 sourceUrl。
     Q_INVOKABLE void start(const QUrl &url = QUrl());
@@ -84,6 +109,8 @@ public:
 signals:
     void stateChanged();
     void sourceUrlChanged();
+    void transportChanged();
+    void clockHostChanged();
     void frameIdChanged();
     void statsChanged();
     // 解码出的视频帧（ImageProvider 之外，供全屏截图/测试用）
@@ -95,7 +122,13 @@ signals:
     void logMessage(const QString &line);
 
 private:
-    void finishFailure(const QString &message);
+    // ---- start() 的三段（R9 2026-12-03 拆分，行为逐行不变）----
+    // 看门狗重新计时：首帧前的宽限从本次 start 起算（S-29）
+    void armWatchdog();
+    // srt:// 与 udp:// 的同一条 FFmpeg 直收通道（无 RTSP 信令）
+    void startDirect(const QUrl &target, bool isSrt);
+    void startRtsp(const QUrl &target);
+    void finishFailure(VideoFailure code, const QString &message);
     void scheduleReconnect(const QString &reason);
     void attemptReconnect();
     void resetPipeline();
@@ -104,6 +137,9 @@ private:
     RtspClient *m_rtsp = nullptr;
     RtpSession *m_rtp = nullptr;
     SrtReceiver *m_srt = nullptr;      // srt:// 拉流通道（FFmpeg avformat）
+    ClockSync *m_clock = nullptr;      // Pi 时钟同步（精确延迟测量）
+    QString m_clockHost;
+    double m_latencyMs = -1.0;
     bool m_srtMode = false;            // 当前 URL 走 SRT 而非 RTSP/RTP
     // SRT 模式码率滑动窗（SRT 无 RTP 序号统计，字节窗自算）
     QVector<qint64> m_srtRateTimesMs;
@@ -113,10 +149,14 @@ private:
     RtpDepacketizer *m_audioDepack = nullptr;
     AvDecoder *m_videoDecoder = nullptr;
     AvDecoder *m_audioDecoder = nullptr;
+    // 录像器（2026-10-27 视频回放功能）：组合于此而非独立 context
+    // property——帧流从本类两条接线（SRT/RTP）转发，stop/断流联动收口
+    VideoRecorder *m_recorder = nullptr;
 
     QUrl m_url;
     QString m_sourceUrl;
     QString m_statusText = QStringLiteral("未连接");
+    VideoFailure m_failureCode = VideoFailure::None;
     RtspClient::Transport m_transport = RtspClient::TcpInterleaved;
 
     bool m_streaming = false;
@@ -131,12 +171,22 @@ private:
     int m_clockRate = 90000;
 
     QImage m_frame;
+    // 帧指针的读侧在 QML 渲染线程（requestImage）、写侧在主线程
+    //（解码输出 lambda）——非原子指针写读是理论数据竞争，QImage COW
+    // 只保证像素缓冲不撕裂，不保证成员本身（M7）
+    mutable QMutex m_frameMutex;
     quint64 m_frameId = 0;
     int m_frameCount = 0;
     QVector<qint64> m_frameTimesMs;    // 解码帧率滑动窗
 
     QTimer m_statsTimer;               // 1s 周期刷指标
     QTimer m_reconnectTimer;           // 重连退避
+    // 无帧看门狗（S-29）：推流停发时 av_read 可能长时间不返回/画面上冻，
+    // 只靠 SRT 的读超时不够（RTSP 链路没有等价兜底）。首次帧前的连接
+    // 宽限与首帧后的断流判据共用同一阈值。
+    QTimer m_frameWatchdog;
+    qint64 m_lastFrameMs = 0;          // 最近一次解码出帧（0 = 尚无）
+    qint64 m_watchdogStartMs = 0;      // 本次 start 时间（首帧前宽限起点）
     int m_reconnectAttempt = 0;
     QString m_lastFailure;
 };

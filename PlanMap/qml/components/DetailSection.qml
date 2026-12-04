@@ -13,11 +13,10 @@ Rectangle {
     id: section
 
     property string title: ""
-    // 标题旁英文缩写（2026-10-19 设计图对齐：仪表簇文本卡与详情分节
-    // 标题统一"中文 + EN"双语文案，如"导航 NAV"）。空 = 不显示。
-    property string subtitle: ""
-    // 标题行右端身份状态点（2026-10-20 设计图：详情五卡/仪表文本卡标题
-    // 带彩色圆点做分节身份）。空 = 不显示；颜色一律由消费方传 Theme 令牌。
+    // 标题行右端状态灯（2026-11-10 用户要求：原"中文+EN"的英文缩写退役，
+    // 彩色身份点改为红黄绿健康指示灯）。空 = 不显示；颜色由消费方按真实
+    // 数据状态传 Theme 令牌（success/warning/danger；无数据用 borderStrong
+    // 灰灯——无数据不伪装正常，PRODUCT.md 真实状态优先）。
     property string dotColor: ""
     // 行紧凑模式转发（2026-10-20 详情 5 列）：true 时遍历把 bodyCol 内
     // 所有 TelemetryRow.compact 置 true（caption 字号 + 窄列）。集中转发
@@ -31,10 +30,21 @@ Rectangle {
     // true 时给每行 Layout.fillHeight，bodyCol 撑满卡高。仪表行文本卡
     // 固定高不撑（保持 false）。
     property bool stretchRows: false
+    // 撑高模式的单行高度上限（2026-11-05 impeccable layout）：
+    // fillHeight 无上限时，高度富余会把 7 行摊到 50-70px 行距——数据散成
+    // 一片、扫读变慢（density 与内容类型失配）。1080P 基准下实际行高约
+    // 24px，本上限不触发；4K/竖向大窗口时封顶，多余空间留在卡片底部。
+    property int maxRowHeight: 9999
     onCompactRowsChanged: _applyRowStyles()
     onDividersChanged: _applyRowStyles()
     onStretchRowsChanged: _applyRowStyles()
-    onChildrenChanged: _applyRowStyles()
+    onMaxRowHeightChanged: _applyRowStyles()
+    // 动态行（Repeater delegate）加进的是 bodyCol.data，不是本组件的
+    // children —— 监听根 children 永远不会触发（2026-12-02 审查 S-27）
+    Connections {
+        target: bodyCol
+        onChildrenChanged: section._applyRowStyles()
+    }
     Component.onCompleted: _applyRowStyles()
     function _applyRowStyles() {
         // 深度优先按声明序找到"首行"——首行不画线，其余行画线
@@ -51,6 +61,15 @@ Rectangle {
                 item.divider = section.dividers && !state.first
                 state.first = false
                 item.Layout.fillHeight = section.stretchRows
+                item.Layout.maximumHeight = section.stretchRows
+                                             ? section.maxRowHeight : -1
+                // 行高下限**不在这里设**（2026-11-18 二次修复）：此处的
+                // 命令式赋值执行时 item.implicitHeight 尚为 0（Text 未完成
+                // 布局），写下限 = 0 等于没设，还会打断 TelemetryRow 内
+                // 声明的 Layout.minimumHeight 绑定（首修无效的根因）。
+                // 下限由 TelemetryRow.qml 的声明式绑定 `Layout.minimumHeight:
+                // implicitHeight` 负责；Repeater 生产的非 TelemetryRow 行
+                // 由消费方在 delegate 上自行声明同款绑定。
                 continue
             }
             var sub = item.children
@@ -80,11 +99,15 @@ Rectangle {
     ColumnLayout {
         id: frame
         anchors.fill: parent
-        anchors.margins: Theme.spaceMD
+        // 卡内边距 12→8（2026-11-18 截图审查）：三列档卡宽 171，12px
+        // 边距后内容仅 147，4 位小数经纬度（"39.9042" 55px）差 1px 被
+        // elide 成 "39.90…"。收到 8 后内容 155，值列 63px 完整；同时
+        // 给 9 行内容多留 8px 竖向余量。
+        anchors.margins: Theme.spaceSM
         spacing: Theme.spaceSM
 
-        // 标题行：中文名 + 英文缩写（同排 RowLayout，不可见项自动跳位；
-        // 禁止条件 margin/互相锚定）。缩写走 caption 档次亮色弱化层级。
+        // 标题行：中文名 + 右端状态灯（同排 RowLayout，不可见项自动跳位；
+        // 禁止条件 margin/互相锚定）。
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spaceSM
@@ -96,18 +119,12 @@ Rectangle {
                 color: Theme.textSecondary
                 Layout.fillWidth: true
             }
-            Text {
-                visible: section.subtitle !== ""
-                text: section.subtitle
-                font.pixelSize: Theme.fontCaption
-                font.family: Theme.fontFamilyMono
-                color: Theme.textSoft
-            }
-            // 身份状态点（同锚点多元素收进 RowLayout，不可见自动跳位）
+            // 状态灯（同锚点多元素收进 RowLayout，不可见自动跳位）：
+            // 10px 圆灯比原 7px 身份点大一档，红黄绿一眼可判
             Rectangle {
                 visible: section.dotColor !== ""
                 Layout.alignment: Qt.AlignVCenter
-                width: 7; height: 7; radius: 3.5
+                width: 10; height: 10; radius: 5
                 color: section.dotColor
             }
         }
@@ -115,7 +132,10 @@ Rectangle {
             id: bodyCol
             Layout.fillWidth: true
             Layout.fillHeight: section.stretchRows
-            spacing: Theme.spaceXS
+            // 行距 0（2026-11-18 截图审查修复）：三列卡高 232 时
+            // 9 行 × (行高 17 + spacing 4) 加标题超出卡底，末行
+            // 「RC 接收机」被裁；divider 细线已承担行分隔，spacing 归零。
+            spacing: 0
         }
     }
 }

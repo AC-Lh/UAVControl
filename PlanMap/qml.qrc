@@ -1,15 +1,20 @@
 <RCC>
     <qresource prefix="/">
         <file>qml/main.qml</file>
+        <file>qml/components/VisionStatusBlock.qml</file>
+        <file>qml/components/JoystickPad.qml</file>
+        <file>qml/components/ConnectionCenter.qml</file>
+        <file>qml/components/OnboardingWizard.qml</file>
+        <file>qml/components/ValueFlash.qml</file>
+        <file>qml/components/StatCard.qml</file>
+        <file>qml/components/StatRow.qml</file>
         <file>qml/components/ActionButton.qml</file>
-        <file>qml/components/AltitudeTape.qml</file>
-        <file>qml/components/SpeedTape.qml</file>
         <file>qml/components/DronePFD.qml</file>
-        <file>qml/components/AttitudeIndicator.qml</file>
         <file>qml/components/RingGauge.qml</file>
-        <file>qml/components/ZoneBarGauge.qml</file>
+        <file>qml/components/SpeedArc.qml</file>
+        <file>qml/components/SegmentedRing.qml</file>
+        <file>qml/components/DistanceBar.qml</file>
         <file>qml/shaders/ring.frag</file>
-        <file>qml/components/VerticalBarGauge.qml</file>
         <file>qml/components/TelemetryRow.qml</file>
         <file>qml/components/TelemetryCard.qml</file>
         <file>qml/components/TelemetryChart.qml</file>
@@ -25,15 +30,26 @@
         <file>qml/components/PieChart.qml</file>
         <file>qml/components/BarChart.qml</file>
         <file>qml/components/SettingsPage.qml</file>
+        <file>qml/components/ParamPanel.qml</file>
         <file>qml/components/DetailTabButton.qml</file>
         <file>qml/components/DetailSection.qml</file>
         <file>qml/components/ThemeField.qml</file>
         <file>qml/components/ThemeComboBox.qml</file>
         <file>qml/components/ThemeCheckBox.qml</file>
-        <file>qml/components/FleetPanel.qml</file>
+        <file>qml/components/VehicleIcon.qml</file>
         <file>qml/components/PopupEnterTransition.qml</file>
         <file>qml/components/PopupExitTransition.qml</file>
+        <file>qml/components/PreflightBadge.qml</file>
+        <file>qml/components/MessageCenterPopup.qml</file>
+        <file>qml/components/TopBar.qml</file>
+        <file>qml/components/WaypointPage.qml</file>
+        <file>qml/components/SettingsShortcutPage.qml</file>
+        <file>qml/components/SettingsAboutPage.qml</file>
         <file>qml/components/TimeFmt.js</file>
+        <file>qml/components/Coords.js</file>
+        <file>qml/components/VideoSource.js</file>
+        <file>qml/components/AlarmModel.js</file>
+        <file>qml/components/StatustextCn.js</file>
         <file>qml/components/Theme.qml</file>
         <file>qml/components/qmldir</file>
     </qresource>

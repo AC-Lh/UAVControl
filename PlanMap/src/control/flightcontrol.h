@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../link/mavlinkchannel.h"
-#include "../link/mavlinklink.h"
+#include "../link/linkmanager.h"
 
 #include <QStringList>
 #include <QTimer>
@@ -33,7 +33,7 @@ public:
     };
     Q_ENUM(StatusCode)
 
-    FlightControl(MavlinkLink *link, VehicleRegistry *registry,
+    FlightControl(LinkManager *links, VehicleRegistry *registry,
                   bool enabled, QObject *parent = nullptr);
 
     bool enabled() const { return m_enabled; }
@@ -50,6 +50,10 @@ public:
     void setAckTimeoutMs(int timeoutMs);
     void setModeTimeoutMs(int timeoutMs);
     void setExecutingTimeoutMs(int timeoutMs);
+    // 控制指令未收到任何 ACK 时的重发次数（默认 2，即最多发 3 次）。
+    // 真机链路丢包时避免"一次丢失就报失败"；收到 IN_PROGRESS 后不重发。
+    void setMaxRetries(int retries);
+    int maxRetries() const { return m_maxRetries; }
 
     Q_INVOKABLE bool arm();
     Q_INVOKABLE bool disarm();
@@ -57,6 +61,8 @@ public:
     Q_INVOKABLE bool setMode(const QString &mode);
     Q_INVOKABLE bool rtl();
     Q_INVOKABLE bool land();
+    // UX-EF-05：地图右键「设为 Home」→ MAV_CMD_DO_SET_HOME（仅未解锁）
+    Q_INVOKABLE bool setHome(double lat, double lon, double altMsl);
     Q_INVOKABLE void clearStatus();
 
 signals:
@@ -64,7 +70,7 @@ signals:
 
 private slots:
     void handleMessage(const mavlink_message_t &message);
-    void onLinkStateChanged(MavlinkLink::LinkState state);
+    void onLinksChanged();
     void onTimeout();
 
 private:
@@ -80,10 +86,9 @@ private:
     void beginPending(const QString &label, uint16_t command);
     void finishSuccess(const QString &message);
     void finishFailure(const QString &message);
-    QString commandResultText(uint8_t result) const;
     QString normalizedMode(const QString &mode) const;
 
-    MavlinkLink *m_link = nullptr;
+    LinkManager *m_links = nullptr;
     VehicleRegistry *m_registry = nullptr;
     QTimer m_timeoutTimer;
     bool m_enabled = false;
@@ -99,6 +104,13 @@ private:
     // IN_PROGRESS 之后飞控在"执行"（arm/takeoff 的前摇可达数秒），
     // 确认窗口切换到本值 —— 仍用 ackTimeout 会在受理阶段误判超时
     int m_executingTimeoutMs = 15000;
+    // 超时重发（与 MissionControl 同一惯例）：仅在"未收到任何 ACK"时重发，
+    // 飞控已回 IN_PROGRESS（执行中）后重发可能造成重复动作，必须禁止。
+    int m_retries = 0;
+    int m_maxRetries = 2;
+    mavlink_message_t m_pendingMessage{};
+    bool m_hasPendingMessage = false;
+    bool m_acknowledgedInProgress = false;
     StatusCode m_statusCode = Idle;
     QString m_statusText;
     QString m_lastCommand;

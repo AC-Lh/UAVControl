@@ -18,13 +18,16 @@ private slots:
     void rtlRequiresGpsAndHome();
     void rtlUsesRetainedHomePosition();
     void landRequiresArmedVehicle();
+    void setHomeRequiresDisarmedGpsAndValidCoordinates();
     void availableModesAreRestrictedToApprovedCopterModes();
     void setModeSendsAcknowledgedCommand();
     void setModeAutoSendsCustomModeThree();
+    void setModeRtlSendsCustomModeSix();
     void acceptedCommandAckCompletesCommand();
     void commandAckFromDifferentComponentIsIgnored();
     void deniedCommandAckExposesFailure();
     void commandAckTimeoutExposesFailure();
+    void commandTimeoutResendsThenFails();
     void inProgressAckKeepsWaitingForFinalAck();
     void disarmWithoutLandedStateGivesExplicitReason();
     void modeWaitsForHeartbeatConfirmation();

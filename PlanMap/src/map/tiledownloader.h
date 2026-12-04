@@ -1,11 +1,17 @@
 #pragma once
 
 #include <QAbstractNetworkCache>
+#include <QDirIterator>
+#include <QList>
 #include <QNetworkAccessManager>
 #include <QObject>
+#include <QScopedPointer>
+#include <QSslError>
 #include <QTimer>
 #include <QUrl>
 #include <QVector>
+
+class QNetworkReply;
 
 // 瓦片离线包预下载器。
 //
@@ -30,6 +36,10 @@ class TileDownloader : public QObject
     // 共享磁盘缓存目录（设置页"关于/地图"展示用）。目录在构造时确定，
     // 运行期不变，故 CONSTANT。
     Q_PROPERTY(QString cacheDirectory READ cacheDirectory CONSTANT)
+    // 缓存占用（异步统计，S-37）：打开设置页不再同步递归扫目录
+    Q_PROPERTY(int cacheSizeMb READ cacheSizeMb NOTIFY cacheSizeMbChanged)
+    Q_PROPERTY(bool cacheSizeComputing READ cacheSizeComputing
+                   NOTIFY cacheSizeMbChanged)
 
 public:
     // sharedCache：与 QML 显示层共享的缓存（main.cpp 里全局唯一互斥包装实例，
@@ -45,6 +55,10 @@ public:
     int done() const { return m_index; }
     int total() const { return m_total; }
     int failed() const { return m_failed; }
+    int cacheSizeMb() const { return m_cacheSizeMb; }
+    bool cacheSizeComputing() const { return !m_sizeIterator.isNull(); }
+    // 触发异步统计（分片推进，不阻塞 GUI）；结果经 cacheSizeMbChanged 回传
+    Q_INVOKABLE void refreshCacheSize();
 
     // 区域预下载。includeRoadmap/includeSatellite 对应普通与卫星两层。
     Q_INVOKABLE void start(double centerLat, double centerLon,
@@ -64,14 +78,20 @@ public:
     // 缓存目录（设置页展示；构造后不变）
     QString cacheDirectory() const { return m_cacheDir; }
 
-    // 磁盘缓存占用（MB，向下取整）。设置页打开时调用一次即可——
-    // 递归遍历数万小文件在机械盘上可达百毫秒级，不要绑到高频刷新处。
+    // 磁盘缓存占用（MB，向下取整）。兼容入口：只返回最近一次异步统计
+    // 结果，不扫目录（S-37）；新代码用 refreshCacheSize + cacheSizeMb 属性。
     Q_INVOKABLE int cacheSizeMB() const;
 
     // 瓦片响应有效性：Content-Type 必须是图片、字节数必须非零。
     // 高德限流/封禁时可能返回 200 + HTML/JSON 错误页 —— QNAM 会把 200
     // 自动写入共享缓存，显示层 PreferCache 命中即用、不重下，坏数据就永久呈现。
     static bool isTileContentOk(const QString &contentType, qint64 bytes);
+
+    // 瓦片源 SSL 例外策略（2026-12-02 审查 S-21）：只有白名单图源主机 +
+    // 已知现场场景（证书过期/未生效、自签名/链内自签名）才允许忽略证书
+    // 错误；主机名不符/证书链被替换等一律失败并记录，防中间人篡改底图。
+    // 显示层（main.cpp 的 NAM）与离线包下载共用同一策略。
+    static bool sslErrorsIgnorable(const QUrl &url, const QList<QSslError> &errors);
 
     // Web Mercator 换算（与 main.qml lngToPixelX/latToPixelY 同公式）。
     // 独立成静态方法便于单测。
@@ -88,12 +108,21 @@ public:
 signals:
     void progressChanged();
     void finished(bool cancelled);
+    void cacheSizeMbChanged();
 
 private slots:
     void downloadNext();
+    void scanCacheSizeChunk();
 
 private:
     QUrl tileUrl(int zoom, int x, int y, bool satellite) const;
+    // ---- 下载循环的三段（R13 2026-12-03 拆分，节奏/信号频率不变）----
+    // 发请求（含 15s 单发超时兜底）并挂 finished 回调
+    void issueRequest(const QUrl &url);
+    // finished 回调的全部处理：内容/落盘校验 → 成功推进 → 重试 → 失败计数
+    void handleReply(QNetworkReply *reply, const QUrl &url);
+    // 队列耗尽时收口（finished 信号与日志）
+    void finishIfDone();
 
     QNetworkAccessManager m_nam;
     QTimer m_paceTimer;
@@ -114,4 +143,9 @@ private:
     bool m_downloading = false;
     bool m_retrying = false;   // 当前 job 已重试过一次（每瓦片最多重试 1 次）
     QString m_cacheDir;        // 共享缓存目录（构造时从 sharedCache 记录）
+    // 缓存占用异步统计（S-37）：分片迭代，每 tick 处理固定条目数
+    QScopedPointer<QDirIterator> m_sizeIterator;
+    QTimer m_sizeScanTimer;
+    qint64 m_sizeScanBytes = 0;
+    int m_cacheSizeMb = 0;
 };

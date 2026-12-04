@@ -108,9 +108,48 @@ void TestVideoController::nonRtspUrlRejected()
     QSignalSpy stateSpy(&controller, &VideoController::stateChanged);
     controller.start(QUrl(QStringLiteral("http://127.0.0.1:8080/x")));
     QCOMPARE(controller.statusText(),
-             QStringLiteral("地址无效（需要 rtsp:// 或 srt://...）"));
+             QStringLiteral("地址无效（需要 rtsp:// / srt:// / udp://...）"));
     QVERIFY(stateSpy.count() >= 1);
 }
+
+// udp:// 是裸 UDP MPEG-TS 直收（SrtReceiver 的 FFmpeg 通道），不是 RTSP：
+// 曾经 start() 只判 isSrt，udp:// 会掉进 RTSP 客户端路径而永远连不上。
+void TestVideoController::udpUrlUsesDirectReceiver()
+{
+    VideoController controller;
+    controller.start(QUrl(QStringLiteral("udp://@:45451")));
+    QCOMPARE(controller.statusText(), QStringLiteral("等待画面…"));
+    controller.stop();
+}
+
+// ER-02：失败分类由 C++ 单点给出，QML 只按 kind 展示建议。
+// 这里只锚定不依赖网络/FFmpeg 的 url 与 stop 归零路径。
+void TestVideoController::failureKindClassifiedFromStatus()
+{
+    VideoController controller;
+    controller.start(QUrl(QStringLiteral("http://127.0.0.1:8080/x")));
+    QCOMPARE(controller.failureKind(), QStringLiteral("url"));
+    QVERIFY(controller.failureHint().contains(QStringLiteral("rtsp://")));
+    controller.stop();
+    QCOMPARE(controller.failureKind(), QStringLiteral("none"));
+    QVERIFY(controller.failureHint().isEmpty());
+}
+
+void TestVideoController::transportPropertyNotifies()
+{
+    VideoController controller;
+    QSignalSpy spy(&controller, &VideoController::transportChanged);
+    QCOMPARE(controller.transportText(), QStringLiteral("tcp"));
+
+    controller.setTransportText(QStringLiteral("udp"));
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(controller.transportText(), QStringLiteral("udp"));
+
+    // 同值重复设置不得重复通知：QML 绑定重算不应被无变化写入抖动
+    controller.setTransportText(QStringLiteral("udp"));
+    QCOMPARE(spy.count(), 1);
+}
+
 
 void TestVideoController::stopDisablesReconnect()
 {

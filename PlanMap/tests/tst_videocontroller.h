@@ -13,6 +13,12 @@ private slots:
     void reconnectAfterDrop();
     // 非 rtsp:// scheme 直接拒绝（不发起连接）
     void nonRtspUrlRejected();
+    // udp:// 走 FFmpeg 直收通道（不是 RTSP 客户端）：状态应为"等待画面…"
+    void udpUrlUsesDirectReceiver();
     // stop() 之后不再自动重连
     void stopDisablesReconnect();
+    // transport 属性必须有 NOTIFY 且同值不重复通知（S-29）
+    void transportPropertyNotifies();
+    // 失败分类（ER-02）：无额外网络依赖的 url/stop 路径
+    void failureKindClassifiedFromStatus();
 };

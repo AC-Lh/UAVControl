@@ -26,27 +26,28 @@ Rectangle {
     property bool hdopValid: false
     property real hdop: 0
 
-    // 状态色。readonly 保证绑定表达式不会被命令式改写。
-    // 色值取 Theme 语义色：绿=好、黄=降级、红=不可用；RTK 用 info 青区别于
-    // 普通 3D 定位（红色在本项目是保留告警色，不能用于 RTK 标记）。
-    readonly property color qualityColor:
-        !valid          ? Theme.textSecondary      // 无数据：灰
-        : fixType >= 5  ? Theme.info
-        : fixType >= 3  ? Theme.success
-        : fixType === 2 ? Theme.warning
-        : Theme.danger
+    // 状态色 / 标签：单一定义在 Theme（gpsFixColor/gpsFixLabel），
+    // UX-EM-07 起全屏安全条四态聚合与本品共用一张 fixType 表——
+    // 本组件只做呈现，不再持有第二份映射。
+    readonly property color qualityColor: Theme.gpsFixColor(valid, fixType)
 
-    readonly property string fixLabel:
-        !valid          ? "无数据"
-        : fixType === 0 ? "无 GPS"
-        : fixType === 1 ? "未定位"
-        : fixType === 2 ? "2D"
-        : fixType === 3 ? "3D"
-        : fixType === 4 ? "DGPS"
-        : fixType === 5 ? "RTK浮"
-        : fixType === 6 ? "RTK固"
-        : fixType === 7 ? "静态"
-        : "未知"
+    readonly property string fixLabel: Theme.gpsFixLabel(valid, fixType)
+
+    // UX-MI-04：星数骤降/明显回升时单次闪（阈值 4 颗，低于此是正常抖动）。
+    property int lastSatellites: -1
+    onSatellitesChanged: {
+        if (!valid || !root.visible) {
+            lastSatellites = valid ? satellites : -1
+            return
+        }
+        if (lastSatellites >= 0) {
+            if (satellites <= lastSatellites - 4 && satsFlash)
+                satsFlash.flash(Theme.warning)
+            else if (satellites >= lastSatellites + 4 && satsFlash)
+                satsFlash.flash(Theme.success)
+        }
+        lastSatellites = satellites
+    }
 
     radius: Theme.radiusChip
     color: Theme.bgDeep
@@ -118,12 +119,24 @@ Rectangle {
             }
         }
 
-        Text {
+        Item {
             visible: root.valid
-            text: root.satellites + " 星"
-            font.pixelSize: Theme.fontLabel
-            font.family: Theme.fontFamilyMono
-            color: Theme.textPrimary
+            implicitWidth: satsText.implicitWidth + 4
+            implicitHeight: satsText.implicitHeight
+            Layout.alignment: Qt.AlignVCenter
+
+            ValueFlash {
+                id: satsFlash
+                anchors.fill: parent
+            }
+            Text {
+                id: satsText
+                anchors.centerIn: parent
+                text: root.satellites + " 星"
+                font.pixelSize: Theme.fontLabel
+                font.family: Theme.fontFamilyMono
+                color: Theme.textPrimary
+            }
         }
 
         Text {

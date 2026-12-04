@@ -1,8 +1,10 @@
 #include "videocontroller.h"
 
 #include "avdecoder.h"
+#include "clocksync.h"
 #include "rtpsession.h"
 #include "srtreceiver.h"
+#include "videorecorder.h"
 
 #include <QDebug>
 #include <QDateTime>
@@ -11,14 +13,64 @@
 #include <libavcodec/avcodec.h>
 #endif
 
+// 码流枚举漂移守卫（S-30）：Depacketizer / AvDecoder / Recorder 三处枚举
+// 目前同构，转换点按名字桥接；编号一旦漂移，任何残留的 int 转换都会静默
+// 走错分支——这里让漂移在编译期就失败
+static_assert(int(RtpDepacketizer::H264) == int(AvDecoder::H264)
+              && int(RtpDepacketizer::H265) == int(AvDecoder::H265)
+              && int(RtpDepacketizer::AAC) == int(AvDecoder::AAC),
+              "video codec enums drifted: update conversion sites");
+static_assert(int(VideoRecorder::CodecH264) == int(RtpDepacketizer::H264)
+              && int(VideoRecorder::CodecH265) == int(RtpDepacketizer::H265),
+              "recorder codec enum drifted: update onFrame call");
+
 namespace {
 const int kReconnectBaseMs = 2000;
 const int kReconnectCapMs = 30000;
+// 无帧看门狗阈值（S-29）：首次帧前允许连接/握手占用同一窗口，
+// 5s 覆盖 RTSP DESCRIBE/SETUP 与 SRT 握手；首帧后 5s 无新帧即判断流
+const int kNoFrameTimeoutMs = 5000;
+} // namespace
+
+QString VideoController::failureHint() const
+{
+    // CQ-5：分类来自源头枚举，不再解析中文错误文本。
+    switch (m_failureCode) {
+    case VideoFailure::Url:
+        return QStringLiteral(
+            "地址需以 rtsp://、srt:// 或 udp:// 开头；组播需带 localaddr=<本机 IP>");
+    case VideoFailure::Network:
+        return QStringLiteral(
+            "检查设备 IP、端口与网络连通性：先 ping 树莓派，并确认推流端口已监听");
+    case VideoFailure::Auth:
+        return QStringLiteral(
+            "检查 RTSP 账号密码/服务端鉴权；可先用 VLC 打开同一地址验证");
+    case VideoFailure::Decoder:
+        return QStringLiteral(
+            "当前包缺少 third_party/ffmpeg，重装完整发布包后再试");
+    case VideoFailure::NoVideo:
+        return QStringLiteral(
+            "该地址没有视频轨：确认推流服务输出的是视频流，而不是纯音频/空流");
+    case VideoFailure::Timeout:
+        return QStringLiteral(
+            "已建立连接但没有画面：确认推流端在发流，或换 A/B 预设试一次");
+    case VideoFailure::Media:
+    case VideoFailure::Protocol:
+        return QStringLiteral(
+            "推流服务结束了媒体流或探测失败：重启推流服务后重试");
+    case VideoFailure::None:
+        return QString();
+    default:
+        return QStringLiteral(
+            "查看消息中心/日志，或打开设置核对地址与传输模式");
+    }
 }
 
 VideoController::VideoController(QObject *parent)
     : QObject(parent)
 {
+    // SrtReceiver::failed 跨线程（queued）需要 metatype 已注册
+    registerVideoFailureMetaType();
     m_rtsp = new RtspClient(this);
     m_rtp = new RtpSession(this);
     m_videoDepack = new RtpDepacketizer(this);
@@ -27,20 +79,56 @@ VideoController::VideoController(QObject *parent)
     m_audioDepack->setCodec(RtpDepacketizer::AAC);
     m_videoDecoder = new AvDecoder(this);
     m_audioDecoder = new AvDecoder(this);
+    m_clock = new ClockSync(this);
+    connect(m_clock, &ClockSync::changed, this,
+            [this]() { emit statsChanged(); });
+    m_recorder = new VideoRecorder(this);
 
     // SRT 拉流通道：srt:// URL 时替代 RTSP/RTP 整条链，
     // TS 包（Annex-B）直接喂 AvDecoder
     m_srt = new SrtReceiver(this);
     connect(m_srt, &SrtReceiver::frameReady, this,
-            [this](QByteArray frame, qint64 pts) {
+            [this](QByteArray frame, qint64 pts, qint64 stampNs) {
+        // 精确延迟：帧内嵌 Pi 采集时刻（monotonic ns），本机用同步后的
+        // 偏移换算到本地时间轴；无时间戳（H.264 路A）时保持 -1。
+        if (stampNs > 0 && m_clock && m_clock->valid()) {
+            const qint64 localNs = ClockSync::monotonicNs();
+            const double ms = double(localNs - stampNs + m_clock->offsetNs())
+                              / 1e6;
+            m_latencyMs = ms >= 0.0 ? ms : -1.0;
+        } else if (stampNs > 0) {
+            m_latencyMs = -1.0;
+        }
+        // 录像（2026-10-27）：SRT 链路的 frame 是 TS 包，直写模式
+        if (m_recorder->recording())
+            m_recorder->onTsPacket(frame);
         if (m_videoDecoder->isOpen())
             m_videoDecoder->feed(frame, quint32(pts));
     });
     connect(m_srt, &SrtReceiver::failed, this,
-            [this](const QString &message) {
+            [this](VideoFailure code, const QString &message) {
         if (m_userStopped)
             return; // 用户已主动停止：忽略 SRT 线程收口时迟到的失败信号
-        finishFailure(message);
+        finishFailure(code, message);
+    });
+    // 解码器随流编码切换：Pi 路A/SRT 是 H.264，路B 是裸 MJPEG。
+    // codecDetected 先于首个 frameReady 入队，喂帧前完成切换。
+    connect(m_srt, &SrtReceiver::codecDetected, this,
+            [this](const QString &codec) {
+        if (!decoderAvailable() || !m_srtMode)
+            return;
+        const AvDecoder::Codec want =
+            codec.compare(QStringLiteral("mjpeg"), Qt::CaseInsensitive) == 0
+                ? AvDecoder::MJPEG : AvDecoder::H264;
+        if (m_videoDecoder->isOpen() && m_videoDecoder->codec() == want)
+            return;
+        QString error;
+        if (!m_videoDecoder->open(want, QByteArray(), &error)) {
+            finishFailure(VideoFailure::Decoder, error);
+            return;
+        }
+        emit logMessage(QStringLiteral("[CTRL] 流编码 %1，解码器已切换")
+                            .arg(codec));
     });
     connect(m_srt, &SrtReceiver::bytesReceived, this,
             [this](qint64 bytes) {
@@ -71,6 +159,24 @@ VideoController::VideoController(QObject *parent)
     m_reconnectTimer.setSingleShot(true);
     connect(&m_reconnectTimer, &QTimer::timeout,
             this, &VideoController::attemptReconnect);
+
+    // 无帧看门狗（S-29）：画面冻结/推流停发时状态不能一直停在"已连接"。
+    // 首帧到达前用 start 时刻做宽限起点，首帧后改用最近解码时间。
+    m_frameWatchdog.setInterval(1000);
+    connect(&m_frameWatchdog, &QTimer::timeout, this, [this]() {
+        if (m_userStopped || m_reconnectTimer.isActive())
+            return;
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        const qint64 base = m_lastFrameMs > 0 ? m_lastFrameMs : m_watchdogStartMs;
+        if (base <= 0 || now - base < kNoFrameTimeoutMs)
+            return;
+        finishFailure(VideoFailure::Timeout,
+            m_lastFrameMs > 0
+            ? QStringLiteral("图传中断：%1 秒无新画面")
+                  .arg(kNoFrameTimeoutMs / 1000)
+            : QStringLiteral("图传无画面：%1 秒未解码出帧")
+                  .arg(kNoFrameTimeoutMs / 1000));
+    });
 
     // ---- RTSP 信令事件 ----
     connect(m_rtsp, &RtspClient::logMessage, this, [this](const QString &line) {
@@ -132,6 +238,7 @@ VideoController::VideoController(QObject *parent)
                 // 无 FFmpeg：不致命——保持连接让协议栈/统计照常工作，
                 // 仅无画面（不触发重连循环，否则每 2s 重试一次永远失败）
                 m_statusText = QStringLiteral("已连接（解码库未启用，无画面）");
+                m_failureCode = VideoFailure::Decoder;
                 emit stateChanged();
                 emit logMessage(QStringLiteral(
                     "[CTRL] PLAY 确认，但 HAVE_FFMPEG 未定义——无画面"));
@@ -144,7 +251,7 @@ VideoController::VideoController(QObject *parent)
                 m_videoCodec == RtpDepacketizer::H265 ? AvDecoder::H265
                                                       : AvDecoder::H264;
             if (!m_videoDecoder->open(codec, QByteArray(), &error)) {
-                finishFailure(error);
+                finishFailure(VideoFailure::Decoder, error);
                 return;
             }
         }
@@ -152,7 +259,8 @@ VideoController::VideoController(QObject *parent)
             m_statusText = QStringLiteral("等待画面…");
         } else {
             // 无视频轨（纯音频源）：对图传场景直接判失败
-            finishFailure(QStringLiteral("该 RTSP 源不含视频轨"));
+            finishFailure(VideoFailure::NoVideo,
+                          QStringLiteral("该 RTSP 源不含视频轨"));
             return;
         }
         if (!m_streaming)
@@ -160,8 +268,9 @@ VideoController::VideoController(QObject *parent)
         emit stateChanged();
         emit logMessage(QStringLiteral("[CTRL] PLAY 确认，等待媒体流"));
     });
-    connect(m_rtsp, &RtspClient::failed, this, [this](const QString &message) {
-        finishFailure(message);
+    connect(m_rtsp, &RtspClient::failed, this,
+            [this](VideoFailure code, const QString &message) {
+        finishFailure(code, message);
     });
 
     // ---- 传输数据入口（TCP interleaved / UDP 同一入口）----
@@ -188,12 +297,20 @@ VideoController::VideoController(QObject *parent)
     connect(m_rtp, &RtpSession::rtcpReceived, this,
             [this](int packetType, QByteArray) {
         if (packetType == 203) // BYE：服务器主动结束
-            finishFailure(QStringLiteral("服务器发送 BYE（媒体流结束）"));
+            finishFailure(VideoFailure::Media,
+                          QStringLiteral("服务器发送 BYE（媒体流结束）"));
     });
 
     // ---- 组帧 → 解码 ----
     connect(m_videoDepack, &RtpDepacketizer::frameReady, this,
             [this](QByteArray frame, quint32 timestamp) {
+        // 录像（2026-10-27）：RTP 链路是 Annex-B，mux 模式（等 IDR 起录）
+        if (m_recorder->recording()) {
+            m_recorder->onFrame(
+                m_videoCodec == RtpDepacketizer::H265
+                    ? VideoRecorder::CodecH265 : VideoRecorder::CodecH264,
+                frame, timestamp);
+        }
         m_videoDecoder->feed(frame, timestamp);
     });
     connect(m_videoDepack, &RtpDepacketizer::malformed, this,
@@ -208,10 +325,14 @@ VideoController::VideoController(QObject *parent)
     // ---- 解码输出 ----
     connect(m_videoDecoder, &AvDecoder::videoFrame, this,
             [this](const QImage &image, quint32) {
+        m_frameMutex.lock();
         m_frame = image;
+        m_frameMutex.unlock();
         ++m_frameId;
         ++m_frameCount;
         m_frameTimesMs.append(QDateTime::currentMSecsSinceEpoch());
+        m_lastFrameMs = QDateTime::currentMSecsSinceEpoch();
+        m_failureCode = VideoFailure::None;
         if (m_statusText != QStringLiteral("已连接")) {
             m_statusText = QStringLiteral("已连接");
             emit stateChanged();
@@ -233,6 +354,12 @@ VideoController::~VideoController()
 {
     m_userStopped = true; // 析构不触发重连
     m_rtsp->abortConnection();
+    m_recorder->stop();   // 录像随流收口（stop 幂等）
+}
+
+QObject *VideoController::recorder() const
+{
+    return m_recorder;
 }
 
 void VideoController::setSourceUrl(const QString &url)
@@ -251,20 +378,20 @@ QString VideoController::transportText() const
 
 void VideoController::setTransportText(const QString &text)
 {
-    m_transport = text.compare(QStringLiteral("udp"), Qt::CaseInsensitive) == 0
-        ? RtspClient::UdpUnicast : RtspClient::TcpInterleaved;
+    const RtspClient::Transport next =
+        text.compare(QStringLiteral("udp"), Qt::CaseInsensitive) == 0
+            ? RtspClient::UdpUnicast : RtspClient::TcpInterleaved;
+    if (next == m_transport)
+        return;
+    m_transport = next;
+    emit transportChanged();
 }
 
-int VideoController::bitrateKbps()
+int VideoController::bitrateKbps() const
 {
+    // 只读：窗口修剪已下沉到喂包路径（bytesReceived）与 1s 统计定时器，
+    // getter 不得带副作用（QML 绑定重算会改数据，2026-12-02 审查 S-29）
     if (m_srtMode) {
-        // SRT 模式：1s 字节滑动窗（无 RTP 序号统计可依赖）
-        const qint64 cutoff = QDateTime::currentMSecsSinceEpoch() - 1000;
-        while (!m_srtRateTimesMs.isEmpty() && m_srtRateTimesMs.first() < cutoff) {
-            m_srtRateTotal -= m_srtRateBytes.first();
-            m_srtRateTimesMs.removeFirst();
-            m_srtRateBytes.removeFirst();
-        }
         return int(m_srtRateTotal * 8 / 1000);
     }
     return m_rtp->bitrateKbps();
@@ -290,7 +417,15 @@ double VideoController::jitterMs() const
     return m_rtp->jitterMs();
 }
 
-int VideoController::decodeFps()
+QImage VideoController::frame() const
+{
+    // 读侧在 QML 渲染线程（requestImage），写侧主线程（解码输出）——
+    // 帧指针交接加锁（M7）；QImage 浅拷贝在锁内完成，像素缓冲 COW 共享
+    QMutexLocker locker(&m_frameMutex);
+    return m_frame;
+}
+
+int VideoController::decodeFps() const
 {
     return m_frameTimesMs.size();
 }
@@ -304,9 +439,28 @@ bool VideoController::decoderAvailable() const
 #endif
 }
 
-bool VideoController::rtpActive()
+bool VideoController::rtpActive() const
 {
     return m_rtp->hasStream();
+}
+
+void VideoController::setClockHost(const QString &host)
+{
+    const QString trimmed = host.trimmed();
+    if (trimmed == m_clockHost)
+        return;
+    m_clockHost = trimmed;
+    emit clockHostChanged();
+    if (m_srtMode && m_streaming) {
+        m_latencyMs = -1.0;
+        if (!m_clockHost.isEmpty()) {
+            m_clock->setTarget(m_clockHost);
+            m_clock->start();
+        } else {
+            m_clock->stop();
+        }
+        emit statsChanged();
+    }
 }
 
 void VideoController::start(const QUrl &url)
@@ -317,15 +471,21 @@ void VideoController::start(const QUrl &url)
     const QUrl target = url.isValid() && !url.isEmpty() ? url : QUrl(m_sourceUrl);
     const bool isSrt = target.scheme().compare(QStringLiteral("srt"),
                                                 Qt::CaseInsensitive) == 0;
-    if (!target.isValid() || target.host().isEmpty()
-            || (!isSrt && target.scheme().compare(QStringLiteral("rtsp"),
-                                                   Qt::CaseInsensitive) != 0)) {
-        m_statusText = QStringLiteral("地址无效（需要 rtsp:// 或 srt://...）");
+    // udp:// 走同一条 FFmpeg 直收通道（MPEG-TS），host 允许为空（@ 表示监听任意地址）
+    const bool isUdp = target.scheme().compare(QStringLiteral("udp"),
+                                                Qt::CaseInsensitive) == 0;
+    if (!target.isValid() || (!isUdp && target.host().isEmpty())
+            || (!isSrt && !isUdp
+                && target.scheme().compare(QStringLiteral("rtsp"),
+                                            Qt::CaseInsensitive) != 0)) {
+        m_statusText = QStringLiteral("地址无效（需要 rtsp:// / srt:// / udp://...）");
+        m_failureCode = VideoFailure::Url;
         emit stateChanged();
         return;
     }
     if (!decoderAvailable()) {
         m_statusText = QStringLiteral("解码库未启用（缺 third_party/ffmpeg）");
+        m_failureCode = VideoFailure::Decoder;
         emit stateChanged();
         emit logMessage(QStringLiteral(
             "[CTRL] HAVE_FFMPEG 未定义：协议栈可测，画面不可出"));
@@ -333,28 +493,62 @@ void VideoController::start(const QUrl &url)
     }
     setSourceUrl(target.toString());
     m_url = target;
-    m_srtMode = isSrt;
+    m_srtMode = isSrt || isUdp;
+    m_latencyMs = -1.0;
+    if (m_srtMode && !m_clockHost.isEmpty()) {
+        m_clock->setTarget(m_clockHost);
+        m_clock->start();
+    } else {
+        m_clock->stop();
+    }
     m_statusText = QStringLiteral("连接中…");
+    armWatchdog();
     emit stateChanged();
 
-    if (isSrt) {
-        // SRT 模式：FFmpeg 拉流直喂解码器（无 RTSP 信令），编码假定
-        // H.264（mediamtx 该 path 的实际编码，若换 HEVC 需扩编解码协商）
-        if (decoderAvailable() && !m_videoDecoder->isOpen()) {
-            QString error;
-            if (!m_videoDecoder->open(AvDecoder::H264, QByteArray(), &error)) {
-                finishFailure(error);
-                return;
-            }
-        }
-        m_statusText = QStringLiteral("等待画面…");
-        emit stateChanged();
-        emit logMessage(QStringLiteral("[CTRL] start %1 (srt)").arg(
-            target.toString()));
-        m_srt->start(target);
+    if (isSrt || isUdp) {
+        startDirect(target, isSrt);
         return;
     }
+    startRtsp(target);
+}
 
+void VideoController::armWatchdog()
+{
+    // 看门狗重新计时：首帧前的宽限从本次 start 起算（S-29）
+    m_lastFrameMs = 0;
+    m_watchdogStartMs = QDateTime::currentMSecsSinceEpoch();
+    m_frameWatchdog.start();
+}
+
+void VideoController::startDirect(const QUrl &target, bool isSrt)
+{
+    // SRT / UDP 直收模式：FFmpeg 拉流直喂解码器（无 RTSP 信令）。udp:// 是
+    // 裸 UDP 直收（PlanMap 填 udp://@:端口 / 组播地址）。编码不再假定
+    // H.264：SrtReceiver 探测到真实 codec（h264 / mjpeg）后由
+    // codecDetected 切换解码器；这里先开 H.264 兜底首帧前状态。
+    if (decoderAvailable() && !m_videoDecoder->isOpen()) {
+        QString error;
+        if (!m_videoDecoder->open(AvDecoder::H264, QByteArray(), &error)) {
+            finishFailure(VideoFailure::Decoder, error);
+            return;
+        }
+    }
+    m_statusText = QStringLiteral("等待画面…");
+    emit stateChanged();
+    emit logMessage(QStringLiteral("[CTRL] start %1 (%2)")
+                        .arg(target.toString(),
+                             isSrt ? QStringLiteral("srt")
+                                   : QStringLiteral("udp")));
+    if (!m_srt->start(target)) {
+        // 旧线程未收口：不能停在"等待画面…"的死态，走统一失败/重连
+        finishFailure(VideoFailure::Timeout,
+                      QStringLiteral("接收器未就绪，正在重试"));
+        return;
+    }
+}
+
+void VideoController::startRtsp(const QUrl &target)
+{
     m_rtsp->setUrl(target);
     m_rtsp->setTransport(m_transport);
     m_rtsp->setTimeoutMs(5000);
@@ -367,10 +561,15 @@ void VideoController::stop()
 {
     m_userStopped = true;
     m_reconnectTimer.stop();
+    m_frameWatchdog.stop();
+    m_clock->stop();
+    m_latencyMs = -1.0;
+    const bool hadFailure = m_failureCode != VideoFailure::None;
+    m_failureCode = VideoFailure::None;
     resetPipeline();
     m_rtsp->abortConnection();
     m_srt->stop(); // SRT 置停止标志（迟到信号由 bytesReceived 守卫过滤）
-    if (m_streaming || m_statusText != QStringLiteral("未连接")) {
+    if (m_streaming || m_statusText != QStringLiteral("未连接") || hadFailure) {
         m_statusText = QStringLiteral("未连接");
         setStreaming(false);
         emit stateChanged();
@@ -379,7 +578,11 @@ void VideoController::stop()
 
 void VideoController::clearFrame()
 {
-    m_frame = QImage();
+    {
+        // 渲染线程可能正在 requestImage 读 m_frame（S-29）
+        QMutexLocker locker(&m_frameMutex);
+        m_frame = QImage();
+    }
     m_frameCount = 0;
     m_frameTimesMs.clear();
     // frameId 是 QML 的 cache-buster（"image://video/<id>"）：复位为 0 可能
@@ -391,6 +594,10 @@ void VideoController::clearFrame()
 
 void VideoController::resetPipeline()
 {
+    // 流断开/重连联动录像收口（2026-10-27）：录制会话跟随流生命周期，
+    // 不跨断流续录——TS 逐包直写/逐帧 mux 在断流处天然截断，续录会
+    // 产生时间戳断裂的新会话，交给操作员重新点录制更清晰
+    m_recorder->stop();
     m_rtp->resetStats();
     m_videoDepack->reset();
     m_audioDepack->reset();
@@ -405,12 +612,14 @@ void VideoController::resetPipeline()
     m_srtRateTotal = 0;
 }
 
-void VideoController::finishFailure(const QString &message)
+void VideoController::finishFailure(VideoFailure code, const QString &message)
 {
+    m_frameWatchdog.stop();
     m_rtsp->abortConnection();
     m_srt->stop(); // SRT 通道同步收口（幂等）
     resetPipeline();
     m_lastFailure = message;
+    m_failureCode = code;
     if (m_streaming)
         setStreaming(false);
     // 保留最后一帧画面（ImageProvider 仍可显示），状态明示断流

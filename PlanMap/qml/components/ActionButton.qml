@@ -32,6 +32,66 @@ Button {
     // 只靠按下反馈不够 —— 按下是瞬时的，模式是持续的。
     property color checkedColor: Theme.accent
 
+    // 触摸档长按防误触（2026-12-03 UX-ER-03）：危险动作（返航/降落/入槽）
+    // 在 touchMode 下要求按住 holdDuration 才触发，避免袖口/手掌误碰。
+    // 桌面鼠标档 holdToActivate=false，行为与原来完全一致。
+    // 调用方须使用 onActivated 而非 onClicked（后者是"瞬时点击"语义）。
+    property bool holdToActivate: false
+    property int holdDuration: 600
+    property real holdProgress: 0
+    // UX-MI-02：命令执行态（idle/pending/ok/fail）。pending 时禁止重复下发，
+    // ok/fail 由调用方在 3s 后回落 idle；不在按钮上叠转圈动画。
+    property string state: "idle"
+    readonly property string displayText:
+        state === "pending" ? "发送中…"
+      : state === "ok"      ? "已发送"
+      : state === "fail"    ? "失败 · " + text
+      : text
+    signal activated()
+
+    // 内部按压计时：到点触发 activated；提前松手即取消。
+    // 进度条每 16ms 更新一次，只在按住期间运行。
+    Timer {
+        id: holdTimer
+        interval: control.holdDuration
+        onTriggered: {
+            control.holdProgress = 1
+            control.activated()
+        }
+    }
+    Timer {
+        id: holdProgressTimer
+        interval: 16
+        repeat: true
+        onTriggered: control.holdProgress = Math.min(
+                          1, control.holdProgress
+                             + interval / control.holdDuration)
+    }
+    onPressedChanged: {
+        if (!control.holdToActivate || !control.enabled)
+            return
+        if (control.pressed) {
+            control.holdProgress = 0
+            holdTimer.restart()
+            holdProgressTimer.restart()
+        } else {
+            holdTimer.stop()
+            holdProgressTimer.stop()
+            control.holdProgress = 0
+        }
+    }
+    // 键盘可达：Enter/空格走 clicked 且 visualFocus=true，长按只约束指针输入。
+    onClicked: {
+        if (control.state === "pending")
+            return
+        if (control.holdToActivate && !control.visualFocus)
+            return
+        control.activated()
+    }
+    Accessible.description: control.holdToActivate
+                            ? "触摸档需长按 " + control.holdDuration + " 毫秒执行"
+                            : ""
+
     // 底色亮度（Rec.709 加权）。< 0.5 视为深底 → 文字用白。
     // baseColor 变化（含主题切换）时绑定自动重算。
     readonly property bool _baseIsDark:
@@ -68,8 +128,22 @@ Button {
         border.width: control.visualFocus ? 2
                     : control.checked ? 0 : 1
         border.color: control.visualFocus ? Theme.accent
+                    : control.state === "fail" ? Theme.danger
+                    : control.state === "ok" ? Theme.success
                     : control._edgeColor
         Behavior on color { ColorAnimation { duration: 90 } }
+
+        // 长按进度条（触摸档危险动作）：按住时从左到右充满，松手即消失。
+        // 只做状态反馈，不改变按钮高度/布局。
+        Rectangle {
+            visible: control.holdToActivate && control.pressed
+            anchors.left: parent.left
+            anchors.bottom: parent.bottom
+            height: 3
+            width: parent.width * control.holdProgress
+            radius: 1
+            color: Theme.accentBright
+        }
     }
 
     // 选中态文字走 accentForeground（随主题深/白）；
@@ -77,7 +151,7 @@ Button {
     // 二次降级保证"不可用"读得出来）；普通态按底色亮度选白字或主题
     // 正文色（白 = 暗底固定前景，Theme token 化避免字面量散落）
     contentItem: Text {
-        text: control.text
+        text: control.displayText
         color: !control.enabled ? Theme.textSecondary
              : control.checked ? Theme.accentForeground
              : control._baseIsDark ? Theme.overlayForeground : Theme.textPrimary

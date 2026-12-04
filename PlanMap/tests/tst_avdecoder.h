@@ -16,5 +16,7 @@ private slots:
     void h265DecoderAvailable();
     // 坏数据不断流：垃圾帧喂入只计数不崩溃
     void garbageFramesDoNotKillDecoder();
+    // 裸 MJPEG 环回：JPEG（Pi 路B 一帧一报文同形态）→ 解码 → 尺寸一致
+    void mjpegRoundTrip();
 #endif
 };

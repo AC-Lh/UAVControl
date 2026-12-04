@@ -2,6 +2,7 @@
 
 #include "core/vehicleregistry.h"
 #include "core/vehiclestate.h"
+#include "link/mavlinklink.h"
 #include "mavlinkchannel.h"
 
 #include <QPointer>
@@ -56,6 +57,22 @@ void TestVehicleRegistry::ignoresGroundStationHeartbeat()
     registry.handleMessage(heartbeat(255));
     QVERIFY(registry.current() == nullptr);
     QVERIFY(registry.vehicle(255) == nullptr);
+}
+
+void TestVehicleRegistry::nonAutopilotHeartbeatDoesNotBecomeCurrent()
+{
+    // 伴飞端（sysid 252）以 GCS 类型 + autopilot INVALID 发 1Hz 心跳：
+    // 它先上线时不能把 current 抢走，否则界面全空且永不回收
+    VehicleRegistry registry;
+    mavlink_message_t companion{};
+    mavlink_msg_heartbeat_pack(252, 191, &companion, MAV_TYPE_GCS,
+                               MAV_AUTOPILOT_INVALID, 0, 0, 0);
+    registry.handleMessage(companion);
+    QVERIFY(registry.current() == nullptr);
+
+    // 飞控心跳随后到达：当前机必须是飞控
+    registry.handleMessage(heartbeat(1));
+    QCOMPARE(registry.current(), registry.vehicle(1));
 }
 
 void TestVehicleRegistry::expiresDataForEveryVehicle()
@@ -167,50 +184,30 @@ void TestVehicleRegistry::vehicleRemovedSignalFiresBeforeDeletion()
     QVERIFY(stillListedAtSignalTime);
 }
 
-void TestVehicleRegistry::setCurrentSysidSwitchesCurrent()
+// 机群面板三用例（setCurrentSysid 切换 / fleetSnapshot 快照 /
+// linkIdForSysid 绑定 id 查询）已随恒单机化退役（2026-11-12）：
+// 对应接口物理删除；路由语义由下方单上行用例覆盖。
+
+void TestVehicleRegistry::linkDestroyedClearsRouteBinding()
 {
-    // 机群面板切换契约：setCurrentSysid 是 QML 侧唯一的手动切换入口。
-    // 已知 sysid → current 切换 + currentChanged 发出；未知 sysid →
-    // 返回 false 且 current/currentChanged 均不动（误触不抖动全链路）。
+    // 链路销毁守卫契约（2026-10-27 评审高危修复）：LinkManager 销毁链路
+    //（deleteLater/delete 均发 destroyed）后，Registry 摘除指向它的绑定
+    // —— linkForSysid 返回 nullptr、sendToSysid 明确失败（宽限窗口内
+    // 不再 UAF）；该机下一帧报文经新链路自然重建绑定。
     VehicleRegistry registry;
-    registry.handleMessage(heartbeat(1));
-    registry.handleMessage(heartbeat(2));
-    QCOMPARE(registry.current(), registry.vehicle(1));   // 首心跳自动选定
+    auto *link = new MavlinkLink();   // 不 start：无网络副作用
+    registry.handleMessage(heartbeat(1), link);
+    QCOMPARE(registry.linkForSysid(1), link);
 
-    QSignalSpy spy(&registry, &VehicleRegistry::currentChanged);
-    QVERIFY(registry.setCurrentSysid(2));
-    QCOMPARE(registry.current(), registry.vehicle(2));
-    QCOMPARE(spy.count(), 1);
+    delete link;   // destroyed → 守卫摘绑定（此时对象已不可解引用）
+    QVERIFY(registry.linkForSysid(1) == nullptr);
+    QVERIFY(!registry.sendToSysid(1, heartbeat(1)));
 
-    // 已是 current：幂等，不发信号（面板重复点同一行不触发全链路刷新）
-    QVERIFY(registry.setCurrentSysid(2));
-    QCOMPARE(spy.count(), 1);
-
-    // 未知 sysid：拒绝且不动 current
-    QVERIFY(!registry.setCurrentSysid(9));
-    QCOMPARE(registry.current(), registry.vehicle(2));
-    QCOMPARE(spy.count(), 1);
+    // 下一帧报文换新链路来：单上行自然重建（摘除 ≠ 永久失联）
+    MavlinkLink rebound;
+    registry.handleMessage(heartbeat(1), &rebound);
+    QCOMPARE(registry.linkForSysid(1), &rebound);
 }
 
-void TestVehicleRegistry::fleetSnapshotListsAllVehiclesSorted()
-{
-    // 机群快照契约：全部在册车辆、按 sysid 升序（面板行序稳定），
-    // 每项携带 sysid/flightMode/armed/heartbeatValid 四字段。
-    VehicleRegistry registry;
-    registry.handleMessage(heartbeat(3));
-    registry.handleMessage(heartbeat(1));
-    registry.handleMessage(heartbeat(2));
-
-    const QVariantList snap = registry.fleetSnapshot();
-    QCOMPARE(snap.size(), 3);
-    QCOMPARE(snap[0].toMap().value("sysid").toInt(), 1);
-    QCOMPARE(snap[1].toMap().value("sysid").toInt(), 2);
-    QCOMPARE(snap[2].toMap().value("sysid").toInt(), 3);
-    for (const QVariant &entry : snap) {
-        const QVariantMap row = entry.toMap();
-        QVERIFY(row.contains("flightMode"));
-        QVERIFY(row.contains("armed"));
-        QVERIFY(row.contains("heartbeatValid"));
-        QVERIFY(row.value("heartbeatValid").toBool());
-    }
-}
+// linkIdForSysidReturnsBoundLinkId 已随恒单机化退役（2026-11-12）：
+// 链路 id 查询接口删除（单链路后 QML 状态行即全部实况）。

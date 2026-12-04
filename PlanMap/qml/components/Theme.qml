@@ -22,14 +22,21 @@ import QtQuick 2.12
 //     悬停提亮 / 亮底深字等深色类分支逻辑自动复用。
 //
 // 色板参考（同族或兼容基调，避免混搭感）：
-//   深色 · 石墨工程分层（2026-10-23 G-layer 换版：在 G-graphite 石墨基调上
-//        做"层次感 + 去 AI 化"——AI 模板脸靠光效（渐变按钮/发光药丸/亮蓝
-//        闪光）造层次，工程软件靠"层 + 线"造层次。四层色阶越抬越亮
-//        （bgDeep→surface→surfaceRaised，fieldBg 反向下陷），1px 结构线
-//        划区块，accent 降半档饱和回工程蓝。沿革：slate 蓝灰→中性深灰
-//        （G-color 2026-10-17）→仪表族蓝灰（H-slate 2026-10-23 早）→
-//        石墨中性灰（G-graphite 同日）→石墨工程分层（本次）；PFD/仪表球
-//        固定军标族不跟——天地色/盘面是行业编码，见下方行业编码例外）；
+//   深色 · QGC 调色板（2026-11-05 用户要求"还是使用 QGC 的配色"）：
+//        色值取自 QGroundControl master 的 src/api/QGCPalette.cc（Dark
+//        Enabled 列），不是凭印象取色。中性底是极微冷偏的深灰三层面板
+//        （window #0b0d10 / windowPanel #121519 / windowCard #181b20 +
+//        windowInset #0e1013 下陷），主色天蓝 #3A9BDC，语义色为 QGC 的
+//        errorText #ff7070 / warningText #e18700 / colorGreen #00e04b。
+//        QGC 的层次靠 borderSubtle 分隔而非底色差（三层面板台阶仅 1.06），
+//        本项目保留可辨台阶，故 surfaceRaised 微抬到 #1b2028。
+//        沿革（每次都是用户评审换板，勿在未确认时再改）：
+//        slate 蓝灰 → 中性深灰（G-color 2026-10-17）→ 仪表族蓝灰（H-slate
+//        2026-10-23 早）→ 石墨中性灰（G-graphite 同日）→ 石墨工程分层
+//        （G-layer 同日）→ 东京夜靛蓝分层（2026-10-24）→ 暖碳灰
+//        （2026-11-05 上午）→ QGC 冷灰（本次）。
+//        注：PFD/仪表球固定军标族不跟——天地色/盘面是行业编码，
+//        见下方行业编码例外；
 //   浅色 · 日间暖沙分层（暖砂底延续：bgDeep 深沙=窗口、surface 浅沙=
 //        面板、surfaceRaised 纯白=抬起组件、fieldBg 内嵌下陷；语义色与
 //        深板同族各取深浅一档，切换不断族；全部对 surface ≥4.5:1）；
@@ -45,24 +52,29 @@ import QtQuick 2.12
 //     trackOrange、hudGold、hudWarning、cautionDeep 同族）/ 红（danger、
 //     alarm 族）；
 //   · 中性灰阶承担一切背景/文字/边框，不计入色系；
-//   · 渐变限档（G-layer 2026-10-23）—— 全库唯一允许的渐变是 chrome 头部
-//     条的同族微渐变（chromeGradTop→chromeGradBottom，明度差 ~1.1:1，
-//     近乎不可察，只为让顶栏"沉"下去）；主按钮/药丸/卡片/语义色一律
-//     平色，按压反馈走 surfacePressed 色变。装饰性渐变/发光不得回归；
+//   · 平色限档（2026-11-27 去 AI 味整改，取代原 G-layer 微渐变）—— 全库
+//     禁止渐变/发光/投影：chrome 头部（顶栏/设置页头部）用比工作区亮一档的
+//     平色 chromeSurface + 1px borderStrong 分界表达层次；主按钮/药丸/卡片/
+//     语义色一律平色，按压反馈走 surfacePressed 色变。装饰性渐变/发光不得回归；
 //   · 行业编码例外 —— 姿态仪天地纯色（hudSky/hudGround/hudHorizonGreen）
 //     与青色锚点 hudCyan 是 PFD 信息编码配色而非装饰，固定不随主题；
+//     盘面结构件（原 hudPanel/hudBezel/hudPrimary/hudMinor）自 2026-10-24
+//     用户决策起由 gaugePanel/gaugeBezel/gaugeTickPri/gaugeTickSec 四令牌
+//     承担、随主题翻转（立体感内缘光线用 #AARRGGBB 半透明叠层，非渐变）；
 //   · 禁止新增游离色（青/紫/品红等与上述色系无关的颜色一律不收）。
 //
-// 对比度备忘（WCAG，深色对 surface #1A1E23 / 浅色对 surface #F7F3EC /
-// 柔雾对 surface #303446；G-layer 换版深浅两板全案重算 2026-10-23，
-// 柔雾板沿用 G-graphite 前复算值）：
-//   textPrimary 15.3 / 15.0 / 6.1    textSecondary 7.2 / 6.9 / 4.5
-//   success 6.7 / 5.5 / 5.4          danger 4.9 / 5.3 / 4.8
-//   accent 5.4 / 6.1 / 4.1(图形档)   info 4.8 / 6.1 / 5.7
-//   alarmText（对各自 alarmSurface）6.6 / 6.4 / 6.3
-// 层次三件套实测（G-layer 层次感的证据）：层阶 surface/bgDeep 1.17/1.18、
-//   surfaceRaised/surface 1.35/1.11（浅板白抬起）、surface/fieldBg 1.08/1.09
-//   （下陷）；结构线 border 1.48/1.68、borderStrong 2.31/3.11。
+// 对比度备忘（WCAG，深色对 surface #1A1B26 / 浅色对 surface #F7F3EC /
+// 柔雾对 surface #303446；深板东京夜 2026-10-24 全案复算，浅板沿用
+// G-layer 2026-10-23 复算值，柔雾板沿用 G-graphite 前复算值）：
+//   textPrimary 10.6 / 15.0 / 6.1    textSecondary 5.7 / 6.9 / 4.5
+//   success 9.4 / 5.5 / 5.4          danger 6.5 / 5.3 / 4.8
+//   accent 6.8 / 6.1 / 4.1(图形档)   info 10.0 / 6.1 / 5.7
+//   alarmText（对各自 alarmSurface）7.7 / 6.4 / 6.3
+//   按钮底白字：accentDeep 6.7 / dangerDeep 6.9 / successDeep 5.1 /
+//   warningDeep 5.4 / cautionDeep 5.2；accentForeground 对 accent 7.1
+// 层次三件套实测（G-layer 层次感的证据）：层阶 surface/bgDeep 1.10/1.18、
+//   surfaceRaised/surface 1.22/1.11（浅板白抬起）、surface/fieldBg 1.09/1.09
+//   （下陷）；结构线 border 1.27/1.68、borderStrong 1.91/3.11。
 //   暗色下层间填充对比天然只有 1.1~1.4，靠线与抬升/下陷约定共同表达层次。
 // 注意：textSecondary 是次要文字的下限，不要再引入更暗/更浅的灰做正文/读数。
 QtObject {
@@ -85,7 +97,8 @@ QtObject {
     property real themeProgress: 1.0
     Behavior on themeProgress {
         id: themeBehavior
-        NumberAnimation { duration: 240; easing.type: Easing.InOutQuad }
+        // 减少动效档：主题切换瞬时落值（保留颜色状态变化，只去掉过渡动画）
+        NumberAnimation { duration: reduceMotion ? 0 : 240; easing.type: Easing.InOutQuad }
     }
     // 主题切换：锚定起点板 → 瞬跳进度到 0（禁用 Behavior）→ 重新启用并
     // 动画到 1（Qt 5.12 惯例：Behavior.enabled 开关绕过起点动画）。
@@ -152,31 +165,50 @@ QtObject {
     // 注意必须用 property var：Qt 5.12 文档级不允许裸 var 语句
     //（"JavaScript declaration outside Script element"，运行时实测）。
     readonly property var _palettes: [
-        // 0 深色(石墨工程分层 · G-layer 2026-10-23：层次感 + 去 AI 化——
-        //    四层越抬越亮（bgDeep→surface→surfaceRaised，fieldBg 反向下陷），
-        //    1px 结构线划区块；accent 降半档饱和回工程蓝（#5198D4，对
-        //    surface 5.4），语义色一律平色。对比度/层阶全案重算见头注释备忘，
-        //    文本对比均 ≥ 旧板)
+        // 0 深色(QGC 调色板 · 2026-11-05 用户要求"还是使用 QGC 的配色"）
+        //    色值来源：QGroundControl master 分支 src/api/QGCPalette.cc 的
+        //    DECLARE_QGC_COLOR 第三个主题（Dark Enabled 列），非凭印象取色。
+        //    结构：window #0b0d10 → windowPanel #121519 → windowCard #181b20
+        //    三层 + windowInset #0e1013 输入井下陷；边框 borderSubtle #2a2e35。
+        //    中性底是极微冷偏（B 比 R 高 5）的中性深灰，主色天蓝 #3A9BDC。
+        //    QGC 的层次是"靠线分隔"（三层面板台阶仅 1.06，肉眼不可辨，
+        //    分隔靠 1.34 的 borderSubtle）——本项目保留可辨台阶，故只把
+        //    surfaceRaised 抬到 #1b2028（台阶 1.10），其余中性层照搬原值。
+        //    三处与 QGC 原值的偏离（QGC 自身的对比度欠账，非本项目新增）：
+        //    ① accentText 原为 #ffffff 压 #3A9BDC 只有 3.04:1，改深字
+        //       #0b0d10 压天蓝 = 6.9:1；
+        //    ② QGC 无 borderStrong / textSoft 中间档 / 独立 info，本板派生；
+        //    ③ 语义色照搬 QGC（success #00e04b / warning #e18700 /
+        //       danger #ff7070），info 与 accent 同为天蓝（QGC 无独立 info）。
+        //    历史沿革：slate 蓝灰→中性深灰→仪表族蓝灰→石墨中性灰→石墨工程
+        //    分层→东京夜靛蓝（2026-10-24）→暖碳灰（2026-11-05 上午）→
+        //    QGC 冷灰（本次）。换板均为用户评审决策，勿在未确认时再改。
         {
-            bgDeep: "#0A0C0E", surface: "#1A1E23", surfaceRaised: "#2E353D",
-            selection: "#22313F", overlay: "#CC0A0C0E",
-            border: "#333B44", borderStrong: "#4E5862",
-            textPrimary: "#F2F5F8", textSoft: "#C9D0D7", textSecondary: "#A3ABB3",
-            accent: "#5198D4", accentBright: "#74B3E4", accentDeep: "#1B6FA8",
-            accentForeground: "#0A0C0E",
-            success: "#45B872", warning: "#E0A800", danger: "#E2654A", info: "#3E8FCB",
-            violet: "#A78BFA",
-            alarmSurface: "#3F2620", alarmBorder: "#824735", alarmText: "#EDA184",
-            dangerDeep: "#482A21", dangerDeepPressed: "#C24E38",
-            successSurface: "#1F2C23", alarmEdge: "#56382B",
-            fieldBg: "#12171B", surfacePressed: "#3A5570",
-            successDeep: "#2D7D4A", successDeepPressed: "#57A66E",
-            warningDeep: "#8F6D0A", warningDeepPressed: "#C29B2A",
-            cautionDeep: "#7E4A16", cautionDeepPressed: "#C27C30",
-            chartBg: "#D91A1E23", chartGrid: "#29A3ABB3", chartGuide: "#8CA3ABB3",
-            chartSecondary: "#A3ABB3", gaugeRing: "#A3ABB3",
-            healthOk: "#2945B872", healthBad: "#33E2654A", healthUnknown: "#24A3ABB3",
-            chromeGradTop: "#121519", chromeGradBottom: "#0A0C0E"
+            bgDeep: "#0b0d10", surface: "#121519", surfaceRaised: "#1b2028",
+            selection: "#1c2530", overlay: "#CC0b0d10",
+            border: "#2a2e35", borderStrong: "#414852",
+            textPrimary: "#e6e8eb", textSoft: "#aeb4bd", textSecondary: "#8b919a",
+            // accent 族：QGC accent #3A9BDC 原值；accentBright 派生亮档；
+            // accentDeep 取 QGC accentSubtle #10273a（深蓝选中底）
+            accent: "#3A9BDC", accentBright: "#5cb4ef", accentDeep: "#10273a",
+            accentForeground: "#0b0d10",
+            success: "#00e04b", warning: "#e18700", danger: "#ff7070", info: "#3A9BDC",
+            violet: "#536dff",
+            // alarm/danger 深档取 QGC errorText #ff7070 族（原板粉紫族已退场）
+            alarmSurface: "#2a1518", alarmBorder: "#7a3038", alarmText: "#ff7070",
+            dangerDeep: "#b03434", dangerDeepPressed: "#c94a4a",
+            successSurface: "#0c2418", alarmEdge: "#5a2830",
+            fieldBg: "#0e1013", surfacePressed: "#262e38",
+            successDeep: "#0a7a2e", successDeepPressed: "#0f9440",
+            warningDeep: "#8a5a00", warningDeepPressed: "#a86e00",
+            cautionDeep: "#9a5c00", cautionDeepPressed: "#b46e00",
+            chartBg: "#D9121519", chartGrid: "#298b919a", chartGuide: "#8C8b919a",
+            chartSecondary: "#8b919a", gaugeRing: "#8b919a",
+            // 仪表井比面板再暗一档（凹陷感），描边取 QGC borderSubtle
+            gaugePanel: "#090b0e", gaugeBezel: "#2a2e35",
+            gaugeTickPri: "#e6e8eb", gaugeTickSec: "#8b919a",
+            healthOk: "#2900e04b", healthBad: "#33ff7070", healthUnknown: "#248b919a",
+            chromeSurface: "#0e1013"
         },
         // 1 浅色(日间暖沙分层 · G-layer 2026-10-23：四层约定在浅板的形态是
         //    "越抬越亮"——深沙窗口/浅沙面板/纯白抬起组件/暖灰下陷输入框；
@@ -200,8 +232,10 @@ QtObject {
             cautionDeep: "#A65914", cautionDeepPressed: "#874710",
             chartBg: "#F2FFFFFF", chartGrid: "#2E5A5247", chartGuide: "#8C5A5247",
             chartSecondary: "#5A5247", gaugeRing: "#5A5247",
+            gaugePanel: "#FFFFFF", gaugeBezel: "#C8BDAC",
+            gaugeTickPri: "#211E19", gaugeTickSec: "#5A5247",
             healthOk: "#29256F47", healthBad: "#33AC4225", healthUnknown: "#245A5247",
-            chromeGradTop: "#EFE9DE", chromeGradBottom: "#E7E1D5"
+            chromeSurface: "#EFE9DE"
         },
         // 2 柔雾（Catppuccin Frappé：mantle/base/surface0 三层底 + blue 主色）
         {
@@ -222,10 +256,12 @@ QtObject {
             cautionDeep: "#96591F", cautionDeepPressed: "#B06E2C",
             chartBg: "#D9292C3C", chartGrid: "#29A5ADCB", chartGuide: "#8CA5ADCB",
             chartSecondary: "#9FA6C4", gaugeRing: "#A5ADCB",
+            gaugePanel: "#262A3B", gaugeBezel: "#51576D",
+            gaugeTickPri: "#C6D0F5", gaugeTickSec: "#ABB2D1",
             healthOk: "#29A6D189", healthBad: "#33F2A5AB", healthUnknown: "#24ABB2D1",
-            // chrome 头部微渐变：柔雾既有色值不动，仅按 G-layer 渐变限档
-            // 新增同族微渐变对（mantle→crust 档，明度差 ~1.1:1）
-            chromeGradTop: "#2F3243", chromeGradBottom: "#292C3C"
+            // chrome 头部平色（2026-11-27 去 AI 味：原微渐变删除，保留
+            // "比工作区亮一档"的层次）
+            chromeSurface: "#2F3243"
         }
     ]
     // 三板键集合一致性自检：缺键会在运行时以 undefined 进 _parseHex
@@ -250,11 +286,9 @@ QtObject {
     readonly property color surfaceRaised: _tok("surfaceRaised") // 悬浮块/选中药丸/嵌套卡（G-layer 四层之③"组件层"：越抬越亮，对 surface 1.35/1.11——浅板纯白抬起；输入框走 fieldBg 反向下陷）
     readonly property color selection: _tok("selection")   // 列表选中行/可飞行边框
     readonly property color overlay: _tok("overlay")       // 玻璃角标底（随主题的叠层用）
-    // chrome 头部微渐变对（G-layer 2026-10-23 渐变限档：全库唯一允许的
-    // 渐变，仅顶栏/设置页头部使用，明度差 ~1.1:1 近乎不可察——只为让
-    // chrome 层"沉"下去；其余控件一律平色，按压反馈走 surfacePressed）
-    readonly property color chromeGradTop: _tok("chromeGradTop")
-    readonly property color chromeGradBottom: _tok("chromeGradBottom")
+    // chrome 头部平色（2026-11-27 去 AI 味：渐变删除；比工作区亮一档 +
+    // 底部 1px borderStrong 分界承担"全局工具栏"的层次）
+    readonly property color chromeSurface: _tok("chromeSurface")
 
     // ---- 边框 ----
     readonly property color border: _tok("border")
@@ -284,6 +318,9 @@ QtObject {
     // 分节身份色（2026-10-20 设计图：详情链路卡状态点用紫，与
     // accent/success/warning/info 同档降饱和，三主题下小色点可辨）
     readonly property color violet: _tok("violet")
+    // UX-MI-04：关键读数变化闪的起点色（单次 120ms 淡出，见 ValueFlash）。
+    // 与 warning 同源，不新增第四套语义色；改善方向直接用 success。
+    readonly property color valueFlash: warning
 
     // ---- 健康矩阵低透明底（impeccable polish 2026-10-20 令牌化）----
     // HealthMatrix 原三档底是 Tailwind 游离色（#34D399/#F87171/#94A3B8），
@@ -340,14 +377,18 @@ QtObject {
     // Material 蓝/亮青归入主蓝族，trackOrange 从 #FF9800 降饱和归入
     // 琥珀暖警示族——地图叠层与 UI 共用同一套色系，不再各自为政。
     readonly property color markerBlue: "#0369A1"     // 地图航点标记底（2px 白环 + 白字保辨识；G-color 后与 accentDeep #0F6FA3 同档近值）
-    readonly property color trackOrange: "#F59E0B"    // 已飞轨迹（琥珀警示族；与蓝色规划航线区分）
+    // 已飞轨迹（琥珀警示族；与蓝色规划航线区分）。2026-11-05 降饱和：
+    // 原 #F59E0B S92% 在高德亮白路网上过艳，压到 S69% 与语义色同档
+    readonly property color trackOrange: "#D89628"
     // 图表辅助序列（远端 RSSI 等第二序列）：中性灰蓝，与主蓝序列靠图例
     // 文字与悬停浮签区分——此前是紫色，属游离色系（P3 移除）。
     readonly property color chartSecondary: _tok("chartSecondary")
-    readonly property color mapRoute: "#38BDF8"       // 地图航线/罗盘航点标记（主蓝族亮档；G-color 后 accent 降档不再同值，压影像保可读；QGC 航线惯例）
+    // 地图航线/罗盘航点标记（主蓝族亮档；QGC 航线惯例）。2026-11-05 降饱和：
+    // 原 #38BDF8 S93% 压到 S70% —— 亮白路网上不再"发光"，暗底仍保可读
+    readonly property color mapRoute: "#50B4E0"
     // 执行中航点行底色（航点列表 UI 用）：mapRoute 的 0x1F 低透明档——
     // 与地图"当前执行段"同色族，列表与地图一眼对应（impeccable polish 令牌化）
-    readonly property color waypointExecTint: "#1F38BDF8"
+    readonly property color waypointExecTint: "#1F50B4E0"
     readonly property color overlayDark: "#66000000"  // 视频/地图角标黑玻璃底（航空 HUD 惯例）
     readonly property color overlayText: "#E8F5E9"    // 视频/地图角标浅绿文字（HUD 惯例）
     readonly property color overlayBorder: "#475569"  // 地图工具按钮描边（压影像固定）
@@ -356,6 +397,14 @@ QtObject {
     // 原 MapToolButton 内联两枚字面量；与 overlayBorder 同属压影像固定组）
     readonly property color overlayBtnPressed: "#E60B1220"
     readonly property color overlayBtnHover: "#E62B3A52"
+    // 工具按钮激活态（checkable：跟随机头/测距开关）：同压影像固定组的
+    // 蓝灰系加深，描边翻 mapRoute 亮蓝 —— 与选中语义色一致，三主题恒定
+    //（压影像元素不随 UI 主题翻转，同 overlayDark 组惯例）
+    readonly property color overlayBtnChecked: "#CC1D3B63"
+    // Canvas 图表（BarChart/PieChart/TelemetryChart）共用：网格线与浮签底。
+    // Canvas 内没有 QML 绑定链，统一从令牌取值避免 rgba 字面量散落（S-41）
+    readonly property color chartGridLine: "#4094A3B8"
+    readonly property color chartTipBg: "#E00B1020"
     // 识别色块描边：顶栏当前飞机色块与航线文件对话框共用（压在任意
     // 主题底色上的深描边，让操作员识别色块边界清晰——固定不随主题）
     readonly property color markerEdge: "#101010"
@@ -364,14 +413,124 @@ QtObject {
     // 固定不随主题）
     readonly property color markerWhite: "#FFFFFF"
 
+    // ---- 多机识别色板（固定不随主题）----
+    // 每架在线飞机按 sysid 固定映射一个识别色（sysid % 板长）：地图机标/
+    // 机群列表/详情页三处必须同源消费 Theme.droneColor(sysid)，"同色=同机"
+    // 的色彩编码才成立。固定色板不随主题翻转——识别编码的跨主题稳定性
+    // 优先；压任意影像/底色的可辨性由机标白描边与色块 markerEdge 深描边
+    // 兜底（与 markerWhite/markerEdge 同一思路）。降饱和 8 色相互可分
+    // （蓝/青/绿/琥珀/砖红/紫/玫红/橄榄），符合克制调性。
+    readonly property var droneColors: [
+        "#3B82C4", "#2FA39A", "#6FA84E", "#C9924A",
+        "#C96B5B", "#8E7CC3", "#C05B76", "#8A9455"
+    ]
+    // sysid → 识别色（单一真相：全库机色映射只此一处，消费点禁止再写
+    // 各自的取色表达式）
+    function droneColor(sysid) {
+        return droneColors[sysid % droneColors.length]
+    }
+
+    // ---- 电量分档（2026-11-06 单一真相）----
+    // 低电阈值可配（appSettings.fleetLowBatteryPct，默认 20；C++/设置页夹紧
+    // 10~40），中电量固定 50。展示层（徽章/电池卡/电机页/预检/仪表）一律走
+    // 这两个函数，禁止再写 20/50 字面量——阈值曾散落 5 处，设置页改了低电
+    // 阈值后各处表现不一致。
+    //   0 低电（< lowPct）  1 中等（< 50）  2 正常
+    readonly property int batteryMidPct: 50
+    function batteryTier(pct, lowPct) {
+        return pct < lowPct ? 0 : pct < batteryMidPct ? 1 : 2
+    }
+    function batteryTierColor(pct, lowPct) {
+        var tier = batteryTier(pct, lowPct)
+        return tier === 0 ? danger : tier === 1 ? warning : success
+    }
+
+    // ---- GPS 定位质量标签（UX-EM-07 起单一真相）----
+    // 顶栏 GpsStatusBadge 与全屏安全条四态聚合共用同一张 fixType 表：
+    // 文字是主编码、颜色是辅助（强光/色盲下也能读出定位质量）。
+    // 改档只改这里——调用点不得再复制第二份 fixType 判定。
+    function gpsFixLabel(valid, fixType) {
+        if (!valid) return "无数据"
+        if (fixType === 0) return "无 GPS"
+        if (fixType === 1) return "未定位"
+        if (fixType === 2) return "2D"
+        if (fixType === 3) return "3D"
+        if (fixType === 4) return "DGPS"
+        if (fixType === 5) return "RTK浮"
+        if (fixType === 6) return "RTK固"
+        if (fixType === 7) return "静态"
+        return "未知"
+    }
+    function gpsFixColor(valid, fixType) {
+        if (!valid) return textSecondary
+        if (fixType >= 5) return info      // RTK 用青色，红色是本项目保留告警色
+        if (fixType >= 3) return success
+        if (fixType === 2) return warning
+        return danger
+    }
+
+    // ---- 曲线序列色板（UX-MI-11）----
+    // 同一张图最多 3 条序列、跨图复用；取 6 个两两可分且随主题翻转的
+    // 令牌（序列色是身份编码，不是告警等级；告警/事件另有专用色）。
+    // 主题切换时数组整体重算，消费方经 main.qml seriesColor() 刷新。
+    readonly property var seriesPalette: [
+        accent, warning, success, danger, violet, chartSecondary
+    ]
+
+    // ---- 空态三词语义（UX-MI-05）----
+    // 未接入 = 链路/设备层没有连上；等待数据 = 已连接但该类消息还没来；
+    // — = 字段级缺失。禁止各处再自造第四种写法。
+    function emptyText(kind) {
+        if (kind === "device" || kind === "link") return "未接入"
+        if (kind === "data") return "等待数据"
+        return "—"
+    }
+    // 空态下一步提示（说明 + 动作），触摸/键盘用户也能照做。
+    function emptyHint(kind) {
+        if (kind === "video") return "去设置 → 图传 接入"
+        if (kind === "vision") return "去设置 → 视觉 填写伴飞端地址"
+        if (kind === "link") return "点顶栏链路状态重试"
+        if (kind === "data") return "检查对应设备是否上电"
+        return ""
+    }
+    // 规划航线双层描边的外层（内层 = mapRoute）：固定深色把 2px 亮航线
+    // 从亮/暗影像底图里"抠"出来——单层细线压卫星影像会糊。与 markerEdge
+    // 同属地图叠层固定组，不随主题翻转。
+    readonly property color mapRouteEdge: "#0F172A"
+
     // ---- 仪表 ----
     // 仪表外圈：深色与 bgDeep/surface 对比约 7/6；浅色对 bgDeep 约 5（≥3 图形标准）。
     // RingGauge 空轨道用其实档（全不透明，对 bgDeep 三主题 ~6:1，
     // 2026-10-22 空环与背景同色问题两轮提比后定稿）。
     readonly property color gaugeRing: _tok("gaugeRing")
+    // ---- 仪表盘面（2026-10-24 用户决策主题化：DronePFD/CompassGauge 的
+    // 盘面底/描边/刻度随主题翻转——深/柔雾=凹陷暗井、浅=白色仪表面）----
+    // gaugePanel 盘面底；gaugeBezel 盘缘描边；gaugeTickPri 主刻度/读数；
+    // gaugeTickSec 次刻度/标签/无效占位。
+    // 仍固定不随主题的行业编码：hudSky/hudGround/hudHorizonGreen（天地）、
+    // hudNeedle 三件（罗盘红箭头）、hudGold（机身参考）、hudWarning（ADI
+    // 俯仰限位）、hudPointerDark（亮天滚转指针）、hudCyan（ADI 指针/读数
+    // 框描边——压在固定天地色上）。旧备用组件（AttitudeIndicator/
+    // SpeedTape/AltitudeTape/竖条族）已于 2026-11-06 删除，hud* 令牌
+    // 现由 DronePFD/CompassGauge 等固定编码件消费。
+    readonly property color gaugePanel: _tok("gaugePanel")
+    readonly property color gaugeBezel: _tok("gaugeBezel")
+    readonly property color gaugeTickPri: _tok("gaugeTickPri")
+    readonly property color gaugeTickSec: _tok("gaugeTickSec")
     // 仪表"等待数据"遮罩（随仪表球的暗玻璃固定，不随 UI 主题翻转）
     readonly property color hudMask: "#CC111827"
     readonly property color hudMaskText: "#94A3B8"
+
+    // 凹陷仪表井立体感叠层五元组（2026-10-24 立体感改版，固定不随主题）：
+    // 内缘全周亮环 + 上/左内影 + 下/右内光（角部内缩 2px 防伸出圆角），
+    // 低透明平色叠层非渐变，构成凹陷井"上影下光"方向光感。此前 7 份
+    // 逐字复制（DronePFD×4 带、main.qml×2 罗盘井、CompassGauge×1），
+    // 2026-10-29 收编为单一真相——调立体感强度只改这里。
+    readonly property color gaugeWellRim: "#2EFFFFFF"
+    readonly property color gaugeWellShadowTop: "#3C000000"
+    readonly property color gaugeWellShadowLeft: "#28000000"
+    readonly property color gaugeWellLightBottom: "#30FFFFFF"
+    readonly property color gaugeWellLightRight: "#1EFFFFFF"
 
     // ---- 航空仪表色板（姿态仪/罗盘专用，Canvas 内绘制，固定不随主题）----
     // 去装饰化（P3）：此前是霓虹青 #00E5FF + 刻度发光 + 玻璃拟态高光/暗角
@@ -394,22 +553,32 @@ QtObject {
     // hudBezel 外壳描边（同步提亮一档，保证盘面与背景的边界可读）；
     // hudMinor 次级刻度（两轮提亮，暗盘上 ≥6:1）。
     readonly property color hudPrimary: "#E8EDF2"
-    readonly property color hudGold:    "#FFC53D"
-    readonly property color hudWarning: "#FFA24D"
+    // 2026-11-05 降饱和复审：仪表固定色原为高饱和霓虹档（hudSky S100%、
+    // hudGround S95%、hudGold/hudWarning S100%），在深色工作区里像发光贴片。
+    // 统一降饱和 ~30% 并把天地色明度压一档（天 63%→53%、地 50%→42%），
+    // 保留"天比地亮 + 色相编码"两条行业惯例。hudPointerDark 随暗天空加深
+    // 一档保滚转指针辨识（原对比度会随天空压暗而下降）。
+    readonly property color hudGold:    "#E7BB55"
+    readonly property color hudWarning: "#E9A363"
     readonly property color hudMinor:   "#A5B1C0"
-    readonly property color hudSky:         "#42B9FF"
-    readonly property color hudGround:      "#F95706"
-    readonly property color hudHorizonGreen:"#27D14A"
-    readonly property color hudPointerDark: "#0B3A5E"
-    readonly property color hudCyan:        "#38BDF8"
+    // 天地色按"刻度白可读"反解：天空压到 #388FC2 时刻度白对比 3.03（恰达
+    // WCAG 图形下限）、滚转指针 4.43；若再压暗天地区分就跌破 1.3，到此为止。
+    readonly property color hudSky:         "#388FC2"
+    readonly property color hudGround:      "#B55424"
+    // 地平线绿随暗天空提亮（#3CBC57→#44CC5F）：对天空 1.21→1.71，天地带
+    // 在压暗后仍能一眼切开
+    readonly property color hudHorizonGreen:"#44CC5F"
+    readonly property color hudPointerDark: "#06243D"
+    readonly property color hudCyan:        "#50B4E0"
     readonly property color hudPanel:   "#141E28"
     readonly property color hudBezel:   "#5A6B80"
     // 电平三色（2026-10-21 竖条统一暗玻璃族新增）：电池/链路等"量级分档"
     // 仪表在暗玻璃盘上的档位色——取深板 success/warning/danger 同档值固定
     //（仪表族不随 UI 主题，浅色主题下亮底配暗盘族会翻转割裂）
-    readonly property color hudLevelOk:   "#3DAE68"
-    readonly property color hudLevelWarn: "#E0A800"
-    readonly property color hudLevelLow:  "#E0603F"
+    // 2026-11-05 随深板语义色同步降饱和一档
+    readonly property color hudLevelOk:   "#4BA06B"
+    readonly property color hudLevelWarn: "#C49A1C"
+    readonly property color hudLevelLow:  "#CC6C53"
     // 导航罗盘红色航向箭头（2026-10-22 DroneCompass 参考件换版新增）：
     // 黑盘白字红箭头形态中"当前航向所指"的信息编码——导航罗盘惯例的
     // 高饱和双瓣红（受光/背光两瓣 + 中央脊线高光），非告警语义；红族
@@ -419,9 +588,9 @@ QtObject {
     readonly property color hudNeedleRidge: "#FFD9D4"   // 箭头中央脊线高光
 
     // ---- 圆角 ----
-    readonly property int radiusCard: 10              // 面板/卡片/对话框
-    readonly property int radiusControl: 8            // 按钮/输入框/工具按钮
-    readonly property int radiusChip: 11              // 药丸徽章（高 22 的一半取整）
+    readonly property int radiusCard: 6               // 面板/卡片/对话框（2026-11-27 去 AI 味：10→6）
+    readonly property int radiusControl: 4            // 按钮/输入框/工具按钮（8→4，硬朗克制）
+    readonly property int radiusChip: 4               // 徽章/药丸（11→4，去胶囊化）
 
     // ---- 间距体系（4pt 网格；布局优化的单一真相，禁止散落字面量）----
     // XS=微调（图标与文字间）/ SM=角标与紧凑行 / MD=模块内行距与标准边距
@@ -438,6 +607,18 @@ QtObject {
     // 收进令牌杜绝再散落——impeccable polish 2026-10-20）
     readonly property int spacePill: 6
 
+    // ---- 布局密度档（UX-PS-01）----
+    // 0 紧凑 / 1 标准 / 2 舒适。只作用于右栏行间距与列表行高——消费点
+    // 显式调用 densityGap()，**不替换全库 space* 令牌**：设置页/对话框
+    // 保持标准节律，避免"改密度把表单挤裂"。字号另有 dataScale 档，
+    // 两者正交（密度不动字号）。
+    property int uiDensity: 1
+    readonly property real densityFactor:
+        uiDensity === 0 ? 0.8 : uiDensity === 2 ? 1.2 : 1.0
+    function densityGap(base) {
+        return Math.round(base * densityFactor)
+    }
+
     // ---- 字体家族令牌（G-typeset：市面 GCS 惯例 = 界面 sans + 遥测等宽）----
     // QGC / Auterion Mission Control / DJI Pilot 2 的遥测读数一律等宽或
     // tabular 数字——飞行数据逐帧刷新，比例数字会引起读数横向抖动、
@@ -448,24 +629,34 @@ QtObject {
     //                      （Windows Consolas / macOS Menlo / 其他
     //                      DejaVu Sans Mono，均为系统内置，零分发负担）；
     //   fontFamilyUi   —— 界面正文/标签/按钮（Controls 2 子控件经
-    //                      ApplicationWindow.font 继承，中文按字形回退
-    //                      到微软雅黑）。本应用仅部署 Windows，固定
-    //                      "Segoe UI"。
+    //                      ApplicationWindow.font 继承）。
+    // 2026-11-05 字体修正（用户要求"顺带把字体修一修"）：原 "Segoe UI"
+    // 中文并没有对应字形，引擎按字形回退到微软雅黑——于是英文/数字走
+    // Segoe UI、中文走雅黑，两套字体的字面高度、基线、字重不一致，
+    // 中英混排时中文偏大偏重、行距跳动（密排遥测标签尤其明显）。QGC
+    // 的做法是直接用系统默认（中文环境下即雅黑）。本项目只部署 Windows，
+    // 改用 "Microsoft YaHei UI"：中文原生渲染，其西文字形同为 Segoe 骨架，
+    // 中英混排天然一致；Win7+ 系统内置，零分发负担。
+    // 若日后要跨平台，这里换成平台分支即可（Linux 用 "Noto Sans CJK SC"）。
+    readonly property string fontFamilyUi: "Microsoft YaHei UI"
     // Canvas 消费注意：ctx.font = "10px " + Theme.fontFamilyMono 依然成立
     //（字符串拼接不受令牌化影响）。
     readonly property string fontFamilyMono:
         Qt.platform.os === "windows" ? "Consolas"
       : Qt.platform.os === "osx"    ? "Menlo"
       : "DejaVu Sans Mono"
-    readonly property string fontFamilyUi: "Segoe UI"
 
     // ---- 排版阶梯（P-typeset：语义命名，非数值命名）----
-    // 数据面板五档（impeccable typeset 2026-10-20 可读性提档）：
-    //   caption 11 / label 12 / body 13 / emphasis 14 / heading 16。
-    // 原 10/11/12/13/14 对中文（CJK 舒适下限 ~11-12）整体偏低且级差 1px
-    // 层级对比弱；现正文 13px 对齐桌面 GCS 主流（QGC/Auterion），
-    // heading 16 拉开档（步率 1.08-1.14，product register 区间内）。
-    // 紧凑档（0.9）回到旧尺寸带、大字档（1.15）到 15/18——三档语义不变。
+    // 数据面板五档（2026-11-05 用户要求"字体统一抬 1px"）：
+    //   caption 12 / label 13 / body 14 / emphasis 15 / heading 17。
+    // 抬档背景：上一版 11/12/13/14/16 是 2026-10-20 从 10/11/12/13/14
+    // 提上来的，实测在 1080P 中文界面下仍偏紧（雅黑的小字面占比大，
+    // 12px 中文的实际视觉高度只相当于西文 11px 左右）。本次整体 +1
+    // 后：caption 12 恰为 CJK 舒适下限，body 14 对齐浏览器正文惯例，
+    // heading 17 与 body 拉开 3px 保持分节层级。
+    // 代价：五档全部 +1px 会抬高所有文本行高，右栏详情区在 1080P
+    // 基准下的"详情卡不滚动"预算需重新核算（已随本轮截图复核）。
+    // 紧凑档（0.9）：11/12/13/14/15；大字档（1.15）：14/15/16/17/20。
     //   caption 角标/时间戳 → label 标签/单位 → body 遥测值/正文
     //   → emphasis 告警/小标题 → heading 分节标题
     // 双输入缩放：
@@ -474,13 +665,21 @@ QtObject {
     //   dataScale   —— 用户数据字号档（设置页：紧凑 0.9 / 标准 1.0 / 大字
     //                  1.15），大字档面向强光/低视力场景。
     // 语义命名的好处：调全局字号改这里一处，调用点不知道具体像素值。
+    // 注：仪表族（fontGaugeTick/fontGaugeReadout）不随本轮抬档——它们
+    // 绑在固定几何的 198px 暗玻璃盘里，+1px 会溢出盘面；fontMapPin
+    // （航点序号，16px 标记内）与 fontIcon（单字形图标）同理不动。
     property real screenScale: 1.0
     property real dataScale: 1.0
-    readonly property int fontCaption:  Math.round(11 * screenScale * dataScale)
-    readonly property int fontLabel:    Math.round(12 * screenScale * dataScale)
-    readonly property int fontBody:     Math.round(13 * screenScale * dataScale)
-    readonly property int fontEmphasis: Math.round(14 * screenScale * dataScale)
-    readonly property int fontHeading:  Math.round(16 * screenScale * dataScale)
+    // 减少动效（Windows 无障碍偏好/低配机降载）：设置页"减少动效"开关经
+    // main.qml 的 Binding 写入。非必要动效（入场淡入/页签切换/抽屉展开/
+    // 视频归位）时长归零=瞬时切换；告警呼吸、仪表平滑、90-150ms 颜色反馈
+    // 承载的是状态本身，保持原样（去掉它们会削弱安全信息传达）。
+    property bool reduceMotion: false
+    readonly property int fontCaption:  Math.round(12 * screenScale * dataScale)
+    readonly property int fontLabel:    Math.round(13 * screenScale * dataScale)
+    readonly property int fontBody:     Math.round(14 * screenScale * dataScale)
+    readonly property int fontEmphasis: Math.round(15 * screenScale * dataScale)
+    readonly property int fontHeading:  Math.round(17 * screenScale * dataScale)
     // 特殊载体字号（不进五档正文体系，但同样随屏幕缩放）：
     //   fontMapPin —— 地图航点序号 / Home 标记内的单字符
     //   fontIcon   —— 视频全屏切换等单字形图标按钮

@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QVariantList>
+#include <QVariantMap>
 #include <QString>
 #include <QStringList>
 
@@ -43,12 +44,34 @@ public:
     // 重编号，此 seq 供对账）。失败返回空列表，原因在 lastMessage。
     Q_INVOKABLE QVariantList loadWpl(const QString &droneKey, const QString &name);
 
+    // ---- QGC .plan 互操作（P1 2026-11-04）----
+    // QGroundControl 的计划文件（JSON，fileType "Plan"）。WPL110 是
+    // 上传/机间交换的主格式；.plan 用于**与 QGC 双向对账**（QGC 里
+    // 规划/检查后拷回来，或把本机航线丢进 QGC 看）。只承载任务项子集：
+    // command 16/19/20/21/22、frame 3（相对高度），复杂任务项（survey
+    // 等 ComplexItem）跳过并在提示里报数量——不静默丢数据。
+    Q_INVOKABLE bool savePlan(const QString &droneKey, const QString &name,
+                              const QVariantList &waypoints,
+                              double homeLat, double homeLon, bool homeIsFallback);
+    Q_INVOKABLE QVariantList loadPlan(const QString &droneKey, const QString &name);
+
     Q_INVOKABLE QStringList listMissions(const QString &droneKey) const;
 
     // 该飞机是否有未保存的草稿。
     // 单独提供而不是"直接 load 失败就算没有"：那样首次启动会把
     // "文件不存在"当成错误显示出来，操作员会以为出问题了。
     Q_INVOKABLE bool hasDraft(const QString &droneKey) const;
+
+    // 草稿摘要（UX-ER-06 会话恢复卡）：{exists, waypoints, modifiedMs,
+    // modifiedText}。只读文件元数据 + 行计数，不触发 loadWpl 的错误提示；
+    // 文件不存在返回 exists=false（其余字段 0/空）。
+    Q_INVOKABLE QVariantMap draftInfo(const QString &droneKey) const;
+
+    // 删除草稿（草稿清空语义，2026-10-27 航线 bug 修复）：编辑器删光
+    // 航点后草稿必须跟着清——否则 _draft 滞留旧内容，重开应用会恢复出
+    // "已删除的航线"。幂等：本就无草稿返回 true。无独立"清空草稿"入口
+    // 的后果是防抖保存对空模型无能为力（saveWpl 拒存空列表）。
+    Q_INVOKABLE bool removeDraft(const QString &droneKey);
 
     // 根目录（仅用于日志/显示）
     Q_INVOKABLE QString missionsRoot() const;
@@ -63,6 +86,10 @@ signals:
 
 private:
     QString filePathFor(const QString &droneKey, const QString &name) const;
+    // 指定扩展名的路径（.waypoints / .plan）：name 已带同后缀时先剥掉，
+    // 避免保存 "foo.plan" 变成 "foo_plan.plan"（sanitize 会把点替换成下划线）
+    QString filePathWithExt(const QString &droneKey, const QString &name,
+                            const QString &ext) const;
     void setMessage(bool ok, const QString &msg);
 
     QString m_lastMessage;

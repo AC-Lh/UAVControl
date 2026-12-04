@@ -49,8 +49,14 @@ TileDownloader::TileDownloader(QAbstractNetworkCache *sharedCache,
     // 公开 CDN，证书异常时以可用性优先，显式忽略并留日志
     connect(&m_nam, &QNetworkAccessManager::sslErrors, this,
             [](QNetworkReply *reply, const QList<QSslError> &errors) {
-        qWarning() << "[SSL] tile download cert issue ignored, errors ="
-                   << errors.count();
+        const QUrl url = reply->url();
+        if (!TileDownloader::sslErrorsIgnorable(url, errors)) {
+            qWarning() << "[SSL] tile cert refused for" << url.host()
+                       << (errors.isEmpty() ? QString()
+                                            : errors.first().errorString());
+            return;   // 不忽略 → 请求失败，走既有失败/重试路径
+        }
+        qWarning() << "[SSL] tile cert issue ignored for" << url.host();
         reply->ignoreSslErrors();
     });
     m_paceTimer.setSingleShot(true);
@@ -64,6 +70,50 @@ TileDownloader::TileDownloader(QAbstractNetworkCache *sharedCache,
     m_retryTimer.setSingleShot(true);
     connect(&m_retryTimer, &QTimer::timeout,
             this, &TileDownloader::downloadNext);
+
+    // 缓存占用分片扫描（S-37）：0ms 间隔的链式单发，每 tick 处理固定条目
+    m_sizeScanTimer.setInterval(0);
+    connect(&m_sizeScanTimer, &QTimer::timeout,
+            this, &TileDownloader::scanCacheSizeChunk);
+}
+
+bool TileDownloader::sslErrorsIgnorable(const QUrl &url,
+                                        const QList<QSslError> &errors)
+{
+    static const QStringList kHosts = {
+        QStringLiteral("autonavi.com"),
+        QStringLiteral("amap.com"),
+        QStringLiteral("bing.com"),
+        QStringLiteral("virtualearth.net"),
+        QStringLiteral("google.com"),
+        QStringLiteral("googleapis.com"),
+        QStringLiteral("gstatic.com"),
+        QStringLiteral("tianditu.gov.cn")
+    };
+    const QString host = url.host().toLower();
+    bool hostAllowed = false;
+    for (const QString &suffix : kHosts) {
+        if (host == suffix
+                || host.endsWith(QLatin1Char('.') + suffix)) {
+            hostAllowed = true;
+            break;
+        }
+    }
+    if (!hostAllowed) {
+        return false;
+    }
+    for (const QSslError &error : errors) {
+        switch (error.error()) {
+        case QSslError::CertificateExpired:
+        case QSslError::CertificateNotYetValid:
+        case QSslError::SelfSignedCertificate:
+        case QSslError::SelfSignedCertificateInChain:
+            break;   // 现场时间漂移/自签节点：可用性优先
+        default:
+            return false;   // 主机名不符、链被替换等：直接失败
+        }
+    }
+    return true;
 }
 
 TileDownloader::TileRange TileDownloader::rangeForRadius(double lat, double lon,
@@ -197,22 +247,58 @@ void TileDownloader::clearTileCache()
         m_nam.cache()->clear();
         qInfo() << "[Tiles] tile cache cleared by user";
     }
+    // 缓存清空后占用归零，进行中的统计作废（S-37）
+    m_sizeScanTimer.stop();
+    m_sizeIterator.reset();
+    m_sizeScanBytes = 0;
+    if (m_cacheSizeMb != 0) {
+        m_cacheSizeMb = 0;
+        emit cacheSizeMbChanged();
+    }
 }
 
 int TileDownloader::cacheSizeMB() const
 {
-    if (m_cacheDir.isEmpty())
-        return 0;
-    qint64 bytes = 0;
-    QDirIterator it(m_cacheDir, QDir::Files | QDir::NoDotAndDotDot,
-                    QDirIterator::Subdirectories);
-    // 必须先 next() 再取 fileInfo——只判 hasNext() 不推进迭代器，
-    // fileInfo() 永远返回同一条目 = 无限循环（设置页打开即冻结的根因）
-    while (it.hasNext()) {
-        it.next();
-        bytes += it.fileInfo().size();
+    // 保留同步接口的语义已改为"读最近结果"（见头文件）；真正统计走
+    // refreshCacheSize() 的分片扫描（S-37），打开设置页不再冻结主线程
+    return m_cacheSizeMb;
+}
+
+void TileDownloader::refreshCacheSize()
+{
+    if (!m_sizeIterator.isNull()) {
+        return;   // 已在统计：重复调用不重置进度
     }
-    return static_cast<int>(bytes / (1024 * 1024));
+    if (m_cacheDir.isEmpty()) {
+        m_cacheSizeMb = 0;
+        emit cacheSizeMbChanged();
+        return;
+    }
+    m_sizeScanBytes = 0;
+    m_sizeIterator.reset(new QDirIterator(
+        m_cacheDir, QDir::Files | QDir::NoDotAndDotDot,
+        QDirIterator::Subdirectories));
+    emit cacheSizeMbChanged();   // computing 状态变化
+    m_sizeScanTimer.start();
+}
+
+void TileDownloader::scanCacheSizeChunk()
+{
+    // 每 tick 2000 条：数万文件的目录分几十个事件循环切片完成，
+    // 单片耗时可忽略；迭代推进必须先 next() 再取 fileInfo()
+    const int kChunk = 2000;
+    for (int i = 0; i < kChunk && !m_sizeIterator.isNull()
+                         && m_sizeIterator->hasNext(); ++i) {
+        m_sizeIterator->next();
+        m_sizeScanBytes += m_sizeIterator->fileInfo().size();
+    }
+    if (!m_sizeIterator.isNull() && m_sizeIterator->hasNext()) {
+        return;
+    }
+    m_sizeIterator.reset();
+    m_sizeScanTimer.stop();
+    m_cacheSizeMb = static_cast<int>(m_sizeScanBytes / (1024 * 1024));
+    emit cacheSizeMbChanged();
 }
 
 void TileDownloader::downloadNext()
@@ -236,63 +322,86 @@ void TileDownloader::downloadNext()
             continue;
         }
 
-        QNetworkRequest request(url);
-        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                             QNetworkRequest::NoLessSafeRedirectPolicy);
-        QNetworkReply *reply = m_nam.get(request);
-        // Qt 5.12 无 QNetworkRequest::setTransferTimeout（5.15 才引入）：
-        // 自挂单发 QTimer 兜底，慢节点/半开连接 15s 后中止，走既有失败
-        // 重试路径。timer 挂 reply 上，reply 析构时一并销毁
-        QTimer *timeout = new QTimer(reply);
-        timeout->setSingleShot(true);
-        connect(timeout, &QTimer::timeout, reply, &QNetworkReply::abort);
-        timeout->start(15000);
-        connect(reply, &QNetworkReply::finished, this, [this, reply, url]() {
-            reply->deleteLater();
-            if (!m_downloading) {
-                return;   // 已取消：后续瓦片不再继续
-            }
-
-            // 内容校验：200 但非图片 = 服务端异常页 —— QNAM 已把它写进共享缓存，
-            // 必须立即 remove，否则显示层 PreferCache 命中即用、不重下，坏数据永久呈现。
-            const bool ok = reply->error() == QNetworkReply::NoError
-                && isTileContentOk(reply->header(QNetworkRequest::ContentTypeHeader)
-                                       .toString(),
-                                   reply->bytesAvailable());
-            if (!ok && reply->error() == QNetworkReply::NoError
-                && m_nam.cache()) {
-                m_nam.cache()->remove(url);
-            }
-
-            if (ok) {
-                m_retrying = false;
-                ++m_index;
-                emit progressChanged();
-                m_paceTimer.start();   // 固定 120ms 节流（interval 恒定）
-                return;
-            }
-
-            // 失败/坏内容：每瓦片重试 1 次（500ms 后，限流瞬时抖动多数能过），
-            // 重试仍失败计 failed 继续 —— 不阻塞队列。
-            if (!m_retrying) {
-                m_retrying = true;
-                m_retryTimer.start(500);   // 独立重试 timer，不污染节流间隔
-                return;   // m_index 不动：downloadNext 重发同一 job
-            }
-            m_retrying = false;
-            ++m_failed;
-            qWarning("[Tiles] tile failed z=%d x=%d y=%d err=%d ct=%s",
-                     m_queue.at(m_index).z, m_queue.at(m_index).x,
-                     m_queue.at(m_index).y, static_cast<int>(reply->error()),
-                     qPrintable(reply->header(QNetworkRequest::ContentTypeHeader)
-                                    .toString()));
-            ++m_index;
-            emit progressChanged();
-            m_paceTimer.start();
-        });
+        issueRequest(url);
         return;   // 异步：等回调驱动下一块
     }
 
+    finishIfDone();
+}
+
+void TileDownloader::issueRequest(const QUrl &url)
+{
+    QNetworkRequest request(url);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
+    QNetworkReply *reply = m_nam.get(request);
+    // Qt 5.12 无 QNetworkRequest::setTransferTimeout（5.15 才引入）：
+    // 自挂单发 QTimer 兜底，慢节点/半开连接 15s 后中止，走既有失败
+    // 重试路径。timer 挂 reply 上，reply 析构时一并销毁
+    QTimer *timeout = new QTimer(reply);
+    timeout->setSingleShot(true);
+    connect(timeout, &QTimer::timeout, reply, &QNetworkReply::abort);
+    timeout->start(15000);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, url]() {
+        handleReply(reply, url);
+    });
+}
+
+void TileDownloader::handleReply(QNetworkReply *reply, const QUrl &url)
+{
+    reply->deleteLater();
+    if (!m_downloading) {
+        return;   // 已取消：后续瓦片不再继续
+    }
+
+    // 内容校验：200 但非图片 = 服务端异常页 —— QNAM 已把它写进共享缓存，
+    // 必须立即 remove，否则显示层 PreferCache 命中即用、不重下，坏数据永久呈现。
+    bool ok = reply->error() == QNetworkReply::NoError
+        && isTileContentOk(reply->header(QNetworkRequest::ContentTypeHeader)
+                               .toString(),
+                           reply->bytesAvailable());
+    // 落盘校验（S-19）：网络成功 ≠ 写进磁盘。缓存目录不可写/磁盘满时
+    // QNetworkDiskCache 静默失败，界面却会显示"离线包已就绪"
+    if (ok && m_nam.cache() && !m_nam.cache()->metaData(url).isValid()) {
+        ok = false;
+        qWarning("[Tiles] cache write missed z=%d x=%d y=%d",
+                 m_queue.at(m_index).z, m_queue.at(m_index).x,
+                 m_queue.at(m_index).y);
+    }
+    if (!ok && reply->error() == QNetworkReply::NoError
+        && m_nam.cache()) {
+        m_nam.cache()->remove(url);
+    }
+
+    if (ok) {
+        m_retrying = false;
+        ++m_index;
+        emit progressChanged();
+        m_paceTimer.start();   // 固定 120ms 节流（interval 恒定）
+        return;
+    }
+
+    // 失败/坏内容：每瓦片重试 1 次（500ms 后，限流瞬时抖动多数能过），
+    // 重试仍失败计 failed 继续 —— 不阻塞队列。
+    if (!m_retrying) {
+        m_retrying = true;
+        m_retryTimer.start(500);   // 独立重试 timer，不污染节流间隔
+        return;   // m_index 不动：downloadNext 重发同一 job
+    }
+    m_retrying = false;
+    ++m_failed;
+    qWarning("[Tiles] tile failed z=%d x=%d y=%d err=%d ct=%s",
+             m_queue.at(m_index).z, m_queue.at(m_index).x,
+             m_queue.at(m_index).y, static_cast<int>(reply->error()),
+             qPrintable(reply->header(QNetworkRequest::ContentTypeHeader)
+                            .toString()));
+    ++m_index;
+    emit progressChanged();
+    m_paceTimer.start();
+}
+
+void TileDownloader::finishIfDone()
+{
     const bool cancelled = !m_downloading;
     m_downloading = false;
     emit progressChanged();

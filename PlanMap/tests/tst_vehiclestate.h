@@ -25,6 +25,9 @@ private slots:
     void navControllerOutputUpdatesTarget();
     void navigationTargetBecomesStale();
     void computesHomeDistanceAndBearing();
+    // Home 卡有效性的翻转必须发通知（2026-12-02 审查 S-01：原判据恒假）
+    void homeNavigationInvalidatesWhenPositionStale();
+    void zeroCoordinateHomePacketIsRejected();
     void staleAttitudeBecomesInvalid();
     void staleNavigationBecomesInvalid();
     void staleGpsBecomesInvalid();
@@ -37,6 +40,8 @@ private slots:
     void systemSensorsDistinguishHealthStates();
     // 空速有效性 = SYS_STATUS 差压位三有（无传感器时 VFR_HUD 恒报 0 不可信）
     void airspeedValidFollowsDifferentialPressureBits();
+    // 油门独立有效位（2026-10-29 THR 假读数修复）：仅 VFR_HUD 点亮 + 独立过期
+    void throttleValidTracksVfrHudOnly();
     void sysStatusBecomesStaleMarksSensorsUnknown();
     void ekfFlagsBecomeStale();
     void flightInformationUsesTakeoffTime();
@@ -44,8 +49,12 @@ private slots:
     void batteriesRemainSeparatedById();
     void batterySentinelsStayUnavailable();
     void sysStatusIsSingleBatteryFallback();
+    // 回退项的来源字段在 SYS_STATUS 更新，列表信号必须同发（S-12）
+    void sysStatusFallbackEmitsBatteriesChanged();
     void batteryCurrentUsesCentiampUnits();
     void gpsHdopSentinelIsUnavailable();
+    void twoDFixDoesNotValidateGps();
+    void statustextHistoryRetainsRecentMessages();
     void autopilotVersionDecodesFirmwareIdentity();
     // 动力遥测（2026-10-22 动力页签）：SERVO_OUTPUT_RAW + ESC_TELEMETRY_1_TO_4
     void servoAndEscTelemetryFeedMotors();

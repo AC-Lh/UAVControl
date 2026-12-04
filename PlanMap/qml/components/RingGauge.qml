@@ -11,8 +11,11 @@ import QtQuick 2.12
 //     CompassGauge 同款"满幅 Item 旋转、刻度钉项内 12 点"模式；数字放
 //     旋转子树外极坐标定位——旋转 Item 内再算绝对坐标会双重变换错位；
 //   · 指针/端点亮珠/轴帽：极坐标绑定随 percent 逐帧更新（仪表平滑既定
-//     模式；数值文字不动画——遥测数值不动）；
-//   · 中心三行：title（上）/ 主读数（中）/ 单位（下）。
+//     模式；数值文字不动画——遥测数值不动）；指针维持细针原样
+//     （2026-10-23 粗圆头短棒试过被用户否决，见指针块注释）；
+//   · 读数分档：3/4 环 title/主读数/单位下移进底部缺口（指针行程外）；
+//     全环与降级小盘居中——注意全环 + title 会被针穿过，调用点一律用
+//     3/4 环（2026-10-23 起全库统一）。
 //
 // 空间自适应：几何全按 min(width,height) 比例化（非正方形 item 保正圆）；
 // 降级阶梯——盘径 <112 隐藏刻度数字、端点珠与 title，<88 再隐藏小刻度
@@ -115,6 +118,49 @@ Item {
         fragmentShader: "qrc:/qml/shaders/ring.frag"
     }
 
+    // ==================== 环带圆柱明暗（2026-10-24 立体感）====================
+    // 光来自上方的管状着色假设：上半弧叠白、下半弧叠黑（低透明平色半弧
+    // 叠层，非渐变非发光）——叠在轨道与进度弧共同的环带几何上，让弧带
+    // 有圆柱体积感；画在光晕之上、刻度之下。
+    ShaderEffect {
+        anchors.fill: parent
+        property real percent: 1
+        property color arcColor: "#26FFFFFF"
+        property color trackColor: "transparent"
+        property real ringWidth: 0.0915
+        property real span: 0.5
+        property real uStart: 0.75
+        property point uCenter: Qt.point(0.5, 0.5)
+        property size uSizePx: Qt.size(width, height)
+        property real uRingR: root._ringR
+        fragmentShader: "qrc:/qml/shaders/ring.frag"
+    }
+    ShaderEffect {
+        anchors.fill: parent
+        property real percent: 1
+        property color arcColor: "#44000000"
+        property color trackColor: "transparent"
+        property real ringWidth: 0.0915
+        property real span: 0.5
+        property real uStart: 0.25
+        property point uCenter: Qt.point(0.5, 0.5)
+        property size uSizePx: Qt.size(width, height)
+        property real uRingR: root._ringR
+        fragmentShader: "qrc:/qml/shaders/ring.frag"
+    }
+
+    // ==================== 矢量层超采样（2026-10-24 丝滑边线）====================
+    // 旋转细矩形（刻度/指针）即使整窗 8x MSAA，边缘 AA 渐变也只有 ~1px，
+    // 高倍放大呈阶梯（用户反馈"边线不丝滑"）。本层按 2x 纹理渲染 + 线性
+    // 降采样：细线以 2 倍几何精度光栅、边缘渐变翻倍。弧带（shader
+    // smoothstep 自带 AA）与读数文字留在层外保持原生锐度。每表一块
+    // ~300² FBO，GPU 开销可忽略；指针逐帧动画时层随子树重绘，同为 GPU pass。
+    Item {
+        anchors.fill: parent
+        layer.enabled: true
+        layer.smooth: true
+        layer.textureSize: Qt.size(Math.ceil(width) * 2, Math.ceil(height) * 2)
+
     // ==================== 主刻度线 + 数字 ====================
     Repeater {
         model: root._tickSteps + 1
@@ -172,6 +218,9 @@ Item {
     }
 
     // ==================== 指针（绕盘心旋转）====================
+    // 2026-10-23 曾按用户参考图改粗圆头短棒，用户看实机后要求退回细针
+    // 原样（重叠已由读数下移进 3/4 环缺口解决，与针形无关）——粗棒方案
+    // 已否决，勿再引入。
     Item {
         anchors.fill: parent
         visible: root.valid
@@ -198,7 +247,7 @@ Item {
         border.width: 2
     }
 
-    // ==================== 轴帽（外圈描边帽 + 中心点）====================
+    // ==================== 轴帽（外圈描边帽 + 中心点，2026-10-23 随指针退回原样）====================
     Rectangle {
         visible: root.valid
         x: root._cx - root._m * 0.055
@@ -215,6 +264,7 @@ Item {
         width: root._m * 0.045; height: width; radius: width / 2
         color: root.arcColor
     }
+    }   // 超采样层结束（刻度/指针/珠/帽）
 
     // ==================== 读数布局（分档，2026-10-22 用户定稿数值放底部）====
     // 完整档 3/4 环（缺口朝下）：title 落轴帽下方（参考件 0.60H 位），
