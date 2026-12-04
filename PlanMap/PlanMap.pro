@@ -70,6 +70,8 @@ HEADERS += \
     src/control/visionlink.h \
     src/control/rcinput.h \
     src/core/chartexporter.h \
+    src/core/apppaths.h \
+    src/core/alertsound.h \
     src/core/framelesshelper.h \
     src/core/systemtheme.h \
     src/core/vehiclestate.h \
@@ -78,6 +80,7 @@ HEADERS += \
     src/mission/geometryfilehandler.h \
     src/mission/missionfile.h \
     src/video/avdecoder.h \
+    src/video/clocksync.h \
     src/video/playbackcontroller.h \
     src/video/rtpdepacketizer.h \
     src/video/rtpsession.h \
@@ -99,6 +102,8 @@ SOURCES += \
     src/control/visionlink.cpp \
     src/control/rcinput.cpp \
     src/core/chartexporter.cpp \
+    src/core/apppaths.cpp \
+    src/core/alertsound.cpp \
     src/core/framelesshelper.cpp \
     src/core/systemtheme.cpp \
     src/core/vehiclestate.cpp \
@@ -107,6 +112,7 @@ SOURCES += \
     src/mission/geometryfilehandler.cpp \
     src/mission/missionfile.cpp \
     src/video/avdecoder.cpp \
+    src/video/clocksync.cpp \
     src/video/playbackcontroller.cpp \
     src/video/rtpdepacketizer.cpp \
     src/video/rtpsession.cpp \
@@ -124,6 +130,8 @@ LIBS += -ldwmapi
 # 遥控器/手柄输入（rcinput）：WinMM 的 joyGetPosEx 读 HID 摇杆（RC 发射机
 # USB 摇杆模式），XInput 走 LoadLibrary 动态加载，不在这里链接。
 win32:LIBS += -lwinmm
+# 链路页网络 RTT（ICMP echo，LinkManager）
+win32:LIBS += -liphlpapi -lws2_32
 
 win32:RC_FILE = PlanMap.rc
 

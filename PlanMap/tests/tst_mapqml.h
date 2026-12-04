@@ -25,6 +25,9 @@ private slots:
     // 单实例换父（videoHost/leftPanel/contentItem 三挂载点）、阈值起拖、
     // 松手命中判定、回停靠动画、互换/全屏归位守卫、投放区高亮。
     void videoFloatContractIsPresent();
+    // G1/G4/G5 可用性契约（2026-12-03）：主界面图传预设快切（纯动作）+
+    // 顶栏视觉状态 chip（点击聚焦控制区）+ 图传画面质量角标常显。
+    void videoQuickSwitchContractIsPresent();
     // P2 双主题：Theme 单例运行时验证（实例化 + 切换 + 插值）。
     // 文本契约测试抓不住运行时错误（Behavior on QtObject、Qt.color()
     // 解析、mix() 绑定求值），这里用最小探针真加载一次。
@@ -36,6 +39,12 @@ private slots:
     // 文本契约验证不了绑定求值与函数体（stub 注入、跨对象调用、
     // Theme 联动），这里用最小探针真加载一次。
     void settingsPageLoadsAndApplies();
+    // ARCH-02：新组件运行时探针（属性/信号/方法真实存在，替代纯文本断言）
+    void newComponentsRuntimeProbe();
+    // UX-ER-04：参数写入软校验 + 批量回执（类型域/名称规则/回执状态）
+    void paramRangeReceiptContractIsPresent();
+    // UX-MI-04 + UX-EM-04：关键读数变化闪 + 可配声音提示（默认仅致命）
+    void alarmFeedbackContractIsPresent();
     // P1 评审修复契约：安全信息呈现。全屏安全条 / 致命告警分级脉冲知悉 /
     // Canvas 仪表与图表读屏语义——三类 P1 的回归守护。
     void p1SafetyPresentationContractIsPresent();

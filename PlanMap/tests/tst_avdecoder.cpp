@@ -3,6 +3,8 @@
 #include "../src/video/avdecoder.h"
 
 #include <QtTest>
+#include <QBuffer>
+#include <QImage>
 
 void TestAvDecoder::openGateDependsOnLibrary()
 {
@@ -141,6 +143,30 @@ void TestAvDecoder::garbageFramesDoNotKillDecoder()
     QVERIFY(decoder.isOpen());
     QVERIFY(errSpy.count() > 0 || true); // 错误可发生但必须存活
     decoder.close();
+}
+
+void TestAvDecoder::mjpegRoundTrip()
+{
+    // 与 Pi 路B 同形态：一个完整 JPEG = 一个报文，无容器
+    QImage src(64, 48, QImage::Format_RGB888);
+    src.fill(Qt::darkGreen);
+    QByteArray jpeg;
+    QBuffer buffer(&jpeg);
+    QVERIFY(buffer.open(QIODevice::WriteOnly));
+    QVERIFY(src.save(&buffer, "JPEG"));
+    buffer.close();
+    QVERIFY(!jpeg.isEmpty());
+
+    AvDecoder decoder;
+    QString error;
+    QVERIFY2(decoder.open(AvDecoder::MJPEG, QByteArray(), &error),
+             qPrintable(error));
+    QSignalSpy frameSpy(&decoder, &AvDecoder::videoFrame);
+    decoder.feed(jpeg, 0);
+    QTRY_VERIFY_WITH_TIMEOUT(frameSpy.count() >= 1, 3000);
+    const QImage image = frameSpy.first().at(0).value<QImage>();
+    QCOMPARE(image.width(), 64);
+    QCOMPARE(image.height(), 48);
 }
 
 #endif // HAVE_FFMPEG

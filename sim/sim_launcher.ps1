@@ -1,4 +1,4 @@
-﻿param(
+﻿﻿﻿﻿param(
     [ValidateSet("start", "stop", "vision")]
     [string]$Mode = "start"
 )

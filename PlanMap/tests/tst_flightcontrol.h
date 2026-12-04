@@ -18,6 +18,7 @@ private slots:
     void rtlRequiresGpsAndHome();
     void rtlUsesRetainedHomePosition();
     void landRequiresArmedVehicle();
+    void setHomeRequiresDisarmedGpsAndValidCoordinates();
     void availableModesAreRestrictedToApprovedCopterModes();
     void setModeSendsAcknowledgedCommand();
     void setModeAutoSendsCustomModeThree();

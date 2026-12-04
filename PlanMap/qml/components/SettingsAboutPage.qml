@@ -8,6 +8,10 @@ import QtQuick.Layouts 1.12
 Flickable {
     id: root
     clip: true
+    // UX-ER-01：重新运行首次接入向导（main.qml 注入）
+    property var rerunOnboarding: null
+    // UX-ER-08：一键诊断包导出（main.qml 注入；脱敏 JSON，不含坐标/图像/地址）
+    property var exportDiagnostics: null
     contentWidth: width
     contentHeight: aboutCol.implicitHeight
     boundsBehavior: Flickable.StopAtBounds
@@ -29,6 +33,56 @@ Flickable {
                 font.pixelSize: Theme.fontBody; color: Theme.textSecondary
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spaceSM
+
+            Text { text: "接入向导"; font.pixelSize: Theme.fontHeading; font.bold: true
+                   color: Theme.textPrimary }
+            Text {
+                text: "三步重新走一遍设备地址 → 图传试连 → 心跳/预检确认；不修改已保存的预设与标定。"
+                font.pixelSize: Theme.fontBody; color: Theme.textSecondary
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            ActionButton {
+                text: "重新运行首次接入向导"
+                implicitHeight: Math.round(28 * Theme.screenScale)
+                font.pixelSize: Theme.fontBody
+                Layout.preferredWidth: Math.round(200 * Theme.screenScale)
+                baseColor: Theme.accentDeep
+                pressedColor: Theme.accent
+                enabled: root.rerunOnboarding !== null
+                onClicked: if (root.rerunOnboarding) root.rerunOnboarding()
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spaceSM
+
+            Text { text: "诊断包"; font.pixelSize: Theme.fontHeading; font.bold: true
+                   color: Theme.textPrimary }
+            Text {
+                text: "导出当前连接/图传/视觉/飞控状态与最近消息（脱敏 JSON，"
+                      + "不含坐标轨迹、图像、设备地址与图传凭据），用于远程排障。"
+                      + "文件保存在「文档 / PlanMap / diagnostics_时间戳.json」。"
+                font.pixelSize: Theme.fontBody; color: Theme.textSecondary
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            ActionButton {
+                text: "导出诊断包"
+                implicitHeight: Math.round(28 * Theme.screenScale)
+                font.pixelSize: Theme.fontBody
+                Layout.preferredWidth: Math.round(160 * Theme.screenScale)
+                baseColor: Theme.accentDeep
+                pressedColor: Theme.accent
+                enabled: root.exportDiagnostics !== null
+                onClicked: if (root.exportDiagnostics) root.exportDiagnostics()
             }
         }
 

@@ -113,7 +113,6 @@ private:
     void beginPending(const QString &label, uint16_t command);
     void finishSuccess(const QString &message);
     void finishFailure(const QString &message);
-    QString commandResultText(uint8_t result) const;
     QString guidedModeHint() const;
     void stopOrbitIfNeeded();
     void watchCurrentVehicle();

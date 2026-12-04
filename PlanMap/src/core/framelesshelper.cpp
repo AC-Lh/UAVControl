@@ -55,72 +55,84 @@ bool FramelessHelper::nativeEventFilter(const QByteArray &eventType,
         return false;
 
     switch (msg->message) {
-    case WM_NCCALCSIZE: {
-        // wParam==TRUE：系统请求重算非客户区。返回 0 让客户区占满整个
-        // 窗口矩形——系统标题栏与边框不占空间（视觉由 QML 自绘）。
-        // 最大化时 Windows 会把窗口撑出屏幕一圈边框厚度，把客户区缩回
-        // 屏幕内，否则最大化后四周内容被裁掉约 8px。
-        if (msg->wParam != TRUE)
-            return false;
-
-        if (IsZoomed(msg->hwnd)) {
-            const int frameX = GetSystemMetrics(SM_CXSIZEFRAME)
-                             + GetSystemMetrics(SM_CXPADDEDBORDER);
-            const int frameY = GetSystemMetrics(SM_CYSIZEFRAME)
-                             + GetSystemMetrics(SM_CXPADDEDBORDER);
-            auto *rc = reinterpret_cast<RECT *>(msg->lParam);
-            rc->left += frameX;
-            rc->top += frameY;
-            rc->right -= frameX;
-            rc->bottom -= frameY;
-        }
-        *result = 0;
-        return true;
-    }
-    case WM_NCHITTEST: {
-        // lParam 是屏幕物理像素；Qt 几何是逻辑像素（manifest dpiAware
-        // + AA_EnableHighDpiScaling），按 devicePixelRatio 归一后比较。
-        const qreal dpr = m_window->devicePixelRatio();
-        if (dpr <= 0)
-            return false;
-        const QPointF logicalScreen(GET_X_LPARAM(msg->lParam) / dpr,
-                                    GET_Y_LPARAM(msg->lParam) / dpr);
-        const QPointF rel = logicalScreen
-                            - QPointF(m_window->x(), m_window->y());
-        const qreal w = m_window->width();
-        const qreal h = m_window->height();
-        const bool maximized =
-            (m_window->windowStates() & Qt::WindowMaximized) != 0;
-
-        // 边缘 8 向缩放（最大化时交给系统，不再手动给边缘命中）
-        if (!maximized) {
-            const qreal b = m_resizeBorder;
-            const bool nearL = rel.x() < b;
-            const bool nearR = rel.x() > w - b;
-            const bool nearT = rel.y() < b;
-            const bool nearB = rel.y() > h - b;
-            if (nearT && nearL)      { *result = HTTOPLEFT;     return true; }
-            if (nearT && nearR)      { *result = HTTOPRIGHT;    return true; }
-            if (nearB && nearL)      { *result = HTBOTTOMLEFT;  return true; }
-            if (nearB && nearR)      { *result = HTBOTTOMRIGHT; return true; }
-            if (nearL)               { *result = HTLEFT;        return true; }
-            if (nearR)               { *result = HTRIGHT;       return true; }
-            if (nearT)               { *result = HTTOP;         return true; }
-            if (nearB)               { *result = HTBOTTOM;      return true; }
-        }
-
-        // 标题栏拖动区：顶栏高度内、左右端排除区之外（左端豁免覆盖
-        // 设置页"‹ 返回"等落在窗口左上角的可交互按钮）。
-        // HTCAPTION 让系统接管：拖动移动、双击最大化/还原、贴边分屏
-        // 全部原生，最大化时拖动=系统级还原跟随。
-        if (rel.y() < m_titleBarHeight && rel.x() < w - m_excludeRight
-                && rel.x() >= m_excludeLeft) {
-            *result = HTCAPTION;
-            return true;
-        }
-        return false;   // 其余区域 HTCLIENT，QML 正常收鼠标
-    }
+    case WM_NCCALCSIZE:
+        return onNcCalcSize(message, result);
+    case WM_NCHITTEST:
+        return onNcHitTest(message, result);
     default:
         return false;
     }
+}
+
+// 非客户区重算：返回 0 让客户区占满整个窗口矩形（系统标题栏与边框不占
+// 空间，视觉由 QML 自绘）。最大化时把客户区缩回屏幕内，否则四周内容被裁
+// 掉约 8px。逻辑与拆分前逐行一致。
+bool FramelessHelper::onNcCalcSize(void *message, long *result)
+{
+    MSG *msg = static_cast<MSG *>(message);
+    // wParam==TRUE：系统请求重算非客户区。
+    if (msg->wParam != TRUE)
+        return false;
+
+    if (IsZoomed(msg->hwnd)) {
+        const int frameX = GetSystemMetrics(SM_CXSIZEFRAME)
+                         + GetSystemMetrics(SM_CXPADDEDBORDER);
+        const int frameY = GetSystemMetrics(SM_CYSIZEFRAME)
+                         + GetSystemMetrics(SM_CXPADDEDBORDER);
+        auto *rc = reinterpret_cast<RECT *>(msg->lParam);
+        rc->left += frameX;
+        rc->top += frameY;
+        rc->right -= frameX;
+        rc->bottom -= frameY;
+    }
+    *result = 0;
+    return true;
+}
+
+// 命中测试：边缘 8 向缩放 + 标题栏拖动区（HTCAPTION），右端窗口控制按钮
+// 与左端豁免带除外。逻辑与拆分前逐行一致。
+bool FramelessHelper::onNcHitTest(void *message, long *result)
+{
+    MSG *msg = static_cast<MSG *>(message);
+    // lParam 是屏幕物理像素；Qt 几何是逻辑像素（manifest dpiAware
+    // + AA_EnableHighDpiScaling），按 devicePixelRatio 归一后比较。
+    const qreal dpr = m_window->devicePixelRatio();
+    if (dpr <= 0)
+        return false;
+    const QPointF logicalScreen(GET_X_LPARAM(msg->lParam) / dpr,
+                                GET_Y_LPARAM(msg->lParam) / dpr);
+    const QPointF rel = logicalScreen
+                        - QPointF(m_window->x(), m_window->y());
+    const qreal w = m_window->width();
+    const qreal h = m_window->height();
+    const bool maximized =
+        (m_window->windowStates() & Qt::WindowMaximized) != 0;
+
+    // 边缘 8 向缩放（最大化时交给系统，不再手动给边缘命中）
+    if (!maximized) {
+        const qreal b = m_resizeBorder;
+        const bool nearL = rel.x() < b;
+        const bool nearR = rel.x() > w - b;
+        const bool nearT = rel.y() < b;
+        const bool nearB = rel.y() > h - b;
+        if (nearT && nearL)      { *result = HTTOPLEFT;     return true; }
+        if (nearT && nearR)      { *result = HTTOPRIGHT;    return true; }
+        if (nearB && nearL)      { *result = HTBOTTOMLEFT;  return true; }
+        if (nearB && nearR)      { *result = HTBOTTOMRIGHT; return true; }
+        if (nearL)               { *result = HTLEFT;        return true; }
+        if (nearR)               { *result = HTRIGHT;       return true; }
+        if (nearT)               { *result = HTTOP;         return true; }
+        if (nearB)               { *result = HTBOTTOM;      return true; }
+    }
+
+    // 标题栏拖动区：顶栏高度内、左右端排除区之外（左端豁免覆盖
+    // 设置页"‹ 返回"等落在窗口左上角的可交互按钮）。
+    // HTCAPTION 让系统接管：拖动移动、双击最大化/还原、贴边分屏
+    // 全部原生，最大化时拖动=系统级还原跟随。
+    if (rel.y() < m_titleBarHeight && rel.x() < w - m_excludeRight
+            && rel.x() >= m_excludeLeft) {
+        *result = HTCAPTION;
+        return true;
+    }
+    return false;   // 其余区域 HTCLIENT，QML 正常收鼠标
 }

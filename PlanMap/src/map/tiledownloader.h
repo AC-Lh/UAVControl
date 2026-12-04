@@ -11,6 +11,8 @@
 #include <QUrl>
 #include <QVector>
 
+class QNetworkReply;
+
 // 瓦片离线包预下载器。
 //
 // 背景：地图缓存是"浏览即落盘"（TileCacheAccessManager 强制 PreferCache），
@@ -114,6 +116,13 @@ private slots:
 
 private:
     QUrl tileUrl(int zoom, int x, int y, bool satellite) const;
+    // ---- 下载循环的三段（R13 2026-12-03 拆分，节奏/信号频率不变）----
+    // 发请求（含 15s 单发超时兜底）并挂 finished 回调
+    void issueRequest(const QUrl &url);
+    // finished 回调的全部处理：内容/落盘校验 → 成功推进 → 重试 → 失败计数
+    void handleReply(QNetworkReply *reply, const QUrl &url);
+    // 队列耗尽时收口（finished 信号与日志）
+    void finishIfDone();
 
     QNetworkAccessManager m_nam;
     QTimer m_paceTimer;

@@ -56,6 +56,7 @@ Rectangle {
         font.pixelSize: Math.round(15 * Theme.screenScale)
         text: root.iconType === "gear" ? "\uE713"
             : root.iconType === "power" ? "\uE7E8"
+            : root.iconType === "link" ? "\uE71B"
             : "\uE8BD"   // 消息中心（Segoe MDL2 Message）
         color: hover.pressed || hover.containsMouse ? Theme.textPrimary : Theme.textSoft
         Behavior on color { ColorAnimation { duration: 90 } }

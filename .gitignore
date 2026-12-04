@@ -39,14 +39,24 @@ CX577X-KQ-1W-0606-P21A2B 产品使用手册 V1.0.0.pdf
 
 # ---- 临时诊断输出 ----
 lint_main.txt
+qmllint-*.txt
+
+# ---- 根目录草稿/接收目录（MAINT-06 仓库卫生：本地过程产物不入库）----
+/draft_*/
+/地面接收/
 
 # 说明（2026-11-30）：sim/ 必须入库——新人复现依赖 sim/*.sh 与 sim/gazebo
 #（iris_vision.sdf + landing_pad_dual）。本地运行产物另行忽略。
 sim/__pycache__/
 sim/_hover.py
+pi/__pycache__/
+tests/__pycache__/
 
 # ---- 本地拷贝（Pi 端真机版已收编到 pi/，避免两份真相）----
 Pi_机上/
+
+# ---- 生成物（标签打印 PDF/预览图，脚本入库、产物不入库）----
+tools/tag_print/out/
 
 # ---- 本地临时素材（截图/日志/打包产物，不入库）----
 _snap*.jpg

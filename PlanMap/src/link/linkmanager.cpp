@@ -1,3 +1,10 @@
+#ifdef _WIN32
+// winsock2 必须先于 windows.h（Qt 头可能间接包含），否则 winsock 冲突
+#include <winsock2.h>
+#include <iphlpapi.h>
+#include <icmpapi.h>
+#endif
+
 #include "linkmanager.h"
 
 #include "mavlinklink.h"
@@ -7,6 +14,71 @@
 LinkManager::LinkManager(QObject *parent)
     : QObject(parent)
 {
+    // 网络 RTT：2s 一次 ICMP echo，只作用于已连接的主链路
+    m_rttTimer.setInterval(2000);
+    connect(&m_rttTimer, &QTimer::timeout, this, &LinkManager::updateRtt);
+    m_rttTimer.start();
+    updateRtt();
+
+    // UX-ER-05：断链透明重连（1s 倒计时，3s 一次重启，最多 10 次）
+    m_reconnectTimer.setInterval(1000);
+    connect(&m_reconnectTimer, &QTimer::timeout,
+            this, &LinkManager::onReconnectTick);
+    m_recoveredTimer.setSingleShot(true);
+    m_recoveredTimer.setInterval(3000);
+    connect(&m_recoveredTimer, &QTimer::timeout, this, [this]() {
+        m_reconnectRecovered = false;
+        emit linkStatesChanged();
+    });
+    connect(this, &LinkManager::linkStatesChanged,
+            this, &LinkManager::updateReconnectState);
+}
+
+int LinkManager::pingOnce(const QString &host, int timeoutMs)
+{
+#ifdef _WIN32
+    HANDLE h = IcmpCreateFile();
+    if (h == INVALID_HANDLE_VALUE)
+        return -1;
+    IPAddr addr = inet_addr(host.toLatin1().constData());
+    if (addr == INADDR_NONE) {
+        IcmpCloseHandle(h);
+        return -1;
+    }
+    char payload[32] = {0};
+    char reply[sizeof(ICMP_ECHO_REPLY) + sizeof(payload) + 8] = {0};
+    const DWORD n = IcmpSendEcho(h, addr, payload, sizeof(payload), nullptr,
+                                 reply, sizeof(reply), DWORD(timeoutMs));
+    int rtt = -1;
+    if (n > 0) {
+        auto *echo = reinterpret_cast<ICMP_ECHO_REPLY *>(reply);
+        if (echo->Status == IP_SUCCESS)
+            rtt = int(echo->RoundTripTime);
+    }
+    IcmpCloseHandle(h);
+    return rtt;
+#else
+    Q_UNUSED(host)
+    Q_UNUSED(timeoutMs)
+    return -1;
+#endif
+}
+
+void LinkManager::updateRtt()
+{
+    int rtt = -1;
+    MavlinkLink *link = primaryLink();
+    if (link && link->linkState() == MavlinkLink::Connected) {
+        const QString peer = link->peerText();
+        const int sep = peer.lastIndexOf(QLatin1Char(':'));
+        const QString host = sep > 0 ? peer.left(sep) : peer;
+        if (!host.isEmpty() && host != QStringLiteral("—"))
+            rtt = pingOnce(host, 1000);
+    }
+    if (rtt != m_rttMs) {
+        m_rttMs = rtt;
+        emit rttChanged();
+    }
 }
 
 LinkManager::~LinkManager()
@@ -157,6 +229,58 @@ void LinkManager::restartAll()
     emit linkStatesChanged();
 }
 
+// UX-ER-05：Lost（3）时进入透明重连；Connected（2）时收口并显示 3s 恢复提示。
+// 只在 Lost 触发，Bound（1）不触发——正常监听不是故障。
+void LinkManager::updateReconnectState()
+{
+    if (m_inReconnectUpdate)
+        return;
+    m_inReconnectUpdate = true;
+    const int s = linkState();
+    if (s == 2) {
+        if (m_reconnectAttempt > 0 || m_reconnectTimer.isActive()) {
+            m_reconnectAttempt = 0;
+            m_reconnectCountdown = 0;
+            m_reconnectTimer.stop();
+            m_reconnectRecovered = true;
+            m_recoveredTimer.start();
+            emit linkStatesChanged();
+        }
+    } else if (s == 3 && m_reconnectAttempt == 0) {
+        m_reconnectAttempt = 1;
+        m_reconnectCountdown = 3;
+        m_reconnectTimer.start();
+        emit linkStatesChanged();
+    }
+    m_inReconnectUpdate = false;
+}
+
+void LinkManager::onReconnectTick()
+{
+    if (linkState() == 2) {
+        updateReconnectState();
+        return;
+    }
+    if (m_reconnectAttempt >= 10) {
+        m_reconnectTimer.stop();
+        m_reconnectAttempt = 0;
+        m_reconnectCountdown = 0;
+        emit linkStatesChanged();
+        return;
+    }
+    if (m_reconnectCountdown > 0) {
+        --m_reconnectCountdown;
+        if (m_reconnectCountdown > 0) {
+            emit linkStatesChanged();
+            return;
+        }
+    }
+    restartAll();
+    ++m_reconnectAttempt;
+    m_reconnectCountdown = 3;
+    emit linkStatesChanged();
+}
+
 QVariantList LinkManager::setUdpSourceWhitelist(const QStringList &addrs)
 {
     // 归一去重（保持输入顺序）：MavlinkLink 侧还会忽略无效项，但无效项
@@ -273,10 +397,10 @@ MavlinkLink *LinkManager::primaryLink() const
 
 QVariantList LinkManager::availableSerialPorts() const
 {
-    // 串口枚举走主链路（MavlinkLink::availableSerialPorts）；多链路串口
-    // 枚举待后续。无链路时返回空表
-    MavlinkLink *primary = primaryLink();
-    return primary ? primary->availableSerialPorts() : QVariantList();
+    // 串口枚举不依赖链路对象：UDP 建链失败/纯串口首配时也必须能列出端口。
+    // 旧实现经 primaryLink() 转发，无链路即回空表；"多链路串口枚举待后续"
+    // 的注释在恒单机化（2026-11-12）后也已失效。
+    return MavlinkLink::enumerateSerialPorts();
 }
 
 MavlinkLink *LinkManager::linkById(const QString &id) const

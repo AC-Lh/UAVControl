@@ -3,6 +3,7 @@
 #include "../core/vehiclestate.h"
 #include "../core/vehicleregistry.h"
 #include "../link/mavlinklink.h"
+#include "../link/mavlinkmsgutils.h"
 
 MissionControl::MissionControl(LinkManager *links, VehicleRegistry *registry,
                                bool enabled, QObject *parent)
@@ -422,8 +423,8 @@ void MissionControl::sendRequestInt(uint16_t seq)
 void MissionControl::handleMessage(const mavlink_message_t &message)
 {
     if (!m_busy
-        || message.sysid != m_targetSysid
-        || message.compid != m_targetComponent) {
+        || !MavlinkMsgUtils::fromTarget(message, m_targetSysid,
+                                        m_targetComponent)) {
         return;
     }
 
@@ -437,7 +438,7 @@ void MissionControl::handleMessage(const mavlink_message_t &message)
                 finishCommandSuccess();
             } else {
                 finishFailure(QStringLiteral("任务清除被飞控拒绝：%1")
-                                  .arg(missionAckText(ack.type)));
+                                  .arg(MavlinkMsgUtils::missionAckText(ack.type)));
             }
         }
     } else if (m_direction == Direction::Command) {
@@ -491,7 +492,7 @@ void MissionControl::handleMessage(const mavlink_message_t &message)
                                   .arg(m_items.size() - 1));
             } else {
                 finishFailure(QStringLiteral("任务上传被飞控拒绝：%1")
-                                  .arg(missionAckText(ack.type)));
+                                  .arg(MavlinkMsgUtils::missionAckText(ack.type)));
             }
         }
     }
@@ -578,7 +579,7 @@ void MissionControl::handleDownloadMessage(const mavlink_message_t &message)
             finishDownloadAccepted();
         } else {
             finishFailure(QStringLiteral("任务下载被飞控拒绝：%1")
-                              .arg(missionAckText(ack.type)));
+                              .arg(MavlinkMsgUtils::missionAckText(ack.type)));
         }
     }
 }
@@ -786,22 +787,4 @@ void MissionControl::finishDownloadSuccess(const QString &message,
     m_statusText = message;
     emit stateChanged();
     emit missionDownloaded(waypoints);
-}
-
-QString MissionControl::missionAckText(uint8_t type) const
-{
-    switch (type) {
-    case MAV_MISSION_ERROR:
-        return QStringLiteral("通用错误");
-    case MAV_MISSION_UNSUPPORTED_FRAME:
-        return QStringLiteral("坐标系不受支持");
-    case MAV_MISSION_UNSUPPORTED:
-        return QStringLiteral("命令不受支持");
-    case MAV_MISSION_NO_SPACE:
-        return QStringLiteral("飞控存储空间不足");
-    case MAV_MISSION_INVALID:
-        return QStringLiteral("任务项内容无效");
-    default:
-        return QStringLiteral("错误码 %1").arg(type);
-    }
 }

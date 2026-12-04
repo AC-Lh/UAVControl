@@ -1,10 +1,9 @@
 #include "playbackcontroller.h"
 
 #include "avdecoder.h"
+#include "../core/apppaths.h"
 
-#include <QDir>
 #include <QQuickImageProvider>
-#include <QStandardPaths>
 
 #ifdef HAVE_FFMPEG
 extern "C" {
@@ -18,9 +17,7 @@ namespace {
 
 QString recordingsDir()
 {
-    const QString base = QStandardPaths::writableLocation(
-        QStandardPaths::MoviesLocation);
-    return base + QStringLiteral("/PlanMap/recordings");
+    return AppPaths::recordingsDir();
 }
 
 // 录像回放的帧供给器（与 VideoImageProvider 同模式：QML Image 每

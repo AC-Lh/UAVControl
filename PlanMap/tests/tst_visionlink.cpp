@@ -60,6 +60,7 @@ void TestVisionLink::returnDockingSendsReturnCommand()
     link.startReturnDocking();
     QCOMPARE(harness.readLine(), QStringLiteral("RETURN"));
     QVERIFY(link.lastMessage().contains(QStringLiteral("返航入槽")));
+    QVERIFY(link.taskActive());
 }
 
 void TestVisionLink::startAndAbortSendProtocolLines()
@@ -70,8 +71,11 @@ void TestVisionLink::startAndAbortSendProtocolLines()
 
     link.startVisionLanding();
     QCOMPARE(harness.readLine(), QStringLiteral("START"));
+    QVERIFY(link.taskActive());
     link.abortVision();
     QCOMPARE(harness.readLine(), QStringLiteral("ABORT"));
+    // 中止等待伴飞端 DONE 收口，任务态保持到 DONE（按钮不应提前消失）
+    QVERIFY(link.taskActive());
 }
 
 void TestVisionLink::offlineAbortIsQueuedAndResentOnReconnect()
@@ -87,6 +91,8 @@ void TestVisionLink::offlineAbortIsQueuedAndResentOnReconnect()
 
     link.abortVision();
     QVERIFY(link.lastMessage().contains(QStringLiteral("未连接")));
+    // 未开始过任务：离线中止只入队，不应把任务态误置为进行中
+    QVERIFY(!link.taskActive());
 
     harness.accept(link);
     QTRY_VERIFY_WITH_TIMEOUT(harness.peer->bytesAvailable() > 0, 3000);

@@ -94,10 +94,18 @@ void TestVideoRecorder::directWriteAppendsPacketsAndManagesList()
     QVERIFY(list.at(0).toMap().value("sizeBytes").toLongLong() == 188 * 3);
     QVERIFY(!list.at(0).toMap().value("sizeText").toString().isEmpty());
     QVERIFY(!list.at(0).toMap().value("modifiedText").toString().isEmpty());
+    // UX-EF-08：本次飞行分段筛选依赖 epoch 毫秒
+    QVERIFY(list.at(0).toMap().value("modifiedMs").toLongLong() > 0);
 
-    // 删除 + 防路径穿越
-    QVERIFY(rec.removeRecording(list.at(0).toMap().value("name").toString()));
+    // 删除 + 防路径穿越（UX-ER-07：删除进回收站，可撤销）
+    const QString recordedName = list.at(0).toMap().value("name").toString();
+    QVERIFY(rec.removeRecording(recordedName));
     QVERIFY(rec.listRecordings().isEmpty());
+    QVERIFY(rec.restoreRecording(recordedName));
+    QCOMPARE(rec.listRecordings().size(), 1);
+    QVERIFY(rec.removeRecording(recordedName));
+    QVERIFY(rec.listRecordings().isEmpty());
+    QVERIFY(!rec.restoreRecording(QStringLiteral("../evil.ts")));
     QVERIFY(!rec.removeRecording(QStringLiteral("../evil.ts")));
     QVERIFY(!rec.removeRecording(QStringLiteral("a\\b.ts")));
     QVERIFY(!rec.removeRecording(QString()));

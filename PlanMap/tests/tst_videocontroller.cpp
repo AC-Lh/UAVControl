@@ -122,6 +122,19 @@ void TestVideoController::udpUrlUsesDirectReceiver()
     controller.stop();
 }
 
+// ER-02：失败分类由 C++ 单点给出，QML 只按 kind 展示建议。
+// 这里只锚定不依赖网络/FFmpeg 的 url 与 stop 归零路径。
+void TestVideoController::failureKindClassifiedFromStatus()
+{
+    VideoController controller;
+    controller.start(QUrl(QStringLiteral("http://127.0.0.1:8080/x")));
+    QCOMPARE(controller.failureKind(), QStringLiteral("url"));
+    QVERIFY(controller.failureHint().contains(QStringLiteral("rtsp://")));
+    controller.stop();
+    QCOMPARE(controller.failureKind(), QStringLiteral("none"));
+    QVERIFY(controller.failureHint().isEmpty());
+}
+
 void TestVideoController::transportPropertyNotifies()
 {
     VideoController controller;

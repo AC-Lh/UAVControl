@@ -24,6 +24,10 @@ class VisionLink : public QObject
     Q_OBJECT
     Q_PROPERTY(bool connected READ isConnected NOTIFY changed)
     Q_PROPERTY(QString phase READ phase NOTIFY changed)
+    // 任务是否处于进行中（START/RETURN 已成功下发，直到 DONE/IDLE）。
+    // 与 connected 解耦：8765 断线时任务可能仍在机上运行，视觉中止按钮
+    // 必须保持可见（G7），离线点击走 m_abortPending 重连补发。
+    Q_PROPERTY(bool taskActive READ taskActive NOTIFY changed)
     // 当前使用的标记尺度（big/small，双尺度热切换）——面板显示用
     Q_PROPERTY(QString activeTag READ activeTag NOTIFY changed)
     // 本次任务耗时（秒）：start 时清零计时，DONE 定格
@@ -44,6 +48,7 @@ public:
 
     bool isConnected() const;
     QString phase() const { return m_phase; }
+    bool taskActive() const { return m_taskActive; }
     QString activeTag() const { return m_tag; }
     int taskSeconds() const { return m_taskSeconds; }
     double altM() const { return m_alt; }
@@ -84,6 +89,7 @@ private:
     QTimer m_tick;               // 任务计时心跳（1 s 刷新 taskSeconds，DONE 停表）
     QString m_endpoint;          // "host:port"
     QString m_phase;
+    bool m_taskActive = false;
     QString m_tag;
     QElapsedTimer m_taskClock;
     int m_taskSeconds = 0;

@@ -164,7 +164,7 @@ bool MavlinkLink::startSerial(const QString &portName, int baudRate)
 #endif
 }
 
-QVariantList MavlinkLink::availableSerialPorts() const
+QVariantList MavlinkLink::enumerateSerialPorts()
 {
     QVariantList list;
 #ifdef HAVE_SERIALPORT
@@ -179,6 +179,12 @@ QVariantList MavlinkLink::availableSerialPorts() const
     qInfo() << "[MAVLink] availableSerialPorts:" << list.size() << "ports";
 #endif
     return list;
+}
+
+QVariantList MavlinkLink::availableSerialPorts() const
+{
+    // 实例接口保留给 QML 历史调用；实际枚举不依赖本对象状态。
+    return enumerateSerialPorts();
 }
 
 bool MavlinkLink::serialAvailable() const

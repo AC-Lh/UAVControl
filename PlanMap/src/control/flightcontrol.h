@@ -61,6 +61,8 @@ public:
     Q_INVOKABLE bool setMode(const QString &mode);
     Q_INVOKABLE bool rtl();
     Q_INVOKABLE bool land();
+    // UX-EF-05：地图右键「设为 Home」→ MAV_CMD_DO_SET_HOME（仅未解锁）
+    Q_INVOKABLE bool setHome(double lat, double lon, double altMsl);
     Q_INVOKABLE void clearStatus();
 
 signals:
@@ -84,7 +86,6 @@ private:
     void beginPending(const QString &label, uint16_t command);
     void finishSuccess(const QString &message);
     void finishFailure(const QString &message);
-    QString commandResultText(uint8_t result) const;
     QString normalizedMode(const QString &mode) const;
 
     LinkManager *m_links = nullptr;

@@ -71,6 +71,8 @@ bool AvDecoder::open(Codec codec, const QByteArray &extradata, QString *error)
     case H264: id = AV_CODEC_ID_H264; break;
     case H265: id = AV_CODEC_ID_HEVC; break;
     case AAC:  id = AV_CODEC_ID_AAC;  break;
+    // 裸 MJPEG（Pi 路B：一帧一报文，无容器）——完整 JPEG 直接送解码器
+    case MJPEG: id = AV_CODEC_ID_MJPEG; break;
     }
     if (id == AV_CODEC_ID_NONE)
         return fail(QStringLiteral("未知编码类型"));

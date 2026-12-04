@@ -7,8 +7,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QStandardPaths>
 #include <QVariantMap>
+
+#include "../core/apppaths.h"
 
 #ifdef HAVE_FFMPEG
 extern "C" {
@@ -24,11 +25,7 @@ namespace {
 // 人看、拷贝、交给别人的产物（MissionFile::missionsRoot 同一取舍）。
 QString recordingsDir()
 {
-    const QString base = QStandardPaths::writableLocation(
-        QStandardPaths::MoviesLocation);
-    const QString dir = base + QStringLiteral("/PlanMap/recordings");
-    QDir().mkpath(dir);
-    return dir;
+    return AppPaths::recordingsDir();
 }
 
 // 文件名白名单过滤（同 MissionFile::sanitize 的防穿越意图，录像名
@@ -48,6 +45,27 @@ bool safeRecordingName(const QString &name)
         if (!ok) return false;
     }
     return true;
+}
+
+// UX-ER-07：删除回收站（与录像同目录下的 .trash，listRecordings 的
+// *.ts 顶层枚举天然看不到它）。7 天保留期，惰性清理——不另起定时器。
+QString trashDir()
+{
+    return recordingsDir() + QStringLiteral("/.trash");
+}
+
+constexpr qint64 kTrashRetentionMs = 7LL * 24 * 60 * 60 * 1000;
+
+void pruneTrash()
+{
+    QDir dir(trashDir());
+    if (!dir.exists()) return;
+    const QDateTime cutoff = QDateTime::currentDateTime().addMSecs(-kTrashRetentionMs);
+    const QFileInfoList files = dir.entryInfoList(QDir::Files);
+    for (const QFileInfo &fi : files) {
+        if (fi.lastModified() < cutoff)
+            QFile::remove(fi.absoluteFilePath());
+    }
 }
 
 } // namespace
@@ -367,6 +385,9 @@ QVariantList VideoRecorder::listRecordings() const
                      : QStringLiteral("%1 KB").arg(fi.size() / 1024));
         m.insert(QStringLiteral("modifiedText"),
                  fi.lastModified().toString(QStringLiteral("MM-dd hh:mm")));
+        // UX-EF-08：本次飞行分段筛选需要 epoch 毫秒（展示串不可比较）
+        m.insert(QStringLiteral("modifiedMs"),
+                 QVariant::fromValue(fi.lastModified().toMSecsSinceEpoch()));
         list.append(m);
     }
     return list;
@@ -377,5 +398,43 @@ bool VideoRecorder::removeRecording(const QString &fileName)
     if (!safeRecordingName(fileName)) {
         return false;
     }
-    return QFile::remove(recordingsDir() + QLatin1Char('/') + fileName);
+    const QString src = recordingsDir() + QLatin1Char('/') + fileName;
+    if (!QFile::exists(src)) {
+        return false;
+    }
+    QDir().mkpath(trashDir());
+    // 时间戳前缀：同名多次删除不互相覆盖，restore 取最新一条
+    const QString dst = trashDir() + QLatin1Char('/')
+        + QString::number(QDateTime::currentMSecsSinceEpoch())
+        + QLatin1Char('_') + fileName;
+    if (!QFile::rename(src, dst)) {
+        return false;
+    }
+    pruneTrash();
+    return true;
+}
+
+bool VideoRecorder::restoreRecording(const QString &fileName)
+{
+    if (!safeRecordingName(fileName)) {
+        return false;
+    }
+    QDir dir(trashDir());
+    if (!dir.exists()) {
+        return false;
+    }
+    const QString suffix = QLatin1Char('_') + fileName;
+    // QDir::Time = 修改时间倒序（最新在前）；取最近一次删除
+    const QFileInfoList files = dir.entryInfoList(QDir::Files, QDir::Time);
+    for (const QFileInfo &fi : files) {
+        if (!fi.fileName().endsWith(suffix)) {
+            continue;
+        }
+        const QString dst = recordingsDir() + QLatin1Char('/') + fileName;
+        if (QFile::exists(dst)) {
+            return false;   // 不覆盖同名现有录像
+        }
+        return QFile::rename(fi.absoluteFilePath(), dst);
+    }
+    return false;
 }

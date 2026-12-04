@@ -3,6 +3,11 @@
         <file>qml/main.qml</file>
         <file>qml/components/VisionStatusBlock.qml</file>
         <file>qml/components/JoystickPad.qml</file>
+        <file>qml/components/ConnectionCenter.qml</file>
+        <file>qml/components/OnboardingWizard.qml</file>
+        <file>qml/components/ValueFlash.qml</file>
+        <file>qml/components/StatCard.qml</file>
+        <file>qml/components/StatRow.qml</file>
         <file>qml/components/ActionButton.qml</file>
         <file>qml/components/DronePFD.qml</file>
         <file>qml/components/RingGauge.qml</file>
@@ -36,10 +41,13 @@
         <file>qml/components/PopupExitTransition.qml</file>
         <file>qml/components/PreflightBadge.qml</file>
         <file>qml/components/MessageCenterPopup.qml</file>
+        <file>qml/components/TopBar.qml</file>
+        <file>qml/components/WaypointPage.qml</file>
         <file>qml/components/SettingsShortcutPage.qml</file>
         <file>qml/components/SettingsAboutPage.qml</file>
         <file>qml/components/TimeFmt.js</file>
         <file>qml/components/Coords.js</file>
+        <file>qml/components/VideoSource.js</file>
         <file>qml/components/StatustextCn.js</file>
         <file>qml/components/Theme.qml</file>
         <file>qml/components/qmldir</file>

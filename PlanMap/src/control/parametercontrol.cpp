@@ -1,8 +1,10 @@
 #include "parametercontrol.h"
 
+#include "../core/apppaths.h"
 #include "../core/vehiclestate.h"
 #include "../core/vehicleregistry.h"
 #include "../link/mavlinklink.h"
+#include "../link/mavlinkmsgutils.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -10,7 +12,6 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QRegExp>
-#include <QStandardPaths>
 #include <QTextStream>
 #include <cstring>
 
@@ -388,12 +389,9 @@ double ParameterControl::paramValue(const QString &name) const
 
 QString ParameterControl::paramsRoot() const
 {
-    // 与任务目录同一惯例：放"文档"下（给人拷贝/传同事），不藏 AppData
-    const QString base = QStandardPaths::writableLocation(
-        QStandardPaths::DocumentsLocation);
-    const QString dir = base + QStringLiteral("/PlanMap/params");
-    QDir().mkpath(dir);
-    return dir;
+    // 与任务目录同一惯例：放"文档"下（给人拷贝/传同事），不藏 AppData。
+    // 目录拼接收敛到 AppPaths（2026-12-03 R14）。
+    return AppPaths::paramsDir();
 }
 
 QVariantList ParameterControl::listParamFiles() const
@@ -694,8 +692,8 @@ void ParameterControl::handleMessage(const mavlink_message_t &message)
 {
     if (!m_busy
         || message.msgid != MAVLINK_MSG_ID_PARAM_VALUE
-        || message.sysid != m_targetSysid
-        || message.compid != m_targetComponent) {
+        || !MavlinkMsgUtils::fromTarget(message, m_targetSysid,
+                                        m_targetComponent)) {
         return;
     }
 

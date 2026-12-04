@@ -335,6 +335,33 @@ private:
     };
 
     void updateIdentity(const mavlink_message_t &msg);
+    // ---- 入站消息按类型分派（R1 2026-12-03 拆分）----
+    // 顶层 switch 只做分派；每个 handler 只负责"解析 → 赋值 → 新鲜度计时 →
+    // 有效性翻转 → 发信号"，且顺序必须与本文件拆分前逐行一致（同类型消息内的
+    // 赋值/emit 顺序是 QML 刷新契约）。
+    void handleHeartbeat(const mavlink_message_t &msg);
+    void handleAttitude(const mavlink_message_t &msg);
+    void handleVfrHud(const mavlink_message_t &msg);
+    void handleGlobalPositionInt(const mavlink_message_t &msg);
+    void handleGpsRawInt(const mavlink_message_t &msg);
+    void handleSysStatus(const mavlink_message_t &msg);
+    void handleRadioStatus(const mavlink_message_t &msg);
+    void handleEkfStatusReport(const mavlink_message_t &msg);
+    void handleFlightInformation(const mavlink_message_t &msg);
+    void handleBatteryStatus(const mavlink_message_t &msg);
+    // 单条 BATTERY_STATUS → 电池记录（cells 回传给调用方维护电芯数）
+    void updateBatteryRecord(BatteryRecord *rec,
+                             const mavlink_battery_status_t &battery,
+                             QVariantList *cells);
+    void handleMissionCurrent(const mavlink_message_t &msg);
+    void handleNavControllerOutput(const mavlink_message_t &msg);
+    void handleServoOutputRaw(const mavlink_message_t &msg);
+    void handleEscTelemetry(const mavlink_message_t &msg);
+    void handleVibration(const mavlink_message_t &msg);
+    void handleHomePosition(const mavlink_message_t &msg);
+    void handleExtendedSysState(const mavlink_message_t &msg);
+    void handleStatustext(const mavlink_message_t &msg);
+    void handleAutopilotVersion(const mavlink_message_t &msg);
     BatteryRecord *batteryRecordById(int id);
     void updateSensorHealth(quint32 present, quint32 enabled, quint32 health);
     void markSensorsUnknown();

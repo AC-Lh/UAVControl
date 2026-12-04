@@ -399,6 +399,44 @@ void TestFlightControl::landRequiresArmedVehicle()
     QVERIFY(harness.control.land());
 }
 
+void TestFlightControl::setHomeRequiresDisarmedGpsAndValidCoordinates()
+{
+    // 空中改 Home 会让 RTL 目标跳变：C++ 层硬拒（不只靠 QML 置灰）
+    {
+        Harness airborne;
+        airborne.connectVehicle(true);
+        airborne.makePositionReady();
+        QVERIFY(!airborne.control.setHome(39.9042, 116.4074, 52.0));
+        QVERIFY(airborne.control.statusText().contains(QStringLiteral("未解锁")));
+        QVERIFY(noUnexpectedMessages(airborne.peer));
+    }
+
+    Harness harness;
+    harness.connectVehicle(false);
+    // 无 GPS：拒绝（坐标合法也不下发）
+    QVERIFY(!harness.control.setHome(39.9042, 116.4074, 52.0));
+    QVERIFY(harness.control.statusText().contains(QStringLiteral("GPS")));
+
+    harness.makePositionReady();
+    // 非法坐标：拒绝且不发包（NaN/坏点击不能直达飞控）
+    QVERIFY(!harness.control.setHome(0.0, 0.0, 0.0));
+    QVERIFY(harness.control.statusText().contains(QStringLiteral("坐标")));
+
+    QVERIFY(harness.control.setHome(39.9042, 116.4074, 52.0));
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_COMMAND_LONG));
+    mavlink_command_long_t decoded{};
+    mavlink_msg_command_long_decode(&message, &decoded);
+    QCOMPARE(static_cast<int>(decoded.command),
+             static_cast<int>(MAV_CMD_DO_SET_HOME));
+    QCOMPARE(decoded.param1, 0.0f);
+    QVERIFY(qAbs(decoded.param2 - 39.9042f) < 1e-4f);
+    QVERIFY(qAbs(decoded.param3 - 116.4074f) < 1e-3f);
+    QVERIFY(qAbs(decoded.param4 - 52.0f) < 1e-3f);
+}
+
 void TestFlightControl::availableModesAreRestrictedToApprovedCopterModes()
 {
     Harness harness;

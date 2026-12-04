@@ -140,6 +140,7 @@ void VisionLink::startVisionLanding()
         return;
     }
     m_last = QStringLiteral("已下发：开始视觉降落");
+    m_taskActive = true;
     m_taskSeconds = 0;
     m_taskClock.start();
     m_tick.start();
@@ -154,6 +155,7 @@ void VisionLink::startReturnDocking()
         return;
     }
     m_last = QStringLiteral("已下发：返航入槽");
+    m_taskActive = true;
     m_taskSeconds = 0;
     m_taskClock.start();
     m_tick.start();
@@ -189,6 +191,7 @@ void VisionLink::handleLine(const QString &line)
 
     if (tok.first() == QLatin1String("DONE")) {
         m_phase = QStringLiteral("DONE");
+        m_taskActive = false;
         m_last = line.mid(5).trimmed();
         m_tick.stop();
         if (m_taskClock.isValid())
@@ -199,8 +202,17 @@ void VisionLink::handleLine(const QString &line)
     if (tok.first() != QLatin1String("PHASE"))
         return;
 
-    if (tok.size() >= 2)
+    if (tok.size() >= 2) {
         m_phase = tok.at(1);
+        // 任务态以伴飞端 PHASE 为准：IDLE/DONE/OFFLINE 之外都算进行中。
+        // 断线时不清 m_taskActive（机上任务可能仍在跑），恢复后收到
+        // IDLE/DONE 自然会收口。
+        m_taskActive = (m_phase != QStringLiteral("IDLE")
+                        && m_phase != QStringLiteral("DONE")
+                        && m_phase != QStringLiteral("OFFLINE"));
+        if (!m_taskActive)
+            m_tick.stop();
+    }
     for (int i = 2; i + 1 < tok.size(); i += 2) {
         const QString key = tok.at(i);
         if (key == QLatin1String("TAG")) {

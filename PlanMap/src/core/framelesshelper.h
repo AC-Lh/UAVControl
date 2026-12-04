@@ -50,6 +50,14 @@ public:
                            long *result) override;
 
 private:
+    // ---- 原生消息分支（R12 2026-12-03 纯搬移，几何逻辑一行未改）----
+    // 参数沿用 nativeEventFilter 的 message/result：实现内才转成 MSG*，
+    // 头文件因此不需要引入 <windows.h>。返回 true = 已处理并写入 *result。
+    // 注：代码中不存在 WM_GETMINMAXINFO 分支（尺寸限制由系统按 WS_THICKFRAME
+    // 默认策略处理），因此未新增空分支——那会改变"未处理"语义。
+    bool onNcCalcSize(void *message, long *result);
+    bool onNcHitTest(void *message, long *result);
+
     QPointer<QWindow> m_window;
     int m_titleBarHeight = 32;
     int m_excludeRight = 144;

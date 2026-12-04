@@ -3,6 +3,7 @@
 #include "../core/vehicleregistry.h"
 #include "../core/vehiclestate.h"
 #include "../link/mavlinklink.h"
+#include "../link/mavlinkmsgutils.h"
 
 #include <QtGlobal>
 #include <QtMath>
@@ -515,26 +516,9 @@ void GuidedControl::finishFailure(const QString &message)
     emit stateChanged();
 }
 
-QString GuidedControl::commandResultText(uint8_t result) const
-{
-    switch (result) {
-    case MAV_RESULT_TEMPORARILY_REJECTED:
-        return QStringLiteral("暂时拒绝");
-    case MAV_RESULT_DENIED:
-        return QStringLiteral("拒绝");
-    case MAV_RESULT_UNSUPPORTED:
-        return QStringLiteral("不支持");
-    case MAV_RESULT_FAILED:
-        return QStringLiteral("执行失败");
-    default:
-        return QStringLiteral("失败");
-    }
-}
-
 void GuidedControl::handleMessage(const mavlink_message_t &message)
 {
-    if (message.sysid != m_targetSysid
-        || message.compid != m_targetComponent) {
+    if (!MavlinkMsgUtils::fromTarget(message, m_targetSysid, m_targetComponent)) {
         return;
     }
     if (message.msgid != MAVLINK_MSG_ID_COMMAND_ACK || !m_busy) {
@@ -553,7 +537,8 @@ void GuidedControl::handleMessage(const mavlink_message_t &message)
     }
     if (ack.result != MAV_RESULT_ACCEPTED) {
         finishFailure(QStringLiteral("%1：%2")
-                      .arg(m_lastCommand, commandResultText(ack.result)));
+                      .arg(m_lastCommand,
+                           MavlinkMsgUtils::flightAckText(ack.result)));
         return;
     }
     finishSuccess(QStringLiteral("%1 已接受").arg(m_lastCommand));

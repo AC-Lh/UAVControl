@@ -127,6 +127,9 @@ public:
     // 系统可用串口清单（[{name, description}]，QML 下拉数据源）；
     // 未编译串口支持时返回空表。
     Q_INVOKABLE QVariantList availableSerialPorts() const;
+    // 纯枚举（不依赖链路实例）：供 LinkManager 在主链路缺失时列端口。
+    // 单机化后串口是"UDP 主链路 + 串口并存"里的旁路，枚举不能挂在主链路上。
+    static QVariantList enumerateSerialPorts();
 
     // 测试入口：直接喂入一个数据报，绕过 socket
     void handleDatagram(const QByteArray &data,

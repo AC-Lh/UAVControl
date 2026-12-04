@@ -1,10 +1,12 @@
 #include "tst_chartexporter.h"
 #include "core/chartexporter.h"
+#include "core/apppaths.h"
 
 #include <QtTest>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QStandardPaths>
 #include <QVariantMap>
 
 void TestChartExporter::init()
@@ -165,4 +167,27 @@ void TestChartExporter::csvFormulaInjectionGuarded()
     QVERIFY(text.contains(QStringLiteral("\n5\r\n")));
     QVERIFY(!text.contains(QStringLiteral("'-12.3")));
     QFile::remove(path);
+}
+
+// 路径单点（2026-12-03 R14）：这些目录名就是现场数据位置，
+// 升级后看不到历史任务/录像/参数是最不可接受的回归，故逐字锚定。
+void TestChartExporter::appPathsAreStable()
+{
+    const QString docs =
+        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    QCOMPARE(AppPaths::missionsDir(),
+             docs + QStringLiteral("/PlanMap/missions"));
+    QCOMPARE(AppPaths::paramsDir(),
+             docs + QStringLiteral("/PlanMap/params"));
+    // Documents 缺失时才回 home（与 ChartExporter 历史行为一致）
+    QVERIFY(AppPaths::chartsDir() == docs + QStringLiteral("/PlanMap")
+            || AppPaths::chartsDir()
+                   == QDir::homePath() + QStringLiteral("/PlanMap"));
+    const QString movies =
+        QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
+    QCOMPARE(AppPaths::recordingsDir(),
+             movies + QStringLiteral("/PlanMap/recordings"));
+    QCOMPARE(AppPaths::tileCacheDir(),
+             QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
+                 + QStringLiteral("/tiles"));
 }

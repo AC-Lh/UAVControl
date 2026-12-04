@@ -3,6 +3,7 @@
 #include "../core/vehicleregistry.h"
 #include "../core/vehiclestate.h"
 #include "../link/mavlinklink.h"
+#include "../link/mavlinkmsgutils.h"
 
 #include <QtGlobal>
 
@@ -256,6 +257,43 @@ bool FlightControl::land()
     return sendCommandLong(QStringLiteral("降落"), MAV_CMD_NAV_LAND);
 }
 
+// 重设 Home（UX-EF-05 地图右键）：MAV_CMD_DO_SET_HOME，p1=0 使用指定
+// 坐标（p2/p3 十进制度、p4 海拔米）。三条约束与界面门禁同源：
+//   · 仅未解锁（地面规划语义；空中改 Home 会让 RTL 目标突然跳变）；
+//   · 需要有效 GPS（飞控侧 set_home 依赖定位参考）；
+//   · 坐标必须有限且在合法经纬度范围内（防 NaN/坏点击直达飞控）。
+bool FlightControl::setHome(double lat, double lon, double altMsl)
+{
+    if (!ensureReady()) {
+        return false;
+    }
+    VehicleState *vehicle = m_registry->current();
+    if (vehicle->armed()) {
+        finishFailure(QStringLiteral("重设 Home 仅允许未解锁时"));
+        return false;
+    }
+    if (!vehicle->gpsValid()) {
+        finishFailure(QStringLiteral("重设 Home 需要有效 GPS"));
+        return false;
+    }
+    if (!qIsFinite(lat) || !qIsFinite(lon)
+            || qAbs(lat) > 90.0 || qAbs(lon) > 180.0
+            || (qFuzzyIsNull(lat) && qFuzzyIsNull(lon))) {
+        finishFailure(QStringLiteral("重设 Home 的坐标无效"));
+        return false;
+    }
+    // 高度缺失不猜 0（0 m 海拔会把 Home 拉到海平面）：用当前 AMSL 兜底，
+    // 飞控侧只把它当作 Home 的高度基准，不改变相对高度语义。
+    if (!qIsFinite(altMsl)) {
+        altMsl = vehicle->altMsl();
+    }
+    return sendCommandLong(QStringLiteral("重设 Home"), MAV_CMD_DO_SET_HOME,
+                           0.0f,
+                           static_cast<float>(lat),
+                           static_cast<float>(lon),
+                           static_cast<float>(altMsl));
+}
+
 void FlightControl::clearStatus()
 {
     if (m_busy) {
@@ -392,22 +430,6 @@ void FlightControl::finishFailure(const QString &message)
     emit stateChanged();
 }
 
-QString FlightControl::commandResultText(uint8_t result) const
-{
-    switch (result) {
-    case MAV_RESULT_TEMPORARILY_REJECTED:
-        return QStringLiteral("暂时拒绝");
-    case MAV_RESULT_DENIED:
-        return QStringLiteral("拒绝");
-    case MAV_RESULT_UNSUPPORTED:
-        return QStringLiteral("不支持");
-    case MAV_RESULT_FAILED:
-        return QStringLiteral("执行失败");
-    default:
-        return QStringLiteral("失败");
-    }
-}
-
 QString FlightControl::normalizedMode(const QString &mode) const
 {
     return mode.trimmed().toUpper();
@@ -415,8 +437,7 @@ QString FlightControl::normalizedMode(const QString &mode) const
 
 void FlightControl::handleMessage(const mavlink_message_t &message)
 {
-    if (message.sysid != m_targetSysid
-        || message.compid != m_targetComponent) {
+    if (!MavlinkMsgUtils::fromTarget(message, m_targetSysid, m_targetComponent)) {
         return;
     }
 
@@ -438,7 +459,8 @@ void FlightControl::handleMessage(const mavlink_message_t &message)
         }
         if (ack.result != MAV_RESULT_ACCEPTED) {
             finishFailure(QStringLiteral("%1：%2")
-                          .arg(m_lastCommand, commandResultText(ack.result)));
+                          .arg(m_lastCommand,
+                               MavlinkMsgUtils::flightAckText(ack.result)));
             return;
         }
         if (m_pendingCommand == MAV_CMD_DO_SET_MODE) {

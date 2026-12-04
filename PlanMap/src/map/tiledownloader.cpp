@@ -322,71 +322,86 @@ void TileDownloader::downloadNext()
             continue;
         }
 
-        QNetworkRequest request(url);
-        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                             QNetworkRequest::NoLessSafeRedirectPolicy);
-        QNetworkReply *reply = m_nam.get(request);
-        // Qt 5.12 无 QNetworkRequest::setTransferTimeout（5.15 才引入）：
-        // 自挂单发 QTimer 兜底，慢节点/半开连接 15s 后中止，走既有失败
-        // 重试路径。timer 挂 reply 上，reply 析构时一并销毁
-        QTimer *timeout = new QTimer(reply);
-        timeout->setSingleShot(true);
-        connect(timeout, &QTimer::timeout, reply, &QNetworkReply::abort);
-        timeout->start(15000);
-        connect(reply, &QNetworkReply::finished, this, [this, reply, url]() {
-            reply->deleteLater();
-            if (!m_downloading) {
-                return;   // 已取消：后续瓦片不再继续
-            }
-
-            // 内容校验：200 但非图片 = 服务端异常页 —— QNAM 已把它写进共享缓存，
-            // 必须立即 remove，否则显示层 PreferCache 命中即用、不重下，坏数据永久呈现。
-            bool ok = reply->error() == QNetworkReply::NoError
-                && isTileContentOk(reply->header(QNetworkRequest::ContentTypeHeader)
-                                       .toString(),
-                                   reply->bytesAvailable());
-            // 落盘校验（S-19）：网络成功 ≠ 写进磁盘。缓存目录不可写/磁盘满时
-            // QNetworkDiskCache 静默失败，界面却会显示"离线包已就绪"
-            if (ok && m_nam.cache() && !m_nam.cache()->metaData(url).isValid()) {
-                ok = false;
-                qWarning("[Tiles] cache write missed z=%d x=%d y=%d",
-                         m_queue.at(m_index).z, m_queue.at(m_index).x,
-                         m_queue.at(m_index).y);
-            }
-            if (!ok && reply->error() == QNetworkReply::NoError
-                && m_nam.cache()) {
-                m_nam.cache()->remove(url);
-            }
-
-            if (ok) {
-                m_retrying = false;
-                ++m_index;
-                emit progressChanged();
-                m_paceTimer.start();   // 固定 120ms 节流（interval 恒定）
-                return;
-            }
-
-            // 失败/坏内容：每瓦片重试 1 次（500ms 后，限流瞬时抖动多数能过），
-            // 重试仍失败计 failed 继续 —— 不阻塞队列。
-            if (!m_retrying) {
-                m_retrying = true;
-                m_retryTimer.start(500);   // 独立重试 timer，不污染节流间隔
-                return;   // m_index 不动：downloadNext 重发同一 job
-            }
-            m_retrying = false;
-            ++m_failed;
-            qWarning("[Tiles] tile failed z=%d x=%d y=%d err=%d ct=%s",
-                     m_queue.at(m_index).z, m_queue.at(m_index).x,
-                     m_queue.at(m_index).y, static_cast<int>(reply->error()),
-                     qPrintable(reply->header(QNetworkRequest::ContentTypeHeader)
-                                    .toString()));
-            ++m_index;
-            emit progressChanged();
-            m_paceTimer.start();
-        });
+        issueRequest(url);
         return;   // 异步：等回调驱动下一块
     }
 
+    finishIfDone();
+}
+
+void TileDownloader::issueRequest(const QUrl &url)
+{
+    QNetworkRequest request(url);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
+    QNetworkReply *reply = m_nam.get(request);
+    // Qt 5.12 无 QNetworkRequest::setTransferTimeout（5.15 才引入）：
+    // 自挂单发 QTimer 兜底，慢节点/半开连接 15s 后中止，走既有失败
+    // 重试路径。timer 挂 reply 上，reply 析构时一并销毁
+    QTimer *timeout = new QTimer(reply);
+    timeout->setSingleShot(true);
+    connect(timeout, &QTimer::timeout, reply, &QNetworkReply::abort);
+    timeout->start(15000);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, url]() {
+        handleReply(reply, url);
+    });
+}
+
+void TileDownloader::handleReply(QNetworkReply *reply, const QUrl &url)
+{
+    reply->deleteLater();
+    if (!m_downloading) {
+        return;   // 已取消：后续瓦片不再继续
+    }
+
+    // 内容校验：200 但非图片 = 服务端异常页 —— QNAM 已把它写进共享缓存，
+    // 必须立即 remove，否则显示层 PreferCache 命中即用、不重下，坏数据永久呈现。
+    bool ok = reply->error() == QNetworkReply::NoError
+        && isTileContentOk(reply->header(QNetworkRequest::ContentTypeHeader)
+                               .toString(),
+                           reply->bytesAvailable());
+    // 落盘校验（S-19）：网络成功 ≠ 写进磁盘。缓存目录不可写/磁盘满时
+    // QNetworkDiskCache 静默失败，界面却会显示"离线包已就绪"
+    if (ok && m_nam.cache() && !m_nam.cache()->metaData(url).isValid()) {
+        ok = false;
+        qWarning("[Tiles] cache write missed z=%d x=%d y=%d",
+                 m_queue.at(m_index).z, m_queue.at(m_index).x,
+                 m_queue.at(m_index).y);
+    }
+    if (!ok && reply->error() == QNetworkReply::NoError
+        && m_nam.cache()) {
+        m_nam.cache()->remove(url);
+    }
+
+    if (ok) {
+        m_retrying = false;
+        ++m_index;
+        emit progressChanged();
+        m_paceTimer.start();   // 固定 120ms 节流（interval 恒定）
+        return;
+    }
+
+    // 失败/坏内容：每瓦片重试 1 次（500ms 后，限流瞬时抖动多数能过），
+    // 重试仍失败计 failed 继续 —— 不阻塞队列。
+    if (!m_retrying) {
+        m_retrying = true;
+        m_retryTimer.start(500);   // 独立重试 timer，不污染节流间隔
+        return;   // m_index 不动：downloadNext 重发同一 job
+    }
+    m_retrying = false;
+    ++m_failed;
+    qWarning("[Tiles] tile failed z=%d x=%d y=%d err=%d ct=%s",
+             m_queue.at(m_index).z, m_queue.at(m_index).x,
+             m_queue.at(m_index).y, static_cast<int>(reply->error()),
+             qPrintable(reply->header(QNetworkRequest::ContentTypeHeader)
+                            .toString()));
+    ++m_index;
+    emit progressChanged();
+    m_paceTimer.start();
+}
+
+void TileDownloader::finishIfDone()
+{
     const bool cancelled = !m_downloading;
     m_downloading = false;
     emit progressChanged();

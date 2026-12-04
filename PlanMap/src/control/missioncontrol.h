@@ -175,7 +175,6 @@ private:
                                const QVariantList &waypoints);
     void finishSuccess(const QString &message);
     void finishFailure(const QString &message);
-    QString missionAckText(uint8_t type) const;
     void watchCurrentVehicle();
 
     LinkManager *m_links = nullptr;

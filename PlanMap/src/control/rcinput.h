@@ -90,7 +90,23 @@ signals:
     void configChanged();
 
 private:
+    // 设备能力快照（R13 2026-12-03 拆分）：readCapabilities 只负责"平台探测 +
+    // 填能力"，applyCapabilities 只负责"写成员 + 发 deviceChanged"，
+    // 探测失败/热插拔的状态复位仍留在 enumerateDevice。
+    struct DeviceCaps {
+        QString name;
+        QString backend;
+        int slot = -1;
+        bool usingXinput = false;
+        bool found = false;
+        quint32 axisMin[6] = {0, 0, 0, 0, 0, 0};
+        quint32 axisMax[6] = {65535, 65535, 65535, 65535, 65535, 65535};
+        bool supported[6] = {true, true, true, true, true, true};
+    };
+
     void poll();
+    DeviceCaps readCapabilities() const;
+    void applyCapabilities(const DeviceCaps &caps);
     void enumerateDevice();
     void readAxes();
     void setDisconnected();

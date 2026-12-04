@@ -169,60 +169,8 @@ void RcInput::poll()
 
 void RcInput::enumerateDevice()
 {
-    QString name;
-    QString backend;
-    int slot = -1;
-    bool useXinput = false;
-    bool found = false;
-    quint32 axisMin[6] = {0, 0, 0, 0, 0, 0};
-    quint32 axisMax[6] = {65535, 65535, 65535, 65535, 65535, 65535};
-    bool supported[6] = {true, true, true, true, true, true};
-
-#ifdef Q_OS_WIN
-    // XInput 优先：轴序固定（左摇杆 xy / 右摇杆 xy / 双扳机），映射最可预期
-    if (XInputGetStateFn getState = xinputGetState()) {
-        for (DWORD i = 0; i < 4 && !found; ++i) {
-            XINPUT_STATE state{};
-            if (getState(i, &state) == ERROR_SUCCESS) {
-                slot = static_cast<int>(i);
-                useXinput = true;
-                found = true;
-                name = QStringLiteral("XInput 手柄 %1").arg(i + 1);
-                backend = QStringLiteral("XInput");
-            }
-        }
-    }
-    // 普通 HID 摇杆（RC 发射机 USB 摇杆模式）走 WinMM 老接口
-    if (!found) {
-        JOYCAPSW caps{};
-        if (::joyGetDevCapsW(JOYSTICKID1, &caps, sizeof(caps)) == JOYERR_NOERROR) {
-            JOYINFOEX info{};
-            info.dwSize = sizeof(info);
-            info.dwFlags = JOY_RETURNALL;
-            if (::joyGetPosEx(JOYSTICKID1, &info) == JOYERR_NOERROR) {
-                found = true;
-                name = QString::fromWCharArray(caps.szPname).trimmed();
-                if (name.isEmpty())
-                    name = QStringLiteral("USB 摇杆");
-                backend = QStringLiteral("WinMM");
-                axisMin[0] = caps.wXmin; axisMax[0] = caps.wXmax;
-                axisMin[1] = caps.wYmin; axisMax[1] = caps.wYmax;
-                axisMin[2] = caps.wZmin; axisMax[2] = caps.wZmax;
-                axisMin[3] = caps.wRmin; axisMax[3] = caps.wRmax;
-                axisMin[4] = caps.wUmin; axisMax[4] = caps.wUmax;
-                axisMin[5] = caps.wVmin; axisMax[5] = caps.wVmax;
-                supported[0] = true;
-                supported[1] = true;
-                supported[2] = (caps.wCaps & JOYCAPS_HASZ) != 0;
-                supported[3] = (caps.wCaps & JOYCAPS_HASR) != 0;
-                supported[4] = (caps.wCaps & JOYCAPS_HASU) != 0;
-                supported[5] = (caps.wCaps & JOYCAPS_HASV) != 0;
-            }
-        }
-    }
-#endif
-
-    if (!found) {
+    const DeviceCaps caps = readCapabilities();
+    if (!caps.found) {
         const bool changed = m_connected;
         m_connected = false;
         m_active = false;
@@ -239,21 +187,81 @@ void RcInput::enumerateDevice()
         return;
     }
 
-    const bool changed = !m_connected || name != m_deviceName
-                         || backend != m_backend;
-    m_connected = true;
-    m_deviceName = name;
-    m_backend = backend;
-    m_xinputSlot = slot;
-    m_usingXinput = useXinput;
-    for (int i = 0; i < 6; ++i) {
-        m_axisMin[i] = axisMin[i];
-        m_axisMax[i] = axisMax[i];
-        m_axisSupported[i] = supported[i];
-    }
+    const bool changed = !m_connected || caps.name != m_deviceName
+                         || caps.backend != m_backend;
+    applyCapabilities(caps);
     if (changed) {
-        qInfo("[RC] 设备已连接: %s (%s)", qPrintable(name), qPrintable(backend));
+        qInfo("[RC] 设备已连接: %s (%s)", qPrintable(caps.name),
+              qPrintable(caps.backend));
         emit deviceChanged();
+    }
+}
+
+// 平台探测：XInput 优先（轴序固定，映射最可预期），否则 WinMM HID 摇杆
+//（RC 发射机的 USB 摇杆模式走这条，XInput 看不到普通 HID 摇杆）。
+// 只填能力，不改任何成员状态。
+RcInput::DeviceCaps RcInput::readCapabilities() const
+{
+    DeviceCaps caps;
+
+#ifdef Q_OS_WIN
+    if (XInputGetStateFn getState = xinputGetState()) {
+        for (DWORD i = 0; i < 4 && !caps.found; ++i) {
+            XINPUT_STATE state{};
+            if (getState(i, &state) == ERROR_SUCCESS) {
+                caps.slot = static_cast<int>(i);
+                caps.usingXinput = true;
+                caps.found = true;
+                caps.name = QStringLiteral("XInput 手柄 %1").arg(i + 1);
+                caps.backend = QStringLiteral("XInput");
+            }
+        }
+    }
+    // 普通 HID 摇杆（RC 发射机 USB 摇杆模式）走 WinMM 老接口
+    if (!caps.found) {
+        JOYCAPSW winmmCaps{};
+        if (::joyGetDevCapsW(JOYSTICKID1, &winmmCaps,
+                             sizeof(winmmCaps)) == JOYERR_NOERROR) {
+            JOYINFOEX info{};
+            info.dwSize = sizeof(info);
+            info.dwFlags = JOY_RETURNALL;
+            if (::joyGetPosEx(JOYSTICKID1, &info) == JOYERR_NOERROR) {
+                caps.found = true;
+                caps.name = QString::fromWCharArray(winmmCaps.szPname).trimmed();
+                if (caps.name.isEmpty())
+                    caps.name = QStringLiteral("USB 摇杆");
+                caps.backend = QStringLiteral("WinMM");
+                caps.axisMin[0] = winmmCaps.wXmin; caps.axisMax[0] = winmmCaps.wXmax;
+                caps.axisMin[1] = winmmCaps.wYmin; caps.axisMax[1] = winmmCaps.wYmax;
+                caps.axisMin[2] = winmmCaps.wZmin; caps.axisMax[2] = winmmCaps.wZmax;
+                caps.axisMin[3] = winmmCaps.wRmin; caps.axisMax[3] = winmmCaps.wRmax;
+                caps.axisMin[4] = winmmCaps.wUmin; caps.axisMax[4] = winmmCaps.wUmax;
+                caps.axisMin[5] = winmmCaps.wVmin; caps.axisMax[5] = winmmCaps.wVmax;
+                caps.supported[0] = true;
+                caps.supported[1] = true;
+                caps.supported[2] = (winmmCaps.wCaps & JOYCAPS_HASZ) != 0;
+                caps.supported[3] = (winmmCaps.wCaps & JOYCAPS_HASR) != 0;
+                caps.supported[4] = (winmmCaps.wCaps & JOYCAPS_HASU) != 0;
+                caps.supported[5] = (winmmCaps.wCaps & JOYCAPS_HASV) != 0;
+            }
+        }
+    }
+#endif
+    return caps;
+}
+
+// 能力快照落到成员（逐轴范围/支持位只在 WinMM 路径有实际值）。
+void RcInput::applyCapabilities(const DeviceCaps &caps)
+{
+    m_connected = true;
+    m_deviceName = caps.name;
+    m_backend = caps.backend;
+    m_xinputSlot = caps.slot;
+    m_usingXinput = caps.usingXinput;
+    for (int i = 0; i < 6; ++i) {
+        m_axisMin[i] = caps.axisMin[i];
+        m_axisMax[i] = caps.axisMax[i];
+        m_axisSupported[i] = caps.supported[i];
     }
 }
 

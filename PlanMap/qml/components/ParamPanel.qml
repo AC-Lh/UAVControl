@@ -48,6 +48,18 @@ ColumnLayout {
     // "仅显示已修改"（2026-11-06）：只列与最近一次读取全部时的基线不同的
     // 参数；基线来自 C++（paramList 的 modified 角色），切机后自动清空。
     property bool modifiedOnly: false
+    // ---- UX-ER-04：写入前软校验 + 批量回执 ----
+    // 飞控是参数范围的唯一权威（PARAM_VALUE 不带 min/max），这里只做两层
+    // 提示，一律不阻断写入：
+    //   ① 类型取值域：MAV_PARAM_TYPE 是事实（UINT8 写不进 300）；
+    //   ② 名称规则区间：电压/电流/角度/百分比四类常见参数的保守区间。
+    // 越界行输入框边框转警示色，卡片顶部一行说明原因；最终仍由飞控裁决。
+    property string paramRangeHint: ""
+    // 最近写入/恢复回执（最新在上，最多 3 条）：state 0=等待确认 1=成功 2=失败
+    property var paramWriteReceipts: []
+    property bool writeAwaiting: false
+    property bool restoreAwaiting: false
+    property int writeReceiptRev: 0
     // 参数备份文件列表（恢复对话框数据源；Q_INVOKABLE，打开时手动刷新）
     property var paramFileModel: []
     function refreshParamFiles() {
@@ -100,6 +112,107 @@ ColumnLayout {
             s = s.replace(/\.$/, "")
         }
         return s
+    }
+
+    // ---- 软校验规则（UX-ER-04）----
+    // 类型取值域：MAV_PARAM_TYPE 的整数域是协议事实。
+    function paramTypeDomain(type) {
+        switch (type) {
+        case 1: return { min: 0, max: 255, label: "UINT8" }
+        case 2: return { min: -128, max: 127, label: "INT8" }
+        case 3: return { min: 0, max: 65535, label: "UINT16" }
+        case 4: return { min: -32768, max: 32767, label: "INT16" }
+        case 5: return { min: 0, max: 4294967295, label: "UINT32" }
+        case 6: return { min: -2147483648, max: 2147483647, label: "INT32" }
+        default: return null
+        }
+    }
+    // 名称规则区间：只覆盖四类高频安全参数，取保守上限（12S 电池 50.4 V
+    // 留余量到 60；大电流机型 200 A）。规则宁宽勿窄——误报比漏报更伤信任。
+    function paramNameDomain(name) {
+        var n = String(name === undefined ? "" : name).toUpperCase()
+        if (n.indexOf("VOLT") >= 0)
+            return { min: 0, max: 60, unit: "V", label: "电压类" }
+        if (n.indexOf("CURR") >= 0 || n.indexOf("AMPS") >= 0)
+            return { min: 0, max: 200, unit: "A", label: "电流类" }
+        if (n.indexOf("ANGLE") >= 0)
+            return { min: -180, max: 180, unit: "°", label: "角度类" }
+        if (n.indexOf("PCT") >= 0 || n.indexOf("PERCENT") >= 0)
+            return { min: 0, max: 100, unit: "%", label: "百分比类" }
+        return null
+    }
+    // 返回空串 = 无提示；否则为一行可读原因（写入不阻断）
+    function paramRangeIssue(name, valueText, type) {
+        var raw = String(valueText === undefined ? "" : valueText).trim()
+        if (raw === "")
+            return ""
+        var n = Number(raw)
+        if (!isFinite(n))
+            return name + "：" + raw + " 不是数字"
+        var td = paramTypeDomain(type)
+        if (td && (n < td.min || n > td.max))
+            return name + "：" + paramValueText(n) + " 超出 " + td.label
+                   + " 取值域 " + td.min + "–" + td.max
+        var nd = paramNameDomain(name)
+        if (nd && (n < nd.min || n > nd.max))
+            return name + "：" + paramValueText(n) + " 疑似超出" + nd.label
+                   + "常见范围 " + nd.min + "–" + nd.max + " " + nd.unit
+                   + "（飞控仍会校验）"
+        return ""
+    }
+    function paramOutOfRange(name, valueText, type) {
+        return paramRangeIssue(name, valueText, type) !== ""
+    }
+    // 回执：用户显式点「写入」/「恢复」时记一条，结果随 singleState/
+    // restoreState 回来后就地更新（批量恢复的 x/共 y 由 C++ 进度给出）。
+    function pushReceipt(label) {
+        var list = paramWriteReceipts.slice(0, 2)
+        list.unshift({ label: label, state: 0, result: "等待飞控确认…",
+                       at: Qt.formatTime(new Date(), "hh:mm:ss") })
+        paramWriteReceipts = list
+        writeReceiptRev++
+    }
+    function updateTopReceipt(state, result) {
+        if (paramWriteReceipts.length === 0)
+            return
+        var list = paramWriteReceipts.slice()
+        if (list[0].state !== 0)
+            return
+        list[0] = { label: list[0].label, state: state, result: result,
+                    at: list[0].at }
+        paramWriteReceipts = list
+        writeReceiptRev++
+    }
+    function noteParamWrite(name, value) {
+        pushReceipt(name + " = " + paramValueText(value))
+        writeAwaiting = true
+    }
+    function noteRestore(fileName) {
+        pushReceipt("恢复 " + fileName)
+        restoreAwaiting = true
+    }
+    function syncWriteReceipt() {
+        // 读请求也会推进 singleState：只有"点了写入"后的结果才进回执
+        if (!writeAwaiting)
+            return
+        var st = parameterControl.singleState
+        if (st !== 2 && st !== 3)
+            return
+        updateTopReceipt(st === 2 ? 1 : 2, st === 2 ? "已写入并回读确认" : "失败/超时")
+        writeAwaiting = false
+    }
+    function syncRestoreReceipt() {
+        if (!restoreAwaiting)
+            return
+        var st = parameterControl.restoreState
+        if (st !== 2 && st !== 3)
+            return
+        var done = parameterControl.restoreDone
+        var total = parameterControl.restoreTotal
+        var progress = total > 0 ? "（已写入 " + done + "/共 " + total + "）" : ""
+        updateTopReceipt(st === 2 ? 1 : 2,
+                         (st === 2 ? "恢复完成" : "恢复中止") + progress)
+        restoreAwaiting = false
     }
 
     Rectangle {
@@ -163,6 +276,42 @@ ColumnLayout {
                        ? Theme.danger : Theme.textSecondary
                 Layout.fillWidth: true
                 elide: Text.ElideRight
+            }
+
+            // ---- UX-ER-04 软校验提示行：越界不阻断，只说明原因 ----
+            Text {
+                visible: root.paramRangeHint !== ""
+                text: root.paramRangeHint
+                font.pixelSize: Theme.fontCaption
+                color: Theme.warning
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+            }
+
+            // ---- UX-ER-04 批量回执：最近 3 条写入/恢复的结果 ----
+            ColumnLayout {
+                visible: root.paramWriteReceipts.length > 0
+                Layout.fillWidth: true
+                spacing: 2
+                Text {
+                    text: "最近写入"
+                    font.pixelSize: Theme.fontCaption
+                    color: Theme.textSecondary
+                }
+                Repeater {
+                    model: root.paramWriteReceipts
+                    delegate: Text {
+                        Layout.fillWidth: true
+                        text: "· " + modelData.at + "  " + modelData.label
+                              + " — " + modelData.result
+                        font.pixelSize: Theme.fontCaption
+                        font.family: Theme.fontFamilyMono
+                        color: modelData.state === 1 ? Theme.success
+                             : modelData.state === 2 ? Theme.danger
+                             : Theme.textSecondary
+                        elide: Text.ElideRight
+                    }
+                }
             }
 
             // ---- 浏览：过滤 + 仅显示已修改（紧邻参数表）----
@@ -367,7 +516,9 @@ ColumnLayout {
                         baseColor: Theme.cautionDeep
                         pressedColor: Theme.cautionDeepPressed
                         onClicked: {
-                            parameterControl.startRestore(modelData.name)
+                            root.noteRestore(modelData.name)
+                            if (!parameterControl.startRestore(modelData.name))
+                                root.updateTopReceipt(2, "未开始（门禁/文件不可用）")
                             restoreDialog.close()
                         }
                     }
@@ -464,7 +615,7 @@ ColumnLayout {
                                  || paramFilterField.text !== "")
                     text: parameterControl.paramCount === 0
                           ? "尚未读取参数（连接飞控后自动读取，也可点击上方按钮手动读取）"
-                          : "无匹配项"
+                          : "无匹配项 — 换个关键词，或清空过滤后重试"
                     color: Theme.textSecondary; font.pixelSize: Theme.fontBody
                 }
 
@@ -508,6 +659,12 @@ ColumnLayout {
                         font.family: Theme.fontFamilyMono
                         font.pixelSize: Theme.fontLabel
                         horizontalAlignment: Text.AlignRight
+                        // UX-ER-04：越界只染色提示，仍可写入（飞控裁决）
+                        warning: root.paramOutOfRange(modelData.name, text,
+                                                      modelData.type)
+                        onTextEdited: root.paramRangeHint =
+                            root.paramRangeIssue(modelData.name, text,
+                                                 modelData.type)
                         // 数字与右边框的呼吸位（默认 8 在长值下仍显贴边）
                         rightPadding: Theme.spaceMD
                         // 悬停看飞控回报的原始完整值（显示值是压缩后的）
@@ -523,9 +680,14 @@ ColumnLayout {
                         implicitWidth: root._btnHeight
                         font.pixelSize: Theme.fontCaption
                         enabled: parameterControl.canControl
-                        onClicked: parameterControl.setParam(
-                            modelData.name,
-                            parseFloat(paramValueField.text))
+                        onClicked: {
+                            var v = parseFloat(paramValueField.text)
+                            root.noteParamWrite(modelData.name, v)
+                            // 回执由 stateChanged 收口（C++ 门禁失败也会走
+                            // finishSingleFailure）；返回 false 只作兜底。
+                            if (!parameterControl.setParam(modelData.name, v))
+                                root.syncWriteReceipt()
+                        }
                     }
                     // 行尾余量（与表头同款）：名称列封顶后多余宽度留在这里，
                     // 「写入」不再被推到窗口最右、四列成组靠左
@@ -554,6 +716,10 @@ ColumnLayout {
             } else if (!refreshThrottle.running) {
                 refreshThrottle.start()
             }
+            // UX-ER-04：写入/恢复结果回执（单条读也走 singleState，
+            // syncWriteReceipt 只在用户点过「写入」后才消费）
+            root.syncWriteReceipt()
+            root.syncRestoreReceipt()
         }
     }
 }

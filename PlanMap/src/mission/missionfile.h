@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QVariantList>
+#include <QVariantMap>
 #include <QString>
 #include <QStringList>
 
@@ -60,6 +61,11 @@ public:
     // 单独提供而不是"直接 load 失败就算没有"：那样首次启动会把
     // "文件不存在"当成错误显示出来，操作员会以为出问题了。
     Q_INVOKABLE bool hasDraft(const QString &droneKey) const;
+
+    // 草稿摘要（UX-ER-06 会话恢复卡）：{exists, waypoints, modifiedMs,
+    // modifiedText}。只读文件元数据 + 行计数，不触发 loadWpl 的错误提示；
+    // 文件不存在返回 exists=false（其余字段 0/空）。
+    Q_INVOKABLE QVariantMap draftInfo(const QString &droneKey) const;
 
     // 删除草稿（草稿清空语义，2026-10-27 航线 bug 修复）：编辑器删光
     // 航点后草稿必须跟着清——否则 _draft 滞留旧内容，重开应用会恢复出

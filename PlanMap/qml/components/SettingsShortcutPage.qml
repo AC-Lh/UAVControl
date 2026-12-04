@@ -35,6 +35,12 @@ Flickable {
                     { keys: "Delete / Backspace", desc: "删除选中的航点" },
                     { keys: "Ctrl+方向键", desc: "选中航点微调 1 米（↑↓ 纬度 / ←→ 经度）" },
                     { keys: "Ctrl+Shift+方向键", desc: "选中航点微调 10 米" }
+                ]},
+                { group: "图传与消息", items: [
+                    { keys: "Ctrl+K", desc: "命令面板：搜索并执行全部动作" },
+                    { keys: "Ctrl+1 / Ctrl+2", desc: "切换原始 A / 标注 B 图传（按预设角色匹配）" },
+                    { keys: "Ctrl+R", desc: "开始 / 停止图传录像" },
+                    { keys: "Ctrl+M", desc: "打开 / 关闭消息中心" }
                 ]}
             ]
 

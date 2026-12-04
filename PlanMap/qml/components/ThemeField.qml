@@ -15,6 +15,11 @@ import QtQuick.Controls 2.12
 TextField {
     id: control
 
+    // UX-ER-04：软校验提示（不阻断输入）——值疑似越界时边框走警示色，
+    // 焦点态仍以 accent 优先（键盘用户先看到"正在输入"）。
+    // 飞控才是参数范围权威，这里只做"写入前一眼可辨"的提示。
+    property bool warning: false
+
     color: Theme.textPrimary
     placeholderTextColor: Theme.textSecondary
     font.pixelSize: Theme.fontBody
@@ -29,6 +34,7 @@ TextField {
         radius: Theme.radiusControl
         border.width: 1
         border.color: control.activeFocus ? Theme.accent
+                    : control.warning ? Theme.warning
                     : control.hovered ? Theme.borderStrong
                     : Theme.border
     }

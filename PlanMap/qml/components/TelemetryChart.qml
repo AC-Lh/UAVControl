@@ -19,10 +19,68 @@ Item {
 
     property var samples: []          // 点数组，浅拷贝引用变化触发重绘
     property var fields: []           // 序列定义，见文件头
+    // UX-MI-06：事件标记（{tMs, level, kind, text}），与样本 t 同一时间轴
+    property var events: []
     property string windowLabel: ""   // 底部时间窗说明，如"最近 5 分钟 · 2 Hz"
     // 触摸模式（B-2 第四批）：图例色块热区从 18px 扩到 30px（44 目标下
     // 10px 色块做不到，靠扩展命中区逼近），调用方传 root.touchMode
     property bool touchHints: false
+
+    // ---- UX-MI-09：缩放 / 平移（只在曲线自身的 MouseArea 内响应）----
+    // 曲线页在右栏，与地图不同容器——滚轮/拖动不经过地图手势链，不存在
+    // "缩放地图还是缩放曲线"的歧义。
+    //   zoomFactor：1 = 整窗；上限 20（再放大只剩个位数样本，没有信息量）；
+    //   zoomCenter：可见窗口中心在样本序列上的归一位置（0..1）；
+    //   双击复位；放大状态在右下角显示倍数与复位提示。
+    property real zoomFactor: 1.0
+    property real zoomCenter: 0.5
+    readonly property bool zoomable: samples.length > 8
+    readonly property bool zoomed: zoomFactor > 1.001
+
+    // 可见窗口（原始索引区间，浮点闭区间）。zoomFactor=1 时覆盖全部样本。
+    function _viewWindow() {
+        var n = root.samples.length
+        if (n <= 2 || root.zoomFactor <= 1.001)
+            return { i0: 0, i1: Math.max(0, n - 1) }
+        var span = (n - 1) / root.zoomFactor
+        var center = root.zoomCenter * (n - 1)
+        var i0 = Math.max(0, Math.min(n - 1 - span, center - span / 2))
+        return { i0: i0, i1: i0 + span }
+    }
+    // 以 anchorFrac（绘图区归一 x）为锚点缩放：光标下的样本位置保持不动。
+    function zoomBy(factor, anchorFrac) {
+        var n = root.samples.length
+        if (n <= 2)
+            return
+        var oldZoom = root.zoomFactor
+        var newZoom = Math.max(1.0, Math.min(20.0, oldZoom * factor))
+        if (Math.abs(newZoom - oldZoom) < 1e-6)
+            return
+        var w = root._viewWindow()
+        var anchor = (anchorFrac === undefined) ? 0.5 : Math.max(0, Math.min(1, anchorFrac))
+        var absFrac = (w.i0 + (w.i1 - w.i0) * anchor) / (n - 1)
+        var spanFrac = 1.0 / newZoom
+        root.zoomFactor = newZoom
+        root.zoomCenter = Math.max(spanFrac / 2,
+                                   Math.min(1 - spanFrac / 2, absFrac))
+        canvas.requestPaint()
+    }
+    function panTo(center) {
+        var n = root.samples.length
+        if (n <= 2 || !root.zoomed)
+            return
+        var spanFrac = 1.0 / root.zoomFactor
+        root.zoomCenter = Math.max(spanFrac / 2,
+                                   Math.min(1 - spanFrac / 2, center))
+        canvas.requestPaint()
+    }
+    function resetZoom() {
+        if (!root.zoomed)
+            return
+        root.zoomFactor = 1.0
+        root.zoomCenter = 0.5
+        canvas.requestPaint()
+    }
 
     // 悬停状态（F-3）：_hoverActive 悬停于绘图区时为真，_hoverX 为容器内 x。
     // 只影响绘制（参考线 + 浮签），不参与任何计算管线。
@@ -34,6 +92,8 @@ Item {
     Accessible.role: Accessible.Graphic
     Accessible.name: "遥测曲线图" + (windowLabel !== "" ? "，" + windowLabel : "")
                      + "，序列 " + fields.length + " 条"
+                     + (zoomed ? "，已放大 " + zoomFactor.toFixed(1) + " 倍"
+                               : "")
 
     readonly property real axisPad: 0.08
     readonly property int padL: 46
@@ -49,6 +109,7 @@ Item {
     // 静默吞掉整条重绘链。
     onSamplesChanged: if (visible) refresh()
     onFieldsChanged: refresh()
+    onEventsChanged: if (visible) canvas.requestPaint()
     Component.onCompleted: refresh()
     // 页签不可见时不做抽列（1800 点 × 字段的复制在四张图上每 2Hz 白做）；
     // 重新可见时补一次，保证切回图表页数据是最新的
@@ -70,11 +131,14 @@ Item {
     }
 
     function _axisRange(axis) {
+        var w = root._viewWindow()
+        var from = Math.max(0, Math.floor(w.i0))
         var lo = Number.POSITIVE_INFINITY, hi = Number.NEGATIVE_INFINITY
         for (var f = 0; f < fields.length; ++f) {
             if (fields[f].axis !== axis || !root._fieldOn(f)) continue
             var vals = fields[f]._values || []
-            for (var i = 0; i < vals.length; ++i) {
+            var to = Math.min(vals.length - 1, Math.ceil(w.i1))
+            for (var i = from; i <= to; ++i) {
                 var v = vals[i]
                 if (v === null || v === undefined || !isFinite(v)) continue
                 if (v < lo) lo = v
@@ -114,16 +178,22 @@ Item {
     // 映射，排查轮 C2 的两套坐标系错位（≤1 桶宽）从根上消除。
     // 选 min/max 而不是等距抽样：等距抽样会削平尖峰——电池突降、RSSI
     // 毛刺恰恰是最需要保留的告警形状。悬停读数与图例当前值走原始 _values。
-    function _decimate(values, maxPoints) {
-        var n = values.length
+    // UX-MI-09：可选 from/to 只抽稀当前可见窗口（缩放后不必再算全量）。
+    function _decimate(values, maxPoints, from, to) {
+        var start = (from === undefined) ? 0 : Math.max(0, Math.floor(from))
+        var end = (to === undefined) ? values.length - 1
+                                     : Math.min(values.length - 1, Math.ceil(to))
+        var n = end - start + 1
         var out = []
+        if (n <= 0)
+            return out
         if (n <= maxPoints) {
-            for (var i = 0; i < n; ++i) out.push(i)
+            for (var i = start; i <= end; ++i) out.push(i)
             return out
         }
         var bucket = Math.ceil(n / maxPoints)
-        for (var s = 0; s < n; s += bucket) {
-            var e = Math.min(s + bucket, n)
+        for (var s = start; s <= end; s += bucket) {
+            var e = Math.min(s + bucket, end + 1)
             var lo = -1, hi = -1
             for (var i = s; i < e; ++i) {
                 var v = values[i]
@@ -210,6 +280,11 @@ Item {
             }
 
             var n = root.samples.length
+            // UX-MI-09：可见窗口（原始索引区间）——绘制/抽稀/事件/悬停
+            // 共用同一套映射，缩放下不会出现两套坐标系。
+            var view = root._viewWindow()
+            var vSpan = Math.max(1e-6, view.i1 - view.i0)
+            var vStart = view.i0
             // 折线：x 均匀铺满时间窗，null 断段；关闭的序列不参与轴范围与绘制。
             // 绘制走 min/max 抽稀（_decimate 返回原始索引数组），绘制点与
             // 悬停参考线用同一套"原始索引→x"映射（C2）；轴范围/图例/悬停
@@ -218,7 +293,8 @@ Item {
                 if (!root._fieldOn(f)) continue
                 var vals = root.fields[f]._values || []
                 if (vals.length === 0) continue
-                var pts = root._decimate(vals, Math.max(2, Math.floor(plotW)))
+                var pts = root._decimate(vals, Math.max(2, Math.floor(plotW)),
+                                         view.i0, view.i1)
                 var m = pts.length
                 var range = root.fields[f].axis === "l" ? rangeL : rangeR
                 ctx.strokeStyle = root.fields[f].color
@@ -231,7 +307,7 @@ Item {
                     var v = vals[raw]
                     if (v === null || v === undefined || !isFinite(v)) { pen = false; continue }
                     var px = (n <= 1) ? plotL + plotW / 2
-                                      : plotL + plotW * raw / (n - 1)
+                                      : plotL + plotW * (raw - vStart) / vSpan
                     var py = plotB - plotH * (v - range[0]) / (range[1] - range[0])
                     if (!pen) { ctx.moveTo(px, py); pen = true }
                     else ctx.lineTo(px, py)
@@ -239,14 +315,43 @@ Item {
                 ctx.stroke()
             }
 
+            // UX-MI-06：事件竖线（告警/失败红、命令/恢复 accent），
+            // 只按样本时间轴映射；事件文本仍在消息中心，不压绘图区。
+            // UX-MI-09：时间轴取可见窗口首尾样本，放大后事件跟着曲线走。
+            if (root.events.length > 0 && n > 1) {
+                var ti0 = Math.max(0, Math.min(n - 1, Math.floor(view.i0)))
+                var ti1 = Math.max(ti0, Math.min(n - 1, Math.ceil(view.i1)))
+                var t0 = root.samples[ti0].t
+                var t1 = root.samples[ti1].t
+                if (t0 > 0 && t1 > t0) {
+                    for (var e = 0; e < root.events.length; ++e) {
+                        var ev = root.events[e]
+                        if (!ev || ev.tMs < t0 || ev.tMs > t1) continue
+                        var ex = plotL + plotW * (ev.tMs - t0) / (t1 - t0)
+                        ctx.strokeStyle = (ev.level === "fatal" || ev.level === "warn")
+                                          ? Theme.danger : Theme.accent
+                        ctx.globalAlpha = 0.35
+                        ctx.lineWidth = 1
+                        ctx.beginPath()
+                        ctx.moveTo(ex, plotT)
+                        ctx.lineTo(ex, plotB)
+                        ctx.stroke()
+                        ctx.globalAlpha = 1.0
+                    }
+                }
+            }
+
             // 悬停参考线 + 读数：hoverX 有效时按 x 反推最近样本索引，
             // 参考线贯穿绘图区，顶部浮签列出各开启序列在该时刻的值。
-            // null 点不显示读数（不能拿 0 冒充）。
+            // null 点不显示读数（不能拿 0 冒充）。UX-MI-09：索引落在可见窗口内。
             if (root._hoverActive && n > 0) {
-                var hi = Math.round((root._hoverX - plotL) / plotW * (n - 1))
-                hi = Math.max(0, Math.min(n - 1, hi))
+                var hi = (n <= 1) ? 0
+                                  : Math.round(vStart
+                                               + (root._hoverX - plotL) / plotW * vSpan)
+                hi = Math.max(Math.floor(vStart),
+                              Math.min(Math.ceil(view.i1), Math.min(n - 1, hi)))
                 var hx = (n <= 1) ? plotL + plotW / 2
-                                  : plotL + plotW * hi / (n - 1)
+                                  : plotL + plotW * (hi - vStart) / vSpan
                 ctx.strokeStyle = Theme.chartGuide.toString()
                 ctx.lineWidth = 1
                 ctx.beginPath()
@@ -282,23 +387,70 @@ Item {
         }
     }
 
-    // 悬停捕获：只取 x（时间维），参考线 + 浮签由 paint 绘制
+    // 悬停 + 缩放/平移捕获：悬停只取 x（时间维），参考线 + 浮签由 paint
+    // 绘制；滚轮缩放、左键拖动平移、双击复位（UX-MI-09）。曲线页在右栏，
+    // 与地图不同容器，滚轮不会与地图手势争抢。
     MouseArea {
+        id: plotMouse
         anchors.fill: parent
         // 只覆盖绘图区（2026-11-27 布局整改）：图例行在上方，悬停图例时
         // 不应出现参考线/浮签
         anchors.topMargin: root.padT
         hoverEnabled: true
-        acceptedButtons: Qt.NoButton
+        // 未放大时不接管左键：拖动事件继续传给外层 Flickable（曲线页可滚动）；
+        // 放大后才接管拖动做平移。滚轮不受 acceptedButtons 影响。
+        acceptedButtons: root.zoomed ? Qt.LeftButton : Qt.NoButton
+        property real pressX: 0
+        property real pressCenter: 0.5
+
+        function plotWidth() {
+            return Math.max(1, root.width - root.padL - root.padR)
+        }
+
+        onPressed: {
+            pressX = mouse.x
+            pressCenter = root.zoomCenter
+        }
         onPositionChanged: {
             root._hoverActive = true
             root._hoverX = mouse.x
+            if (root.zoomed && (mouse.buttons & Qt.LeftButton)) {
+                var w = root._viewWindow()
+                var spanFrac = (root.samples.length > 1)
+                        ? (w.i1 - w.i0) / (root.samples.length - 1) : 1
+                root.panTo(pressCenter - (mouse.x - pressX) / plotWidth() * spanFrac)
+            }
             canvas.requestPaint()
         }
         onExited: {
             root._hoverActive = false
             canvas.requestPaint()
         }
+        onWheel: {
+            if (!root.zoomable) return
+            var anchor = Math.max(0, Math.min(1,
+                    (wheel.x - root.padL) / plotWidth()))
+            root.zoomBy(wheel.angleDelta.y > 0 ? 1.25 : 0.8, anchor)
+        }
+        onDoubleClicked: root.resetZoom()
+    }
+
+    // 缩放状态提示（放大后才出现，不占常态版面）
+    Text {
+        visible: root.zoomed
+        anchors {
+            right: parent.right
+            bottom: parent.bottom
+            rightMargin: root.padR
+            bottomMargin: 1
+        }
+        text: "×" + root.zoomFactor.toFixed(1) + " · 双击复位"
+        font.pixelSize: Theme.fontCaption
+        font.family: Theme.fontFamilyMono
+        color: Theme.textSecondary
+        width: Math.min(implicitWidth, root.width - root.padL - root.padR)
+        horizontalAlignment: Text.AlignRight
+        elide: Text.ElideRight
     }
 
     // 图例色块开关（F-3，2026-11-27 布局整改）：从 Canvas 右上角纵排迁到

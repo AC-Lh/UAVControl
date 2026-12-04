@@ -72,6 +72,10 @@ public:
     Q_INVOKABLE QVariantList listRecordings() const;
     // 删除录像：fileName 仅允许文件名字符（拒绝路径分隔符防穿越）
     Q_INVOKABLE bool removeRecording(const QString &fileName);
+    // UX-ER-07：删除可撤销——removeRecording 实际移入 <recordings>/.trash/
+    //（文件名前加删除时刻前缀），本条按名字把最近一次删除移回列表。
+    // 回收目录 7 天后在下次删除时惰性清理；restore 失败（已过期/不存在）返回 false。
+    Q_INVOKABLE bool restoreRecording(const QString &fileName);
     // 容量清理：按修改时间从最旧删起，直到录像总量 ≤ maxBytes。
     // 返回删除的文件数。start() 每次按 2GB 预算自动调用（长航时录制
     // 不会吃满现场磁盘）；设置页也可手动调用。

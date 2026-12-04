@@ -10,17 +10,22 @@
     .\pi-deploy.ps1
     .\pi-deploy.ps1 -PiHost 192.168.1.20 -PiUser zf
     .\pi-deploy.ps1 -NoRestart
+    .\pi-deploy.ps1 -InstallDefaults -InstallLogrotate
 #>
 [CmdletBinding()]
 param(
     [string]$PiHost = '192.168.1.20',
     [string]$PiUser = 'zf',
-    [switch]$NoRestart
+    [switch]$NoRestart,
+    [switch]$InstallDefaults,
+    [switch]$InstallLogrotate
 )
 
 $ErrorActionPreference = 'Stop'
 
 $extra = if ($NoRestart) { ' --no-restart' } else { '' }
+if ($InstallDefaults) { $extra += ' --install-defaults' }
+if ($InstallLogrotate) { $extra += ' --install-logrotate' }
 $cmd = "cd /mnt/d/UAVControl && PI_HOST=$PiHost PI_USER=$PiUser bash tools/pi-deploy.sh$extra"
 
 Write-Host "==> wsl: $cmd" -ForegroundColor Cyan

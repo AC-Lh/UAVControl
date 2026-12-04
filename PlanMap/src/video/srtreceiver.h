@@ -4,6 +4,8 @@
 #include <QUrl>
 #include <atomic>
 
+struct AVFormatContext;
+
 // SRT 拉流接收器（FFmpeg avformat 内建 libsrt 协议，BtbN 构建已确认）。
 //
 // 工作线程循环 av_read_frame 读 MPEG-TS 流（mediamtx 的 SRT 承载是 TS），
@@ -35,8 +37,11 @@ public:
     static const int kStopWaitMs = 3500;
 
 signals:
-    // TS demux 出的 H.264 包（Annex-B），pts 为 MPEG-TS 90kHz 时间戳
-    void frameReady(QByteArray frame, qint64 pts);
+    // 视频包；stampNs = 帧内嵌的 Pi 采集时刻（monotonic ns，0=无）
+    void frameReady(QByteArray frame, qint64 pts, qint64 stampNs);
+    // 首个视频轨的编码名（avcodec_get_name）：h264 / hevc / mjpeg …
+    // 在 frameReady 之前发出，调用方可据此在喂帧前切换解码器
+    void codecDetected(const QString &codec);
     void failed(const QString &message);
     // 原始字节计数（码率统计用，每包累计）
     void bytesReceived(qint64 bytes);
@@ -47,6 +52,19 @@ protected:
 private:
     // FFmpeg 中断回调：m_stop 置位即返回 1，让阻塞中的网络 IO 立刻退出
     static int interruptCallback(void *opaque);
+
+    // ---- run() 的四段（R9 2026-12-03 拆分，行为逐行不变）----
+    // 1) 用户 URL → FFmpeg URL（udp:// 归一 0.0.0.0；srt:// 补 streamid）
+    QString buildFfmpegUrl(const QUrl &url) const;
+    // 2) 分配/挂中断回调/配字典并打开输入。返回 false 时 *error 为空串表示
+    //    "无需报错"（上下文分配失败），非空则原样发给 failed 信号
+    bool openInput(const QString &ffUrl, const QUrl &url,
+                   AVFormatContext **ctxOut, QString *error);
+    // 3) 探测流信息 + 选最佳视频轨 + 报告真实编码（codecDetected 在首帧前）
+    bool probeStreams(AVFormatContext *ctx, int *videoIndex, int *codecIdOut,
+                      QString *error);
+    // 4) 读包循环：emit frameReady → bytesReceived（顺序不可换）
+    void readLoop(AVFormatContext *ctx, int videoIndex, int codecId);
 
     QUrl m_url;
     std::atomic_bool m_stop{false};

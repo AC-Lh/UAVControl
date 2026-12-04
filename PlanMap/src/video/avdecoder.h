@@ -31,7 +31,8 @@ class AvDecoder : public QObject
 {
     Q_OBJECT
 public:
-    enum Codec { H264, H265, AAC };
+    // MJPEG 追加在尾部：前面三项与 RtpDepacketizer 的序号对齐（static_assert）
+    enum Codec { H264, H265, AAC, MJPEG };
     Q_ENUM(Codec)
 
     explicit AvDecoder(QObject *parent = nullptr);

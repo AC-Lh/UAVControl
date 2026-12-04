@@ -501,72 +501,30 @@ bool RtspClient::consumeInterleavedFrame()
 
 bool RtspClient::parseOneResponse()
 {
-    // 跳过响应间的前导空行（部分服务器 Keep-Alive 会多发 CRLF；
-    // 残尾空行污染下一响应会让整个响应被判非 RTSP 而丢弃）
-    while (m_rxBuffer.startsWith("\r\n"))
-        m_rxBuffer.remove(0, 2);
-    // RTSP 响应以空行结束（无 body 时）；有 body 时按 Content-Length 读
-    const int headerEnd = m_rxBuffer.indexOf("\r\n\r\n");
-    if (headerEnd < 0)
-        return false;
-    const QByteArray head = m_rxBuffer.left(headerEnd);
-    const QList<QByteArray> lines = head.split('\n');
-    if (lines.isEmpty())
-        return false;
-    const QByteArray statusLine = lines.first().trimmed();
-    if (!statusLine.startsWith("RTSP/")) {
-        // 不是响应：可能是残留脏数据，丢一行再试
-        m_rxBuffer.remove(0, headerEnd + 4);
-        return true;
-    }
-    int contentLength = 0;
-    QByteArray wwwAuth;
-    QByteArray sessionField;
-    // Qt 5.12 的 QByteArray::startsWith 无大小写参数，用 toUpper 前缀比较
-    for (int i = 1; i < lines.size(); ++i) {
-        const QByteArray upper = lines.at(i).trimmed().toUpper();
-        if (upper.startsWith("CONTENT-LENGTH:"))
-            contentLength = lines.at(i).mid(15).trimmed().toInt();
-        else if (upper.startsWith("WWW-AUTHENTICATE:"))
-            wwwAuth = lines.at(i).mid(17).trimmed();
-        else if (upper.startsWith("SESSION:"))
-            sessionField = lines.at(i).mid(8).trimmed();
-    }
-    if (contentLength < 0) {
-        // 恶意/畸形响应：负 Content-Length 会让 totalLen 回绕、缓冲原样
-        // 保留，1xx 临时响应分支下就是解析死循环。防御性断开
-        finishFailure(QStringLiteral("RTSP 响应 Content-Length 非法，服务器协议异常"));
+    Response resp;
+    switch (consumeResponseHead(&resp)) {
+    case HeadOutcome::Parsed:
+        break;
+    case HeadOutcome::Discarded:
+        return true;   // 已丢掉一段脏数据，调用方继续解析
+    case HeadOutcome::NeedMore:
+    case HeadOutcome::Fatal:
+    default:
+        // 数据不完整，或已在失败的收口路径上
         return false;
     }
-    const int totalLen = headerEnd + 4 + contentLength;
-    if (m_rxBuffer.size() < totalLen)
-        return false; // body 未收全
-    const QByteArray body = m_rxBuffer.mid(headerEnd + 4, contentLength);
-    m_rxBuffer.remove(0, totalLen);
 
-    // 状态行：RTSP/1.0 <code> <reason>
-    const QList<QByteArray> statusParts = statusLine.split(' ');
-    int code = 0;
-    if (statusParts.size() >= 2)
-        code = statusParts.at(1).toInt();
-    int cseq = -1;
-    for (const QByteArray &line : lines) {
-        if (line.toUpper().startsWith("CSEQ:")) {
-            cseq = line.mid(5).trimmed().toInt();
-            break;
-        }
-    }
     emit logMessage(QStringLiteral("[RTSP] << %1 (CSeq %2)")
-                        .arg(QString::fromLatin1(statusLine))
-                        .arg(cseq));
-    if (cseq != m_cseq && code >= 200) {
+                        .arg(QString::fromLatin1(resp.statusLine))
+                        .arg(resp.cseq));
+    if (resp.cseq != m_cseq && resp.code >= 200) {
         finishFailure(QStringLiteral("CSeq 错位（期待 %1 收到 %2），服务器协议异常")
-                          .arg(m_cseq).arg(cseq));
+                          .arg(m_cseq).arg(resp.cseq));
         return false;
     }
 
-    if (code == 401 && !m_authTried && !m_url.userName().isEmpty()) {
-        m_wwwAuth = wwwAuth;
+    if (resp.code == 401 && !m_authTried && !m_url.userName().isEmpty()) {
+        m_wwwAuth = resp.wwwAuth;
         m_authTried = true;
         emit logMessage(QStringLiteral("[RTSP] 401 认证质询，重发当前指令"));
         switch (m_state) {
@@ -579,20 +537,97 @@ bool RtspClient::parseOneResponse()
         }
         return true;
     }
-    if (code == 401) {
+    if (resp.code == 401) {
         finishFailure(QStringLiteral("认证失败（401）"));
         return false;
     }
-    if (code >= 400) {
+    if (resp.code >= 400) {
         finishFailure(QStringLiteral("服务器拒绝：%1").arg(
-                          QString::fromLatin1(statusLine)));
+                          QString::fromLatin1(resp.statusLine)));
         return false;
     }
-    if (code < 200) {
+    if (resp.code < 200) {
         return true; // 1xx 临时响应，忽略等正式响应
     }
 
     // 成功响应按当前状态分发
+    dispatchSuccessResponse(resp);
+    return true;
+}
+
+// 状态行解析：RTSP/1.0 <code> <reason>，CSeq 取自头部行。
+// 语义与 R7 拆分前完全一致（code 解析失败为 0，CSeq 缺失为 -1）。
+void RtspClient::parseStatusLine(const QList<QByteArray> &lines, Response *resp)
+{
+    const QList<QByteArray> statusParts = resp->statusLine.split(' ');
+    if (statusParts.size() >= 2)
+        resp->code = statusParts.at(1).toInt();
+    for (const QByteArray &line : lines) {
+        if (line.toUpper().startsWith("CSEQ:")) {
+            resp->cseq = line.mid(5).trimmed().toInt();
+            break;
+        }
+    }
+}
+
+// 头部字段解析：只认 Content-Length / WWW-Authenticate / Session 三项
+//（与拆分前同一组字段、同一顺序）。
+void RtspClient::parseHeaders(const QList<QByteArray> &lines, Response *resp)
+{
+    // Qt 5.12 的 QByteArray::startsWith 无大小写参数，用 toUpper 前缀比较
+    for (int i = 1; i < lines.size(); ++i) {
+        const QByteArray upper = lines.at(i).trimmed().toUpper();
+        if (upper.startsWith("CONTENT-LENGTH:"))
+            resp->contentLength = lines.at(i).mid(15).trimmed().toInt();
+        else if (upper.startsWith("WWW-AUTHENTICATE:"))
+            resp->wwwAuth = lines.at(i).mid(17).trimmed();
+        else if (upper.startsWith("SESSION:"))
+            resp->sessionField = lines.at(i).mid(8).trimmed();
+    }
+}
+
+// 从接收缓冲切出一条完整响应（头 + 按 Content-Length 的体）。
+// 关键约束：m_rxBuffer 的截断只在这里发生，且截断位置与拆分前逐字一致。
+RtspClient::HeadOutcome RtspClient::consumeResponseHead(Response *resp)
+{
+    // 跳过响应间的前导空行（部分服务器 Keep-Alive 会多发 CRLF；
+    // 残尾空行污染下一响应会让整个响应被判非 RTSP 而丢弃）
+    while (m_rxBuffer.startsWith("\r\n"))
+        m_rxBuffer.remove(0, 2);
+    // RTSP 响应以空行结束（无 body 时）；有 body 时按 Content-Length 读
+    const int headerEnd = m_rxBuffer.indexOf("\r\n\r\n");
+    if (headerEnd < 0)
+        return HeadOutcome::NeedMore;
+    const QByteArray head = m_rxBuffer.left(headerEnd);
+    const QList<QByteArray> lines = head.split('\n');
+    if (lines.isEmpty())
+        return HeadOutcome::NeedMore;
+    resp->statusLine = lines.first().trimmed();
+    if (!resp->statusLine.startsWith("RTSP/")) {
+        // 不是响应：可能是残留脏数据，丢一行再试
+        m_rxBuffer.remove(0, headerEnd + 4);
+        return HeadOutcome::Discarded;
+    }
+    parseHeaders(lines, resp);
+    if (resp->contentLength < 0) {
+        // 恶意/畸形响应：负 Content-Length 会让 totalLen 回绕、缓冲原样
+        // 保留，1xx 临时响应分支下就是解析死循环。防御性断开
+        finishFailure(QStringLiteral("RTSP 响应 Content-Length 非法，服务器协议异常"));
+        return HeadOutcome::Fatal;
+    }
+    const int totalLen = headerEnd + 4 + resp->contentLength;
+    if (m_rxBuffer.size() < totalLen)
+        return HeadOutcome::NeedMore; // body 未收全
+    resp->body = m_rxBuffer.mid(headerEnd + 4, resp->contentLength);
+    m_rxBuffer.remove(0, totalLen);
+    parseStatusLine(lines, resp);
+    return HeadOutcome::Parsed;
+}
+
+// 成功响应（2xx/3xx）按当前状态分发：Options/Describe/Setup/Playing/
+// TearingDown 各自的落点与信号顺序不变（Describe 段负责 SDP 就绪判定）。
+void RtspClient::dispatchSuccessResponse(const Response &resp)
+{
     switch (m_state) {
     case Options: {
         m_stepTimer->stop();
@@ -606,10 +641,10 @@ bool RtspClient::parseOneResponse()
     case Describe: {
         m_stepTimer->stop();
         m_baseUrl = m_url.toString();
-        parseSdp(body);
+        parseSdp(resp.body);
         if (m_tracks.isEmpty()) {
             finishFailure(QStringLiteral("SDP 中没有任何媒体轨（m= 段）"));
-            return false;
+            return;
         }
         emit sdpReady(m_tracks, m_baseUrl);
         sendSetup();
@@ -617,7 +652,8 @@ bool RtspClient::parseOneResponse()
     }
     case Setup: {
         m_stepTimer->stop();
-        if (!sessionField.isEmpty()) {
+        if (!resp.sessionField.isEmpty()) {
+            const QByteArray sessionField = resp.sessionField;
             const int semi = sessionField.indexOf(';');
             m_session = semi > 0 ? QString::fromLatin1(sessionField.left(semi).trimmed())
                                  : QString::fromLatin1(sessionField);
@@ -653,7 +689,6 @@ bool RtspClient::parseOneResponse()
     default:
         break;
     }
-    return true;
 }
 
 void RtspClient::parseSdp(const QByteArray &body)

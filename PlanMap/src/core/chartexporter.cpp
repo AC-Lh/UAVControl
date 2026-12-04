@@ -1,4 +1,5 @@
 #include "chartexporter.h"
+#include "apppaths.h"
 
 #include <QDir>
 #include <QDateTime>
@@ -6,7 +7,6 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QStandardPaths>
 #include <QTextStream>
 
 namespace {
@@ -50,10 +50,7 @@ QString ChartExporter::defaultDir() const
         qEnvironmentVariable("PLANMAP_EXPORT_DIR").trimmed();
     if (!overrideDir.isEmpty())
         return overrideDir;
-    const QString docs =
-        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-    return docs.isEmpty() ? QDir::homePath() + QStringLiteral("/PlanMap")
-                          : docs + QStringLiteral("/PlanMap");
+    return AppPaths::chartsDir();
 }
 
 QString ChartExporter::sanitizeProfileName(const QString &name)

@@ -33,6 +33,20 @@ Rectangle {
     readonly property bool voltageKnown: valid && voltage > 0
     readonly property bool remainingKnown: valid && remaining >= 0
 
+    // UX-MI-04：剩余百分比跨档（低/中/高）时单次闪一次——降档 warning、
+    // 回升 success；同档内的正常抖动不闪（避免噪声）。
+    property int lastTier: -1
+    onRemainingChanged: {
+        if (!remainingKnown) {
+            lastTier = -1
+            return
+        }
+        var tier = Theme.batteryTier(remaining, lowPct)
+        if (lastTier >= 0 && tier !== lastTier && remainingFlash)
+            remainingFlash.flash(tier > lastTier ? Theme.success : Theme.warning)
+        lastTier = tier
+    }
+
     // 状态色：无数据灰；有剩余走统一分档；只有电压时中性亮色（不作好坏判断）
     readonly property color levelColor:
         !valid              ? Theme.textSecondary
@@ -103,12 +117,24 @@ Rectangle {
         }
 
         // 剩余：未报告不显示（不能拿 0% 冒充读数）
-        Text {
+        Item {
             visible: root.remainingKnown
-            text: root.remaining + " %"
-            font.pixelSize: Theme.fontLabel
-            font.family: Theme.fontFamilyMono
-            color: root.levelColor
+            implicitWidth: remainingText.implicitWidth + 4
+            implicitHeight: remainingText.implicitHeight
+            Layout.alignment: Qt.AlignVCenter
+
+            ValueFlash {
+                id: remainingFlash
+                anchors.fill: parent
+            }
+            Text {
+                id: remainingText
+                anchors.centerIn: parent
+                text: root.remaining + " %"
+                font.pixelSize: Theme.fontLabel
+                font.family: Theme.fontFamilyMono
+                color: root.levelColor
+            }
         }
 
         // S2 压降速率：仅异常区间显示（≤ -0.1 V/min），橙色示警

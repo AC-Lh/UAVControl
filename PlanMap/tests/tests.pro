@@ -32,6 +32,7 @@ exists($$FFMPEG_DIR/include/libavcodec/avcodec.h) {
 
 # 遥控器输入（rcinput）的 WinMM 摇杆接口；XInput 走动态加载不在此链接
 win32:LIBS += -lwinmm
+win32:LIBS += -liphlpapi -lws2_32
 
 HEADERS += \
     tst_smoke.h \
@@ -64,6 +65,7 @@ HEADERS += \
     ../src/core/vehiclestate.h \
     ../src/core/vehicleregistry.h \
     ../src/core/chartexporter.h \
+    ../src/core/apppaths.h \
     ../src/control/flightcontrol.h \
     ../src/control/guidedcontrol.h \
     ../src/control/rcinput.h \
@@ -79,6 +81,7 @@ HEADERS += \
     ../src/video/rtspclient.h \
     ../src/video/srtreceiver.h \
     ../src/video/videocontroller.h \
+    ../src/video/clocksync.h \
     ../src/video/videorecorder.h \
     ../src/video/playbackcontroller.h
 
@@ -112,6 +115,7 @@ SOURCES += \
     ../src/core/vehiclestate.cpp \
     ../src/core/vehicleregistry.cpp \
     ../src/core/chartexporter.cpp \
+    ../src/core/apppaths.cpp \
     ../src/control/flightcontrol.cpp \
     ../src/control/guidedcontrol.cpp \
     ../src/control/rcinput.cpp \
@@ -127,6 +131,7 @@ SOURCES += \
     ../src/video/rtspclient.cpp \
     ../src/video/srtreceiver.cpp \
     ../src/video/videocontroller.cpp \
+    ../src/video/clocksync.cpp \
     ../src/video/videorecorder.cpp \
     ../src/video/playbackcontroller.cpp
 

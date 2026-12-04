@@ -120,7 +120,6 @@ private:
     // 从 m_compasses 重建聚合展示：进度取最慢、fitness 取最差、文本逐罗盘
     void rebuildAggregates();
     QString calStatusText(uint8_t status) const;
-    QString commandResultText(uint8_t result) const;
 
     LinkManager *m_links = nullptr;
     VehicleRegistry *m_registry = nullptr;

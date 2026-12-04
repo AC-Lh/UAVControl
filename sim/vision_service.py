@@ -57,6 +57,30 @@ CAM_TO_BODY = np.array([[0.0, -1.0, 0.0],
                         [1.0, 0.0, 0.0],
                         [0.0, 0.0, 1.0]])
 
+# ---------------- 精度优化开关（2026-12-03）----------------
+# 全部默认关闭/保持原行为，台架 A/B 时逐项用环境变量开启：
+#   SIM_PNP_REFINE=1       PnP LM 精化（S-02）
+#   SIM_REPROJ_MAX=1.0     重投影像素门控，0=关闭（R-03）
+#   SIM_TAG_CONFIRM=3      连续 N 帧确认，1=关闭（R-02）
+#   SIM_POSE_FILTER=0.6    一阶低通系数，1.0=关闭（R-06）
+#   SIM_DUAL_FUSION=1      近地双码加权融合（R-05）
+#   SIM_LATENCY_COMP=1     时延前推（E-02）
+PNP_REFINE = os.environ.get("SIM_PNP_REFINE", "0") == "1"
+REPROJ_MAX = float(os.environ.get("SIM_REPROJ_MAX", "0"))
+TAG_CONFIRM_N = max(1, int(os.environ.get("SIM_TAG_CONFIRM", "1")))
+POSE_FILTER_ALPHA = float(os.environ.get("SIM_POSE_FILTER", "1.0"))
+DUAL_FUSION = os.environ.get("SIM_DUAL_FUSION", "0") == "1"
+DUAL_FUSION_TOL = float(os.environ.get("SIM_DUAL_TOL", "0.05"))
+LATENCY_COMP = os.environ.get("SIM_LATENCY_COMP", "0") == "1"
+LATENCY_MAX_AGE = 0.15       # 前推时间上限 (s)
+LATENCY_EXTRA = float(os.environ.get("SIM_LATENCY_EXTRA", "0.04"))
+LATENCY_MAX_SPEED = 3.0      # 估速上限，防噪声放大 (m/s)
+
+
+def _wrap_angle(a):
+    """角度归一化到 [-pi, pi]，用于 yaw 低通/融合。"""
+    return math.atan2(math.sin(a), math.cos(a))
+
 # ---------------- 飞控/控制 ----------------
 MAV_CONN = "udp:127.0.0.1:14560"
 CONFIRM_ALT = 5.0     # 悬停确认高度 (m)
@@ -149,6 +173,12 @@ class Vision:
         self.cands = {}          # {tag_id: (pos, range, yaw)} 双尺度候选
         self.used = None         # 最近一次 read 选中的 tag id（调试用）
         self.stamp = 0.0
+        # 精度项内部状态：重投影误差、低通历史、连续帧确认、估速历史
+        self._cand_err = {}
+        self._filt = {}
+        self._prev = {}
+        self._confirm_key = None
+        self._confirm_n = 0
         self.frames = 0
         self.hits = 0
         self.last_img = None
@@ -187,9 +217,13 @@ class Vision:
                 if ids is None or len(ids) == 0:
                     self.pts = None
                     self.cands = {}
+                    self._cand_err = {}
+                    self._confirm_key = None
+                    self._confirm_n = 0
                     return
                 # 双尺度：同一帧里大码/小码各自解算，按各自真实边长做 PnP
                 cands = {}
+                cand_err = {}
                 big_pts = None
                 for i, raw_id in enumerate(ids.flatten()):
                     mid = int(raw_id)
@@ -201,11 +235,36 @@ class Vision:
                         continue
                     pts = (corners[i].reshape(4, 2) / DET_SCALE).astype(
                         np.float32)
+                    obj = self.obj_by_size[size]
                     ok, rvec, tvec = cv2.solvePnP(
-                        self.obj_by_size[size], pts, K, DIST,
+                        obj, pts, K, DIST,
                         flags=cv2.SOLVEPNP_IPPE_SQUARE)
                     if not ok:
                         continue
+                    # 精度项 S-02：LM 精化（默认关）。精化失败保留原始解。
+                    if PNP_REFINE:
+                        try:
+                            rvec, tvec = cv2.solvePnPRefineLM(
+                                obj, pts.reshape(-1, 1, 2), K, DIST,
+                                rvec, tvec,
+                                (cv2.TERM_CRITERIA_EPS
+                                 + cv2.TERM_CRITERIA_COUNT, 20, 1e-6))
+                        except Exception:
+                            pass
+                    # 精度项 R-03：重投影门控（默认关）
+                    err = 0.0
+                    if REPROJ_MAX > 0:
+                        try:
+                            proj, _ = cv2.projectPoints(
+                                obj, rvec, tvec, K, DIST)
+                            diff = (proj.reshape(-1, 2)
+                                    - pts.reshape(-1, 2))
+                            err = float(np.sqrt(np.mean(
+                                np.sum(diff * diff, axis=1))))
+                        except Exception:
+                            err = 999.0
+                        if err > REPROJ_MAX:
+                            continue
                     t = tvec.ravel()
                     # OpenCV 相机系 (x右 y下 z前) -> 机体 FRD (前右下)
                     pos = np.array([-t[1], t[0], t[2]]) + CAM_OFFSET_FRD
@@ -226,13 +285,35 @@ class Vision:
                         self.pts = pts
                     else:
                         big_pts = pts
+                    # 精度项 R-06：一阶低通（默认 alpha=1.0 关闭）
+                    if POSE_FILTER_ALPHA < 1.0:
+                        prev = self._filt.get(mid)
+                        a = max(0.05, min(1.0, POSE_FILTER_ALPHA))
+                        if prev is not None:
+                            pos = a * pos + (1.0 - a) * prev[0]
+                            yaw = prev[1] + a * _wrap_angle(yaw - prev[1])
+                        self._filt[mid] = (pos.copy(), yaw)
                     cands[mid] = (pos, rng, yaw)
+                    cand_err[mid] = err
                 if not cands:
                     self.pts = None
+                    self._confirm_key = None
+                    self._confirm_n = 0
+                    return
+                # 精度项 R-02：连续 N 帧确认（默认 1 = 关闭）。
+                # 用"候选码集合"做键：大/小码同帧稳定才算确认，码集变化即重计。
+                key = tuple(sorted(cands.keys()))
+                if key == self._confirm_key:
+                    self._confirm_n += 1
+                else:
+                    self._confirm_key = key
+                    self._confirm_n = 1
+                if self._confirm_n < TAG_CONFIRM_N:
                     return
                 if big_pts is not None:
                     self.pts = big_pts     # 叠加框优先画大码
                 self.cands = cands
+                self._cand_err = cand_err
                 if TAG_BIG_ID in cands:
                     self.pos, self.range, self.yaw_err = cands[TAG_BIG_ID]
                 else:
@@ -248,19 +329,63 @@ class Vision:
         alt 给出当前相对高度：高于 TAG_SWITCH_ALT 优先大码，低于优先小码，
         首选缺失时自动回退到另一个（双尺度热切换，方案第 4 节）。
         yaw 误差与位置同帧同锁返回，避免调用方读到上一次的值。
+
+        精度项（默认全关）：
+          SIM_DUAL_FUSION=1  近地两码同帧且中心一致时按距离平方加权融合；
+          SIM_LATENCY_COMP=1 用相邻两次读数估速，按位姿年龄前推。
         """
         with self.lock:
             if time.time() - self.stamp > max_age or not self.cands:
                 return None, None, None
             use_small = alt is not None and alt <= TAG_SWITCH_ALT
+            cands = self.cands
+            # R-05：双码融合。只在近地、两码都在、且解算中心一致时启用；
+            # 两码中心差超限说明其中一码角点/尺寸有问题，退回主码。
+            if (DUAL_FUSION and use_small
+                    and TAG_BIG_ID in cands and TAG_SMALL_ID in cands):
+                pb, rb, yb = cands[TAG_BIG_ID]
+                ps, rs, ys = cands[TAG_SMALL_ID]
+                if np.linalg.norm(pb - ps) <= DUAL_FUSION_TOL:
+                    wb = 1.0 / max(rb * rb, 1e-6)
+                    ws = 1.0 / max(rs * rs, 1e-6)
+                    pos = (pb * wb + ps * ws) / (wb + ws)
+                    yaw = math.atan2(
+                        wb * math.sin(yb) + ws * math.sin(ys),
+                        wb * math.cos(yb) + ws * math.cos(ys))
+                    rng = (rb * wb + rs * ws) / (wb + ws)
+                    self.used = TAG_SMALL_ID
+                    return self._compensate(TAG_SMALL_ID, pos, yaw, rng)
             order = ((TAG_SMALL_ID, TAG_BIG_ID) if use_small
                      else (TAG_BIG_ID, TAG_SMALL_ID))
             for tag_id in order:
-                if tag_id in self.cands:
+                if tag_id in cands:
                     self.used = tag_id
-                    pos, rng, yaw = self.cands[tag_id]
-                    return pos.copy(), rng, yaw
+                    pos, rng, yaw = cands[tag_id]
+                    return self._compensate(tag_id, pos, yaw, rng)
             return None, None, None
+
+    def _compensate(self, tag_id, pos, yaw, rng):
+        """E-02 时延前推（默认关）。
+
+        用相邻两次 read 的位置差估码相对速度，按"位姿年龄 + 半个控制周期"
+        前推；年龄上限 LATENCY_MAX_AGE，速度上限防噪声放大。
+        仿真无采集时间戳，只能以检测发布时间近似；真机应改用采集 monotonic。
+        """
+        if not LATENCY_COMP:
+            return pos.copy(), rng, yaw
+        now = time.time()
+        prev = self._prev.get(tag_id)
+        out = pos.copy()
+        if prev is not None:
+            dt = now - prev[2]
+            if 0.01 < dt < 0.4:
+                vel = (pos - prev[0]) / dt
+                if np.linalg.norm(vel) < LATENCY_MAX_SPEED:
+                    age = min(max(now - self.stamp, 0.0) + LATENCY_EXTRA,
+                              LATENCY_MAX_AGE)
+                    out = out + vel * age
+        self._prev[tag_id] = (pos.copy(), yaw, now)
+        return out, rng, yaw
 
     def snapshot(self):
         with self.lock:

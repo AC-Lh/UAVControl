@@ -12,6 +12,7 @@
 #include "rtspclient.h"
 
 class AvDecoder;
+class ClockSync;
 class RtpSession;
 class SrtReceiver;
 class VideoRecorder;
@@ -34,6 +35,11 @@ class VideoController : public QObject
     // streaming 仅在"已解码出至少一帧视频"后为真（与 QML 折叠联动）
     Q_PROPERTY(bool streaming READ streaming NOTIFY stateChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
+    // 失败分类（ER-02）：none/url/network/auth/noVideo/timeout/media/decoder/unknown
+    // 单一真相在 C++；QML 只按 kind 展示建议，不再自己解析 statusText。
+    Q_PROPERTY(QString failureKind READ failureKind NOTIFY stateChanged)
+    // 对应分类的处置建议（中文，QML 直接展示）
+    Q_PROPERTY(QString failureHint READ failureHint NOTIFY stateChanged)
     Q_PROPERTY(QString sourceUrl READ sourceUrl WRITE setSourceUrl
                    NOTIFY sourceUrlChanged)
     // "tcp" / "udp"（传输模式，start 前设置）
@@ -48,6 +54,11 @@ class VideoController : public QObject
     Q_PROPERTY(quint64 packetsLost READ packetsLost NOTIFY statsChanged)
     Q_PROPERTY(double jitterMs READ jitterMs NOTIFY statsChanged)
     Q_PROPERTY(int decodeFps READ decodeFps NOTIFY statsChanged)
+    // 精确图传延迟（ms）：Pi 帧内嵌采集时刻 + UDP 时钟同步；-1=未测到
+    Q_PROPERTY(double latencyMs READ latencyMs NOTIFY statsChanged)
+    // 时钟同步目标（Pi IP；由 QML 从视觉伴飞端地址注入）
+    Q_PROPERTY(QString clockHost READ clockHost WRITE setClockHost
+                   NOTIFY clockHostChanged)
     // HAVE_FFMPEG 编译开关（QML 据此提示"解码库未启用"）
     Q_PROPERTY(bool decoderAvailable READ decoderAvailable CONSTANT)
     // 统计是否已有 RTP 流数据（区分"信令通但无媒体"）
@@ -61,6 +72,8 @@ public:
 
     bool streaming() const { return m_streaming; }
     QString statusText() const { return m_statusText; }
+    QString failureKind() const { return m_failureKind; }
+    QString failureHint() const;
     QString sourceUrl() const { return m_sourceUrl; }
     void setSourceUrl(const QString &url);
     QString transportText() const;
@@ -73,6 +86,9 @@ public:
     quint64 packetsLost() const;
     double jitterMs() const;
     int decodeFps() const;
+    double latencyMs() const { return m_latencyMs; }
+    QString clockHost() const { return m_clockHost; }
+    void setClockHost(const QString &host);
     bool decoderAvailable() const;
     bool rtpActive() const;
     // 最新解码帧（无帧时空 QImage）。QML 渲染线程经 VideoImageProvider
@@ -93,6 +109,7 @@ signals:
     void stateChanged();
     void sourceUrlChanged();
     void transportChanged();
+    void clockHostChanged();
     void frameIdChanged();
     void statsChanged();
     // 解码出的视频帧（ImageProvider 之外，供全屏截图/测试用）
@@ -104,6 +121,12 @@ signals:
     void logMessage(const QString &line);
 
 private:
+    // ---- start() 的三段（R9 2026-12-03 拆分，行为逐行不变）----
+    // 看门狗重新计时：首帧前的宽限从本次 start 起算（S-29）
+    void armWatchdog();
+    // srt:// 与 udp:// 的同一条 FFmpeg 直收通道（无 RTSP 信令）
+    void startDirect(const QUrl &target, bool isSrt);
+    void startRtsp(const QUrl &target);
     void finishFailure(const QString &message);
     void scheduleReconnect(const QString &reason);
     void attemptReconnect();
@@ -113,6 +136,9 @@ private:
     RtspClient *m_rtsp = nullptr;
     RtpSession *m_rtp = nullptr;
     SrtReceiver *m_srt = nullptr;      // srt:// 拉流通道（FFmpeg avformat）
+    ClockSync *m_clock = nullptr;      // Pi 时钟同步（精确延迟测量）
+    QString m_clockHost;
+    double m_latencyMs = -1.0;
     bool m_srtMode = false;            // 当前 URL 走 SRT 而非 RTSP/RTP
     // SRT 模式码率滑动窗（SRT 无 RTP 序号统计，字节窗自算）
     QVector<qint64> m_srtRateTimesMs;
@@ -129,6 +155,7 @@ private:
     QUrl m_url;
     QString m_sourceUrl;
     QString m_statusText = QStringLiteral("未连接");
+    QString m_failureKind = QStringLiteral("none");
     RtspClient::Transport m_transport = RtspClient::TcpInterleaved;
 
     bool m_streaming = false;

@@ -7,6 +7,7 @@ import Qt.labs.settings 1.0
 import "components"
 import "components/Coords.js" as Coords
 import "components/StatustextCn.js" as StatustextCn
+import "components/VideoSource.js" as VideoSource
 
 // M2 步骤一：已从 QtQuick.Controls 1.4 + Controls.Styles 1.4 迁到 Controls 2.12。
 // 瓦片引擎、无边框窗口等本步骤不动，待步骤二整体替换为异步 TileImageProvider。
@@ -77,6 +78,22 @@ ApplicationWindow {
     }
     onClosing: root.beginShutdown()
     property bool appClosing: false
+
+    // 剪贴板辅助（UX-EF-05 地图右键「复制坐标」）：Qt 5.12 的 QML 没有
+    // Clipboard API，TextEdit 的 selectAll()+copy() 是唯一内置路径。
+    // 不显示、不占布局；主界面无裸 TextEdit（表单控件走 ThemeField）。
+    TextEdit {
+        id: clipboardHelper
+        visible: false
+        width: 0
+        height: 0
+        readOnly: true
+    }
+    function copyToClipboard(text) {
+        clipboardHelper.text = String(text)
+        clipboardHelper.selectAll()
+        clipboardHelper.copy()
+    }
 
     // ---- 航点编辑状态 ----
     // 原实现是 pointCount + lastLat/lastLon，只能生成"固定偏移的假航点链"，
@@ -214,6 +231,9 @@ ApplicationWindow {
     property real pendingGuidedLon: 0
     property real pendingRoiLat: 0
     property real pendingRoiLon: 0
+    // EF-05：地图右键「设为 Home」的待发坐标（requestControl("home") 消费）
+    property real pendingHomeLat: 0
+    property real pendingHomeLon: 0
     // 引导执行前置条件：仅作 UI 可达性提示，最终判定在 C++ 门禁
     readonly property bool guidedFlightReady:
         !!(vehicle && vehicle.armed && vehicle.flightMode === "GUIDED"
@@ -296,6 +316,9 @@ ApplicationWindow {
     property bool mapFullscreen: false
     property bool videoFullscreen: false
     property bool contentSwapped: false
+    // UX-PS-07：记住最后视图（互换态 + 详情页签），开关在设置页
+    onContentSwappedChanged: if (appSettings.rememberLastView)
+                                 appSettings.lastContentSwapped = contentSwapped
 
     // ---- 视频悬浮（2026-10-16 用户需求）----
     // 视频既可停靠右栏（videoHost），也可按住拖到地图上方悬浮，再拖回右栏
@@ -421,12 +444,15 @@ ApplicationWindow {
     property string activeDroneLabel:
         activeDroneOnline ? ("飞机 " + vehicle.sysid) : "— 未连接"
     // 2026-10-26 路线 B 多链路：聚合刻度 0 未连接 / 1 监听中 / 2 已连接 / 3 丢失
+    // 2026-12-03 UX-EM-07：case 3 文案由"链路丢失"收敛为"丢失"——顶栏
+    // 丢失态有自己的整句（"○ 链路丢失 · 点击重启"），本属性被全屏安全条
+    // 四态聚合以"链路 "前缀复用时"链路 链路丢失"是重复词。
     property string activeDroneLink: {
         switch (linkManager.linkState) {
         case 0: return "未连接"
         case 1: return "监听中"
         case 2: return "已连接"
-        case 3: return "链路丢失"
+        case 3: return "丢失"
         default: return "未知"
         }
     }
@@ -435,6 +461,40 @@ ApplicationWindow {
     property real controlTakeoffAltitude: 10
     property string pendingControlAction: ""
     property string pendingControlMode: ""
+    // UX-MI-02：最近一条控制命令的就地执行态（idle/pending/ok/fail），
+    // 3s 后回落 idle；只影响按钮呈现，不改变任何门禁。
+    property string controlFeedbackAction: ""
+    property int controlFeedbackCode: 0
+    function controlButtonState(action) {
+        if (action !== controlFeedbackAction) return "idle"
+        return controlFeedbackCode === 1 ? "pending"
+             : controlFeedbackCode === 2 ? "ok"
+             : controlFeedbackCode === 3 ? "fail" : "idle"
+    }
+    Timer {
+        id: controlFeedbackReset
+        interval: 3000
+        onTriggered: {
+            root.controlFeedbackCode = 0
+            root.controlFeedbackAction = ""
+        }
+    }
+    Connections {
+        target: flightControl
+        // StatusCode: 0 Idle / 1 Pending / 2 Succeeded / 3 Failed
+        onStatusCodeChanged: {
+            if (root.controlFeedbackAction === "") return
+            var code = flightControl.statusCode
+            if (code === 1) {
+                root.controlFeedbackCode = 1
+            } else if (code === 2 || code === 3) {
+                root.controlFeedbackCode = code
+                controlFeedbackReset.restart()
+            }
+        }
+    }
+    // 视觉自检二次确认（2026-12-03）：含 arm+takeoff，首次点击只进入待确认态
+    property bool visionStartConfirm: false
 
     // 任务归属的飞机标识 —— "每机一个航线任务"的落地方式。
     // 任务目录按它分：missions/<key>/。未连接时归入 unassigned，
@@ -472,102 +532,106 @@ ApplicationWindow {
         root.executeConfirmedControl()
     }
 
-    function controlActionEnabled(action) {
+    // 控制门禁单一策略（2026-12-03 重构）：enabled 与 reason 由同一处判定，
+    // 避免两个 switch 条件镜像不同步（曾出现"按钮可点但提示不允许"的隐患）。
+    // 返回 { enabled: bool, reason: string }；reason 仅在不允许时非空。
+    function controlActionPolicy(action) {
         var v = root.vehicle
         // controlConfirmCheck 判空：窗口关闭的拆除序列里绑定仍会重估，
         // 此时该 CheckBox 已销毁（undefined），直接访问 .checked 会刷 TypeError
-        if (!flightControl.canControl || !controlConfirmCheck
-                || !controlConfirmCheck.checked || !v)
-            return false
-
-        switch (action) {
-        case "arm": return !v.armed
-        case "disarm": return v.armed && v.landedStateValid && v.landedState === 1
-        case "takeoff":
-            return v.armed && v.flightMode === "GUIDED"
-                    && v.gpsValid && v.positionValid
-                    && root.controlTakeoffAltitude >= 1
-                    && root.controlTakeoffAltitude <= 100
-        case "rtl": return v.armed && v.gpsValid && v.homeValid
-        case "land": return v.armed
-        case "guided":
-            return v.armed && v.flightMode === "GUIDED"
-                    && v.gpsValid && v.positionValid
-        case "roi": return v.armed
-        case "dock":
-            // 返航入槽（方案 v1.1 2.③；2026-11-30 改标准返航）：飞机必须
-            // 已在空中，且伴飞端在线
-            return v.armed && v.gpsValid && v.positionValid && v.homeValid
-                    && visionLink.connected
-        case "mode": return true
-        default: return false
-        }
-    }
-
-    function controlActionDisabledReason(action) {
-        var v = root.vehicle
         if (!flightControl.canControl)
-            return flightControl.blockReason
-        if (!controlConfirmCheck.checked)
-            return "请先勾选控制确认"
+            return { enabled: false, reason: flightControl.blockReason }
+        if (!controlConfirmCheck || !controlConfirmCheck.checked)
+            return { enabled: false, reason: "请先勾选控制确认" }
         if (!v)
-            return "没有当前飞机"
+            return { enabled: false, reason: "没有当前飞机" }
 
         switch (action) {
         case "arm":
-            return v.armed ? "飞机已经解锁" : ""
+            return v.armed
+                ? { enabled: false, reason: "飞机已经解锁" }
+                : { enabled: true, reason: "" }
         case "disarm":
             if (!v.armed)
-                return "飞机尚未解锁"
+                return { enabled: false, reason: "飞机尚未解锁" }
             if (!v.landedStateValid)
-                return "等待有效的落地状态"
-            return v.landedState === 1 ? "" : "仅允许飞机在地面时上锁"
+                return { enabled: false, reason: "等待有效的落地状态" }
+            if (v.landedState !== 1)
+                return { enabled: false, reason: "仅允许飞机在地面时上锁" }
+            return { enabled: true, reason: "" }
         case "takeoff":
             if (!v.armed)
-                return "起飞前需要先解锁"
+                return { enabled: false, reason: "起飞前需要先解锁" }
             if (v.flightMode !== "GUIDED")
-                return "起飞前需要切换到 引导(GUIDED) 模式"
+                return { enabled: false, reason: "起飞前需要切换到 引导(GUIDED) 模式" }
             if (!v.gpsValid || !v.positionValid)
-                return "起飞前需要有效 GPS 和位置"
+                return { enabled: false, reason: "起飞前需要有效 GPS 和位置" }
             if (root.controlTakeoffAltitude < 1 || root.controlTakeoffAltitude > 100)
-                return "起飞高度必须在 1 到 100 米之间"
-            return ""
+                return { enabled: false, reason: "起飞高度必须在 1 到 100 米之间" }
+            return { enabled: true, reason: "" }
         case "rtl":
             if (!v.armed)
-                return "返航前需要先解锁"
+                return { enabled: false, reason: "返航前需要先解锁" }
             if (!v.gpsValid)
-                return "返航前需要有效 GPS"
-            return v.homeValid ? "" : "返航前需要有效 Home 点"
+                return { enabled: false, reason: "返航前需要有效 GPS" }
+            if (!v.homeValid)
+                return { enabled: false, reason: "返航前需要有效 Home 点" }
+            return { enabled: true, reason: "" }
         case "land":
-            return v.armed ? "" : "降落前需要先解锁"
+            return v.armed
+                ? { enabled: true, reason: "" }
+                : { enabled: false, reason: "降落前需要先解锁" }
         case "guided":
             if (!v.armed)
-                return "指点飞行需要先解锁"
+                return { enabled: false, reason: "指点飞行需要先解锁" }
             if (v.flightMode !== "GUIDED")
-                return "指点飞行需要切换到 引导(GUIDED) 模式"
+                return { enabled: false, reason: "指点飞行需要切换到 引导(GUIDED) 模式" }
             if (!v.gpsValid || !v.positionValid)
-                return "指点飞行需要有效 GPS 和位置"
-            return ""
+                return { enabled: false, reason: "指点飞行需要有效 GPS 和位置" }
+            return { enabled: true, reason: "" }
         case "roi":
-            return v.armed ? "" : "设置兴趣点需要先解锁"
+            return v.armed
+                ? { enabled: true, reason: "" }
+                : { enabled: false, reason: "设置兴趣点需要先解锁" }
         case "dock":
+            // 返航入槽：飞机必须已在空中，且伴飞端在线
             if (!v.armed)
-                return "返航入槽需要飞机已在空中"
+                return { enabled: false, reason: "返航入槽需要飞机已在空中" }
             if (!v.gpsValid || !v.positionValid)
-                return "返航入槽需要有效 GPS 与位置"
+                return { enabled: false, reason: "返航入槽需要有效 GPS 与位置" }
             if (!v.homeValid)
-                return "返航入槽需要有效 Home（机槽）点"
+                return { enabled: false, reason: "返航入槽需要有效 Home（机槽）点" }
             if (!visionLink.connected)
-                return "视觉伴飞端未连接（WSL vision_service）"
-            return ""
+                return { enabled: false, reason: "视觉伴飞端未连接（设置 → 图传 → 控制地址）" }
+            return { enabled: true, reason: "" }
         case "mode":
-            return ""
+            return { enabled: true, reason: "" }
+        case "home":
+            // EF-05：仅未解锁（空中改 Home 会让 RTL 目标跳变）且 GPS 有效
+            if (v.armed)
+                return { enabled: false, reason: "重设 Home 仅允许未解锁时" }
+            if (!v.gpsValid)
+                return { enabled: false, reason: "重设 Home 需要有效 GPS" }
+            return { enabled: true, reason: "" }
         default:
-            return "不支持的控制操作"
+            return { enabled: false, reason: "不支持的控制操作" }
         }
     }
 
+    function controlActionEnabled(action) {
+        return controlActionPolicy(action).enabled
+    }
+
+    function controlActionDisabledReason(action) {
+        return controlActionPolicy(action).reason
+    }
+
     function controlGateSummary() {
+        var v = root.vehicle
+        // PreArm/最近飞控失败原因优先（2026-12-03）：解锁被拒时操作员
+        // 不必翻消息中心，控制区直接看到原因（与告警条同源）
+        if (v && v.lastStatustext !== "" && v.statustextSeverity <= 4)
+            return root.statustextCn(v.lastStatustext)
         // 链路未连接/busy 等 blockReason 态不在此重复——命令状态行
         // statusText 已承载同义文案（2026-10-23 用户截图反馈两行红字重复）。
         // 本行只留确认提示与逐操作前置条件。
@@ -602,12 +666,19 @@ ApplicationWindow {
             pendingControlMode = ""
             return
         }
+        root.controlFeedbackAction = pendingControlAction
+        root.controlFeedbackCode = 1
         switch (pendingControlAction) {
         case "arm": flightControl.arm(); break
         case "disarm": flightControl.disarm(); break
         case "takeoff": flightControl.takeoff(controlTakeoffAltitude); break
         case "rtl": flightControl.rtl(); break
         case "land": flightControl.land(); break
+        case "home":
+            // EF-05：地图右键「设为 Home」，高度用当前 AMSL 兜底
+            flightControl.setHome(pendingHomeLat, pendingHomeLon,
+                                  root.vehicle ? root.vehicle.altMsl : 0)
+            break
         case "guided":
             guidedControl.gotoLocation(pendingGuidedLat, pendingGuidedLon,
                                        root.guidedAlt)
@@ -652,6 +723,9 @@ ApplicationWindow {
                    + pendingRoiLon.toFixed(5)
         case "dock":
             return "返航入槽（RTL 返航到机槽上空，再视觉对准下降入槽）"
+        case "home":
+            return "重设 Home 到 " + pendingHomeLat.toFixed(5) + ", "
+                   + pendingHomeLon.toFixed(5)
         case "mode": return "切换模式到 " + pendingControlMode
         default: return "执行控制"
         }
@@ -696,11 +770,11 @@ ApplicationWindow {
     readonly property bool landingPhase:
         Boolean(root.vehicle && root.vehicle.armed
                 && root.vehicle.positionValid && root.vehicle.navigationValid
-                && root.vehicle.altRel <= 15 && !onGround)
+                && root.vehicle.altRel <= appSettings.alarmLowAltM && !onGround)
     // 下降率：VFR_HUD climb 正 = 上升，着陆看的是 -climb
     readonly property bool hardDescent:
         landingPhase && Boolean(root.vehicle && root.vehicle.navigationValid)
-        && root.vehicle.climbRate < -2.0
+        && root.vehicle.climbRate < -appSettings.alarmDescentRateMps
     // 最近一次接地摘要：LANDED_STATE=1 时记录（落点偏差/电量/时刻），
     // 进入空中态（再次起飞）或切机时清空；无 LANDED_STATE 消息的固件
     // 不会触发记录——不伪造落地结论。
@@ -742,6 +816,142 @@ ApplicationWindow {
         var batt = (v.batteryValid && v.batteryRemaining >= 0)
                  ? ("剩余电量 " + v.batteryRemaining + "%") : "电量未知"
         root.landingSummary = when + " 接地 · " + home + " · " + batt
+        // UX-EM-02：接地后弹任务小结卡（非模态、可关闭）
+        missionSummaryPopup.open()
+    }
+
+    // UX-EM-02：任务小结（数据来自既有 chartSamples/landingSummary/消息计数，
+    // 不新增遥测解析；样本窗只有 15 min，超时按“—/窗内”口径展示）。
+    function missionSummaryRows() {
+        var rows = []
+        rows.push(["接地摘要", root.landingSummary !== "" ? root.landingSummary : "—"])
+        var dur = "—", maxAlt = "—", maxSpd = "—"
+        if (chartSamples.length > 1) {
+            var first = chartSamples[0], last = chartSamples[chartSamples.length - 1]
+            if (first.t > 0 && last.t >= first.t)
+                dur = Math.max(1, Math.round((last.t - first.t) / 1000)) + " s（窗内）"
+            var a = -Infinity, s = -Infinity
+            for (var i = 0; i < chartSamples.length; ++i) {
+                var smp = chartSamples[i]
+                if (smp.alt !== null && smp.alt !== undefined && isFinite(smp.alt))
+                    a = Math.max(a, smp.alt)
+                if (smp.spd !== null && smp.spd !== undefined && isFinite(smp.spd))
+                    s = Math.max(s, smp.spd)
+            }
+            if (isFinite(a)) maxAlt = a.toFixed(1) + " m"
+            if (isFinite(s)) maxSpd = s.toFixed(1) + " m/s"
+        }
+        rows.push(["窗内时长", dur])
+        rows.push(["最大相对高度", maxAlt])
+        rows.push(["最大地速", maxSpd])
+        rows.push(["本次消息", messageModel.count + " 条"])
+        return rows
+    }
+    function exportMissionSummary() {
+        if (!chartExporter) return
+        var path = chartExporter.defaultDir()
+                   + "/flight_summary_"
+                   + Qt.formatDateTime(new Date(), "yyyyMMdd_HHmmss") + ".csv"
+        var rows = root.missionSummaryRows()
+        var ok = chartExporter.exportCsv(path, ["项目", "数值"], rows)
+        root.pushMessage(ok ? "任务小结已导出：" + path : "任务小结导出失败：" + chartExporter.lastMessage,
+                         ok ? "info" : "warn", "command")
+    }
+
+    // ---- UX-ER-08：一键诊断包（脱敏 JSON）----
+    // 复用 ChartExporter.exportProfile 落盘（文档/PlanMap/diagnostics_*.json）。
+    // 内容只含"排障需要的状态"，**不含坐标轨迹/图像/地址凭据**：
+    //   · 设置只导出非敏感项（主题/字号/密度/阈值/底图源/时间窗）；
+    //   · deviceHost / visionEndpoint / 图传 URL / 路径一律不导出；
+    //   · 消息文本为飞控/告警原文（可能含航点编号，不含坐标串）。
+    function exportDiagnosticsBundle() {
+        if (!chartExporter) return
+        var s = appSettings
+        var v = root.vehicle
+        var alarms = []
+        for (var a = 0; a < alarmModel.count; ++a)
+            alarms.push(alarmModel.get(a).text)
+        var msgs = []
+        var n = Math.min(30, messageModel.count)
+        for (var i = 0; i < n; ++i) {
+            var m = messageModel.get(i)
+            msgs.push({ time: m.time, level: m.level, kind: m.kind, text: m.text })
+        }
+        var bundle = {
+            generatedAt: Qt.formatDateTime(new Date(), "yyyy-MM-dd HH:mm:ss"),
+            app: { name: Qt.application.name, version: Qt.application.version },
+            settings: {
+                themeMode: s.themeMode,
+                dataTextScale: s.dataTextScale,
+                uiDensity: Math.max(0, Math.min(2, s.uiDensity)),
+                touchModeOverride: s.touchModeOverride,
+                reduceMotion: s.reduceMotion,
+                mapSource: root.mapSource,
+                chartWindowSec: root.chartWindowSec,
+                fleetLowBatteryPct: s.fleetLowBatteryPct,
+                alarmDescentRateMps: s.alarmDescentRateMps,
+                alarmLowAltM: s.alarmLowAltM,
+                alarmHomeDistM: s.alarmHomeDistM,
+                rememberMapView: s.rememberMapView,
+                rememberLastView: s.rememberLastView
+            },
+            link: { state: linkManager.linkState,
+                    reconnectAttempt: linkManager.reconnectAttempt,
+                    reconnectRecovered: linkManager.reconnectRecovered },
+            video: { streaming: videoStream.streaming,
+                     transport: videoStream.transport,
+                     bitrateKbps: videoStream.bitrateKbps,
+                     lossPct: videoStream.packetLossPercent,
+                     latencyMs: videoStream.latencyMs,
+                     failureKind: videoStream.failureKind },
+            vision: { connected: visionLink.connected,
+                      phase: visionLink.phase,
+                      taskActive: visionLink.taskActive },
+            vehicle: v ? {
+                sysid: v.sysid, flightMode: v.flightMode, armed: v.armed,
+                gpsFixType: v.gpsFixType, satellites: v.satellitesVisible,
+                batteryRemaining: v.batteryRemaining, altRel: v.altRel,
+                homeDistance: v.homeDistance
+            } : null,
+            session: { startMs: root.flightSessionStartMs,
+                       endMs: root.flightSessionEndMs,
+                       active: root.flightSessionActive },
+            preflightGaps: root.missionReadyGaps(),
+            alarms: alarms,
+            messages: msgs
+        }
+        var name = "diagnostics_" + Qt.formatDateTime(new Date(), "yyyyMMdd_HHmmss")
+        var ok = chartExporter.exportProfile(name, bundle)
+        root.pushMessage(ok
+                         ? "诊断包已导出：" + name + ".json（脱敏）"
+                         : "诊断包导出失败：" + chartExporter.lastMessage,
+                         ok ? "info" : "warn", "command")
+    }
+
+    // ---- 本次飞行会话（UX-EF-08）----
+    // 会话边界 = 解锁 → 上锁（地面通电不开始）；只读投影，不参与任何数据
+    // 写入。消息中心与录像列表按它做"本次飞行"筛选；掉线/切机不清会话，
+    // 上锁才封口（复盘时仍能看到刚结束的这一架次）。
+    property double flightSessionStartMs: 0
+    property double flightSessionEndMs: 0
+    readonly property bool flightSessionActive:
+        flightSessionStartMs > 0 && flightSessionEndMs === 0
+    function trackFlightSession(armed) {
+        if (armed) {
+            if (flightSessionStartMs === 0 || flightSessionEndMs > 0) {
+                flightSessionStartMs = Date.now()
+                flightSessionEndMs = 0
+            }
+        } else if (flightSessionStartMs > 0 && flightSessionEndMs === 0) {
+            flightSessionEndMs = Date.now()
+        }
+    }
+    Connections {
+        target: root.vehicle
+        ignoreUnknownSignals: true
+        // armed 的 NOTIFY 是 heartbeatChanged（VehicleState 无独立信号），
+        // 心跳 1Hz 重入；trackFlightSession 对"仍已解锁/仍已上锁"是幂等的
+        onHeartbeatChanged: root.trackFlightSession(root.vehicle ? root.vehicle.armed : false)
     }
 
     // 遥测刷新入口（消息合并）：位置/导航等信号可达 5Hz，直接重建机队/
@@ -781,13 +991,28 @@ ApplicationWindow {
         // 三类（链路丢失/低电/姿态超时），告警条对其脉冲提醒（见 fatalAlarmPulse）；
         // 其余为 warn 级，静态呈现即可。告警历史时间线以 text 为键，不受影响。
         if (linkManager.linkState === 3) {  // 2026-10-26 路线 B 多链路：聚合丢失态
-            alarmRows.push({ text: "MAVLink 链路丢失", level: "fatal" })
+            alarmRows.push({
+                text: root.alarmLine("链路", "MAVLink 丢失",
+                                     "无法监控和控制飞机",
+                                     "检查电台/天线，或点击顶栏链路文字重启"),
+                level: "fatal"
+            })
         }
         if (hasHeartbeat && !hasGps) {
-            alarmRows.push({ text: "GPS 数据无效或超时", level: "warn" })
+            alarmRows.push({
+                text: root.alarmLine("GPS", "数据无效或超时",
+                                     "定位/返航不可用",
+                                     "等待 3D 定位恢复后再起飞"),
+                level: "warn"
+            })
         }
         if (hasHeartbeat && !hasPosition) {
-            alarmRows.push({ text: "位置数据无效或超时", level: "warn" })
+            alarmRows.push({
+                text: root.alarmLine("位置", "数据无效或超时",
+                                     "无法导航和返航",
+                                     "等待定位恢复，暂缓起飞"),
+                level: "warn"
+            })
         }
         // 低电告警：便捷属性（主电池）与 batteries 列表（多电池）任一命中即告警。
         // BATTERY_STATUS 未报剩余 % 时（remainingValid=false）静默 —— 没有数据
@@ -795,18 +1020,46 @@ ApplicationWindow {
         // 阈值可配（设置页「通用」，默认 20%，10~40）：appSettings 是唯一真相。
         var lowPct = appSettings.fleetLowBatteryPct
         var lowBattery = hasBattery && v.batteryRemaining >= 0 && v.batteryRemaining < lowPct
+        var lowBatteryPct = lowBattery ? v.batteryRemaining : -1
         if (v) {
             var batts = v.batteries
             for (var bi = 0; bi < batts.length && !lowBattery; ++bi) {
                 var batt = batts[bi]
                 lowBattery = batt.remainingValid && batt.remaining < lowPct
+                if (lowBattery)
+                    lowBatteryPct = batt.remaining
             }
         }
         if (lowBattery) {
-            alarmRows.push({ text: "电池剩余电量低", level: "fatal" })
+            var lowBatteryCause = lowBatteryPct >= 0
+                    ? "剩余 " + lowBatteryPct + "%，低于 " + lowPct + "% 告警线"
+                    : "剩余电量低于 " + lowPct + "% 告警线"
+            alarmRows.push({
+                text: root.alarmLine("电池", lowBatteryCause,
+                                     "续航不足",
+                                     "尽快返航/降落并更换电池"),
+                level: "fatal"
+            })
+        }
+        if (v && v.armed && v.homeNavigationValid
+                && appSettings.alarmHomeDistM > 0
+                && v.homeDistance > appSettings.alarmHomeDistM) {
+            alarmRows.push({
+                text: root.alarmLine("Home 距离",
+                                     "距 Home " + Math.round(v.homeDistance)
+                                     + " m，超过提醒线 " + appSettings.alarmHomeDistM + " m",
+                                     "返航余量下降",
+                                     "确认返航点与链路余量，必要时返航"),
+                level: "warn"
+            })
         }
         if (v && v.attitudeReceived && !v.attitudeValid) {
-            alarmRows.push({ text: "姿态数据超时", level: "fatal" })
+            alarmRows.push({
+                text: root.alarmLine("姿态", "数据超时",
+                                     "无法判断飞行姿态",
+                                     "悬停/切定点并检查飞控"),
+                level: "fatal"
+            })
         }
         // M3（2026-10-26 评审）：statustext 按协议严重度分级——0-2
         //（EMERGENCY/ALERT/CRITICAL）是飞行中必须立即处置的 failsafe
@@ -814,19 +1067,43 @@ ApplicationWindow {
         //（ERROR/WARNING）多为 PreArm 提醒，保持 warn 静态（地面反复
         // 解锁不轰炸操作员）
         if (v && v.lastStatustext !== "" && v.statustextSeverity <= 4) {
+            var stSeverity = v.statustextSeverity
             alarmRows.push({
-                // 汉化词典命中显示中文，未命中保留英文原文（2026-11-27）
-                text: "飞控告警：" + root.statustextCn(v.lastStatustext),
-                level: v.statustextSeverity <= 2 ? "fatal" : "warn"
+                // 汉化词典命中显示中文，未命中保留英文原文（2026-11-27）；
+                // 动作由模板补——飞控原文不改写（EM-03）
+                text: root.alarmLine(
+                          "飞控", root.statustextCn(v.lastStatustext),
+                          stSeverity <= 2 ? "飞行中必须立即处置"
+                                          : "解锁/起飞可能被拒绝",
+                          stSeverity <= 2 ? "必要时立即返航或降落"
+                                          : "按提示检查后再操作"),
+                level: stSeverity <= 2 ? "fatal" : "warn"
             })
         }
         // 着陆监控（2026-11-06）：低空下降率 >2 m/s = 硬着陆风险，升 fatal；
         // 已着陆仍解锁 = 漏收尾（上锁门禁仍生效，此处只提醒）
         if (root.hardDescent) {
-            alarmRows.push({ text: "着陆下降率过大", level: "fatal" })
+            var descentRate = (v && v.navigationValid)
+                    ? Math.abs(v.climbRate).toFixed(1) : ""
+            alarmRows.push({
+                text: root.alarmLine(
+                          "着陆",
+                          descentRate !== ""
+                              ? "下降率 " + descentRate + " m/s 超过 "
+                                + appSettings.alarmDescentRateMps + " m/s"
+                              : "下降率超过 " + appSettings.alarmDescentRateMps + " m/s",
+                          "存在硬着陆风险",
+                          "减小下降率或复飞"),
+                level: "fatal"
+            })
         }
         if (root.onGround && v && v.armed && root._wasAirborne) {
-            alarmRows.push({ text: "已着陆，建议上锁", level: "warn" })
+            alarmRows.push({
+                text: root.alarmLine("着陆", "已接地但未上锁",
+                                     "桨叶仍可能转动",
+                                     "立即上锁"),
+                level: "warn"
+            })
         }
 
         // 指纹（级别+文本，顺序敏感）：只有内容变化才重建模型
@@ -850,10 +1127,13 @@ ApplicationWindow {
             alarmLevels[alarmRows[ai].text] = alarmRows[ai].level
         }
         for (var aj = 0; aj < currentKeys.length; ++aj) {
-            if (root.lastAlarmKeys.indexOf(currentKeys[aj]) < 0)
+            if (root.lastAlarmKeys.indexOf(currentKeys[aj]) < 0) {
                 root.pushMessage(currentKeys[aj],
                                  alarmLevels[currentKeys[aj]] || "warn",
                                  "alarm", false)
+                root.noteAlarmSound(currentKeys[aj],
+                                    alarmLevels[currentKeys[aj]] || "warn")
+            }
         }
         for (var ak = 0; ak < root.lastAlarmKeys.length; ++ak) {
             if (currentKeys.indexOf(root.lastAlarmKeys[ak]) < 0)
@@ -1112,6 +1392,48 @@ ApplicationWindow {
         return StatustextCn.translate(text)
     }
 
+    // 告警文案统一模板（EM-03，2026-12-03）：
+    //   [对象]：[原因/当前值]，[后果]；建议[动作]。
+    // 只用于本机生成的告警；飞控 STATUSTEXT 保留原意翻译，动作在调用处补。
+    // 新增告警一律走这里，避免又回到"只有名词、没有下一步"的旧文案。
+    function alarmLine(objectName, cause, consequence, action) {
+        var text = objectName + "：" + cause
+        if (consequence !== "")
+            text += "，" + consequence
+        if (action !== "")
+            text += "；建议" + action
+        return text
+    }
+
+    // UX-EM-04：可配声音提示（默认仅致命）。
+    // 单一入口：refreshTelemetryModelsNow 算出本轮活跃告警后调用一次；
+    //   · 档位：0 关闭 / 1 仅致命 / 2 全部（设置页「通用→告警」）；
+    //   · 去重：同一告警文本 30s 内最多响一次（PreArm 连发/遥测抖动不轰炸）；
+    //   · 伴飞端 VLS 阶段是 INFO（severity 6）本就进不了 alarmRows，天然静音；
+    //   · 试听走 previewAlertSound()，与档位无关（用户显式动作）。
+    property var alarmSoundAt: ({})
+    property int alarmSoundCount: 0
+    // 只在"告警新出现"时调用（恢复不响）；level 由告警构造处给出。
+    function noteAlarmSound(text, level) {
+        var mode = appSettings.soundAlerts
+        if (mode <= 0 || typeof alertSound === "undefined" || !alertSound)
+            return
+        if (mode === 1 && level !== "fatal")
+            return
+        var now = Date.now()
+        var last = alarmSoundAt[text] || 0
+        if (now - last < 30000)
+            return
+        alarmSoundAt[text] = now
+        alarmSoundCount++
+        alertSound.play(level === "fatal" ? 2 : 1)
+    }
+    function previewAlertSound() {
+        if (typeof alertSound === "undefined" || !alertSound)
+            return
+        alertSound.play(2)
+    }
+
     // 方位角 → 8 向缩写（2026-10-19 顶部遥测卡副行："222° SW" 式读数）。
     // 纯显示格式化，角度无效由调用方门控。
     function bearingDir(deg) {
@@ -1128,44 +1450,29 @@ ApplicationWindow {
         return Math.round(v.radioRssi * 100 / 254)
     }
 
-    // 顶栏告警条的 HTCAPTION 豁免带同步（2026-10-20 告警条迁入顶栏）：
-    // FramelessHelper 的拖动区是纯几何判定（AGENTS.md 坑），顶栏内可交互
-    // 区必须经 setCaptionExcludeRight 豁免才收得到点击。告警条有告警时
-    // 才可点（知悉/弹列表）——此时把右端豁免扩到"设置组 76 + 组间距 +
-    // 条宽"；无告警回落 76，告警条区域保持可拖窗（它只是状态显示）。
-    // 图传组已删（2026-11-13）——原并入本账的 chip/连接按钮宽度项随之退役，
-    // 顶栏只剩告警条一项动态可点区。
-    // framelessHelper 由 main.cpp setContextProperty 注入（测试环境没有，
-    // typeof 守卫静默跳过）。
-    // 顶栏右端豁免带（HTCAPTION 拖动区纯几何判定）：
-    // 右端可点区 = 设置/退出组 + 分组细线 + 安全检测徽章（恒可点）
-    // + 告警胶囊（有告警才可点）。2026-11-27 顶栏改版后两项都在右端，
-    // 宽度变化（检查计数/告警条显隐）都必须重算。
-    function syncAlarmBarCaptionExclude() {
-        if (typeof framelessHelper === "undefined") return
-        // 右端累加（自右向左）：设置/退出组 76 + 分组细线 1 + 消息图标
-        // + 安全检测徽章 + 有告警时的告警胶囊；相邻项间距 spaceLG。
-        var width = 76 + 1 + Math.round(messageButton.width)
-                    + Math.round(preflightBadge.width)
-                    + Theme.spaceLG * 3
-        if (alarmBar.visible)
-            width += Math.round(alarmBar.width) + Theme.spaceLG
-        framelessHelper.setCaptionExcludeRight(width)
-    }
-
     // 左端豁免带（S-08，2026-12-02 审查）：主界面按顶栏"链路丢失/未连接 ·
-    // 点击重启"可点文本的实际右缘计算；设置页覆盖时按「‹ 返回」右缘计算
-    //（后者随 screenScale 缩放，固定 96px 在 1.4 档会被按钮越过）。
+    // 点击重启"可点文本的实际右缘计算（顶栏内几何，见 TopBar.qml）；
+    // 设置页覆盖时按「‹ 返回」右缘计算（后者随 screenScale 缩放，固定
+    // 96px 在 1.4 档会被按钮越过）。
+    // 右端豁免带（顶栏徽章/告警条/视觉 chip 宽度累加）由 TopBar 实算，
+    // 根对象只保留 main.cpp 回调用的同名转发（见下方函数）。
     function syncCaptionExcludeLeft() {
         if (typeof framelessHelper === "undefined") return
         var left = 0
         if (settingsPage.visible) {
             left = Math.round(settingsPage.captionExcludeLeft)
-        } else if (linkStatusText.restartable) {
-            left = Math.round(linkStatusText.mapToItem(
-                                  null, linkStatusText.width, 0).x)
+        } else {
+            left = Math.round(topBar.captionExcludeLeft())
         }
         framelessHelper.setCaptionExcludeLeft(left)
+    }
+
+    // 右端豁免带（顶栏徽章/告警条/视觉 chip 宽度累加）实算在 TopBar 内。
+    // main.cpp 在 setCaptionExcludeRight(76) 之后按本名回调一次，因此根
+    // 对象必须提供同名转发入口——此前只有组件内有该函数，启动日志会报
+    // "No such method"，且初始豁免带停在 76（顶栏可点项点击被吞）。
+    function syncAlarmBarCaptionExclude() {
+        topBar.syncAlarmBarCaptionExclude()
     }
 
     // 传感器健康摘要（2026-10-19 设计图对齐：告警条右端速读）。
@@ -1266,6 +1573,154 @@ ApplicationWindow {
         return ready
     }
 
+    // UX-EM-01：起飞前“就绪”聚合（只读呈现，不新增门禁）。
+    // 数传/图传/视觉三路 + 预检必需项，缺口逐项列出。
+    function missionReadyGaps() {
+        var gaps = []
+        if (linkManager.linkState !== 2) gaps.push("数传链路")
+        if (!videoStream.streaming) gaps.push("图传")
+        if (!visionLink.connected) gaps.push("视觉伴飞端")
+        var checks = preflightChecks()
+        for (var i = 0; i < checks.length; ++i)
+            if (checks[i].required && !checks[i].ok) gaps.push(checks[i].name)
+        return gaps
+    }
+    readonly property bool missionReady: missionReadyGaps().length === 0
+
+    // UX-EF-02：命令面板动作注册表（单一清单；执行仍走既有门禁函数）。
+    property var commandRecentIds: []
+    function commandRegistry() {
+        return [
+            { id: "video.a", name: "切换到原始 A 图传", keys: "Ctrl+1",
+              enabled: root.videoPresetUrlForRole("A") !== "",
+              run: function() { var u = root.videoPresetUrlForRole("A"); if (u) root.switchVideoPreset(u) } },
+            { id: "video.b", name: "切换到标注 B 图传", keys: "Ctrl+2",
+              enabled: root.videoPresetUrlForRole("B") !== "",
+              run: function() { var u = root.videoPresetUrlForRole("B"); if (u) root.switchVideoPreset(u) } },
+            { id: "video.record", name: "开始 / 停止录像", keys: "Ctrl+R",
+              enabled: videoStream.streaming && videoStream.decoderAvailable,
+              run: function() { root.toggleVideoRecording() } },
+            { id: "message.open", name: "打开消息中心", keys: "Ctrl+M",
+              enabled: true,
+              run: function() { topBar.toggleMessageCenter() } },
+            { id: "connection.center", name: "打开接入中心（三路一键接入）", keys: "",
+              enabled: true,
+              run: function() { root.openConnectionCenter() } },
+            { id: "onboarding.restart", name: "重新运行首次接入向导", keys: "",
+              enabled: true,
+              run: function() { root.restartOnboarding() } },
+            { id: "diagnostics.export", name: "导出诊断包（脱敏 JSON）", keys: "",
+              enabled: chartExporter !== null && chartExporter !== undefined,
+              run: function() { root.exportDiagnosticsBundle() } },
+            { id: "view.fullscreen", name: "切换全屏（地图 / 视频）", keys: "F",
+              enabled: true,
+              run: function() {
+                  if (root.contentSwapped) root.videoFullscreen = !root.videoFullscreen
+                  else root.mapFullscreen = !root.mapFullscreen
+              } },
+            { id: "view.measure", name: "测距工具开关", keys: "M",
+              enabled: true,
+              run: function() { root.measureMode = !root.measureMode
+                                if (!root.measureMode) root.clearMeasure() } },
+            { id: "mission.save", name: "保存当前航线", keys: "Ctrl+S",
+              enabled: true,
+              run: function() { root.doSaveMission() } },
+            { id: "settings.open", name: "打开系统设置", keys: "",
+              enabled: true,
+              run: function() { settingsPage.openPage() } },
+            { id: "preflight.list", name: "查看起飞前检查清单", keys: "",
+              enabled: true,
+              run: function() { preflightBadge.openList() } },
+            { id: "vision.focus", name: "聚焦视觉任务控制区", keys: "",
+              enabled: true,
+              run: function() { root.focusControlArea() } },
+            { id: "app.exit", name: "退出地面站", keys: "",
+              enabled: true,
+              run: function() { exitConfirmDialog.open() } }
+        ]
+    }
+    function commandRows(query) {
+        var q = String(query === undefined ? "" : query).trim().toLowerCase()
+        var all = root.commandRegistry()
+        var rows = []
+        for (var i = 0; i < all.length; ++i) {
+            if (q === "" || all[i].name.toLowerCase().indexOf(q) >= 0
+                    || all[i].keys.toLowerCase().indexOf(q) >= 0)
+                rows.push(all[i])
+        }
+        if (q === "") {
+            var recent = root.commandRecentIds
+            rows.sort(function(a, b) {
+                var ia = recent.indexOf(a.id), ib = recent.indexOf(b.id)
+                if (ia < 0) ia = 999
+                if (ib < 0) ib = 999
+                return ia - ib
+            })
+        }
+        return rows
+    }
+    function runCommand(id) {
+        var all = root.commandRegistry()
+        for (var i = 0; i < all.length; ++i) {
+            if (all[i].id !== id) continue
+            if (!all[i].enabled) return
+            var list = root.commandRecentIds.slice()
+            var at = list.indexOf(id)
+            if (at >= 0) list.splice(at, 1)
+            list.unshift(id)
+            root.commandRecentIds = list.slice(0, 5)
+            all[i].run()
+            return
+        }
+    }
+
+    // UX-ER-01：首次运行向导（三步接入；退出入口在“关于”页/命令面板）
+    function restartOnboarding() {
+        appSettings.onboardingDone = false
+        onboardingWizard.openWizard()
+    }
+
+    // UX-EF-01：接入中心（三路聚合；动作仍走既有入口）。
+    function openConnectionCenter() {
+        connectionCenter.openCenter()
+    }
+    function connectionCenterConnectAll() {
+        connectionCenter.failedStep = 0
+        connectionCenter.step = 1
+        linkManager.restartAll()
+        connectionStepTimer.restart()
+    }
+    function advanceConnectionCenterStep() {
+        if (connectionCenter.step === 1) {
+            if (linkManager.linkState !== 2) {
+                connectionCenter.failedStep = 1
+                connectionCenter.step = 0
+                return
+            }
+            connectionCenter.step = 2
+            if (!videoStream.streaming) root.toggleVideoConnection()
+            connectionStepTimer.restart()
+        } else if (connectionCenter.step === 2) {
+            if (!videoStream.streaming) {
+                connectionCenter.failedStep = 2
+                connectionCenter.step = 0
+                return
+            }
+            connectionCenter.step = 3
+            if (!visionLink.connected) visionLink.connectToService()
+            connectionStepTimer.restart()
+        } else if (connectionCenter.step === 3) {
+            if (!visionLink.connected)
+                connectionCenter.failedStep = 3
+            connectionCenter.step = 0
+        }
+    }
+    Timer {
+        id: connectionStepTimer
+        interval: 3000
+        onTriggered: root.advanceConnectionCenterStep()
+    }
+
     // 图传连接/断开唯一逻辑入口（视频区快捷按钮共用一套行为）。
     // 已连接断开；未连接时有保存配置一键直连（同址记到当前飞机名下），
     // 无保存地址时跳「系统设置 → 图传」——地址/传输模式/预设只在那里配
@@ -1275,12 +1730,142 @@ ApplicationWindow {
             videoStream.stop()
         } else if (appSettings.videoLastUrl !== "") {
             videoStream.transport = appSettings.videoLastTransport
-            videoStream.start(appSettings.videoLastUrl)
-            root.saveFleetVideoUrl(root.activeDroneSysid,
-                                   appSettings.videoLastUrl)
+            const url = root.expandVideoUrl(appSettings.videoLastUrl)
+            videoStream.start(url)
+            root.saveFleetVideoUrl(root.activeDroneSysid, url)
         } else {
             settingsPage.openPage("video")
         }
+    }
+
+    // 图传录像开关唯一逻辑入口（视频区录制按钮与 Ctrl+R 共用）。
+    // 无流或解码库不可用时按钮不可见，快捷键同样保持无动作。
+    function toggleVideoRecording() {
+        if (!videoStream.streaming || !videoStream.decoderAvailable) return
+        videoRecButton.recSeconds = 0
+        if (videoStream.recorder.recording)
+            videoStream.recorder.stop()
+        else
+            videoStream.recorder.start()
+    }
+
+    // G1（2026-12-03）：图传预设一键切换——视频区「图传源」chip 选中即调用。
+    // 纯动作，不是配置层：地址/预设的增删改仍在「系统设置 → 图传」。
+    // 不写 appSettings.videoLastUrl（"上次连接"口径由设置页保存维护），
+    // 只把实际地址记到当前飞机名下（切机自动接入沿用同一记忆）。
+    // ---- 场景预设（UX-PS-02）----
+    // 只写既有设置键 / 走既有入口，不新增第二套配置模型；应用后全部仍可
+    // 手动改（预设是起点不是锁）。图传只切已有 A/B 角色预设，找不到就
+    // 保持当前流（不造地址）。
+    function applyScenePreset(key) {
+        if (key === "inspect") {            // 巡检：卫星底图 + 标注 B + 5 分钟窗
+            root.switchMapSource("gaode_sat")
+            root.applyChartWindowSec(300)
+            var bUrl = root.videoPresetUrlForRole("B")
+            if (bUrl !== "") root.switchVideoPreset(bUrl)
+        } else if (key === "survey") {      // 测绘：路网底图 + 原始 A + 15 分钟窗
+            root.switchMapSource("gaode_road")
+            root.applyChartWindowSec(900)
+            var aUrl = root.videoPresetUrlForRole("A")
+            if (aUrl !== "") root.switchVideoPreset(aUrl)
+        } else if (key === "demo") {        // 演示：深色 + 大字 + 完整动效
+            appSettings.themeMode = 0
+            Theme.setPalette(0)
+            appSettings.dataTextScale = 2
+            appSettings.reduceMotion = false
+        }
+    }
+
+    function switchVideoPreset(presetUrl) {
+        if (!presetUrl) return
+        const url = root.expandVideoUrl(presetUrl)
+        videoStream.start(url)
+        root.saveFleetVideoUrl(root.activeDroneSysid, url)
+        root.recordVideoPresetUse(presetUrl)
+    }
+    // ---- 路 B 按需发送心跳（PERF-02，Pi 侧 /watch）----
+    // Pi 的 UAV_B_ON_DEMAND=1 时只有 2s 内收到 /watch 才继续发标注流；
+    // 这里只在"当前播放的正是 B 角色预设"时每 2s 打点——切回原始 A 或
+    // 断开后 Timer 自然停发，Pi 侧 2s 窗口到点即暂停 B。地址取设备根
+    // 地址（HTTP 8000 与视觉 8765 同一台 Pi）；未配置/仿真本机不发，
+    // 失败静默（心跳只影响省流，不是功能依赖）。
+    function watchPingUrl() {
+        var host = appSettings.deviceHost.trim()
+        if (host === "") return ""
+        var bUrl = root.videoPresetUrlForRole("B")
+        if (bUrl === "") return ""
+        if (!videoStream.streaming
+                || videoStream.sourceUrl !== root.expandVideoUrl(bUrl))
+            return ""
+        return "http://" + host + ":8000/watch"
+    }
+    function sendWatchPing() {
+        var url = root.watchPingUrl()
+        if (url === "") return
+        var xhr = new XMLHttpRequest()
+        xhr.open("GET", url, true)
+        xhr.timeout = 1500
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState === 4) xhr.abort()
+        }
+        xhr.ontimeout = function () { xhr.abort() }
+        xhr.send()
+    }
+    Timer {
+        id: watchPingTimer
+        interval: 2000
+        repeat: true
+        running: root.watchPingUrl() !== ""
+        onRunningChanged: if (running) root.sendWatchPing()
+        onTriggered: root.sendWatchPing()
+    }
+
+    // 当前流命中的预设名（chip 文案）；未命中返回空串。
+    // 比较用展开后的地址：预设存的是 {host} 模板，sourceUrl 是实际 URL。
+    function videoPresetName() {
+        var list = root.videoPresets()
+        for (var i = 0; i < list.length; ++i) {
+            if (list[i] && root.expandVideoUrl(list[i].url) === videoStream.sourceUrl)
+                return list[i].name
+        }
+        return ""
+    }
+
+    // A/B 双流角色解析（G10 / UX-EF-03）：预设允许用户改名/改地址，
+    // 快捷键不能按"第几个"硬编码。先按默认组播地址识别，再退回名称关键词；
+    // 都匹配不到返回空串——宁可不动作，也不误切到别的流。
+    function videoPresetUrlForRole(role) {
+        var list = root.videoPresets()
+        var keys = role === "A"
+                ? ["225.0.0.22:7008", "原始 A", "原始A"]
+                : ["225.0.0.23:7009", "标注 B", "标注B"]
+        for (var k = 0; k < keys.length; ++k) {
+            for (var i = 0; i < list.length; ++i) {
+                var u = (list[i] && list[i].url) ? String(list[i].url) : ""
+                var n = (list[i] && list[i].name) ? String(list[i].name) : ""
+                if (u.indexOf(keys[k]) >= 0 || n.indexOf(keys[k]) >= 0)
+                    return list[i].url
+            }
+        }
+        return ""
+    }
+
+    // G4（2026-12-03）：顶栏视觉状态 chip 点击 → 聚焦控制区。
+    // 视觉阶段步骤条在控制卡左栏「飞行状态」（VisionStatusBlock），
+    // 任务开关在右栏「控制操作」——同一张卡的两栏。控制行内容超高时
+    // （controlFlick 滚动兜底）先滚到步骤条，操作员不必自己找。
+    // 伴飞端离线时步骤条整块隐藏，改为打开设置页「图传」分类里的
+    // 视觉伴飞端地址（既有配置入口，不新增配置层）。
+    function focusControlArea() {
+        if (!visionLink.connected) {
+            settingsPage.openPage("video")
+            return
+        }
+        if (!controlFlick || !visionStatusBlock) return
+        var y = visionStatusBlock.mapToItem(controlFlick.contentItem, 0, 0).y
+        controlFlick.contentY = Math.max(0, Math.min(y - Theme.spaceSM,
+                                                     controlFlick.contentHeight
+                                                     - controlFlick.height))
     }
 
     // M2：到达下一航点的 ETA（目标距离 / 地速）。
@@ -1480,34 +2065,72 @@ ApplicationWindow {
     property var chartSamples: []
     property var chartSnapshot: []      // 浅拷贝引用，赋新值触发图表重绘
 
-    // 当前时间窗内的样本切片（负索引取尾部）；图表与窗说明都消费它
-    readonly property var chartWindowedSamples:
-        chartSnapshot.slice(Math.max(0, chartSnapshot.length - chartWindowSec * 2))
+    // 当前时间窗内的样本切片（负索引取尾部）；图表与窗说明都消费它。
+    // UX-EF-08：开启“本次飞行”后进一步裁到会话起点之后（0 = 无会话时
+    // 该开关不生效，按钮也不显示）。
+    property bool chartSessionOnly: false
+    readonly property var chartWindowedSamples: {
+        var out = chartSnapshot.slice(Math.max(0,
+            chartSnapshot.length - chartWindowSec * 2))
+        if (!chartSessionOnly || flightSessionStartMs <= 0)
+            return out
+        var cut = []
+        for (var i = 0; i < out.length; ++i) {
+            if (Number(out[i].t) >= flightSessionStartMs)
+                cut.push(out[i])
+        }
+        return cut
+    }
 
     // ---- 曲线序列定义（自定义指标的单一真相）----
     // 曲线页三张图与"指标配置"弹窗、Qt.labs.settings 持久化三方共用。
     // enabled/axis 可被用户改（配置弹窗/图例开关），key/name/color/unit 固定。
     // 图表实例绑定此属性（不写内联数组）——否则配置改了曲线不跟。
     property var chartAltFields: [
-        { key: "alt",  name: "高度", colorKey: "accent",  color: Theme.accent,  unit: "m",   axis: "l" },
-        { key: "spd",  name: "地速", colorKey: "warning", color: Theme.warning, unit: "m/s", axis: "r" },
-        { key: "climb",name: "升降", colorKey: "success", color: Theme.success, unit: "m/s", axis: "r" }
+        { key: "alt",  name: "高度", colorKey: "series0", color: Theme.seriesPalette[0], unit: "m",   axis: "l" },
+        { key: "spd",  name: "地速", colorKey: "series1", color: Theme.seriesPalette[1], unit: "m/s", axis: "r" },
+        { key: "climb",name: "升降", colorKey: "series2", color: Theme.seriesPalette[2], unit: "m/s", axis: "r" }
     ]
     property var chartVoltFields: [
-        { key: "volt", name: "电压", colorKey: "danger",  color: Theme.danger,  unit: "V", axis: "l" },
-        { key: "rem",  name: "剩余", colorKey: "success", color: Theme.success, unit: "%", axis: "r" }
+        { key: "volt", name: "电压", colorKey: "series3", color: Theme.seriesPalette[3], unit: "V", axis: "l" },
+        { key: "rem",  name: "剩余", colorKey: "series2", color: Theme.seriesPalette[2], unit: "%", axis: "r" }
     ]
     property var chartLinkFields: [
-        { key: "rssi",    name: "RSSI", colorKey: "accent",    color: Theme.accent, unit: "%", axis: "l" },
-        { key: "remrssi", name: "远端", colorKey: "secondary", color: Theme.chartSecondary, unit: "%", axis: "r" }
+        { key: "rssi",    name: "RSSI", colorKey: "series0", color: Theme.seriesPalette[0], unit: "%", axis: "l" },
+        { key: "remrssi", name: "远端", colorKey: "series5", color: Theme.seriesPalette[5], unit: "%", axis: "r" }
     ]
-    // L3 机体振动：VIBRATION 三轴原值（m/s²）。序列色沿用飞行图三色系
-    //（accent/warning/success），同一色系跨图同语义不新增色板
+    // L3 机体振动：VIBRATION 三轴原值（m/s²）。序列色用色板前三位
+    //（序列色是身份编码，振动三轴不需要语义色联想）
     property var chartVibFields: [
-        { key: "vibx", name: "X", colorKey: "accent",  color: Theme.accent,  unit: "m/s²", axis: "l" },
-        { key: "viby", name: "Y", colorKey: "warning", color: Theme.warning, unit: "m/s²", axis: "l" },
-        { key: "vibz", name: "Z", colorKey: "success", color: Theme.success, unit: "m/s²", axis: "l" }
+        { key: "vibx", name: "X", colorKey: "series0", color: Theme.seriesPalette[0], unit: "m/s²", axis: "l" },
+        { key: "viby", name: "Y", colorKey: "series1", color: Theme.seriesPalette[1], unit: "m/s²", axis: "l" },
+        { key: "vibz", name: "Z", colorKey: "series2", color: Theme.seriesPalette[2], unit: "m/s²", axis: "l" }
     ]
+    // UX-MI-08：序列配置“恢复默认”基准（只读；用户改轴/开关不回写这里）。
+    property var chartAltDefaults: [
+        { key: "alt",  name: "高度", colorKey: "series0", unit: "m",   axis: "l" },
+        { key: "spd",  name: "地速", colorKey: "series1", unit: "m/s", axis: "r" },
+        { key: "climb",name: "升降", colorKey: "series2", unit: "m/s", axis: "r" }
+    ]
+    property var chartVoltDefaults: [
+        { key: "volt", name: "电压", colorKey: "series3", unit: "V", axis: "l" },
+        { key: "rem",  name: "剩余", colorKey: "series2", unit: "%", axis: "r" }
+    ]
+    property var chartLinkDefaults: [
+        { key: "rssi",    name: "RSSI", colorKey: "series0", unit: "%", axis: "l" },
+        { key: "remrssi", name: "远端", colorKey: "series5", unit: "%", axis: "r" }
+    ]
+    property var chartVibDefaults: [
+        { key: "vibx", name: "X", colorKey: "series0", unit: "m/s²", axis: "l" },
+        { key: "viby", name: "Y", colorKey: "series1", unit: "m/s²", axis: "l" },
+        { key: "vibz", name: "Z", colorKey: "series2", unit: "m/s²", axis: "l" }
+    ]
+    function resetChartFields(group) {
+        if (group === "alt") applyChartFields("alt", root.chartAltDefaults)
+        else if (group === "volt") applyChartFields("volt", root.chartVoltDefaults)
+        else if (group === "link") applyChartFields("link", root.chartLinkDefaults)
+        else if (group === "vib") applyChartFields("vib", root.chartVibDefaults)
+    }
 
     // 语义色档 → 当前主题令牌（S-41）：序列只持久化 colorKey，切主题时
     // 重新解析取色；直接存 Theme.accent 的求值快照会永远停在旧色板
@@ -1517,6 +2140,13 @@ ApplicationWindow {
         case "success":   return Theme.success
         case "danger":    return Theme.danger
         case "secondary": return Theme.chartSecondary
+        // UX-MI-11：等宽序列色板（旧持久化 colorKey 仍按上面语义色解析）
+        case "series0":   return Theme.seriesPalette[0]
+        case "series1":   return Theme.seriesPalette[1]
+        case "series2":   return Theme.seriesPalette[2]
+        case "series3":   return Theme.seriesPalette[3]
+        case "series4":   return Theme.seriesPalette[4]
+        case "series5":   return Theme.seriesPalette[5]
         default:          return Theme.accent
         }
     }
@@ -1623,8 +2253,22 @@ ApplicationWindow {
         // 视觉降落/返航入槽的状态与命令通道（visionLink）。仿真默认本机
         // 8765；真机填树莓派 <IP>:8765（经电台网）。设置页「图传」分类
         // 是唯一配置入口，改后即时重连（setEndpoint 内部 abort+重连）。
+        // 设备根地址（2026-12-03）：视频 SRT/RTSP、视觉伴飞端 8765、
+        // 图传延迟时钟共用；换 IP 只改这一处。组播/仿真预设不走 host。
+        property string deviceHost: ""
+        onDeviceHostChanged: {
+            const h = deviceHost.trim()
+            if (h === "") return
+            const ep = h + ":8765"
+            if (visionEndpoint !== ep) visionEndpoint = ep
+            videoStream.clockHost = h
+        }
         property string visionEndpoint: "127.0.0.1:8765"
-        onVisionEndpointChanged: visionLink.endpoint = visionEndpoint
+        // 图传精确延迟的时钟同步目标 = 视觉伴飞端同一台 Pi
+        onVisionEndpointChanged: {
+            visionLink.endpoint = visionEndpoint
+            videoStream.clockHost = visionEndpoint.split(":")[0]
+        }
         // 遥控器轴映射（2026-11-30）：roll,pitch,throttle,yaw 四段，段内
         // `<轴>` 或 `-<轴>`（取反），轴 = X/Y/Z/R/U/V。摇杆面板里改，这里
         // 落盘；仿真默认 "x,y,z,r"（WinMM 发射机常见轴序，XInput 手柄同序）。
@@ -1634,6 +2278,9 @@ ApplicationWindow {
         // "" = 首次未改过（用内置默认）；"[]" = 用户删光（尊重选择，
         // 不再复活默认）；JSON 损坏 = 回默认（不让坏数据卡启动）
         property string videoPresetsJson: ""
+        // 图传预设使用计数（JSON 对象 {name: count}，UX-EF-04）：
+        // 弹层按计数降序、同计数保持原序；损坏 JSON 回空（不卡启动）。
+        property string videoPresetMrJson: ""
         // 每机视频地址记忆（机群功能，JSON 对象 {"sysid": "url"}）：
         // 连接图传时记到"当时的当前飞机"名下，机群面板切机时按它自动
         // 重连该机的流。"" = 无记忆（{}）；损坏 JSON 回空（不卡启动）
@@ -1642,6 +2289,13 @@ ApplicationWindow {
         // 低电告警阈值（%）：低电 fatal 告警与电池余量盘红档共用本值
         //（范围 10~40，设置页 IntValidator 夹紧；损坏/越界按默认 20 走）。
         property int fleetLowBatteryPct: 20
+        // 告警阈值个性化（UX-PS-04）：默认值保持原有硬编码行为。
+        property real alarmDescentRateMps: 2.0
+        property real alarmLowAltM: 15
+        property int alarmHomeDistM: 0        // 0 = 关闭 Home 距离提醒
+        // 声音提示（UX-EM-04）：0 关闭 / 1 仅致命（默认）/ 2 全部。
+        // 同一告警 30s 内最多响一次；伴飞端 VLS 阶段不发声（天然进不了告警）。
+        property int soundAlerts: 1
         // 录像容量预算（MB，2026-11-06 设置页「视频回放」）：录像器每次
         // 起录前按它清理最旧录像。默认 2048 沿用原硬编码；设置页写入后
         // 即时推到 recorder.budgetMb（C++ 侧夹紧 64~32768）。
@@ -1650,6 +2304,16 @@ ApplicationWindow {
         //（跟随系统）/ 0 深色 / 1 浅色 / 2 柔雾（Catppuccin Frappé）。
         // 读写走显式赋值（与 chartWindowSec 同一套惯例）
         property int themeMode: -1
+        // UX-ER-01：首次运行向导是否已完成/跳过（只写这一个键）
+        property bool onboardingDone: false
+        // UX-EF-07：设置页最近访问分类（JSON 数组，最多 3 个 key，
+        // 新→旧；损坏 JSON 在设置页回空，不卡设置页）
+        property string settingsRecentCategoriesJson: ""
+        // 低光工作模式（UX-EM-05）：只组合既有开关，退出时恢复进入前的
+        // 主题与减少动效档；不新增主题。
+        property bool lowLightMode: false
+        property int lowLightPrevTheme: -1
+        property bool lowLightPrevReduceMotion: false
         // ---- 系统设置页新增（P4）：与 SettingsPage.qml 共用本对象 ----
         // 触摸模式覆盖：-1 自动 / 1 强制开 / 0 强制关（见 touchMode 注释）
         property int touchModeOverride: -1
@@ -1669,6 +2333,10 @@ ApplicationWindow {
         // 记住地图位置：开启时拖动/缩放/跟随引起的视野变化防抖落盘，
         // 启动时恢复；关闭则每次回到默认视野
         property bool rememberMapView: true
+        // UX-PS-07：最后视图记忆（布局互换 + 详情页签）
+        property bool rememberLastView: true
+        property bool lastContentSwapped: false
+        property int lastDetailTabIndex: 0
         property real savedCenterLat: 39.9042
         property real savedCenterLon: 116.4074
         property int savedMapZoom: 15
@@ -1690,6 +2358,9 @@ ApplicationWindow {
         // 数据字号档（P-typeset）：0 紧凑 / 1 标准 / 2 大字（强光/低视力）。
         // 经 Theme.dataScale 作用于全部数据面板文字（遥测/告警/徽章/看板）
         property int dataTextScale: 1
+        // 布局密度档（UX-PS-01）：0 紧凑 / 1 标准 / 2 舒适。经 Theme.uiDensity
+        // 只作用于右栏行间距与列表行高（不动字号），设置页「通用 → 外观」。
+        property int uiDensity: 1
         // 减少动效（无障碍/低配机降载）：开启后入场/切换/抽屉/归位动画瞬时，
         // 告警呼吸、仪表平滑与颜色反馈保留（状态传达不可去）。经 Theme 注入。
         property bool reduceMotion: false
@@ -1867,6 +2538,10 @@ ApplicationWindow {
         return (now - before) * 0.75     // (60 min / 80 s) 折算
     }
 
+    // 链路页统计快照（2026-12-03）：LinkManager::linksSnapshot() 没有 NOTIFY，
+    // 由 1Hz 定时器刷新；只服务链路页显示，不参与飞行逻辑。
+    property var mavlinkLinks: []
+
     Timer {
         id: chartTimer
         interval: 500                   // 2 Hz
@@ -1877,7 +2552,23 @@ ApplicationWindow {
         onTriggered: root.pushChartSample()
     }
 
+    Timer {
+        id: mavlinkStatsTimer
+        interval: 1000
+        repeat: true
+        running: true
+        triggeredOnStart: true
+        onTriggered: root.mavlinkLinks = linkManager.linksSnapshot()
+    }
+
     // 遥测刷新合并定时器（120ms）：高频信号只置脏，真正重建在这里做
+    Timer {
+        id: visionStartConfirmTimer
+        interval: 3000
+        repeat: false
+        onTriggered: root.visionStartConfirm = false
+    }
+
     Timer {
         id: telemetryCoalesceTimer
         interval: 120
@@ -1950,6 +2641,7 @@ ApplicationWindow {
         }
         missionRevision++
         selectedWaypoint = -1
+        multiSelectedWaypoints = []
     }
     function undoMission() {
         var stack = root.missionUndoStack
@@ -1982,6 +2674,7 @@ ApplicationWindow {
         })
         missionRevision++
         selectedWaypoint = missionModel.count      // 新加的即选中，便于接着拖动或删除
+        multiSelectedWaypoints = []
     }
 
     function renumberMission() {
@@ -1997,6 +2690,108 @@ ApplicationWindow {
         renumberMission()
         missionRevision++
         selectedWaypoint = -1
+        multiSelectedWaypoints = []
+    }
+
+    // ---- 航点多选与批量编辑（UX-EF-06）----
+    // 多选只存"航点序号数组"；单点编辑仍走 selectedWaypoint。任一批量
+    // 动作只 pushMissionUndo() 一次 —— 一次批量 = 一步撤销（需求口径）。
+    // 数组变更一律整体赋新值：QML 对 var 属性只认引用变化（in-place
+    // push 不触发绑定），列表行高亮靠这条通知刷新。
+    property var multiSelectedWaypoints: []
+    function clearWaypointMulti() {
+        if (multiSelectedWaypoints.length > 0) multiSelectedWaypoints = []
+    }
+    // Ctrl+单击：切换该点（同时把单点选中移到它，便于地图联动）
+    function toggleWaypointMulti(seq) {
+        var list = multiSelectedWaypoints.slice()
+        var i = list.indexOf(seq)
+        if (i >= 0) list.splice(i, 1)
+        else list.push(seq)
+        multiSelectedWaypoints = list
+        selectedWaypoint = seq
+    }
+    // Shift+单击：从当前单点锚点（selectedWaypoint）到目标点整段加入
+    function selectWaypointRange(seq) {
+        if (selectedWaypoint < 1 || missionModel.count === 0) {
+            selectedWaypoint = seq
+            multiSelectedWaypoints = [seq]
+            return
+        }
+        var a = Math.min(selectedWaypoint, seq)
+        var b = Math.max(selectedWaypoint, seq)
+        var list = multiSelectedWaypoints.slice()
+        for (var s = a; s <= b; ++s)
+            if (list.indexOf(s) < 0) list.push(s)
+        multiSelectedWaypoints = list
+        selectedWaypoint = seq
+    }
+    // 批量改高：高度合法范围与单点编辑一致（0~500 m）
+    function batchSetWaypointAlt(seqs, alt) {
+        var a = Number(alt)
+        if (!isFinite(a) || a < 0 || a > 500) return
+        if (!seqs || seqs.length === 0) return
+        var idxs = []
+        for (var i = 0; i < seqs.length; ++i) {
+            var idx = Number(seqs[i]) - 1
+            if (idx >= 0 && idx < missionModel.count) idxs.push(idx)
+        }
+        if (idxs.length === 0) return
+        pushMissionUndo()
+        for (var j = 0; j < idxs.length; ++j)
+            missionModel.setProperty(idxs[j], "alt", a)
+        missionRevision++
+    }
+    // 批量删除：倒序删（索引不漂），一次撤销
+    function batchDeleteWaypoints(seqs) {
+        if (!seqs || seqs.length === 0) return
+        var idxs = []
+        for (var i = 0; i < seqs.length; ++i) {
+            var idx = Number(seqs[i]) - 1
+            if (idx >= 0 && idx < missionModel.count) idxs.push(idx)
+        }
+        if (idxs.length === 0) return
+        idxs.sort(function (x, y) { return y - x })
+        pushMissionUndo()
+        for (var j = 0; j < idxs.length; ++j)
+            missionModel.remove(idxs[j])
+        renumberMission()
+        missionRevision++
+        selectedWaypoint = -1
+        multiSelectedWaypoints = []
+    }
+    // 航线反向：整表倒序（seq 按索引重建），一次撤销
+    function reverseMissionOrder() {
+        if (missionModel.count < 2) { return }
+        pushMissionUndo()
+        var list = missionSnapshot()
+        list.reverse()
+        applyMissionList(list)
+    }
+    // 闭合判定：首尾同点（1e-7 ≈ 1 cm）即视为已闭合
+    function missionIsClosed() {
+        var rev = missionRevision   // 显式依赖：拖动首/末点后按钮文案要重估
+        if (missionModel.count < 2) { return false }   // 环至少需两点
+        var a = missionModel.get(0)
+        var b = missionModel.get(missionModel.count - 1)
+        return Math.abs(Number(a.lat) - Number(b.lat)) < 1e-7
+            && Math.abs(Number(a.lon) - Number(b.lon)) < 1e-7
+    }
+    // 闭合航线：末尾补首点副本（已闭合时幂等跳过，不产生重复点）
+    function closeMissionLoop() {
+        if (missionModel.count < 2 || missionIsClosed()) return
+        pushMissionUndo()
+        var first = missionModel.get(0)
+        missionModel.append({
+            seq: missionModel.count + 1,
+            cmd: 16,
+            lat: Number(first.lat),
+            lon: Number(first.lon),
+            alt: Number(first.alt)
+        })
+        missionRevision++
+        selectedWaypoint = -1
+        multiSelectedWaypoints = []
     }
 
     // 插入航点（P1）：选中点与下一点的中点，继承前一点高度。
@@ -2016,6 +2811,7 @@ ApplicationWindow {
         renumberMission()
         missionRevision++
         selectedWaypoint = selectedWaypoint + 1   // 插入后选中新点
+        multiSelectedWaypoints = []
     }
 
     // 任务末项是否已有收尾（返航/降落）——闭环判定与起飞前提示共用。
@@ -2361,6 +3157,8 @@ ApplicationWindow {
         // 留着会让 Ctrl+Z 把旧机内容写进新机
         root.missionUndoStack = []
         root.missionRedoStack = []
+        // 多选序号同样属于旧机航线（seq 会指向新机别的点）
+        root.multiSelectedWaypoints = []
     }
 
     // ---- 窗口分辨率档（2026-10-16 设置页"显示"节）----
@@ -2455,7 +3253,11 @@ ApplicationWindow {
         linkManager.autoConnectEnabled = appSettings.mavlinkAutoConnect
         // 视觉伴飞端地址恢复：Settings 初值不触发 onVisionEndpointChanged，
         // 首帧绑定后必须显式注入一次（否则加载期一直连着默认 127.0.0.1）
+        if (appSettings.deviceHost === "")
+            appSettings.deviceHost = appSettings.visionEndpoint.split(":")[0]
         visionLink.endpoint = appSettings.visionEndpoint
+        // 图传时钟同步目标与视觉伴飞端同源（Pi 的 IP）
+        videoStream.clockHost = appSettings.deviceHost
         // 遥控器轴映射同理：初值不触发 changed，必须显式注入一次
         rcInput.axisMap = appSettings.rcAxisMap
         // UDP 来源白名单启动恢复（2026-10-29 评审【中】项落地）：交给
@@ -2486,6 +3288,15 @@ ApplicationWindow {
         applySavedChartConfig()
         // 窗口分辨率档（P4 设置页）：启动恢复上次的窗口尺寸/最大化态
         root.applyWindowResolution()
+        // UX-PS-07：恢复最后视图（布局互换 + 详情页签；越界回 0）
+        if (appSettings.rememberLastView) {
+            root.contentSwapped = appSettings.lastContentSwapped
+            detailTabs.currentIndex = Math.max(0, Math.min(4,
+                                              appSettings.lastDetailTabIndex))
+        }
+        // UX-ER-01：首次运行向导（老用户 onboardingDone=true 不打扰）
+        if (!appSettings.onboardingDone)
+            onboardingStartTimer.restart()
     }
 
     // ---- 地图视野记忆（P4 设置页）----
@@ -2538,6 +3349,12 @@ ApplicationWindow {
     }
     // 减少动效档 → Theme.reduceMotion（各组件据此把非必要动效时长归零）
     Binding { target: Theme; property: "reduceMotion"; value: appSettings.reduceMotion }
+    // 布局密度档 → Theme.uiDensity（UX-PS-01）：钳 0..2，坏持久化值不致
+    // 让右栏行距算出负数/异常档；只影响 densityGap 消费点。
+    Binding {
+        target: Theme; property: "uiDensity"
+        value: Math.max(0, Math.min(2, appSettings.uiDensity))
+    }
 
     // 注意：原来的 getTileParams() 已随瓦片层改为整数键网格而删除。
     // 它原先被 Repeater.model 调用，正是「每次鼠标移动重建整个 model」的根源。
@@ -2547,457 +3364,56 @@ ApplicationWindow {
         anchors.fill: parent
         spacing: 0
 
-        // ============ 顶部状态栏 ============
-        // 全局上下文：当前在控哪一架、机队在网几架。
-        // 放在窗口最顶而不是右栏内部，是因为它约束的是整个作业上下文
-        // （地图、视频、遥测三处都跟随当前选中机），不属于任何单一分区。
-        // G-chrome 分层（对照 QGC / Auterion / DJI Pilot 2 的全局工具栏
-        // 惯例）：顶栏属"chrome 层"，比工作区亮一档（平色 chromeSurface），
-        // 一眼分清全局状态条与业务面板；底部 1px borderStrong 保证分界可读。
-        // 2026-11-27 去 AI 味：原 chrome 微渐变删除，全库禁止渐变/发光/投影。
-        // 高度 32 与市面 GCS 顶栏下限一致（原 30 塞 22px 徽章偏挤），
-        // 须与 main.cpp 的 setTitleBarHeight(32) 保持同步。
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: 32
-            // 2026-11-27 去 AI 味：原 chrome 微渐变删除，改平色 chromeSurface
-            //（比工作区亮一档，底部 1px borderStrong 分界表达全局工具栏层次）
-            color: Theme.chromeSurface
+        // ============ 顶部状态栏（S-43 拆分为 components/TopBar.qml）============
+        // 全局上下文：当前在控哪一架、机队在网几架。放在窗口最顶而不是右栏
+        // 内部，是因为它约束的是整个作业上下文（地图、视频、遥测三处都跟随
+        // 当前选中机），不属于任何单一分区。顶栏结构与 HTCAPTION 豁免带
+        // （framelessHelper 几何判定）都在组件内，这里只做接线。
+        TopBar {
+            id: topBar
+            app: root
+            msgModel: messageModel
+            alarmModel: alarmModel
+            filterKey: root.messageFilter
+            onFilterRequested: root.messageFilter = key
+            onClearRequested: root.clearMessages()
+            onSettingsRequested: settingsPage.openPage()
+            onExitRequested: exitConfirmDialog.open()
+            onCaptionLeftExcludeChanged: root.syncCaptionExcludeLeft()
+            // G4（2026-12-03）：视觉任务状态 chip 只读注入（阶段/在线/实测
+            // 图传延迟）；点击聚焦控制区——不复制门禁与阶段中文映射
+            visionConnected: visionLink.connected
+            visionPhase: visionLink.phase
+            videoLatencyMs: videoStream.latencyMs
+            // UX-EM-01：起飞前就绪聚合（只读，缺口清单与预检同源）
+            missionReady: root.missionReady
+            missionReadyGaps: root.missionReadyGaps()
+            onControlFocusRequested: root.focusControlArea()
+            onConnectionCenterRequested: root.openConnectionCenter()
+        }
 
-            // 底部一条分隔线，避免状态栏和下方内容糊在一起
-            Rectangle {
-                anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-                height: 1
-                color: Theme.borderStrong
+        // UX-EF-01：接入中心（状态只读注入；连接动作回 main 的既有入口）
+        ConnectionCenter {
+            id: connectionCenter
+            linkConnected: linkManager.linkState === 2
+            linkText: {
+                var s = linkManager.linkState
+                return s === 3 ? "链路丢失" : s === 0 ? "未连接"
+                     : s === 1 ? "监听中" : "已连接"
             }
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: Theme.spaceMD; anchors.rightMargin: Theme.spaceMD
-                spacing: Theme.spaceLG
-
-                // 应用名已删（P-distill）：窗口自绘标题的重复身份信息，
-                // 顶栏聚焦飞行上下文（当前飞机 / GPS / 电池）。
-
-                // 当前飞机：色块 + 呼号 + 链路状态
-                // 色块是该机的识别色，与地图机标、机队列表三处必须一致 ——
-                // 否则颜色编码形同虚设，操作员无法把它们对应起来。
-                RowLayout {
-                    spacing: Theme.spacePill
-
-                    Rectangle {
-                        width: 11; height: 11; radius: 2
-                        color: root.activeDroneColor
-                        border.width: 1; border.color: Theme.markerEdge
-                    }
-                    Text {
-                        text: "当前飞机  " + root.activeDroneLabel
-                        font.pixelSize: Theme.fontEmphasis
-                        font.bold: true
-                        color: Theme.textPrimary
-                    }
-                    Text {
-                        id: linkStatusText
-                        // 链路状态用"符号 + 文字"双重编码，不靠颜色单独表意。
-                        // 丢失/未连接态可点 = 一键重启全部链路（critique 控制项
-                        // 3 分，应激场景少翻层）。2026-10-26 路线 B 多链路：
-                        // 多链路无单一"重开某端口"口径，统一 restartAll()
-                        // 全部原地重开，原 _lastListenPort 记忆随之退役
-                        property bool restartable: linkManager.linkState === 0
-                                                   || linkManager.linkState === 3
-                        text: {
-                            var s = linkManager.linkState
-                            if (s === 3) return "○ 链路丢失 · 点击重启"
-                            if (s === 0) return "○ 未连接 · 点击重启"
-                            return (root.activeDroneOnline ? "● " : "○ ") + root.activeDroneLink
-                        }
-                        font.pixelSize: Theme.fontBody
-                        color: root.activeDroneOnline ? Theme.success : Theme.danger
-                        // 键盘/读屏可达：链路丢失/未连接态可点重启（恢复动作），
-                        // 不能只依赖鼠标——Tab 进入 + 回车/空格触发 + 下划线焦点
-                        activeFocusOnTab: restartable
-                        font.underline: activeFocus
-                        Accessible.role: Accessible.Button
-                        Accessible.name: text
-                        Accessible.onPressAction: if (restartable) linkManager.restartAll()
-                        Keys.onReturnPressed: if (restartable) linkManager.restartAll()
-                        Keys.onEnterPressed: if (restartable) linkManager.restartAll()
-                        Keys.onSpacePressed: if (restartable) linkManager.restartAll()
-                        // 左端豁免带随可点文本的实际右缘变化（S-08）：固定 96px
-                        // 时"链路丢失 · 点击重启"整块落在 HTCAPTION 拖动区里
-                        onWidthChanged: root.syncCaptionExcludeLeft()
-                        onXChanged: root.syncCaptionExcludeLeft()
-                        onRestartableChanged: root.syncCaptionExcludeLeft()
-
-                        MouseArea {
-                            anchors.fill: parent
-                            enabled: parent.restartable
-                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onClicked: linkManager.restartAll()
-                        }
-                    }
-                }
-
-                // 分组细线（2026-11-13 顶栏重排）：左=飞行上下文（当前飞机+
-                // 链路），右=传感器上下文（GPS/BAT）——1px borderStrong 竖线
-                // 是军标 chrome 的克制分组手段，不加底色、不做装饰。
-                Rectangle {
-                    Layout.preferredWidth: 1
-                    Layout.preferredHeight: 16
-                    Layout.alignment: Qt.AlignVCenter
-                    color: Theme.borderStrong
-                }
-
-                // GPS 状态徽章：定位质量是"能不能飞"的判据，提升到全局状态栏
-                // 余光可读（原先埋在右栏遥测一行文本里）。数据由 VehicleState
-                // 直绑；无 GPS_RAW_INT / 超时时由徽章显示"无数据"。
-                GpsStatusBadge {
-                    valid: root.vehicle ? root.vehicle.gpsValid : false
-                    fixType: root.vehicle ? root.vehicle.gpsFixType : 0
-                    satellites: root.vehicle ? root.vehicle.satellitesVisible : 0
-                    hdopValid: root.vehicle ? root.vehicle.hdopValid : false
-                    hdop: root.vehicle ? root.vehicle.hdop : 0
-                }
-
-                // 电池徽章：飞行安全项提升到全局状态栏，余光可读
-                //（原先埋在右栏关键遥测第 3/4 行）。剩余未报告时只显示电压。
-                // S2 压降速率：采样缓冲 80s 差分，≤ -0.1 V/min 橙色示警。
-                BatteryBadge {
-                    valid: root.vehicle ? root.vehicle.batteryValid : false
-                    voltage: root.vehicle ? root.vehicle.batteryVoltage : 0
-                    remaining: root.vehicle ? root.vehicle.batteryRemaining : -1
-                    lowPct: appSettings.fleetLowBatteryPct
-                    drainRate: root.batteryDrainRate
-                }
-
-                // 图传组已删（2026-11-13 用户要求）：连接图传按钮与图传状态
-                // chip 不再占顶栏——图传地址/传输模式/预设/连接统一归
-                // 「系统设置 → 图传」分类（单一配置入口）。顶栏只留飞行
-                // 上下文（当前飞机/链路/GPS/BAT）、告警条与系统按钮，
-                // 遥控链路状态的"未连接"不再与图传状态的"未连接"同屏歧义。
-
-                // D5（2026-10-11）：原"机队在线 N"文字已删——与页签"机队 N"
-                // 计数同屏重复（同源机队模型计数，该模型已随恒单机化删除）。
-                // 顶部状态栏以 GPS/电池徽章收尾。
-
-                // 弹性留白（2026-11-27 顶栏改版）：状态区靠左、安全/告警
-                // 徽章贴右，中间空白保持可拖窗（HTCAPTION，不在豁免带内）。
-                Item { Layout.fillWidth: true }
-
-                // ============ 消息中心入口（2026-11-27 用户需求）============
-                // 顶栏图标 + 下拉面板：汇总告警出现/恢复、飞控 STATUSTEXT
-                //（已汉化）、飞控命令与任务传输结果。未读数走图标右上角
-                // 红点数字，打开面板即清零（打开期间新消息不再累计）。
-                Item {
-                    Layout.preferredWidth: 28
-                    Layout.preferredHeight: 28
-                    Layout.alignment: Qt.AlignVCenter
-
-                    TopBarIconButton {
-                        id: messageButton
-                        anchors.fill: parent
-                        iconType: "message"
-                        toolTip: "消息中心"
-                        tooltipSuppressed: messageCenterPopup.opened
-                        badgeCount: root.unreadMessageCount
-                        onClicked: messageCenterPopup.opened
-                                   ? messageCenterPopup.close()
-                                   : messageCenterPopup.open()
-                    }
-
-                    MessageCenterPopup {
-                        id: messageCenterPopup
-                        // 右对齐到消息图标下方（顶栏 32 高，弹层从 y≈32 起）
-                        x: messageButton.width - width
-                        y: messageButton.height + 4
-                        uiScaleValue: uiScale
-                        msgModel: messageModel
-                        filterKey: root.messageFilter
-                        accent: root.accentColor
-                        // 打开即视为已读（角标清零）；展示行此时一次性同步
-                        onOpened: {
-                            root.unreadMessageCount = 0
-                            refresh()
-                        }
-                        onFilterRequested: root.messageFilter = key
-                        onClearRequested: root.clearMessages()
-                    }
-
-                                // ============ 安全检测徽章（2026-11-27 用户决策）============
-                // 起飞前检查从控制页迁入顶栏：图标 + 计数常驻，点击弹完整
-                // 清单（名称/状态/未就绪原因/子系统摘要）。判据单一真相仍是
-                // root.preflightChecks()——本组件只做呈现，不复制任何门禁。
-                PreflightBadge {
-                    id: preflightBadge
-                    Layout.alignment: Qt.AlignVCenter
-                    checks: root.preflightChecks()
-                    readyCount: root.preflightReadyCount()
-                    healthText: root.healthSummary()[0]
-                    dataReady: Boolean(root.vehicle && root.vehicle.heartbeatValid)
-                    onWidthChanged: root.syncAlarmBarCaptionExclude()
-                }
-
-                // ============ 告警胶囊（仅异常时出现，2026-11-27 用户决策）============
-                // 无告警不再占一整条绿底横幅——"系统正常"由安全检测徽章承担。
-                // 异常时出现紧凑红胶囊：图标 + 首条告警（elide）+ 计数，点击=
-                // 知悉致命脉冲并弹出完整列表/时间线。条高 ≤26（顶栏 32 约束）。
-                // 致命级未知悉时整条呼吸脉冲（见 fatalAlarmPulse），点击=知悉。
-                // HTCAPTION 豁免带按徽章/条宽动态扩展（见 syncAlarmBarCaptionExclude）。
-                Rectangle {
-                    id: alarmBar
-                    visible: alarmModel.count > 0
-                    Layout.alignment: Qt.AlignVCenter
-                    Layout.maximumHeight: 26
-                    implicitHeight: 24
-                    // 紧凑胶囊（2026-11-27）：首条告警最多 420 逻辑像素宽，
-                    // 其余靠计数 + 弹层；不再铺满顶栏——原先整行绿底/红底
-                    // 横幅是顶栏最显眼的"丑"来源。
-                    Layout.preferredWidth: Math.min(
-                        Math.round(alarmBarRow.implicitWidth + Theme.spaceMD * 2),
-                        Math.round(420 * uiScale))
-                    radius: Theme.radiusControl
-                    color: Theme.alarmSurface
-
-                    // 顶栏右端豁免带同步：徽章/条宽变化时重算（HTCAPTION）
-                    onWidthChanged: root.syncAlarmBarCaptionExclude()
-                    Connections {
-                        target: alarmModel
-                        onCountChanged: root.syncAlarmBarCaptionExclude()
-                    }
-
-                    // 致命告警呼吸脉冲：700ms 完整往复（1 → 0.55 → 1）。
-                    // alwaysRunToEnd 保证知悉后动画收在 1.0，不会停在半透明。
-                    opacity: 1.0
-                    SequentialAnimation on opacity {
-                        running: root.fatalAlarmPulse
-                        alwaysRunToEnd: true
-                        loops: Animation.Infinite
-                        NumberAnimation { to: 0.55; duration: 350; easing.type: Easing.InOutQuad }
-                        NumberAnimation { to: 1.0; duration: 350; easing.type: Easing.InOutQuad }
-                    }
-
-                    // 键盘可达（C2/WCAG 2.1.1）：有告警时 Tab 进入、回车/空格
-                    // 知悉致命告警并打开完整列表，焦点环 accent。
-                    activeFocusOnTab: alarmModel.count > 0
-                    border.width: activeFocus ? 2 : 1
-                    border.color: activeFocus ? Theme.accent : Theme.alarmBorder
-                    Keys.onReturnPressed: root.ackFatalAlarms()
-                    Keys.onEnterPressed: root.ackFatalAlarms()
-                    Keys.onSpacePressed: root.ackFatalAlarms()
-                    Accessible.role: Accessible.Button
-                    Accessible.name: {
-                        if (alarmModel.count === 0) return "系统正常，无告警"
-                        return root.fatalAlarmPulse
-                            ? "致命告警 " + alarmModel.count + " 条，点击或按回车键确认知悉"
-                            : "告警 " + alarmModel.count + " 条，回车查看列表"
-                    }
-                    Accessible.onPressAction: root.ackFatalAlarms()
-
-                    // 图标 + 文字 + 计数三重编码（不靠颜色单独表意）：
-                    // 紧凑胶囊内按"⚠ → 首条告警 → N 条"排，空间不足时
-                    // 文字 elide，计数角标保证严重告警不丢（点击弹完整列表）。
-                    RowLayout {
-                        id: alarmBarRow
-                        anchors.fill: parent
-                        anchors.leftMargin: Theme.spaceSM
-                        anchors.rightMargin: Theme.spaceSM
-                        spacing: Theme.spaceXS
-
-                        Text {
-                            text: "⚠"
-                            font.pixelSize: Theme.fontLabel
-                            font.bold: true
-                            color: Theme.danger
-                            Layout.alignment: Qt.AlignVCenter
-                        }
-
-                        Text {
-                            Layout.fillWidth: true
-                            Layout.alignment: Qt.AlignVCenter
-                            // 窄窗（<1200）折叠为"图标 + 计数"：1024 最小窗下
-                            // 安全徽章 + 消息图标 + 设置已占满右端，再放首条
-                            // 告警文字会把设置/退出挤出窗口（实测）。完整文本
-                            // 点击胶囊看列表，不丢信息。
-                            visible: root.width >= 1200
-                            // alarmText 含飞控 STATUSTEXT：PlainText 防富文本伪造
-                            text: root.alarmText
-                            textFormat: Text.PlainText
-                            font.pixelSize: Theme.fontBody
-                            color: Theme.alarmText
-                            elide: Text.ElideRight
-                        }
-
-                        // 计数角标：>1 条告警时单行必然显示不全 —— 点击弹出
-                        // 完整列表（Popup）保证最严重的告警（追加序在后）不丢。
-                        // 追加顺序即严重度顺序（链路→GPS→位置→电池→姿态→飞控文本）。
-                        Rectangle {
-                            // 窄窗折叠态下即使单条也显示计数（文字已隐藏，
-                            // 计数是唯一的条数线索）
-                            visible: alarmModel.count > 1
-                                     || (alarmModel.count > 0 && root.width < 1200)
-                            Layout.alignment: Qt.AlignVCenter
-                            width: alarmCountText.width + 12
-                            height: 16
-                            radius: Theme.radiusControl
-                            color: Theme.alarmBorder
-                            Text {
-                                id: alarmCountText
-                                anchors.centerIn: parent
-                                text: alarmModel.count + " 条"
-                                font.pixelSize: Theme.fontCaption
-                                font.bold: true
-                                color: Theme.alarmText
-                            }
-                        }
-                    }
-
-                    // 点击语义（P1 评审修复）：知悉致命脉冲是第一动作——
-                    // 操作员看向/点中告警条本身就是"已看到"；多条时顺带弹出
-                    // 完整列表。此前仅 count>1 可点，单条致命告警无法知悉。
-                    MouseArea {
-                        anchors.fill: parent
-                        enabled: alarmModel.count > 0
-                        cursorShape: alarmModel.count > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: {
-                            root.ackFatalAlarms()
-                            if (alarmModel.count > 1) alarmListPopup.open()
-                        }
-                    }
-
-                    Popup {
-                        id: alarmListPopup
-                        y: parent.height + 4
-                        // 胶囊≤420 宽：弹层放宽到至少 340，保证时间线可读
-                        width: Math.max(parent.width, Math.round(340 * uiScale))
-                        // 动效收敛（impeccable critique 重复项 #8）：与全部
-                        // Dialog 共用同一进出场过渡组件
-                        enter: PopupEnterTransition { }
-                        exit: PopupExitTransition { }
-                        transformOrigin: Item.Top
-                        // M3：加了时间线后内容变高，限高防溢出窗口
-                        height: Math.min(360, alarmColumn.implicitHeight + 20)
-                        padding: 10
-                        modal: false
-                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-
-                        background: Rectangle {
-                            color: Theme.surface
-                            radius: Theme.radiusControl
-                            border.width: 1
-                            border.color: Theme.alarmBorder
-                        }
-
-                        ColumnLayout {
-                            id: alarmColumn
-                            anchors.fill: parent
-                            spacing: Theme.spacePill
-
-                            Text {
-                                text: "当前告警（" + alarmModel.count + "）"
-                                font.pixelSize: Theme.fontLabel
-                                font.bold: true
-                                color: Theme.alarmText
-                            }
-                            // 告警多时内部滚动（S-28）：原先 Repeater 直接平铺在
-                            // ColumnLayout 里，超过约 6 条会被压缩/裁切，而弹层是
-                            // "看全当前告警"的唯一入口
-                            Flickable {
-                                id: alarmScroll
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                contentWidth: width
-                                contentHeight: alarmRows.implicitHeight
-                                clip: true
-                                boundsBehavior: Flickable.StopAtBounds
-                                ScrollBar.vertical: ScrollBar {
-                                    policy: ScrollBar.AsNeeded
-                                }
-
-                                ColumnLayout {
-                                    id: alarmRows
-                                    width: alarmScroll.width
-                                    spacing: Theme.spacePill
-
-                                    Repeater {
-                                        model: alarmModel
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: Theme.spacePill
-                                            Rectangle {
-                                                width: 6; height: 6; radius: 3
-                                                color: Theme.danger
-                                                Layout.alignment: Qt.AlignVCenter
-                                            }
-                                            Text {
-                                                // 飞控 STATUSTEXT 透传进告警文本：显式
-                                                // PlainText，防富文本自动检测伪造 UI 内容
-                                                text: model.text
-                                                textFormat: Text.PlainText
-                                                font.pixelSize: Theme.fontBody
-                                                color: Theme.textPrimary
-                                                Layout.fillWidth: true
-                                                wrapMode: Text.WordWrap
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 历史回溯统一走消息中心（2026-11-27）：本弹层只负责
-                            // "当前活跃告警"，同一份事件流不在两处展示。
-                            ActionButton {
-                                Layout.fillWidth: true
-                                Layout.topMargin: Theme.spacePill
-                                text: "打开消息中心（" + messageModel.count + " 条记录）"
-                                implicitHeight: 26
-                                font.pixelSize: Theme.fontLabel
-                                baseColor: Theme.border
-                                pressedColor: Theme.surfacePressed
-                                onClicked: {
-                                    alarmListPopup.close()
-                                    messageCenterPopup.open()
-                                }
-                            }
-                        }
-                    }
-                }
-
-
-                // 告警条与系统按钮之间的分组细线（2026-11-13 顶栏重排）：
-                // 状态区（可读）与系统操作区（可点）视觉分家，避免图标贴着
-                // 告警条右端的健康摘要点。豁免账见 syncAlarmBarCaptionExclude。
-                Rectangle {
-                    Layout.preferredWidth: 1
-                    Layout.preferredHeight: 16
-                    Layout.alignment: Qt.AlignVCenter
-                    color: Theme.borderStrong
-                }
-
-                // ---- 系统按钮组（QGC 风格，2026-10-16）----
-                // 设置/退出从右栏标题行迁到顶栏右端：QGC 把系统级入口放在
-                // 全局工具栏（图标按钮），业务分区只留业务控件。右栏标题行
-                // （遥测标题 + 解锁 + 设置/退出）随之解散——解锁入口仍保留
-                // 在右栏操作按钮区与全屏叠层（同一 requestControl 门禁）。
-                // 退出保留确认框（exitConfirmDialog）不直退。
-                //
-                // 顶栏 0..32px 是 HTCAPTION 拖动区，本组按钮可点击的前提是
-                // main.cpp 的 setCaptionExcludeRight 把右端豁免到本组之外
-                //（豁免宽度 = 12 边距 + 28 + 4 + 28 = 72 → 76 留缓冲）。
-                RowLayout {
-                    spacing: Theme.spaceXS
-
-                    TopBarIconButton {
-                        iconType: "gear"
-                        toolTip: "设置"
-                        onClicked: settingsPage.openPage()
-                    }
-                    TopBarIconButton {
-                        iconType: "power"
-                        toolTip: "退出"
-                        onClicked: exitConfirmDialog.open()
-                    }
-                }
-            }
+            linkAddress: appSettings.mavlinkSerialName !== ""
+                         ? "串口 " + appSettings.mavlinkSerialName
+                         : "UDP · " + appSettings.mavlinkTransport
+            videoStreaming: videoStream.streaming
+            videoText: videoStream.statusText
+            videoAddress: videoStream.sourceUrl
+            visionConnected: visionLink.connected
+            visionAddress: appSettings.visionEndpoint
+            onConnectAllRequested: root.connectionCenterConnectAll()
+            onConnectLinkRequested: linkManager.restartAll()
+            onConnectVideoRequested: root.toggleVideoConnection()
+            onConnectVisionRequested: visionLink.connectToService()
+            onSettingsRequested: settingsPage.openPage(page)
         }
 
         RowLayout {
@@ -3042,6 +3458,37 @@ ApplicationWindow {
                 color: Theme.borderStrong
                 visible: !mapFullscreen && !videoFullscreen
             }
+
+            // UX-PS-01：地图/右栏分界拖动（双击复位 0.5；范围 0.3–0.7）
+            Rectangle {
+                id: splitHandle
+                anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
+                width: Theme.spaceSM
+                z: 101
+                visible: !mapFullscreen && !videoFullscreen
+                color: splitDrag.containsMouse || splitDrag.pressed
+                       ? Theme.surfaceRaised : "transparent"
+                Behavior on color { ColorAnimation { duration: 90 } }
+                MouseArea {
+                    id: splitDrag
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.SplitHCursor
+                    property real startRatio: 0.5
+                    property real startX: 0
+                    onPressed: {
+                        startRatio = appSettings.mapWidthRatio
+                        startX = mapToItem(root, mouse.x, 0).x
+                    }
+                    onPositionChanged: {
+                        if (!pressed) return
+                        var dx = mapToItem(root, mouse.x, 0).x - startX
+                        appSettings.mapWidthRatio = Math.max(0.3, Math.min(0.7,
+                                                     startRatio + dx / root.width))
+                    }
+                    onDoubleClicked: appSettings.mapWidthRatio = 0.5
+                }
+            }
         }
 
         // 右侧容器（视频 + 控制）
@@ -3060,9 +3507,10 @@ ApplicationWindow {
             Layout.preferredWidth: Math.max(340,
                 Math.min(root.width * (1 - appSettings.mapWidthRatio), 1100))
             Layout.maximumWidth: 1100
-            // 三行之间的区间隔（2026-11-17 三行改版）：spaceXL=24，
-            // 与设置页分节同构；行内组距由各行内部承担
-            spacing: Theme.spaceXL
+            // 三行之间的区间隔（2026-11-17 三行改版）：标准档 spaceXL=24，
+            // 与设置页分节同构；UX-PS-01 起随布局密度档缩放（紧凑 19 /
+            // 舒适 29），行内组距仍由各行内部承担。
+            spacing: Theme.densityGap(Theme.spaceXL)
             // 可用栏高（2026-11-17 三行改版）= 窗口高 − 顶栏 32：外层
             // ColumnLayout 只有两项（顶栏 32 + 本栏 fillHeight 吃满余量）。
             // 行高公式禁止读 rightPanel.height / mainLayout.height——布局
@@ -3224,6 +3672,8 @@ ApplicationWindow {
                     ColumnLayout {
                         id: detailTabs
                         property int currentIndex: 0
+                        onCurrentIndexChanged: if (appSettings.rememberLastView)
+                                                   appSettings.lastDetailTabIndex = currentIndex
                         // 只占内容宽度；纵向吃满第二行——五个药丸之间放
                         // fillHeight 弹簧均匀分布（2026-11-18 用户反馈：列底
                         // 留白太多，要均匀），行矮时弹簧先被压到 0 不挤药丸
@@ -3735,6 +4185,19 @@ ApplicationWindow {
                                     linkUp: root.activeDroneOnline
                                     linkStateText: root.activeDroneLink
                                     // 多链路总览卡已随恒单机化删除（2026-11-12）
+                                    // 链路统计（2026-12-03）：MAVLink 快照 + 图传指标
+                                    mavlinkLinks: root.mavlinkLinks
+                                    videoStreaming: videoStream.streaming
+                                    videoStatus: videoStream.statusText
+                                    videoUrl: videoStream.sourceUrl
+                                    videoTransport: videoStream.transport
+                                    videoBitrateKbps: videoStream.bitrateKbps
+                                    videoLossPct: videoStream.packetLossPercent
+                                    videoJitterMs: videoStream.jitterMs
+                                    videoDecodeFps: videoStream.decodeFps
+                                    videoRtpActive: videoStream.rtpActive
+                                    videoLatencyMeasuredMs: videoStream.latencyMs
+                                    mavlinkRttMs: linkManager.rttMs
                                 }
                             }
 
@@ -3813,6 +4276,22 @@ ApplicationWindow {
                                     // 方案存档已迁设置页「遥测曲线」，2026-11-13）。
                                     // 动作语义彼此独立 → 间距分开。导出结果跟随
                                     // 本行显示，不独占一行。
+                                    // UX-EF-08：曲线只看本次飞行（会话起点之后）
+                                    ActionButton {
+                                        visible: root.flightSessionStartMs > 0
+                                        text: root.chartSessionOnly ? "本次 ✓" : "本次"
+                                        implicitHeight: root.szSmall
+                                        font.pixelSize: Theme.fontCaption
+                                        Layout.preferredWidth: root.touchMode ? 76 : Math.round(64 * uiScale)
+                                        baseColor: root.chartSessionOnly
+                                                   ? Theme.accent : Theme.border
+                                        pressedColor: root.chartSessionOnly
+                                                      ? Theme.accentBright
+                                                      : Theme.surfacePressed
+                                        Accessible.name: "曲线只显示本次飞行采样"
+                                        onClicked: root.chartSessionOnly =
+                                                   !root.chartSessionOnly
+                                    }
                                     ActionButton {
                                         text: "清空采样"
                                         implicitHeight: root.szSmall
@@ -3873,6 +4352,7 @@ ApplicationWindow {
                                             NumberAnimation { duration: Theme.reduceMotion ? 0 : 150; easing.type: Easing.OutCubic }
                                         }
                                         samples: root.chartWindowedSamples
+                                        events: root.chartEvents()
                                         windowLabel: "相对高度 / 地速"
                                         // 序列定义在根属性 chartAltFields（指标配置弹窗
                                         // 与持久化共用；内联数组会让配置改了曲线不跟）
@@ -3892,6 +4372,7 @@ ApplicationWindow {
                                             NumberAnimation { duration: Theme.reduceMotion ? 0 : 150; easing.type: Easing.OutCubic }
                                         }
                                         samples: root.chartWindowedSamples
+                                        events: root.chartEvents()
                                         windowLabel: "电池电压 / 剩余电量"
                                         fields: root.chartVoltFields
                                     }
@@ -3909,6 +4390,7 @@ ApplicationWindow {
                                             NumberAnimation { duration: Theme.reduceMotion ? 0 : 150; easing.type: Easing.OutCubic }
                                         }
                                         samples: root.chartWindowedSamples
+                                        events: root.chartEvents()
                                         windowLabel: "链路 RSSI"
                                         fields: root.chartLinkFields
                                     }
@@ -3926,6 +4408,7 @@ ApplicationWindow {
                                             NumberAnimation { duration: Theme.reduceMotion ? 0 : 150; easing.type: Easing.OutCubic }
                                         }
                                         samples: root.chartWindowedSamples
+                                        events: root.chartEvents()
                                         windowLabel: "机体振动 X/Y/Z"
                                         fields: root.chartVibFields
                                     }
@@ -3936,834 +4419,14 @@ ApplicationWindow {
                             // 原页只有一行 "#sysid flightMode" + 内部黑话空态；
                             // 多机列表并入详情页顶部"机队"分节。
 
-                            // ---- 航线页：航点表 + 属性编辑 ----
-                            // 2026-11-10 polish：页面改为整页滚动。原实现是固定高度
-                            // 的 ColumnLayout，选中航点后编辑区一出现就把 fillHeight
-                            // 的航点表压成 0 高（列表凭空消失），状态行/引导行也参与
-                            // 争抢。整页 Flickable 后列表给固定档高度，其余内容按序
-                            // 滚动，选中编辑不再吞掉列表。
-                            // 2026-11-18 去滚动改版（信息界面禁止滑动）：页面级
-                            // Flickable 退役，内容直挂 StackLayout——航点表吃余量
-                            //（fillHeight + 96 下限保空态可见），表内滚动是列表
-                            // 控件本性；其余内容按序直览。编辑区出现时列表弹性
-                            // 让位，不再压成 0 高。
-                            ColumnLayout {
-                                id: missionPageCol
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                spacing: Theme.spacePill
-
-                                // 归属 + 概览 + 文件入口（2026-11-10 polish）：
-                                // "航线文件"原来混在任务传输按钮网格里（第 5 个，
-                                // 与上传/下载/清除不同语义）；移到标题行右端作
-                                // 次级文档操作，按钮网格回到整齐的 4 格。
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spaceSM
-                                    Text {
-                                        // 标明归属：每机一个任务，编辑对象搞错会把 A 的航线
-                                        // 规划到 B 上。这个信息必须始终可见，不能只靠"我记得我选了谁"。
-                                        text: root.currentDroneLabel + " · " + missionModel.count + " 航点"
-                                              + (missionModel.count > 1
-                                                 ? " · " + root.fmtDistance(root.missionDistanceM) : "")
-                                        font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                                        Layout.fillWidth: true; elide: Text.ElideRight
-                                    }
-                                    ActionButton {
-                                        text: "航线文件"
-                                        implicitHeight: root.szTiny; font.pixelSize: Theme.fontCaption
-                                        Layout.preferredWidth: root.touchMode ? 88 : Math.round(74 * uiScale)
-                                        baseColor: Theme.border
-                                        onClicked: {
-                                            root.reloadMissionList()
-                                            missionFileDialog.open()
-                                        }
-                                    }
-                                }
-                                // 地图线型图例（2026-10-31 双线 + 多机同屏；2026-11-11
-                                // 单层纯色化同步）：操作员必须能分辨"哪条线是什么"，
-                                // 色样与 lineCanvas 绘制同源（改线色须同步这里）
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spaceSM
-                                    Rectangle { width: 14; height: 3; radius: 1; color: Theme.mapRoute }
-                                    Text { text: "草稿"; font.pixelSize: Theme.fontCaption; color: Theme.textSecondary }
-                                    Rectangle { width: 14; height: 3; radius: 1; color: Theme.success }
-                                    Text { text: "飞控"; font.pixelSize: Theme.fontCaption; color: Theme.textSecondary }
-                                    Item { Layout.fillWidth: true }
-                                }
-                                GridLayout {
-                                    Layout.fillWidth: true
-                                    columns: controlPanel.width < 420 ? 2 : 4
-                                    columnSpacing: 6
-                                    rowSpacing: 6
-                                    // 航点编辑模式开关（P-distill：自控制页迁入——任务编辑
-                                    // 语义归属航线页，Alex 角色不再跨页找）。开启后单击地图
-                                    // 即在该处追加航点。用模式而不是"每点一次加一个"是因为
-                                    // 加点位置必须由用户在地图上指定，不能由程序猜。
-                                    ActionButton {
-                                        text: root.waypointEditMode ? "结束编辑" : "编辑航线"
-                                        checkable: true
-                                        implicitHeight: root.szTiny
-                                        font.pixelSize: Theme.fontCaption
-                                        Layout.fillWidth: true; Layout.minimumWidth: 66
-                                        // 不把 checked 绑定到 waypointEditMode —— Button 会命令式
-                                        // 改写 checked 破坏绑定；checked 即唯一模式来源
-                                        onClicked: {
-                                            root.waypointEditMode = checked
-                                            if (!checked) root.selectedWaypoint = -1
-                                        }
-                                    }
-                                    // 上传任务：把本地编辑的航线经 MAVLink Mission Protocol
-                                    // 写进飞控。上传后需手动切 AUTO 模式才开始按航线飞行
-                                    // （不上传/不切模式，飞控根本不知道这条航线的存在）。
-                                    ActionButton {
-                                        text: missionControl.busy ? "上传中…" : "上传任务"
-                                        implicitHeight: root.szTiny; font.pixelSize: Theme.fontCaption
-                                        Layout.fillWidth: true; Layout.minimumWidth: 74
-                                        baseColor: Theme.border
-                                        enabled: missionControl.canUpload && missionModel.count > 0
-                                        onClicked: {
-                                            root.lastMissionTransfer = "upload"
-                                            missionControl.uploadMission(
-                                                root.missionToVariantList())
-                                        }
-                                    }
-                                    ActionButton {
-                                        id: downloadMissionButton
-                                        text: missionControl.busy ? "传输中…" : "从飞控下载"
-                                        implicitHeight: root.szTiny; font.pixelSize: Theme.fontCaption
-                                        // 触摸档字号随 uiScale 放大（1.4 档 15.4px，5 汉字
-                                        // 需 93px），固定 88 会截字 —— 宽度同步乘档
-                                        Layout.fillWidth: true; Layout.minimumWidth: 74
-                                        baseColor: Theme.border
-                                        enabled: missionControl.canDownload
-                                        onClicked: {
-                                            root.lastMissionTransfer = "download"
-                                            missionControl.downloadMission()
-                                        }
-                                    }
-                                    ActionButton {
-                                        id: clearMissionButton
-                                        text: "清除飞控任务"
-                                        implicitHeight: root.szTiny; font.pixelSize: Theme.fontCaption
-                                        // 6 个汉字内容（66px）+ 16px 内边距，74 放不下会截字；
-                                        // 触摸档宽度同步抬升（六字按钮比其它 88 档需 96），
-                                        // 且字号随 uiScale 放大后宽度需再乘档（1.4 档需 109px）
-                                        Layout.fillWidth: true; Layout.minimumWidth: 86
-                                        baseColor: Theme.border
-                                        enabled: missionControl.canDownload && !missionControl.busy
-                                        // 清除飞控侧任务是不可逆操作：误触一次按钮就把
-                                        // 飞控里整条任务抹掉（本地草稿不受影响但需要
-                                        // 重新上传）。弹确认框，与控制页危险操作一致。
-                                        onClicked: clearMissionConfirmDialog.open()
-                                    }
-                                    Connections {
-                                        target: missionControl
-                                        // 上传成功（UploadState.Succeeded = 2）：
-                                        // 此刻飞控内容 = 刚上传的草稿 → 飞控线
-                                        // 快照同步。此后草稿再编辑即与绿线分叉，
-                                        // "未上传的修改"直接可见
-                                        onUploadStateChanged: {
-                                            if (missionControl.uploadState === 2) {
-                                                root.snapshotFcRoute(root.missionToVariantList())
-                                                // 上传成功 → 给"切 AUTO 开始执行"引导；
-                                                // 当前已在 AUTO 时不提示
-                                                root.uploadAutoPrompt = true
-                                            } else if (missionControl.uploadState === 1) {
-                                                root.uploadAutoPrompt = false
-                                            }
-                                        }
-                                        // 命令成功（CommandSucceeded = 2）：仅清除
-                                        // 飞控任务时清飞控线（挂起标记区分，设置
-                                        // 当前航点成功不动它）
-                                        onCommandStateChanged: {
-                                            if (root._clearMissionPending
-                                                    && missionControl.commandState === 2) {
-                                                root._clearMissionPending = false
-                                                root._fcRoute = []
-                                                root.fcRouteRev++
-                                            }
-                                        }
-                                        // 隐式语法（Qt 5.12；function 语法 5.15 才支持）
-                                        onMissionDownloaded: {
-                                            // 下载语义 = 以飞控为准覆盖本地，但覆盖前
-                                            // 先给差异预览（P1 2026-11-04）：
-                                            //   ① 飞控空任务不覆盖本地（本地未上传的
-                                            //      编辑不能被"空"清掉）；
-                                            //   ② 本地为空 → 直接采用（没有可丢的内容）；
-                                            //   ③ 本地非空 → 挂起下载内容并弹确认框，
-                                            //      取消时只把飞控线快照刷成实况，
-                                            //      确认时先备份本地到 _draft_backup
-                                            //      （下划线前缀不进载入列表）再覆盖。
-                                            if (waypoints.length === 0) return
-                                            if (missionModel.count === 0) {
-                                                root.replaceMission(waypoints)
-                                                root.snapshotFcRoute(waypoints)
-                                                return
-                                            }
-                                            root.pendingFcWaypoints = waypoints
-                                            root.downloadDiffFcCount = waypoints.length
-                                            root.downloadDiffLocalCount = missionModel.count
-                                            root.downloadDiffCount = root.missionDiffCount(
-                                                        root.missionToVariantList(), waypoints)
-                                            downloadDiffDialog.open()
-                                        }
-                                    }
-                                    Dialog {
-                                        id: clearMissionConfirmDialog
-                                        modal: true
-                                        visible: false
-                                        // 动效（impeccable animate）：模态层开合——
-                                        // 入场淡入+2% 缩放 180ms，退场更快 130ms；
-                                        // 交互不被动画阻塞
-                                        enter: PopupEnterTransition { }
-exit: PopupExitTransition { }
-                                        padding: 16
-                                        background: Rectangle {
-                                            color: Theme.surface
-                                            radius: Theme.radiusCard
-                                            border.width: 1
-                                            border.color: Theme.borderStrong
-                                        }
-                                        contentItem: ColumnLayout {
-                                            implicitWidth: 320
-                                            spacing: Theme.spaceLG
-                                            Text {
-                                                text: "确认清除飞控任务"
-                                                font.pixelSize: Theme.fontHeading; font.bold: true
-                                                color: Theme.textPrimary
-                                                Layout.fillWidth: true
-                                            }
-                                            Text {
-                                                text: "将清除飞控内存中的任务航线（本地航线草稿不受影响）。\n该操作不可撤销，确定继续吗？"
-                                                font.pixelSize: Theme.fontBody
-                                                color: Theme.textPrimary
-                                                wrapMode: Text.WordWrap
-                                                Layout.fillWidth: true
-                                            }
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                spacing: Theme.spaceMD
-                                                Item { Layout.fillWidth: true }
-                                                ActionButton {
-                                                    text: "取消"
-                                                    implicitHeight: 30
-                                                    Layout.preferredWidth: 88
-                                                    font.pixelSize: Theme.fontBody
-                                                    baseColor: Theme.border
-                                                    onClicked: clearMissionConfirmDialog.close()
-                                                }
-                                                // 危险操作主按钮用暗红系，与中性的"取消"拉开层级
-                                                ActionButton {
-                                                    text: "清除"
-                                                    implicitHeight: 30
-                                                    Layout.preferredWidth: 88
-                                                    font.pixelSize: Theme.fontBody
-                                                    baseColor: Theme.dangerDeep
-                                                    pressedColor: Theme.dangerDeepPressed
-                                                    onClicked: {
-                                                        missionControl.clearMission()
-                                                        root._clearMissionPending = true
-                                                        clearMissionConfirmDialog.close()
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    // 下载差异预览（P1 2026-11-04）：覆盖本地前把
-                                    // "飞控 / 本地 / 不同"三个数摆出来，避免一按
-                                    // 下载就把本地未上传的编辑静默冲掉。
-                                    Dialog {
-                                        id: downloadDiffDialog
-                                        modal: true
-                                        visible: false
-                                        enter: PopupEnterTransition { }
-exit: PopupExitTransition { }
-                                        padding: 16
-                                        background: Rectangle {
-                                            color: Theme.surface
-                                            radius: Theme.radiusCard
-                                            border.width: 1
-                                            border.color: Theme.borderStrong
-                                        }
-                                        contentItem: ColumnLayout {
-                                            implicitWidth: 340
-                                            spacing: Theme.spaceLG
-                                            Text {
-                                                text: "下载任务与本地航线不同"
-                                                font.pixelSize: Theme.fontHeading; font.bold: true
-                                                color: Theme.textPrimary
-                                                Layout.fillWidth: true
-                                            }
-                                            Text {
-                                                text: "飞控 " + root.downloadDiffFcCount + " 点 / 本地 "
-                                                      + root.downloadDiffLocalCount + " 点 / "
-                                                      + root.downloadDiffCount + " 点不同"
-                                                font.pixelSize: Theme.fontLabel
-                                                font.family: Theme.fontFamilyMono
-                                                color: Theme.textPrimary
-                                                wrapMode: Text.WordWrap
-                                                Layout.fillWidth: true
-                                            }
-                                            Text {
-                                                text: "覆盖会以飞控任务为准替换本地航线"
-                                                      + (root.downloadDiffLocalCount > 0
-                                                         ? "（本地现有内容先备份到 _draft_backup）" : "")
-                                                      + "；取消则只更新地图上的飞控线。"
-                                                font.pixelSize: Theme.fontBody
-                                                color: Theme.textSecondary
-                                                wrapMode: Text.WordWrap
-                                                Layout.fillWidth: true
-                                            }
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                spacing: Theme.spaceMD
-                                                Item { Layout.fillWidth: true }
-                                                ActionButton {
-                                                    text: "取消（只更新飞控线）"
-                                                    implicitHeight: 30
-                                                    Layout.preferredWidth: 132
-                                                    font.pixelSize: Theme.fontBody
-                                                    baseColor: Theme.border
-                                                    onClicked: {
-                                                        root.snapshotFcRoute(root.pendingFcWaypoints)
-                                                        root.pendingFcWaypoints = []
-                                                        downloadDiffDialog.close()
-                                                    }
-                                                }
-                                                ActionButton {
-                                                    text: "覆盖本地"
-                                                    implicitHeight: 30
-                                                    Layout.preferredWidth: 96
-                                                    font.pixelSize: Theme.fontBody
-                                                    baseColor: Theme.accentDeep
-                                                    pressedColor: Theme.accent
-                                                    onClicked: {
-                                                        root.saveMissionAs("_draft_backup")
-                                                        root.replaceMission(root.pendingFcWaypoints)
-                                                        root.snapshotFcRoute(root.pendingFcWaypoints)
-                                                        root.pendingFcWaypoints = []
-                                                        downloadDiffDialog.close()
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // ---- 任务传输/命令状态（2026-11-10 polish）----
-                                // 原先上传/下载/命令三条状态行各自常驻（状态机完成后
-                                // 不复位），成功后会同屏重复同一句 statusText；重试与
-                                // 取消又各占一行。收敛为一条状态行 + 行内动作：
-                                // 优先级 下载中/上传中（带进度）→ 失败 → 最近结果。
-                                RowLayout {
-                                    id: missionStatusRow
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spacePill
-                                    readonly property bool uploading: missionControl.uploadState === 1
-                                    readonly property bool downloading: missionControl.downloadState === 1
-                                    readonly property bool transferFailed: missionControl.uploadState === 3
-                                                                          || missionControl.downloadState === 3
-                                    readonly property bool anyFailed: transferFailed
-                                                                      || missionControl.commandState === 3
-                                    readonly property bool anyPending: uploading || downloading
-                                                                       || missionControl.commandState === 1
-                                    visible: missionControl.uploadState !== 0
-                                             || missionControl.downloadState !== 0
-                                             || missionControl.commandState !== 0
-
-                                    Text {
-                                        Layout.fillWidth: true
-                                        text: missionStatusRow.downloading
-                                              ? "下载中 " + missionControl.progressReceived
-                                                + " / " + missionControl.downloadTotal
-                                              : missionStatusRow.uploading
-                                                ? missionControl.statusText + "  "
-                                                  + missionControl.progressSent + " / "
-                                                  + missionControl.progressTotal
-                                                : missionControl.statusText
-                                        font.pixelSize: Theme.fontLabel
-                                        color: missionStatusRow.anyFailed ? Theme.alarmText
-                                               : missionStatusRow.anyPending ? Theme.warning
-                                               : Theme.success
-                                        wrapMode: Text.WordWrap
-                                        elide: Text.ElideRight
-                                    }
-                                    // 主动取消在途传输（上传/下载/命令）
-                                    ActionButton {
-                                        visible: missionControl.busy
-                                        text: "取消传输"
-                                        implicitHeight: root.touchMode ? 44 : 24
-                                        Layout.preferredWidth: Math.round(88 * uiScale)
-                                        Layout.alignment: Qt.AlignVCenter
-                                        baseColor: Theme.border
-                                        pressedColor: Theme.alarmBorder
-                                        onClicked: missionControl.cancelTransfer()
-                                    }
-                                    // 传输失败重试（复用同一门禁与路径，不绕过）
-                                    ActionButton {
-                                        visible: missionStatusRow.transferFailed
-                                                 && ((root.lastMissionTransfer === "upload"
-                                                      && missionControl.uploadState === 3)
-                                                     || (root.lastMissionTransfer === "download"
-                                                         && missionControl.downloadState === 3))
-                                        text: root.lastMissionTransfer === "upload"
-                                              ? "重试上传" : "重试下载"
-                                        implicitHeight: root.touchMode ? 44 : 24
-                                        Layout.preferredWidth: root.touchMode ? 96 : 84
-                                        font.pixelSize: Theme.fontLabel
-                                        Layout.alignment: Qt.AlignVCenter
-                                        baseColor: Theme.accentDeep
-                                        pressedColor: Theme.accent
-                                        enabled: root.lastMissionTransfer === "upload"
-                                                 ? (missionControl.canUpload
-                                                    && missionModel.count > 0)
-                                                 : missionControl.canDownload
-                                        onClicked: {
-                                            if (root.lastMissionTransfer === "upload")
-                                                missionControl.uploadMission(
-                                                    root.missionToVariantList())
-                                            else
-                                                missionControl.downloadMission()
-                                        }
-                                    }
-                                }
-
-                                // 上传成功 → 引导切 AUTO（走 requestControl 确认链路）
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spaceSM
-                                    visible: root.uploadAutoPrompt
-                                             && root.vehicle && root.vehicle.heartbeatValid
-                                             && root.vehicle.flightMode !== "AUTO"
-                                    Text {
-                                        text: "任务已上传 — 切到 AUTO 后飞控才会执行"
-                                        font.pixelSize: Theme.fontLabel
-                                        color: Theme.success
-                                        Layout.fillWidth: true
-                                        elide: Text.ElideRight
-                                    }
-                                    ActionButton {
-                                        text: "切到 AUTO"
-                                        implicitHeight: root.touchMode ? 44 : 26
-                                        Layout.preferredWidth: root.touchMode ? 96 : 84
-                                        font.pixelSize: Theme.fontLabel
-                                        baseColor: Theme.accentDeep
-                                        pressedColor: Theme.accent
-                                        enabled: root.controlActionEnabled("mode")
-                                        onClicked: root.requestControl("mode", "AUTO")
-                                    }
-                                }
-
-                                // ---- 编辑操作行（P1 2026-11-04）----
-                                // 撤销/重做常驻（历史栈空时置灰）；插入/居中只在
-                                // 选中航点时出现（"末点插入"没有下一点，不猜延长
-                                // 方向，故 selected==count 时插入也置灰）。
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spacePill
-
-                                    ActionButton {
-                                        text: "撤销"
-                                        implicitHeight: root.szTiny
-                                        font.pixelSize: Theme.fontCaption
-                                        Layout.fillWidth: true
-                                        enabled: root.missionUndoStack.length > 0
-                                        baseColor: Theme.border
-                                        pressedColor: Theme.surfacePressed
-                                        Accessible.name: "撤销航点编辑（Ctrl+Z）"
-                                        onClicked: root.undoMission()
-                                    }
-                                    ActionButton {
-                                        text: "重做"
-                                        implicitHeight: root.szTiny
-                                        font.pixelSize: Theme.fontCaption
-                                        Layout.fillWidth: true
-                                        enabled: root.missionRedoStack.length > 0
-                                        baseColor: Theme.border
-                                        pressedColor: Theme.surfacePressed
-                                        Accessible.name: "重做航点编辑（Ctrl+Shift+Z）"
-                                        onClicked: root.redoMission()
-                                    }
-                                    ActionButton {
-                                        visible: root.selectedWaypoint > 0
-                                        text: "中点插入"
-                                        implicitHeight: root.szTiny
-                                        font.pixelSize: Theme.fontCaption
-                                        Layout.fillWidth: true
-                                        enabled: root.selectedWaypoint > 0
-                                                 && root.selectedWaypoint < missionModel.count
-                                        baseColor: Theme.border
-                                        pressedColor: Theme.surfacePressed
-                                        Accessible.name: "在选中航点与下一点之间插入新航点"
-                                        onClicked: root.insertWaypointAtMidpoint()
-                                    }
-                                    ActionButton {
-                                        visible: root.selectedWaypoint > 0
-                                        text: "居中"
-                                        implicitHeight: root.szTiny
-                                        font.pixelSize: Theme.fontCaption
-                                        Layout.fillWidth: true
-                                        baseColor: Theme.border
-                                        pressedColor: Theme.surfacePressed
-                                        Accessible.name: "地图居中到选中航点"
-                                        onClicked: root.centerOnSelectedWaypoint()
-                                    }
-                                }
-
-                                // 闭环收尾（2026-11-13 用户需求）：末项不是
-                                // 返航/降落时给出显式入口——否则任务飞完停在
-                                // MIS_DONE_BEHAVE（默认悬停），操作员易误以为
-                                // 会自动回来。已有收尾则整行隐藏（不重复提示）。
-                                ActionButton {
-                                    Layout.fillWidth: true
-                                    visible: missionModel.count > 0
-                                             && !root.missionHasLandingTail()
-                                    text: "闭环收尾 — 追加返航（回 Home 降落）"
-                                    implicitHeight: root.szTiny
-                                    font.pixelSize: Theme.fontCaption
-                                    baseColor: Theme.border
-                                    pressedColor: Theme.surfacePressed
-                                    Accessible.name: "在航线末尾追加返航，形成回 Home 降落的闭环"
-                                    onClicked: root.appendHomeReturn()
-                                }
-
-                                // M2 任务执行视图：当前航点 + 段进度 + 到达 ETA
-                                // （roadmap M2：任务态势从"列表"升级为"进度"）。
-                                // 数据链：MISSION_CURRENT(当前航点) +
-                                // NAV_CONTROLLER_OUTPUT(目标距离) + VFR_HUD(地速)。
-                                // 飞控无激活任务（missionCurrentValid=false）时整块隐藏。
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spaceXS
-                                    visible: root.vehicle && root.vehicle.missionCurrentValid
-                                             && root.vehicle.missionTotal > 0
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        Text {
-                                            text: "任务执行 · 航点 "
-                                                  + (root.vehicle ? root.vehicle.currentWaypoint : "—")
-                                                  + " / " + (root.vehicle ? root.vehicle.missionTotal : "—")
-                                            font.pixelSize: Theme.fontLabel; font.bold: true
-                                            color: Theme.accent
-                                            Layout.fillWidth: true; elide: Text.ElideRight
-                                        }
-                                        Text {
-                                            // 到达下一航点 ETA：地速 <0.5 m/s（悬停/前摇）
-                                            // 时除法发散，显示 "—" 不给假预估
-                                            text: root.missionEtaText()
-                                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                                        }
-                                    }
-                                    ProgressBar {
-                                        id: missionProgressBar
-                                        Layout.fillWidth: true
-                                        implicitHeight: 6
-                                        from: 0
-                                        to: Math.max(1, root.vehicle ? root.vehicle.missionTotal : 1)
-                                        value: Math.min(root.vehicle ? root.vehicle.currentWaypoint : 0,
-                                                        to)
-                                        background: Rectangle {
-                                            implicitHeight: 6; radius: 3
-                                            color: Theme.border
-                                        }
-                                        contentItem: Item {
-                                            implicitHeight: 6
-                                            Rectangle {
-                                                width: parent.width * missionProgressBar.visualPosition
-                                                height: parent.height; radius: 3
-                                                color: Theme.accent
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // 航点表。列为 序号 / 命令 / 高度 / 距上一点。
-                                // 「距上一点」比总长更有用：规划时最常问的是"这一段多长"。
-                                ListView {
-                                    id: wpListView
-                                    Layout.fillWidth: true
-                                    // 2026-11-18 去滚动改版：吃第二行余量
-                                    //（fillHeight），96 下限保证空态提示可见；
-                                    // 编辑区出现时列表弹性让位（fillHeight），
-                                    // 航点在表内滚动。
-                                    Layout.fillHeight: true
-                                    Layout.minimumHeight: Math.max(96,
-                                        Math.min(160,
-                                            missionModel.count * (root.touchMode ? 44 : 22) + 8))
-                                    clip: true
-                                    model: missionModel
-                                    spacing: Theme.spaceTight
-
-                                    delegate: Rectangle {
-                                        width: wpListView.width
-                                        // 触摸档行高抬到 44px 热区标准（19mm）：
-                                        // 航点表是飞行中的高频点选目标，鼠标档维持 22px 紧凑密度
-                                        height: root.touchMode ? 44 : 22
-                                        radius: 2
-                                        // 键盘可达（C2/WCAG 2.1.1）：Tab 进入，回车/空格选中航点
-                                        activeFocusOnTab: true
-                                        border.width: activeFocus ? 1 : 0
-                                        border.color: Theme.accent
-                                        Keys.onReturnPressed: root.selectedWaypoint = model.seq
-                                        Keys.onEnterPressed: root.selectedWaypoint = model.seq
-                                        Keys.onSpacePressed: root.selectedWaypoint = model.seq
-                                        // M2：飞控正在执行的航点淡青高亮（与手工选中
-                                        // selection 蓝区分），任务态势一眼可对。
-                                        // #AARRGGBB：QML color 不支持 rgba() 函数语法
-                                        color: root.selectedWaypoint === model.seq
-                                               ? Theme.selection
-                                               : (root.vehicle && root.vehicle.missionCurrentValid
-                                                  && root.vehicle.currentWaypoint === model.seq
-                                                  ? Theme.waypointExecTint : "transparent")
-
-                                        // 执行航点左缘 accent 色条（色盲下不只靠底色表意）
-                                        Rectangle {
-                                            visible: root.vehicle && root.vehicle.missionCurrentValid
-                                                     && root.vehicle.currentWaypoint === model.seq
-                                            anchors.left: parent.left
-                                            anchors.top: parent.top; anchors.bottom: parent.bottom
-                                            width: 3; radius: 1.5
-                                            color: Theme.accent
-                                        }
-
-                                        RowLayout {
-                                            anchors.fill: parent
-                                            anchors.leftMargin: Theme.spaceXS; anchors.rightMargin: Theme.spaceXS
-                                            spacing: Theme.spaceSM
-
-                                            Text { text: model.seq
-                                                   font.pixelSize: Theme.fontCaption; font.family: Theme.fontFamilyMono
-                                                   color: Theme.textSecondary
-                                                   // 序号可到 3 位数，字号放大后 20 固定宽会截
-                                                   Layout.preferredWidth: Math.round(20 * uiScale) }
-                                            Text { text: root.cmdLabel(model.cmd)
-                                                   font.pixelSize: Theme.fontCaption; color: Theme.textPrimary
-                                                   Layout.preferredWidth: 36 }
-                                            Text { text: Number(model.alt).toFixed(0) + " m"
-                                                   font.pixelSize: Theme.fontCaption; font.family: Theme.fontFamilyMono
-                                                   color: Theme.textPrimary; Layout.preferredWidth: 54 }
-                                            Text { text: root.legDistanceText(index)
-                                                   font.pixelSize: Theme.fontCaption; font.family: Theme.fontFamilyMono
-                                                   color: Theme.textSecondary
-                                                   Layout.fillWidth: true; elide: Text.ElideRight }
-                                        }
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            onClicked: root.selectedWaypoint = model.seq
-                                        }
-                                    }
-
-                                    Text {
-                                        // 声明在 ListView 内的子项会被重挂到 contentItem，
-                                        // 而空模型时 contentItem 尺寸为 0——必须锚到视图
-                                        // 本身才能居中（S-28，原先 centerIn: parent 会落在
-                                        // 左上角并随内容滚动）
-                                        anchors.centerIn: wpListView
-                                        z: 2
-                                        visible: missionModel.count === 0
-                                        text: "航线为空 — 打开「编辑航线」后单击地图添加航点"
-                                        font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                                    }
-                                }
-
-                                // 选中航点编辑区（2026-11-10 polish）：分隔线与航点表
-                                // 切开；标题行承担区块标题与"删除"入口，命令按钮行
-                                // 只留类型选择（原先 8 个按钮挤一行，触摸档会溢出）。
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    Layout.topMargin: Theme.spaceXS
-                                    height: 1
-                                    color: Theme.border
-                                    visible: root.selectedWaypoint > 0
-                                }
-                                // 标题行：航点号 + 删除（危险操作与类型按钮分开放）
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spacePill
-                                    visible: root.selectedWaypoint > 0
-
-                                    Text {
-                                        text: "航点 " + root.selectedWaypoint + " · 属性"
-                                        font.pixelSize: Theme.fontLabel
-                                        font.bold: true
-                                        color: Theme.textPrimary
-                                        Layout.fillWidth: true
-                                        elide: Text.ElideRight
-                                    }
-                                    // 删除按钮。原先只有 Delete/Backspace 快捷键：
-                                    // ① 没有可见入口，操作员不知道能删（发现性问题）
-                                    // ② 将来若改用触摸屏，没有任何办法删除航点
-                                    // 取消确认对话框：删掉一个航点代价很小且可重建，
-                                    // 每次都弹确认反而让正常操作变累赘。
-                                    ActionButton {
-                                        text: "删除"
-                                        implicitHeight: root.szTiny
-                                        font.pixelSize: Theme.fontCaption
-                                        Layout.preferredWidth: root.touchMode ? 64 : Math.round(40 * uiScale)
-                                        baseColor: Theme.dangerDeep
-                                        pressedColor: Theme.dangerDeepPressed
-                                        onClicked: root.deleteSelectedWaypoint()
-                                    }
-                                }
-                                // 类型行：命令类型用按钮而非下拉框（只有五项，全展开
-                                // 比"点开再选"少一次操作，当前类型始终可见）。
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spacePill
-                                    visible: root.selectedWaypoint > 0
-
-                                    Text { text: "类型"
-                                           font.pixelSize: Theme.fontCaption; color: Theme.textSecondary }
-
-                                    Repeater {
-                                        model: root.cmdTable
-                                        delegate: ActionButton {
-                                            text: modelData.label
-                                            implicitHeight: root.szTiny
-                                            font.pixelSize: Theme.fontCaption
-                                            Layout.preferredWidth: root.touchMode ? 64 : Math.round(40 * uiScale)
-                                            baseColor: root.selectedCmd === modelData.cmd
-                                                       ? root.accentColor : Theme.border
-                                            // 按压色随底色走（与图表窗口档按钮同款）
-                                            pressedColor: root.selectedCmd === modelData.cmd
-                                                          ? Theme.accentBright : Theme.surfacePressed
-                                            onClicked: root.setSelectedCmd(modelData.cmd)
-                                        }
-                                    }
-
-                                    // 宽度 40 与步进按钮一致：36px 减 16px 内边距只剩
-                                    // 20px 内容区，两个汉字约需 22px，会被 elide 截成单字。
-                                }
-
-                                // 高度步进。用 ±10 / ±50 而不是文本框：
-                                // 现场不易输错，也不必处理输入校验与虚拟键盘。
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spacePill
-                                    visible: root.selectedWaypoint > 0
-
-                                    Text { text: "相对高度"
-                                           font.pixelSize: Theme.fontCaption; color: Theme.textSecondary }
-                                    ActionButton {
-                                        text: "−50"; implicitHeight: root.szTiny; font.pixelSize: Theme.fontCaption
-                                        Layout.preferredWidth: root.touchMode ? 64 : Math.round(40 * uiScale)
-                                        baseColor: Theme.border
-                                        onClicked: root.stepSelectedAlt(-50)
-                                    }
-                                    ActionButton {
-                                        text: "−10"; implicitHeight: root.szTiny; font.pixelSize: Theme.fontCaption
-                                        Layout.preferredWidth: root.touchMode ? 64 : Math.round(40 * uiScale)
-                                        baseColor: Theme.border
-                                        onClicked: root.stepSelectedAlt(-10)
-                                    }
-                                    Text {
-                                        text: root.selectedAlt.toFixed(0) + " m"
-                                        font.pixelSize: Theme.fontLabel; font.family: Theme.fontFamilyMono
-                                        color: Theme.textPrimary
-                                        Layout.preferredWidth: root.touchMode ? 76 : Math.round(56 * uiScale)
-                                        horizontalAlignment: Text.AlignHCenter
-                                    }
-                                    ActionButton {
-                                        text: "+10"; implicitHeight: root.szTiny; font.pixelSize: Theme.fontCaption
-                                        Layout.preferredWidth: root.touchMode ? 64 : Math.round(40 * uiScale)
-                                        baseColor: Theme.border
-                                        onClicked: root.stepSelectedAlt(10)
-                                    }
-                                    ActionButton {
-                                        text: "+50"; implicitHeight: root.szTiny; font.pixelSize: Theme.fontCaption
-                                        Layout.preferredWidth: root.touchMode ? 64 : Math.round(40 * uiScale)
-                                        baseColor: Theme.border
-                                        onClicked: root.stepSelectedAlt(50)
-                                    }
-                                    Item { Layout.fillWidth: true }
-                                }
-
-                                // 设置当前航点：让飞控从选中航点继续执行任务
-                                //（MAV_CMD_DO_SET_MISSION_CURRENT）。这是飞行中命令，
-                                // 影响真实飞机的任务进程，走确认对话框（与清除任务同级防护）。
-                                // seq 0 是 home 占位不可选（编辑行 visible 门禁已排除）。
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spacePill
-                                    visible: root.selectedWaypoint > 0
-
-                                    ActionButton {
-                                        text: "从此航点继续"
-                                        implicitHeight: root.szTiny; font.pixelSize: Theme.fontCaption
-                                        // 6 汉字（66px）+ 16px 内边距；触摸档宽度同步抬升，
-                                        // 字号随档放大后宽度再乘 uiScale（1.4 档 6 字需 109px）
-                                        Layout.preferredWidth: root.touchMode ? Math.round(96 * uiScale) : 88
-                                        baseColor: Theme.border
-                                        enabled: missionControl.canDownload && !missionControl.busy
-                                        onClicked: setCurrentItemConfirmDialog.open()
-                                    }
-                                    // 2026-11-18 紧凑改版：按钮语义已自明
-                                    //（"从此航点继续"），行为说明文字删除
-                                }
-
-                                Dialog {
-                                    id: setCurrentItemConfirmDialog
-                                    modal: true
-                                    visible: false
-                                    enter: PopupEnterTransition { }
-exit: PopupExitTransition { }
-                                    padding: 16
-                                    background: Rectangle {
-                                        color: Theme.surface
-                                        radius: Theme.radiusCard
-                                        border.width: 1
-                                        border.color: Theme.borderStrong
-                                    }
-                                    contentItem: ColumnLayout {
-                                        implicitWidth: 320
-                                        spacing: Theme.spaceLG
-                                        Text {
-                                            text: "确认从航点 " + root.selectedWaypoint + " 继续？"
-                                            font.pixelSize: Theme.fontHeading; font.bold: true
-                                            color: Theme.textPrimary
-                                            Layout.fillWidth: true
-                                        }
-                                        Text {
-                                            text: "飞行中的飞机将中止当前航段，直接飞向航点 "
-                                                  + root.selectedWaypoint + " 并继续执行后续任务。\n"
-                                                  + "请确认飞机位置适合切换航线。"
-                                            font.pixelSize: Theme.fontBody
-                                            color: Theme.textPrimary
-                                            wrapMode: Text.WordWrap
-                                            Layout.fillWidth: true
-                                        }
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: Theme.spaceMD
-                                            Item { Layout.fillWidth: true }
-                                            ActionButton {
-                                                text: "取消"
-                                                implicitHeight: 30
-                                                Layout.preferredWidth: 88
-                                                font.pixelSize: Theme.fontBody
-                                                baseColor: Theme.border
-                                                onClicked: setCurrentItemConfirmDialog.close()
-                                            }
-                                            // 主操作按钮：accentDeep 底（与控制确认同级惯例）
-                                            ActionButton {
-                                                text: "继续"
-                                                implicitHeight: 30
-                                                Layout.preferredWidth: 88
-                                                font.pixelSize: Theme.fontBody
-                                                baseColor: Theme.accentDeep
-                                                pressedColor: Theme.accent
-                                                onClicked: {
-                                                    missionControl.setCurrentItem(root.selectedWaypoint)
-                                                    setCurrentItemConfirmDialog.close()
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }   // missionPageCol 闭合（航线页直览）
+                            // ---- 航线页：航点表 + 属性编辑（S-43 拆分为
+                            // components/WaypointPage.qml；结构/交互原样迁移）----
+                            WaypointPage {
+                                app: root
+                                missionModel: missionModel
+                                panelWidth: controlPanel.width
+                                onFileDialogRequested: missionFileDialog.open()
+                            }
 
                         }   // detailPages 闭合（五页：详情/动力/链路/曲线/航线）
                     }   // 页签内容卡闭合
@@ -4795,7 +4458,14 @@ exit: PopupExitTransition { }
                     // 最小窗（地图优先 0.66 档右栏约 344）把内容卡挤到 ~30px。
                     // 下限收到 170（单列仪表仍可读），上限 368（2×180+8）。
                     readonly property int cardW: {
-                        var avail = rightPanel.width
+                        // 可用宽度按右栏 preferredWidth 的同一算式推导，
+                        // **不读 rightPanel.width**——布局宽度经布局引擎重入
+                        // 本项 preferredWidth 求值，真启动实测报
+                        // "Binding loop detected for property cardW"。
+                        // 与 colAvailH 用 root.height 推导同一教训（见上）。
+                        var panelW = Math.max(340,
+                            Math.min(root.width * (1 - appSettings.mapWidthRatio), 1100))
+                        var avail = panelW
                                     - Math.round(70 * Theme.screenScale)
                                     - 300 - Theme.spaceLG * 2
                         return Math.round(Math.max(170, Math.min(368, avail)))
@@ -5119,7 +4789,7 @@ exit: PopupExitTransition { }
                     // S-40：预算不足时不再被 Math.max(180) 抬回 180 并把缺口
                     // 转嫁给第二行，改为保底 150（控制按钮仍可达）
                     Math.max(150, rightPanel.colAvailH - rightTopArea.row1H
-                        - Theme.spaceXL * 2 - rightPanel.midRowMinH))
+                        - Theme.densityGap(Theme.spaceXL) * 2 - rightPanel.midRowMinH))
                 // 显式最小高（S-40）：原先只有 preferred，矮窗会被压到 ~105
                 Layout.minimumHeight: 150
                 color: Theme.bgDeep
@@ -5271,7 +4941,8 @@ exit: PopupExitTransition { }
 
                                     Text {
                                         visible: root.hardDescent
-                                        text: "下降率超过 2 m/s —— 硬着陆风险，建议中止降落转悬停"
+                                        text: "下降率超过 " + appSettings.alarmDescentRateMps
+                                              + " m/s —— 硬着陆风险，建议中止降落转悬停"
                                         font.pixelSize: Theme.fontLabel
                                         color: Theme.danger
                                         wrapMode: Text.WordWrap
@@ -5299,6 +4970,7 @@ exit: PopupExitTransition { }
                                 // 操作」，观察与执行仍分家。伴飞端未连接时
                                 // 整块隐藏（不占空间、不冒充）。
                                 VisionStatusBlock {
+                                    id: visionStatusBlock
                                     Layout.fillWidth: true
                                     Layout.topMargin: Theme.spaceXS
                                 }
@@ -5455,6 +5127,9 @@ exit: PopupExitTransition { }
                                         pressedColor: root.controlActionButtonPressedColor(
                                                           root.vehicle && root.vehicle.armed
                                                           ? "disarm" : "arm")
+                                        state: root.controlButtonState(
+                                                   root.vehicle && root.vehicle.armed
+                                                   ? "disarm" : "arm")
                                         onClicked: root.requestControl(
                                                        root.vehicle && root.vehicle.armed
                                                        ? "disarm" : "arm")
@@ -5479,6 +5154,7 @@ exit: PopupExitTransition { }
                                         enabled: root.controlActionEnabled("takeoff")
                                         baseColor: root.controlActionButtonColor("takeoff")
                                         pressedColor: root.controlActionButtonPressedColor("takeoff")
+                                        state: root.controlButtonState("takeoff")
                                         onClicked: root.requestControl("takeoff")
                                     }
                                 }
@@ -5550,7 +5226,9 @@ exit: PopupExitTransition { }
                                         enabled: root.controlActionEnabled("rtl")
                                         baseColor: root.controlActionButtonColor("rtl")
                                         pressedColor: root.controlActionButtonPressedColor("rtl")
-                                        onClicked: root.requestControl("rtl")
+                                        state: root.controlButtonState("rtl")
+                                        holdToActivate: root.touchMode
+                                        onActivated: root.requestControl("rtl")
                                     }
                                     ActionButton {
                                         text: "降落"
@@ -5560,7 +5238,9 @@ exit: PopupExitTransition { }
                                         enabled: root.controlActionEnabled("land")
                                         baseColor: root.controlActionButtonColor("land")
                                         pressedColor: root.controlActionButtonPressedColor("land")
-                                        onClicked: root.requestControl("land")
+                                        state: root.controlButtonState("land")
+                                        holdToActivate: root.touchMode
+                                        onActivated: root.requestControl("land")
                                     }
                                     // 返航入槽（方案 v1.1 2.③；2026-11-30 改标准
                                     // 返航）：伴飞端先切 RTL 让飞控按标准返航
@@ -5575,8 +5255,10 @@ exit: PopupExitTransition { }
                                         enabled: root.controlActionEnabled("dock")
                                         baseColor: root.controlActionButtonColor("dock")
                                         pressedColor: root.controlActionButtonPressedColor("dock")
+                                        state: root.controlButtonState("dock")
                                         Accessible.name: "返航入槽：RTL 返航到机槽上空并视觉入槽"
-                                        onClicked: root.requestControl("dock")
+                                        holdToActivate: root.touchMode
+                                        onActivated: root.requestControl("dock")
                                     }
                                 }
 
@@ -5590,30 +5272,55 @@ exit: PopupExitTransition { }
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: Theme.spacePill
+                                    // 任务中（taskActive）即使 8765 断线也要显示：
+                                    // 中止是逃生动作，不能因链路状态消失（G7）
                                     visible: visionLink.connected
+                                             || visionLink.taskActive
                                     ActionButton {
-                                        text: "视觉自检"
+                                        text: root.visionStartConfirm ? "再次点击确认"
+                                                                     : "视觉自检"
+                                        visible: visionLink.connected
                                         implicitHeight: root.touchMode ? 44 : 28
                                         font.pixelSize: Theme.fontLabel
                                         Layout.fillWidth: true
                                         enabled: root.vehicle && root.vehicle.heartbeatValid
                                                  && !root.vehicle.armed
                                                  && controlConfirmCheck.checked
-                                        baseColor: Theme.accentDeep
+                                        baseColor: root.visionStartConfirm ? Theme.warning
+                                                                           : Theme.accentDeep
                                         pressedColor: Theme.accentBright
-                                        Accessible.name: "视觉自检：伴飞端就地起飞并视觉降落（演示路径，需未解锁）"
-                                        onClicked: visionLink.startVisionLanding()
+                                        Accessible.name: root.visionStartConfirm
+                                                         ? "再次点击确认视觉自检（含解锁起飞）"
+                                                         : "视觉自检：伴飞端就地起飞并视觉降落（演示路径，需未解锁）"
+                                        onClicked: {
+                                            if (!root.visionStartConfirm) {
+                                                root.visionStartConfirm = true
+                                                visionStartConfirmTimer.restart()
+                                                return
+                                            }
+                                            root.visionStartConfirm = false
+                                            visionStartConfirmTimer.stop()
+                                            visionLink.startVisionLanding()
+                                        }
                                     }
                                     ActionButton {
-                                        text: "视觉中止"
+                                        // 离线仍可点：VisionLink 会记 m_abortPending，
+                                        // 重连后自动补发（文案明示，不伪装已下发）
+                                        text: visionLink.connected
+                                              ? "视觉中止"
+                                              : "视觉中止（离线·重连补发）"
                                         implicitHeight: root.touchMode ? 44 : 28
                                         font.pixelSize: Theme.fontLabel
                                         Layout.fillWidth: true
-                                        visible: visionLink.phase !== "IDLE"
-                                                 && visionLink.phase !== "DONE"
-                                                 && visionLink.phase !== "OFFLINE"
-                                        baseColor: Theme.dangerDeep
-                                        pressedColor: Theme.dangerDeepPressed
+                                        visible: visionLink.taskActive
+                                        baseColor: visionLink.connected
+                                                   ? Theme.dangerDeep : Theme.border
+                                        pressedColor: visionLink.connected
+                                                      ? Theme.dangerDeepPressed
+                                                      : Theme.surfacePressed
+                                        Accessible.name: visionLink.connected
+                                                         ? "视觉中止：伴飞端悬停后切 LAND"
+                                                         : "视觉中止（离线）：点击后重连补发"
                                         onClicked: visionLink.abortVision()
                                     }
                                 }
@@ -5968,7 +5675,8 @@ exit: PopupExitTransition { }
                 id: mapInput
                 anchors.fill: parent
                 hoverEnabled: true
-                acceptedButtons: Qt.LeftButton
+                // EF-05：左键取点/拖拽，右键弹上下文菜单
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
 
                 // 单击与拖拽靠位移阈值区分。没有阈值的话手一抖就成了平移，
                 // 永远点不出航点；反过来，阈值太大又会让小幅平移失效。
@@ -6015,12 +5723,18 @@ exit: PopupExitTransition { }
                 }
 
                 onPressed: {
+                    if (mouse.button === Qt.RightButton) {
+                        pressX = mouse.x; pressY = mouse.y
+                        dragMoved = false
+                        return
+                    }
                     pressX = mouse.x; pressY = mouse.y
                     dragMoved = false
                     dragStartCenterLon = mapCenterLon
                     dragStartCenterLat = mapCenterLat
                 }
                 onPositionChanged: {
+                    if (mouse.buttons & Qt.RightButton) return
                     // 容器像素 → 真实坐标（WGS84）：坐标读数与后续取点都必须是
                     // 真实基准，不能把瓦片空间的经纬度露给业务层
                     var cw = root.containerToWgsPoint(mouse.x, mouse.y)
@@ -6044,11 +5758,17 @@ exit: PopupExitTransition { }
                     mapCenterLat = pixelYToLat(latToPixelY(dragStartCenterLat, mapZoom) - mdy, mapZoom)
                 }
                 onReleased: {
+                    if (mouse.button === Qt.RightButton) {
+                        var rw = root.containerToWgsPoint(mouse.x, mouse.y)
+                        mapContextMenu.showAt(mouse.x, mouse.y, rw[0], rw[1])
+                        return
+                    }
                     if (dragMoved) return
                     pendingClick = Qt.point(mouse.x, mouse.y)
                     mapClickTimer.restart()
                 }
                 onDoubleClicked: {
+                    if (mouse.button === Qt.RightButton) return
                     mapClickTimer.stop()   // 双击到达，取消挂起的单击取点
                     root.zoomAtScreenPoint(mapZoom + 1, mouse.x, mouse.y)
                 }
@@ -6061,6 +5781,118 @@ exit: PopupExitTransition { }
                     root.zoomAtScreenPoint(mapZoom + delta, wheel.x, wheel.y)
                     var aw = root.containerToWgsPoint(wheel.x, wheel.y)
                     cursorLat = aw[0]; cursorLon = aw[1]
+                }
+            }
+
+            // EF-05：地图右键上下文菜单（动作仍走既有门禁与入口函数）
+            Popup {
+                id: mapContextMenu
+                property real clickLat: 0
+                property real clickLon: 0
+                width: Math.round(180 * root.uiScale)
+                padding: Theme.spaceXS
+                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                enter: PopupEnterTransition { }
+                exit: PopupExitTransition { }
+                function showAt(px, py, lat, lon) {
+                    clickLat = lat
+                    clickLon = lon
+                    x = Math.max(0, Math.min(px, parent.width - width))
+                    y = Math.max(0, Math.min(py, parent.height - height))
+                    open()
+                }
+                background: Rectangle {
+                    color: Theme.surface
+                    radius: Theme.radiusControl
+                    border.width: 1
+                    border.color: Theme.borderStrong
+                }
+                ColumnLayout {
+                    anchors.fill: parent
+                    spacing: Theme.spaceXS
+                    Text {
+                        text: "地图操作"
+                        font.pixelSize: Theme.fontCaption
+                        color: Theme.textSecondary
+                        Layout.leftMargin: Theme.spaceXS
+                    }
+                    ActionButton {
+                        Layout.fillWidth: true
+                        text: "飞到这里（GUIDED）"
+                        implicitHeight: 26
+                        font.pixelSize: Theme.fontCaption
+                        baseColor: Theme.accentDeep
+                        pressedColor: Theme.accent
+                        onClicked: {
+                            mapContextMenu.close()
+                            root.requestGuidedTarget(mapContextMenu.clickLat,
+                                                     mapContextMenu.clickLon)
+                        }
+                    }
+                    ActionButton {
+                        Layout.fillWidth: true
+                        text: "测量到此"
+                        implicitHeight: 26
+                        font.pixelSize: Theme.fontCaption
+                        baseColor: Theme.border
+                        pressedColor: Theme.surfacePressed
+                        onClicked: {
+                            mapContextMenu.close()
+                            root.measureMode = true
+                            root.addMeasurePointAt(mapContextMenu.clickLat,
+                                                   mapContextMenu.clickLon)
+                        }
+                    }
+                    ActionButton {
+                        Layout.fillWidth: true
+                        text: "添加航点"
+                        implicitHeight: 26
+                        font.pixelSize: Theme.fontCaption
+                        baseColor: Theme.border
+                        pressedColor: Theme.surfacePressed
+                        onClicked: {
+                            mapContextMenu.close()
+                            root.addWaypointAt(mapContextMenu.clickLat,
+                                               mapContextMenu.clickLon)
+                        }
+                    }
+                    // 设为 Home（EF-05）：走 requestControl("home") 同一确认
+                    // 链路与门禁（未解锁 + GPS 有效）；不可用时置灰并用
+                    // ToolTip 给出原因（不只靠颜色表达禁用）。
+                    ActionButton {
+                        id: mapSetHomeButton
+                        Layout.fillWidth: true
+                        text: "设为 Home"
+                        implicitHeight: 26
+                        font.pixelSize: Theme.fontCaption
+                        baseColor: Theme.border
+                        pressedColor: Theme.surfacePressed
+                        enabled: root.controlActionEnabled("home")
+                        ToolTip.visible: hovered && !enabled
+                        ToolTip.delay: 400
+                        ToolTip.text: root.controlActionDisabledReason("home")
+                        onClicked: {
+                            root.pendingHomeLat = mapContextMenu.clickLat
+                            root.pendingHomeLon = mapContextMenu.clickLon
+                            mapContextMenu.close()
+                            root.requestControl("home")
+                        }
+                    }
+                    // 复制坐标（EF-05 新增能力）：WGS84 十进制度 6 位 ≈ 0.1 m
+                    ActionButton {
+                        Layout.fillWidth: true
+                        text: "复制坐标"
+                        implicitHeight: 26
+                        font.pixelSize: Theme.fontCaption
+                        baseColor: Theme.border
+                        pressedColor: Theme.surfacePressed
+                        onClicked: {
+                            mapContextMenu.close()
+                            root.copyToClipboard(
+                                Number(mapContextMenu.clickLat).toFixed(6) + ", "
+                                + Number(mapContextMenu.clickLon).toFixed(6))
+                        }
+                    }
                 }
             }
         }
@@ -7453,7 +7285,11 @@ exit: PopupExitTransition { }
             }
             Rectangle {
                 id: videoStatusBox
-                visible: (root.videoFloating || root.contentSwapped)
+                // 失败态在停靠普通栏也显示：否则用户只看到空占位，
+                // 不知道是"没配"还是"配了连不上"（ER-02）
+                visible: ((root.videoFloating || root.contentSwapped)
+                          || (!videoStream.streaming
+                              && videoStream.failureKind !== "none"))
                          && !root.videoFullscreen
                 width: videoStatusText.width + 12; height: videoStatusText.height + 6
                 radius: 4; color: Theme.overlayDark
@@ -7469,18 +7305,315 @@ exit: PopupExitTransition { }
                 Keys.onEnterPressed: videoStatusMouse.clicked()
                 Keys.onSpacePressed: videoStatusMouse.clicked()
                 Accessible.role: Accessible.Button
-                Accessible.name: "图传状态，点击修改图传地址"
+                Accessible.name: videoStream.failureKind !== "none"
+                                 && !videoStream.streaming
+                                 ? "图传连接失败，点击查看原因与处置建议"
+                                 : "图传状态，点击修改图传地址"
                 Accessible.onPressAction: videoStatusMouse.clicked()
                 Text { id: videoStatusText; anchors.centerIn: parent
+                       width: Math.min(implicitWidth,
+                                       Math.round(360 * root.uiScale))
+                       elide: Text.ElideRight
                        text: videoStream.statusText; font.pixelSize: Theme.fontLabel
                        color: Theme.overlayText }
-                // 点状态进设置页图传分类（2026-11-13 配置统一）：
-                // 换图传 IP / 传输模式 / 预设都在设置页，视频区只留状态
+                // 失败时点状态开诊断弹层（原因 + 建议 + 重试/去设置）；
+                // 正常态仍直达设置页图传分类（配置统一入口）
                 MouseArea {
                     id: videoStatusMouse
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: settingsPage.openPage("video")
+                    onClicked: {
+                        if (videoStream.failureKind !== "none"
+                                && !videoStream.streaming)
+                            videoFailurePopup.open()
+                        else
+                            settingsPage.openPage("video")
+                    }
+                }
+
+                // ER-02 失败诊断弹层：分类与建议来自 VideoController
+                // failureKind/failureHint 单一真相，QML 不解析 statusText。
+                Popup {
+                    id: videoFailurePopup
+                    y: parent.height + 4
+                    width: Math.round(360 * root.uiScale)
+                    enter: PopupEnterTransition { }
+                    exit: PopupExitTransition { }
+                    transformOrigin: Item.Top
+                    padding: Theme.spaceMD
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                    background: Rectangle {
+                        color: Theme.surface
+                        radius: Theme.radiusControl
+                        border.width: 1
+                        border.color: Theme.borderStrong
+                    }
+                    Connections {
+                        target: videoStream
+                        onStateChanged: if (videoStream.streaming)
+                                             videoFailurePopup.close()
+                    }
+                    ColumnLayout {
+                        width: parent.width
+                        spacing: Theme.spaceSM
+                        Text {
+                            text: "图传连接失败"
+                            font.pixelSize: Theme.fontEmphasis
+                            font.bold: true
+                            color: Theme.textPrimary
+                            Layout.fillWidth: true
+                        }
+                        Text {
+                            text: videoStream.statusText
+                            font.pixelSize: Theme.fontBody
+                            color: Theme.textPrimary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                        Text {
+                            text: videoStream.failureHint
+                            font.pixelSize: Theme.fontLabel
+                            color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spacePill
+                            ActionButton {
+                                text: "重试连接"
+                                implicitHeight: 28
+                                font.pixelSize: Theme.fontLabel
+                                Layout.fillWidth: true
+                                baseColor: Theme.accentDeep
+                                pressedColor: Theme.accentBright
+                                onClicked: {
+                                    videoFailurePopup.close()
+                                    root.toggleVideoConnection()
+                                }
+                            }
+                            ActionButton {
+                                text: "去设置"
+                                implicitHeight: 28
+                                font.pixelSize: Theme.fontLabel
+                                Layout.fillWidth: true
+                                baseColor: Theme.border
+                                pressedColor: Theme.surfacePressed
+                                onClicked: {
+                                    videoFailurePopup.close()
+                                    settingsPage.openPage("video")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 图传预设快切（G1，2026-12-03）：原始 A / 标注 B 等预设一步
+            // 切换——选中即重建流，不必进设置页改地址再连接。这是纯动作
+            // 入口，不是配置层：地址/预设的增删改仍在「系统设置 → 图传」。
+            // 全屏态隐藏让位左上 fullscreenSafetyBar（z=30），与状态 chip
+            // 同一判据；停靠态同样可见（飞行中最常用的切换场景）。
+            Rectangle {
+                id: videoPresetButton
+                visible: !root.videoFullscreen && !rightPanel.videoCollapsed
+                width: videoPresetButtonRow.width + 12
+                height: root.touchMode ? 44 : 24
+                radius: 4; color: Theme.overlayDark
+                // MI-01：可点叠层 chip 统一悬停描边（只改描边，不提亮底色）
+                property bool hovered: false
+                border.width: activeFocus ? 2 : 1
+                border.color: activeFocus ? Theme.accent
+                            : (hovered ? Theme.overlayForeground : Theme.overlayBorder)
+                Behavior on border.color { ColorAnimation { duration: 100 } }
+                activeFocusOnTab: true
+                Keys.onReturnPressed: videoPresetButton.toggle()
+                Keys.onEnterPressed: videoPresetButton.toggle()
+                Keys.onSpacePressed: videoPresetButton.toggle()
+                Accessible.role: Accessible.Button
+                Accessible.name: "图传预设，当前 " + videoPresetButton.currentName()
+                                 + "，回车展开预设列表"
+                Accessible.onPressAction: videoPresetButton.toggle()
+
+                function currentName() {
+                    var n = root.videoPresetName()
+                    return n !== "" ? n : "图传源"
+                }
+                function toggle() {
+                    if (videoPresetPopup.opened) videoPresetPopup.close()
+                    else videoPresetPopup.open()
+                }
+
+                Row {
+                    id: videoPresetButtonRow
+                    anchors.centerIn: parent
+                    spacing: Theme.spacePill
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: videoPresetButton.currentName()
+                        font.pixelSize: Theme.fontLabel
+                        color: Theme.overlayForeground
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "▾"
+                        font.pixelSize: Theme.fontLabel
+                        color: Theme.overlayText
+                    }
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onContainsMouseChanged: videoPresetButton.hovered = containsMouse
+                    onClicked: videoPresetButton.toggle()
+                }
+
+                Popup {
+                    id: videoPresetPopup
+                    y: parent.height + 4
+                    width: Math.round(280 * root.uiScale)
+                    // MI-03：键盘导航（↑↓ 选项、Enter 执行、Esc 关闭）；
+                    // 打开时高亮当前预设行而不是首行。
+                    focus: true
+                    readonly property var presetList: root.videoPresetsByMru()
+                    property int highlightIndex: -1
+                    function indexOfCurrent() {
+                        for (var i = 0; i < presetList.length; ++i) {
+                            if (presetList[i] && presetList[i].name === root.videoPresetName())
+                                return i
+                        }
+                        return presetList.length > 0 ? 0 : -1
+                    }
+                    function activate(i) {
+                        if (i < 0 || i >= presetList.length) return
+                        var url = presetList[i].url
+                        close()
+                        root.switchVideoPreset(url)
+                    }
+                    onOpened: {
+                        highlightIndex = indexOfCurrent()
+                        // Keys 只能挂在 Item 上：Popup 不是 Item，直接声明
+                        // Keys.on* 会报 "Could not attach Keys property"
+                        // 且键盘导航整段失效——焦点交给内容列。
+                        videoPresetList.forceActiveFocus()
+                    }
+                    enter: PopupEnterTransition { }
+                    exit: PopupExitTransition { }
+                    transformOrigin: Item.Top
+                    padding: Theme.spaceSM
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                    background: Rectangle {
+                        color: Theme.surface
+                        radius: Theme.radiusControl
+                        border.width: 1
+                        border.color: Theme.borderStrong
+                    }
+                    Column {
+                        id: videoPresetList
+                        width: parent.width
+                        spacing: Theme.spacePill
+                        // MI-03 键盘导航：Keys 必须挂在 Item 上（Popup 不是
+                        // Item）；焦点由 onOpened 显式交给本列。
+                        focus: true
+                        Keys.onUpPressed: videoPresetPopup.highlightIndex =
+                            Math.max(0, videoPresetPopup.highlightIndex - 1)
+                        Keys.onDownPressed: videoPresetPopup.highlightIndex =
+                            Math.min(videoPresetPopup.presetList.length - 1,
+                                     videoPresetPopup.highlightIndex + 1)
+                        Keys.onReturnPressed:
+                            videoPresetPopup.activate(videoPresetPopup.highlightIndex)
+                        Keys.onEnterPressed:
+                            videoPresetPopup.activate(videoPresetPopup.highlightIndex)
+                        Text {
+                            text: "图传预设（选中即连接）"
+                            font.pixelSize: Theme.fontCaption
+                            color: Theme.textSecondary
+                            width: parent.width
+                        }
+                        // UX-EF-04：“上次使用”固定置顶一行（可解析到预设名时才显示）
+                        Item {
+                            visible: root.lastUsedPresetName() !== ""
+                            width: videoPresetList.width
+                            height: root.touchMode ? 44 : 28
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: Theme.radiusControl
+                                color: Theme.surfaceRaised
+                                border.width: 1
+                                border.color: Theme.border
+                            }
+                            Text {
+                                anchors.left: parent.left
+                                anchors.leftMargin: Theme.spaceSM
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - Theme.spaceSM * 2
+                                text: "上次使用 · " + root.lastUsedPresetName()
+                                elide: Text.ElideRight
+                                font.pixelSize: Theme.fontBody
+                                color: Theme.accent
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    videoPresetPopup.close()
+                                    root.switchVideoPreset(appSettings.videoLastUrl)
+                                }
+                            }
+                        }
+                        Repeater {
+                            model: videoPresetPopup.presetList
+                            Item {
+                                width: videoPresetList.width
+                                // 触摸档行高 44（MI-03）：命中面积 +57%
+                                height: root.touchMode ? 44 : 28
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: Theme.radiusControl
+                                    color: (videoPresetRowArea.containsMouse
+                                            || index === videoPresetPopup.highlightIndex)
+                                           ? Theme.surfacePressed
+                                           : (modelData.name === root.videoPresetName()
+                                              ? Theme.surfaceRaised : "transparent")
+                                }
+                                Text {
+                                    id: videoPresetNameText
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: Theme.spaceSM
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: Math.min(implicitWidth,
+                                                    videoPresetList.width * 0.45)
+                                    text: modelData.name
+                                    elide: Text.ElideRight
+                                    font.pixelSize: Theme.fontBody
+                                    color: modelData.name === root.videoPresetName()
+                                           ? Theme.accent : Theme.textPrimary
+                                }
+                                Text {
+                                    anchors.left: videoPresetNameText.right
+                                    anchors.leftMargin: Theme.spaceSM
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: Theme.spaceSM
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: modelData.url
+                                    elide: Text.ElideMiddle
+                                    font.pixelSize: Theme.fontCaption
+                                    font.family: Theme.fontFamilyMono
+                                    color: Theme.textSoft
+                                }
+                                MouseArea {
+                                    id: videoPresetRowArea
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onContainsMouseChanged: if (containsMouse)
+                                        videoPresetPopup.highlightIndex = index
+                                    onClicked: videoPresetPopup.activate(index)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -7493,6 +7626,137 @@ exit: PopupExitTransition { }
             anchors.margins: Theme.spaceXS
             spacing: Theme.spaceXS
 
+            // 链路/图传质量常显（G5，2026-12-03）：RTT（数传往返）、解码
+            // 帧率、端到端延迟三项压在画面角上，飞行中不必切「链路」页签。
+            // 数值全部来自 C++ 单一真相（linkManager.rttMs /
+            // videoStream.decodeFps / videoStream.latencyMs）；无数据显示
+            // "—"，不伪装 0。实测延迟不加 "≈"（估测口径在链路页）。
+            Rectangle {
+                id: videoQualityChip
+                visible: !rightPanel.videoCollapsed
+                width: videoQualityRow.width + 12
+                height: root.touchMode ? 44 : 24
+                radius: 4; color: Theme.overlayDark
+                border.width: 1; border.color: Theme.overlayBorder
+                // V5 口径说明：悬浮提示区分实测/估算，与链路页同源
+                ToolTip.visible: videoQualityHover.containsMouse
+                ToolTip.delay: 400
+                ToolTip.text: "RTT：数传链路往返时延（ICMP 实测）\n"
+                              + "帧率：图传解码帧率\n"
+                              + "延迟：Pi 采集 → 地面解码（时钟同步实测）\n"
+                              + "— = 暂无数据"
+
+                Row {
+                    id: videoQualityRow
+                    anchors.centerIn: parent
+                    spacing: Theme.spacePill
+                    // UX-MI-04：RTT 跳变（×3 且 >200ms）单次闪，恢复也闪
+                    // （success）——读数背景 120ms 淡出，不循环、不加音效。
+                    Item {
+                        id: rttReadout
+                        anchors.verticalCenter: parent.verticalCenter
+                        implicitWidth: rttText.implicitWidth + 4
+                        implicitHeight: rttText.implicitHeight
+                        property int lastRtt: -1
+
+                        ValueFlash {
+                            id: rttFlash
+                            anchors.fill: parent
+                        }
+                        Text {
+                            id: rttText
+                            anchors.centerIn: parent
+                            text: "RTT " + (linkManager.rttMs >= 0
+                                            ? linkManager.rttMs + "ms" : "—")
+                            font.pixelSize: Theme.fontCaption
+                            font.family: Theme.fontFamilyMono
+                            color: Theme.overlayText
+                        }
+                        Connections {
+                            target: linkManager
+                            onRttChanged: {
+                                var v = linkManager.rttMs
+                                if (v >= 0 && rttReadout.lastRtt > 200
+                                        && v > 200 && v > rttReadout.lastRtt * 3
+                                        && rttFlash)
+                                    rttFlash.flash(Theme.warning)
+                                else if (v >= 0 && rttReadout.lastRtt > 200
+                                         && v * 3 < rttReadout.lastRtt && rttFlash)
+                                    rttFlash.flash(Theme.success)
+                                if (v >= 0)
+                                    rttReadout.lastRtt = v
+                            }
+                        }
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "·"
+                        font.pixelSize: Theme.fontCaption
+                        color: Theme.overlayBorder
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: (videoStream.streaming ? videoStream.decodeFps : "—")
+                              + "fps"
+                        font.pixelSize: Theme.fontCaption
+                        font.family: Theme.fontFamilyMono
+                        color: Theme.overlayText
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "·"
+                        font.pixelSize: Theme.fontCaption
+                        color: Theme.overlayBorder
+                    }
+                    // UX-MI-04：端到端延迟同规则（>300ms 且 ×3 跳变）
+                    Item {
+                        id: latencyReadout
+                        anchors.verticalCenter: parent.verticalCenter
+                        implicitWidth: latencyText.implicitWidth + 4
+                        implicitHeight: latencyText.implicitHeight
+                        property real lastLatency: -1
+
+                        ValueFlash {
+                            id: latencyFlash
+                            anchors.fill: parent
+                        }
+                        Text {
+                            id: latencyText
+                            anchors.centerIn: parent
+                            text: "延迟 " + (videoStream.latencyMs >= 0
+                                             ? Math.round(videoStream.latencyMs) + "ms" : "—")
+                            font.pixelSize: Theme.fontCaption
+                            font.family: Theme.fontFamilyMono
+                            color: Theme.overlayText
+                        }
+                        Connections {
+                            target: videoStream
+                            onStatsChanged: {
+                                var v = videoStream.latencyMs
+                                if (v > 0 && latencyReadout.lastLatency > 300
+                                        && v > 300
+                                        && v > latencyReadout.lastLatency * 3
+                                        && latencyFlash)
+                                    latencyFlash.flash(Theme.warning)
+                                else if (v > 0 && latencyReadout.lastLatency > 300
+                                         && v * 3 < latencyReadout.lastLatency
+                                         && latencyFlash)
+                                    latencyFlash.flash(Theme.success)
+                                if (v > 0)
+                                    latencyReadout.lastLatency = v
+                            }
+                        }
+                    }
+                }
+                MouseArea {
+                    id: videoQualityHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    // 只做悬浮说明，不抢任何点击（本 chip 是纯读数）
+                    acceptedButtons: Qt.NoButton
+                }
+            }
+
             // 图传录像按钮（2026-10-27 视频回放）：手动开关，有流且解码
             // 库可用才显示。录制中红点呼吸 + 计时。TS 直写/mux 由
             // VideoRecorder 按链路自动选择；断流自动收口（resetPipeline
@@ -7500,11 +7764,16 @@ exit: PopupExitTransition { }
             Rectangle {
                 id: videoRecButton
                 visible: videoStream.streaming && videoStream.decoderAvailable
-                width: videoRecRow.width + 16; height: 24
+                width: videoRecRow.width + 16
+                height: root.touchMode ? 44 : 24
                 radius: 4; color: Theme.overlayDark
                 activeFocusOnTab: true
+                property bool hovered: false
                 border.width: activeFocus ? 2 : 1
-                border.color: activeFocus ? Theme.accent : Theme.overlayBorder
+                border.color: activeFocus ? Theme.accent
+                            : (hovered || videoStream.recorder.recording
+                               ? Theme.overlayForeground : Theme.overlayBorder)
+                Behavior on border.color { ColorAnimation { duration: 100 } }
                 Keys.onReturnPressed: videoRecMouse.clicked()
                 Keys.onEnterPressed: videoRecMouse.clicked()
                 Keys.onSpacePressed: videoRecMouse.clicked()
@@ -7556,14 +7825,10 @@ exit: PopupExitTransition { }
                 MouseArea {
                     id: videoRecMouse
                     anchors.fill: parent
+                    hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                        videoRecButton.recSeconds = 0
-                        if (videoStream.recorder.recording)
-                            videoStream.recorder.stop()
-                        else
-                            videoStream.recorder.start()
-                    }
+                    onContainsMouseChanged: videoRecButton.hovered = containsMouse
+                    onClicked: root.toggleVideoRecording()
                 }
             }
 
@@ -7574,12 +7839,16 @@ exit: PopupExitTransition { }
             Rectangle {
                 id: videoConnectButton
                 visible: root.videoFloating || root.contentSwapped || root.videoFullscreen
-                width: videoConnectText.width + 16; height: 24
+                width: videoConnectText.width + 16
+                height: root.touchMode ? 44 : 24
                 radius: 4; color: Theme.overlayDark
                 // 键盘可达（C2/WCAG 2.1.1 + 2.4.7）：连接/断开图传是唯一入口按钮
                 activeFocusOnTab: true
+                property bool hovered: false
                 border.width: activeFocus ? 2 : 1
-                border.color: activeFocus ? Theme.accent : Theme.overlayBorder
+                border.color: activeFocus ? Theme.accent
+                            : (hovered ? Theme.overlayForeground : Theme.overlayBorder)
+                Behavior on border.color { ColorAnimation { duration: 100 } }
                 Keys.onReturnPressed: videoConnectMouse.clicked()
                 Keys.onEnterPressed: videoConnectMouse.clicked()
                 Keys.onSpacePressed: videoConnectMouse.clicked()
@@ -7592,7 +7861,9 @@ exit: PopupExitTransition { }
                 MouseArea {
                     id: videoConnectMouse
                     anchors.fill: parent
+                    hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
+                    onContainsMouseChanged: videoConnectButton.hovered = containsMouse
                     onClicked: root.toggleVideoConnection()
                 }
             }
@@ -7608,9 +7879,10 @@ exit: PopupExitTransition { }
         Text { anchors.centerIn: parent
                // 避让偏移已撤（2026-11-18 四次调整）：迷你 PFD 移到视频区
                // 右下角后不再占用画面中央，引导文字恢复正中。
+               // MI-05：空态统一「未接入/等待数据/—」三词，并带下一步动作。
                text: videoStream.decoderAvailable
-                     ? "图传区域\n在「系统设置 → 图传」接入"
-                     : "图传区域\n解码库未启用（third_party/ffmpeg 缺失）"
+                     ? Theme.emptyText("device") + "\n" + Theme.emptyHint("video")
+                     : "解码库未启用（third_party/ffmpeg 缺失）\n" + Theme.emptyHint("data")
                horizontalAlignment: Text.AlignHCenter
                font.pixelSize: Theme.fontHeading; color: Theme.textSecondary
                visible: videoImage.source == "" && !rightPanel.videoCollapsed }
@@ -7789,10 +8061,12 @@ exit: PopupExitTransition { }
         visible: root.mapFullscreen || root.videoFullscreen
         z: 30
 
-        width: safetyRow.width + Theme.spaceMD * 2
-        // 高度随内容：触摸档解锁按钮 44px，固定 36 会让按钮溢出条带
-        //（安全集在触摸设备上被裁切 = 安全项不可用）
-        height: Math.max(root.touchMode ? 52 : 36, safetyRow.implicitHeight + Theme.spaceSM)
+        // 两行：上行安全动作（告警/着陆/解锁/返航/降落），下行四态聚合
+        //（UX-EM-07）。宽度取两行较宽者；触摸档解锁按钮 44px 的高度由
+        // 上行内容自然撑开，不再靠固定档（固定 36 会让按钮溢出条带）。
+        width: Math.max(safetyRow.width, safetyQuadRow.width) + Theme.spaceMD * 2
+        height: safetyRow.implicitHeight + Theme.spaceXS
+                + safetyQuadRow.implicitHeight + Theme.spaceSM
         x: Theme.spaceSM
         y: Theme.spaceSM
 
@@ -7807,8 +8081,9 @@ exit: PopupExitTransition { }
         RowLayout {
             id: safetyRow
             anchors.left: parent.left
+            anchors.top: parent.top
             anchors.leftMargin: Theme.spaceMD
-            anchors.verticalCenter: parent.verticalCenter
+            anchors.topMargin: Theme.spaceXS
             spacing: Theme.spaceMD
 
             // 告警段：色点 + 首条告警文本 + 计数。致命告警未知悉时色点
@@ -7871,7 +8146,7 @@ exit: PopupExitTransition { }
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
                         root.ackFatalAlarms()
-                        if (alarmModel.count > 1) alarmListPopup.open()
+                        if (alarmModel.count > 1) topBar.openAlarmList()
                     }
                 }
             }
@@ -7938,7 +8213,8 @@ exit: PopupExitTransition { }
                          && root.controlActionEnabled("rtl")
                 baseColor: root.controlActionButtonColor("rtl")
                 pressedColor: root.controlActionButtonPressedColor("rtl")
-                onClicked: root.requestControl("rtl")
+                holdToActivate: root.touchMode
+                onActivated: root.requestControl("rtl")
             }
             ActionButton {
                 text: "降落"
@@ -7949,7 +8225,126 @@ exit: PopupExitTransition { }
                          && root.controlActionEnabled("land")
                 baseColor: root.controlActionButtonColor("land")
                 pressedColor: root.controlActionButtonPressedColor("land")
-                onClicked: root.requestControl("land")
+                holdToActivate: root.touchMode
+                onActivated: root.requestControl("land")
+            }
+        }
+
+        // ---- UX-EM-07：四态聚合（电 / GPS / 链路 / 视觉）----
+        // 全屏盯屏时右栏整体不可见，低电/GPS/链路/视觉阶段原先分散在顶栏、
+        // 控制区与状态 chip——"还能不能继续飞"要退出全屏才能确认。本行只读
+        // 聚合四态，色点 + 文字双编码（与上行解锁段同一套编码，不引入第二套
+        // 图标词汇），数据源与顶栏/右栏完全同源：
+        //   电   = batteryValid/batteryRemaining，分档走 Theme.batteryTierColor
+        //          （阈值 appSettings.fleetLowBatteryPct，禁止写字面量）
+        //   GPS  = gpsValid/fixType/satellites，标签表在 Theme.gpsFixLabel
+        //          （与顶栏 GpsStatusBadge 共用，防第二份 fixType 表）
+        //   链路 = linkManager.linkState + 重连进度（与顶栏链路文案同源）
+        //   视觉 = visionLink.connected/phase，中文名复用 VisionStatusBlock
+        // 本行不参与任何门禁，安全条既有的告警/解锁/应急入口一律不动。
+        RowLayout {
+            id: safetyQuadRow
+            anchors.left: safetyRow.left
+            anchors.top: safetyRow.bottom
+            anchors.topMargin: Theme.spaceXS
+            spacing: Theme.spaceMD
+
+            // 电：色点分档（绿/黄/红）+ 百分比；无效明确 "—" 不伪装
+            Row {
+                spacing: Theme.spaceXS
+                Rectangle {
+                    width: 8; height: 8; radius: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: (root.vehicle && root.vehicle.batteryValid)
+                           ? Theme.batteryTierColor(root.vehicle.batteryRemaining,
+                                                    appSettings.fleetLowBatteryPct)
+                           : Theme.overlayBorder
+                }
+                Text {
+                    id: safetyBatteryText
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "电 " + ((root.vehicle && root.vehicle.batteryValid)
+                                   ? Math.round(root.vehicle.batteryRemaining) + "%"
+                                   : "—")
+                    font.pixelSize: Theme.fontLabel
+                    font.family: Theme.fontFamilyMono
+                    color: Theme.overlayForeground
+                }
+            }
+
+            // GPS：fix 质量文字（3D/2D/RTK…）+ 卫星数，色点只作辅助
+            Row {
+                spacing: Theme.spaceXS
+                Rectangle {
+                    width: 8; height: 8; radius: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: (root.vehicle && root.vehicle.gpsValid)
+                           ? Theme.gpsFixColor(true, root.vehicle.gpsFixType)
+                           : Theme.overlayBorder
+                }
+                Text {
+                    id: safetyGpsText
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "GPS " + Theme.gpsFixLabel(
+                              Boolean(root.vehicle && root.vehicle.gpsValid),
+                              root.vehicle ? root.vehicle.gpsFixType : 0)
+                          + ((root.vehicle && root.vehicle.gpsValid
+                              && root.vehicle.satellitesVisible > 0)
+                             ? "·" + root.vehicle.satellitesVisible + "星" : "")
+                    font.pixelSize: Theme.fontLabel
+                    font.family: Theme.fontFamilyMono
+                    color: Theme.overlayForeground
+                }
+            }
+
+            // 链路：已连接/监听中/丢失/未连接，重连进度优先（ER-05 同源）
+            Row {
+                spacing: Theme.spaceXS
+                Rectangle {
+                    width: 8; height: 8; radius: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: linkManager.reconnectAttempt > 0 ? Theme.warning
+                         : linkManager.linkState === 2 ? Theme.success
+                         : linkManager.linkState === 3 ? Theme.danger
+                         : Theme.overlayBorder
+                }
+                Text {
+                    id: safetyLinkText
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "链路 " + (linkManager.reconnectAttempt > 0
+                                     ? "重连中" : root.activeDroneLink)
+                    font.pixelSize: Theme.fontLabel
+                    font.family: Theme.fontFamilyMono
+                    color: Theme.overlayForeground
+                }
+            }
+
+            // 视觉：伴飞端连接态 + 阶段中文名（phaseCn 单一真相在
+            // VisionStatusBlock，这里不复制阶段表）
+            Row {
+                spacing: Theme.spaceXS
+                Rectangle {
+                    width: 8; height: 8; radius: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: visionLink.connected
+                           ? (visionLink.phase === "ABORT"
+                              || visionLink.phase === "LOST"
+                              ? Theme.danger
+                              : (visionLink.phase === "HOVER"
+                                 || visionLink.phase === "DESCEND_BLIND")
+                                ? Theme.hudWarning : Theme.success)
+                           : Theme.overlayBorder
+                }
+                Text {
+                    id: safetyVisionText
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "视觉 " + (visionLink.connected
+                                     ? visionStatusBlock.phaseCn(visionLink.phase)
+                                     : "离线")
+                    font.pixelSize: Theme.fontLabel
+                    font.family: Theme.fontFamilyMono
+                    color: Theme.overlayForeground
+                }
             }
         }
 
@@ -7964,6 +8359,11 @@ exit: PopupExitTransition { }
                          + "，" + (root.activeDroneOnline
                          ? (root.vehicle && root.vehicle.armed ? "已解锁" : "已上锁")
                          : "未连接")
+                         // UX-EM-07：四态聚合也进读屏语义（只读快照）
+                         + "；" + safetyBatteryText.text
+                         + "，" + safetyGpsText.text
+                         + "，" + safetyLinkText.text
+                         + "，" + safetyVisionText.text
     }
 
     // ============ 系统设置页（QGC 风格，P4）============
@@ -7997,6 +8397,8 @@ exit: PopupExitTransition { }
         onVisibleChanged: root.syncCaptionExcludeLeft()
         store: appSettings
         currentVehicle: root.vehicle
+        // UX-EF-08：本次飞行分段（录像列表筛选；0 = 尚无会话）
+        sessionStartMs: root.flightSessionStartMs
         // 视觉伴飞端连接态（设置页「图传」分类的视觉地址行只做回显）
         visionConnected: visionLink.connected
         // EKF 位定义单一真相注入（飞控信息分类的 EKF 矩阵消费）
@@ -8011,6 +8413,10 @@ exit: PopupExitTransition { }
         chartExporter: root.chartExporterRef
         applyChartWindowSec: root.applyChartWindowSec
         applyChartFields: root.applyChartFields
+        resetChartFields: root.resetChartFields
+        rerunOnboarding: root.restartOnboarding
+        exportDiagnostics: root.exportDiagnosticsBundle
+        previewAlertSound: root.previewAlertSound
         exportChartProfile: root.exportChartProfile
         importChartProfile: root.importChartProfile
         mapSource: root.mapSource
@@ -8024,6 +8430,7 @@ exit: PopupExitTransition { }
         playback: root.playbackController
         // 运行态归 main.qml：设置页只发请求（回显经上两行绑定回流）
         onSetMapSourceRequested: root.switchMapSource(source)
+        onScenePresetRequested: root.applyScenePreset(key)
         onRequestOfflinePack: {
             offlinePackRadiusKm = 10
             offlinePackZoomMax = Math.max(15, Math.min(18, mapZoom + 1))
@@ -8112,6 +8519,291 @@ exit: PopupExitTransition { }
         onActivated: root.nudgeSelectedWaypoint(-10, 0)
     }
 
+    // UX-EM-02：任务小结卡（接地后非模态弹出，可关闭/导出 CSV）
+    Popup {
+        id: missionSummaryPopup
+        width: Math.round(380 * root.uiScale)
+        x: Math.round((root.width - width) / 2)
+        y: Math.round(root.height * 0.22)
+        modal: false
+        padding: Theme.spaceMD
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        enter: PopupEnterTransition { }
+        exit: PopupExitTransition { }
+        background: Rectangle {
+            color: Theme.surface
+            radius: Theme.radiusControl
+            border.width: 1
+            border.color: Theme.borderStrong
+        }
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: Theme.spaceSM
+            Text {
+                text: "任务小结"
+                font.pixelSize: Theme.fontHeading
+                font.bold: true
+                color: Theme.textPrimary
+            }
+            Repeater {
+                model: root.missionSummaryRows()
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceSM
+                    Text {
+                        text: modelData[0]
+                        font.pixelSize: Theme.fontBody
+                        color: Theme.textSecondary
+                        Layout.preferredWidth: Math.round(100 * Theme.screenScale)
+                    }
+                    Text {
+                        text: modelData[1]
+                        font.pixelSize: Theme.fontBody
+                        font.family: Theme.fontFamilyMono
+                        color: Theme.textPrimary
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSM
+                ActionButton {
+                    text: "保存 CSV"
+                    implicitHeight: 28
+                    font.pixelSize: Theme.fontBody
+                    Layout.fillWidth: true
+                    baseColor: Theme.accentDeep
+                    pressedColor: Theme.accent
+                    onClicked: root.exportMissionSummary()
+                }
+                ActionButton {
+                    text: "关闭"
+                    implicitHeight: 28
+                    font.pixelSize: Theme.fontBody
+                    Layout.fillWidth: true
+                    baseColor: Theme.border
+                    pressedColor: Theme.surfacePressed
+                    onClicked: missionSummaryPopup.close()
+                }
+            }
+        }
+    }
+
+    // UX-ER-01：首次运行向导（老用户 onboardingDone=true 时永不自动打开）
+    Timer {
+        id: onboardingStartTimer
+        interval: 900
+        onTriggered: if (!appSettings.onboardingDone) onboardingWizard.openWizard()
+    }
+    OnboardingWizard {
+        id: onboardingWizard
+        initialHost: appSettings.deviceHost
+        presets: root.videoPresets()
+        videoStreaming: videoStream.streaming
+        heartbeatValid: root.vehicle ? root.vehicle.heartbeatValid : false
+        preflightReadyCount: root.preflightReadyCount()
+        preflightTotalCount: root.preflightChecks().length
+        onTestVideoRequested: if (url !== "") root.switchVideoPreset(url)
+        onFinished: {
+            if (host !== "") appSettings.deviceHost = host
+            if (presetUrl !== "") root.switchVideoPreset(presetUrl)
+            appSettings.onboardingDone = true
+        }
+        onSkipped: appSettings.onboardingDone = true
+    }
+
+    // ---- UX-ER-06：会话恢复卡（崩溃/断电后）----
+    // 启动时只查一次当前上下文（默认 unassigned）的草稿摘要；有内容才弹，
+    // 卡片写明"未上传的草稿 + 时间 + 航点数"，恢复走既有 restoreDraft()
+    //（不记撤销快照）。只提示不自动恢复——旧任务静默复活比丢草稿更危险。
+    property string sessionRestoreKey: ""
+    property var sessionRestoreInfo: ({ waypoints: 0, modifiedText: "" })
+    function maybeRestoreSession() {
+        if (missionModel.count > 0) return
+        var key = root.currentDroneKey
+        if (root.sessionRestoreKey === key) return
+        var info = missionFile.draftInfo(key)
+        if (!info.exists || Number(info.waypoints) <= 0) return
+        root.sessionRestoreKey = key
+        root.sessionRestoreInfo = info
+        sessionRestorePopup.open()
+    }
+    Timer {
+        id: sessionRestoreTimer
+        interval: 1200
+        onTriggered: if (!onboardingWizard.opened) root.maybeRestoreSession()
+    }
+    Popup {
+        id: sessionRestorePopup
+        width: Math.round(420 * root.uiScale)
+        x: Math.round((root.width - width) / 2)
+        y: Math.round(root.height * 0.24)
+        modal: true
+        dim: true
+        padding: Theme.spaceMD
+        closePolicy: Popup.CloseOnEscape
+        enter: PopupEnterTransition { }
+        exit: PopupExitTransition { }
+        background: Rectangle {
+            color: Theme.surface
+            radius: Theme.radiusControl
+            border.width: 1
+            border.color: Theme.borderStrong
+        }
+        ColumnLayout {
+            width: parent.width
+            spacing: Theme.spaceSM
+            Text {
+                text: "恢复上次会话"
+                font.pixelSize: Theme.fontHeading; font.bold: true
+                color: Theme.textPrimary
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "上次退出时"
+                      + (root.sessionRestoreKey === "unassigned"
+                         ? "「未指派」" : "「飞机 " + root.sessionRestoreKey + "」")
+                      + "还有 " + Number(root.sessionRestoreInfo.waypoints)
+                      + " 个航点的草稿（" + root.sessionRestoreInfo.modifiedText
+                      + "），且尚未上传飞控。恢复后请核对航线再上传。"
+                font.pixelSize: Theme.fontBody
+                color: Theme.textSecondary
+                wrapMode: Text.WordWrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSM
+                ActionButton {
+                    text: "恢复草稿"
+                    implicitHeight: 28
+                    font.pixelSize: Theme.fontBody
+                    Layout.fillWidth: true
+                    baseColor: Theme.accentDeep
+                    pressedColor: Theme.accent
+                    onClicked: {
+                        sessionRestorePopup.close()
+                        // 卡片展示后若已切机，恢复会把草稿读进新上下文——拒绝
+                        if (root.currentDroneKey === root.sessionRestoreKey)
+                            root.restoreDraft()
+                    }
+                }
+                ActionButton {
+                    text: "忽略"
+                    implicitHeight: 28
+                    font.pixelSize: Theme.fontBody
+                    Layout.fillWidth: true
+                    baseColor: Theme.border
+                    pressedColor: Theme.surfacePressed
+                    Accessible.name: "忽略上次会话草稿（不删除）"
+                    onClicked: sessionRestorePopup.close()
+                }
+            }
+        }
+    }
+
+    // UX-EF-02：命令面板（Ctrl+K）。动作来自 commandRegistry() 单一清单，
+    // 执行仍走既有门禁函数；首屏按最近使用排序。
+    Popup {
+        id: commandPalette
+        width: Math.round(420 * root.uiScale)
+        x: Math.round((root.width - width) / 2)
+        y: Math.round(root.height * 0.18)
+        modal: true
+        dim: true
+        padding: Theme.spaceSM
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        property int highlight: 0
+        property var rows: []
+        function openPalette() {
+            commandSearch.text = ""
+            rows = root.commandRows("")
+            highlight = 0
+            open()
+            commandSearch.forceActiveFocus()
+        }
+        function moveHighlight(delta) {
+            if (rows.length === 0) return
+            highlight = Math.max(0, Math.min(rows.length - 1, highlight + delta))
+        }
+        function activateHighlight() {
+            if (highlight < 0 || highlight >= rows.length) return
+            var id = rows[highlight].id
+            close()
+            root.runCommand(id)
+        }
+        background: Rectangle {
+            color: Theme.surface
+            radius: Theme.radiusControl
+            border.width: 1
+            border.color: Theme.borderStrong
+        }
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: Theme.spaceSM
+            ThemeField {
+                id: commandSearch
+                Layout.fillWidth: true
+                placeholderText: "搜索动作或快捷键（↑↓ 选择，Enter 执行）"
+                onTextChanged: {
+                    commandPalette.rows = root.commandRows(text)
+                    commandPalette.highlight = 0
+                }
+                Keys.onUpPressed: commandPalette.moveHighlight(-1)
+                Keys.onDownPressed: commandPalette.moveHighlight(1)
+                Keys.onReturnPressed: commandPalette.activateHighlight()
+                Keys.onEnterPressed: commandPalette.activateHighlight()
+            }
+            Text {
+                visible: commandPalette.rows.length === 0
+                text: "没有匹配的动作 — 换个关键词，或按 Esc 关闭"
+                font.pixelSize: Theme.fontLabel
+                color: Theme.textSecondary
+                Layout.leftMargin: Theme.spaceXS
+            }
+            Repeater {
+                model: commandPalette.rows
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 30
+                    radius: Theme.radiusControl
+                    color: index === commandPalette.highlight
+                           ? Theme.surfacePressed : "transparent"
+                    opacity: modelData.enabled ? 1.0 : 0.45
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.spaceSM
+                        anchors.rightMargin: Theme.spaceSM
+                        spacing: Theme.spaceSM
+                        Text {
+                            text: modelData.name
+                            font.pixelSize: Theme.fontBody
+                            color: Theme.textPrimary
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            text: modelData.keys
+                            font.pixelSize: Theme.fontCaption
+                            font.family: Theme.fontFamilyMono
+                            color: Theme.textSecondary
+                        }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: modelData.enabled
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: {
+                            commandPalette.highlight = index
+                            commandPalette.activateHighlight()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // 单键/组合键快捷操作（P1 2026-11-04）。门禁与删除键一致：设置页
     // 或任何弹层（含文本框）打开时不抢按键，避免"打字触发地图动作"。
     readonly property bool _windowShortcutEnabled:
@@ -8138,6 +8830,43 @@ exit: PopupExitTransition { }
             root.measureMode = !root.measureMode
             if (!root.measureMode) root.clearMeasure()
         }
+    }
+    // Ctrl+1/2：原始 A / 标注 B 一键切换（G10 / UX-EF-03）。
+    // 只在能解析到对应预设时生效；预设改名/改地址后匹配不到就无动作，
+    // 不按"第几个"硬编码，避免误切到 SRT/RTSP 等其它源。
+    Shortcut {
+        sequence: "Ctrl+1"
+        enabled: root._windowShortcutEnabled
+        onActivated: {
+            var url = root.videoPresetUrlForRole("A")
+            if (url !== "") root.switchVideoPreset(url)
+        }
+    }
+    Shortcut {
+        sequence: "Ctrl+2"
+        enabled: root._windowShortcutEnabled
+        onActivated: {
+            var url = root.videoPresetUrlForRole("B")
+            if (url !== "") root.switchVideoPreset(url)
+        }
+    }
+    // Ctrl+R / Ctrl+M：录像与消息中心（UX-EF-03 补齐）。
+    // 与视频区录制按钮、顶栏消息图标共用同一入口，不复制门禁与状态。
+    Shortcut {
+        sequence: "Ctrl+R"
+        enabled: root._windowShortcutEnabled
+        onActivated: root.toggleVideoRecording()
+    }
+    Shortcut {
+        sequence: "Ctrl+M"
+        enabled: root._windowShortcutEnabled
+        onActivated: topBar.toggleMessageCenter()
+    }
+    // Ctrl+K：命令面板（UX-EF-02）
+    Shortcut {
+        sequence: "Ctrl+K"
+        enabled: root._windowShortcutEnabled
+        onActivated: commandPalette.openPalette()
     }
     // Ctrl+S：保存当前航线（与菜单/对话框保存同一条函数链路）。
     // 名称字段为空时才打开对话框让操作员命名，不留"保存到哪去了"的疑问。
@@ -8229,11 +8958,11 @@ exit: PopupExitTransition { }
     // 唯一写入入口（告警出现/恢复、飞控 STATUSTEXT、命令与任务结果同源）：
     // level = fatal|warn|info；kind = alarm|statustext|command。
     function pushMessage(text, level, kind, resolved) {
-        var panelOpen = (typeof messageCenterPopup !== "undefined")
-                        && messageCenterPopup.opened
+        var panelOpen = topBar.messageCenterOpen
         messageModel.insert(0, {
             text: resolved ? "已恢复 — " + text : text,
             time: Qt.formatDateTime(new Date(), "HH:mm:ss"),
+            tMs: Date.now(),
             level: level !== undefined ? level : "info",
             kind: kind !== undefined ? kind : "alarm",
             resolved: resolved === true
@@ -8245,7 +8974,7 @@ exit: PopupExitTransition { }
         // 面板关闭时只累计数据；打开时面板自身经 count 变化/onOpened 同步
         // （展示行构建已随组件拆分迁入 MessageCenterPopup，S-43）
         if (panelOpen)
-            messageCenterPopup.refresh()
+            topBar.refreshMessageCenter()
     }
 
     function clearMessages() {
@@ -8253,6 +8982,21 @@ exit: PopupExitTransition { }
         root.unreadMessageCount = 0
         // 清空后同文本 statustext 可再次入流（去重集合同步复位）
         root.statustextTimelineKeys = []
+    }
+
+    // UX-MI-06：曲线事件线数据（告警/命令/消息与曲线同一时间轴）。
+    // 只读聚合，不改消息模型；最多取 100 条（与消息中心上限一致）。
+    function chartEvents() {
+        var out = []
+        for (var i = 0; i < messageModel.count; ++i) {
+            var m = messageModel.get(i)
+            if (m.tMs === undefined || m.tMs <= 0) continue
+            // UX-EF-08：曲线只看本次飞行时，事件线同步裁到会话起点之后
+            if (root.chartSessionOnly && root.flightSessionStartMs > 0
+                    && m.tMs < root.flightSessionStartMs) continue
+            out.push({ tMs: m.tMs, level: m.level, kind: m.kind, text: m.text })
+        }
+        return out
     }
 
     readonly property string alarmText: {
@@ -8471,7 +9215,7 @@ exit: PopupExitTransition { }
                 Text {
                     anchors.centerIn: parent
                     visible: missionListModel.count === 0
-                    text: "（目录下暂无航线）"
+                    text: "（目录下暂无航线 — 先保存当前航线，或从飞控下载）"
                     font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                 }
             }
@@ -8509,10 +9253,20 @@ exit: PopupExitTransition { }
     // 内置默认 = 当前实际链路（树莓派 SRT/RTSP），用户可删可改。
     // videoPresetsJson 的三态语义见 appSettings 处注释。
     readonly property var videoPresetDefaults: [
-        { name: "树莓派 SRT",  url: "srt://192.168.1.20:8890/stream" },
-        { name: "树莓派 RTSP", url: "rtsp://192.168.1.20:8554/stream" },
+        { name: "树莓派 SRT",  url: "srt://{host}:8890/stream" },
+        { name: "树莓派 RTSP", url: "rtsp://{host}:8554/stream" },
+        { name: "树莓派 原始 A", url: "udp://@225.0.0.22:7008?localaddr=192.168.1.100" },
+        { name: "树莓派 标注 B", url: "udp://@225.0.0.23:7009?localaddr=192.168.1.100" },
         { name: "仿真下视 (WSL)", url: "udp://@:5000" }
     ]
+    // 预设里的 {host} 与设备根地址的展开/压缩规则统一在 VideoSource.js
+    //（连接、保存、主界面一键重连共用同一份，避免两套逻辑漂移）
+    function expandVideoUrl(url) {
+        return VideoSource.expand(url, appSettings.deviceHost)
+    }
+    function compactVideoUrl(url) {
+        return VideoSource.compact(url, appSettings.deviceHost)
+    }
     function videoPresets() {
         if (appSettings.videoPresetsJson !== "") {
             try {
@@ -8525,6 +9279,57 @@ exit: PopupExitTransition { }
     }
     function saveVideoPresets(list) {
         appSettings.videoPresetsJson = JSON.stringify(list)
+    }
+
+    // UX-EF-04：预设 MRU（按使用次数置顶，同次数保持稳定原序）。
+    function videoPresetUseCounts() {
+        if (appSettings.videoPresetMrJson === "") return {}
+        try {
+            var map = JSON.parse(appSettings.videoPresetMrJson)
+            if (map !== null && typeof map === "object") return map
+        } catch (e) { /* 损坏回空 */ }
+        return {}
+    }
+    function videoPresetsByMru() {
+        var list = root.videoPresets()
+        var counts = root.videoPresetUseCounts()
+        var decorated = []
+        for (var i = 0; i < list.length; ++i) {
+            var n = (list[i] && list[i].name) ? String(list[i].name) : ""
+            decorated.push({ item: list[i], count: counts[n] || 0, order: i })
+        }
+        decorated.sort(function(a, b) {
+            if (a.count !== b.count) return b.count - a.count
+            return a.order - b.order
+        })
+        var out = []
+        for (var k = 0; k < decorated.length; ++k) out.push(decorated[k].item)
+        return out
+    }
+    function recordVideoPresetUse(presetUrl) {
+        var list = root.videoPresets()
+        var name = ""
+        for (var i = 0; i < list.length; ++i) {
+            if (list[i] && root.expandVideoUrl(list[i].url) === root.expandVideoUrl(presetUrl)) {
+                name = list[i].name
+                break
+            }
+        }
+        if (name === "") return
+        var counts = root.videoPresetUseCounts()
+        counts[name] = (counts[name] || 0) + 1
+        appSettings.videoPresetMrJson = JSON.stringify(counts)
+    }
+    // “上次使用”行：只显示能匹配到预设名的最近地址（避免展示裸 URL）。
+    function lastUsedPresetName() {
+        if (appSettings.videoLastUrl === "") return ""
+        var target = root.expandVideoUrl(appSettings.videoLastUrl)
+        var list = root.videoPresets()
+        for (var i = 0; i < list.length; ++i) {
+            if (list[i] && root.expandVideoUrl(list[i].url) === target)
+                return list[i].name
+        }
+        return ""
     }
 
     // ---- 每机视频地址记忆（机群功能）----

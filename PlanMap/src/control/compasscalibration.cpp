@@ -3,6 +3,7 @@
 #include "../core/vehiclestate.h"
 #include "../core/vehicleregistry.h"
 #include "../link/mavlinklink.h"
+#include "../link/mavlinkmsgutils.h"
 
 #include <QDebug>
 
@@ -271,25 +272,11 @@ QString CompassCalibration::calStatusText(uint8_t status) const
     }
 }
 
-QString CompassCalibration::commandResultText(uint8_t result) const
-{
-    switch (result) {
-    case MAV_RESULT_ACCEPTED:           return QStringLiteral("已接受");
-    case MAV_RESULT_TEMPORARILY_REJECTED: return QStringLiteral("暂时拒绝");
-    case MAV_RESULT_DENIED:             return QStringLiteral("被拒绝");
-    case MAV_RESULT_UNSUPPORTED:        return QStringLiteral("不支持");
-    case MAV_RESULT_FAILED:             return QStringLiteral("执行失败");
-    case MAV_RESULT_IN_PROGRESS:        return QStringLiteral("执行中");
-    default:                            return QStringLiteral("未知结果(%1)").arg(result);
-    }
-}
-
 void CompassCalibration::handleMessage(const mavlink_message_t &message)
 {
     // 只处理来自目标飞机主组件的报文：sysid 防多机串扰；compid 防
     // 同机云台/相机等组件的 ACK/状态串扰状态机（2026-10-26 评审 R4）
-    if (message.sysid != m_targetSysid
-            || message.compid != m_targetComponent) {
+    if (!MavlinkMsgUtils::fromTarget(message, m_targetSysid, m_targetComponent)) {
         return;
     }
 
@@ -321,7 +308,8 @@ void CompassCalibration::handleMessage(const mavlink_message_t &message)
             m_timeoutTimer.start();
         } else {
             finishFailure(QStringLiteral("%1：%2")
-                              .arg(m_lastCommand, commandResultText(ack.result)));
+                              .arg(m_lastCommand,
+                                   MavlinkMsgUtils::compassAckText(ack.result)));
         }
         emit stateChanged();
         break;

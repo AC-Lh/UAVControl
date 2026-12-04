@@ -19,4 +19,6 @@ private slots:
     void stopDisablesReconnect();
     // transport 属性必须有 NOTIFY 且同值不重复通知（S-29）
     void transportPropertyNotifies();
+    // 失败分类（ER-02）：无额外网络依赖的 url/stop 路径
+    void failureKindClassifiedFromStatus();
 };

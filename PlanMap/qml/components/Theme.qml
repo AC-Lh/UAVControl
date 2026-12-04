@@ -318,6 +318,9 @@ QtObject {
     // 分节身份色（2026-10-20 设计图：详情链路卡状态点用紫，与
     // accent/success/warning/info 同档降饱和，三主题下小色点可辨）
     readonly property color violet: _tok("violet")
+    // UX-MI-04：关键读数变化闪的起点色（单次 120ms 淡出，见 ValueFlash）。
+    // 与 warning 同源，不新增第四套语义色；改善方向直接用 success。
+    readonly property color valueFlash: warning
 
     // ---- 健康矩阵低透明底（impeccable polish 2026-10-20 令牌化）----
     // HealthMatrix 原三档底是 Tailwind 游离色（#34D399/#F87171/#94A3B8），
@@ -441,6 +444,55 @@ QtObject {
         var tier = batteryTier(pct, lowPct)
         return tier === 0 ? danger : tier === 1 ? warning : success
     }
+
+    // ---- GPS 定位质量标签（UX-EM-07 起单一真相）----
+    // 顶栏 GpsStatusBadge 与全屏安全条四态聚合共用同一张 fixType 表：
+    // 文字是主编码、颜色是辅助（强光/色盲下也能读出定位质量）。
+    // 改档只改这里——调用点不得再复制第二份 fixType 判定。
+    function gpsFixLabel(valid, fixType) {
+        if (!valid) return "无数据"
+        if (fixType === 0) return "无 GPS"
+        if (fixType === 1) return "未定位"
+        if (fixType === 2) return "2D"
+        if (fixType === 3) return "3D"
+        if (fixType === 4) return "DGPS"
+        if (fixType === 5) return "RTK浮"
+        if (fixType === 6) return "RTK固"
+        if (fixType === 7) return "静态"
+        return "未知"
+    }
+    function gpsFixColor(valid, fixType) {
+        if (!valid) return textSecondary
+        if (fixType >= 5) return info      // RTK 用青色，红色是本项目保留告警色
+        if (fixType >= 3) return success
+        if (fixType === 2) return warning
+        return danger
+    }
+
+    // ---- 曲线序列色板（UX-MI-11）----
+    // 同一张图最多 3 条序列、跨图复用；取 6 个两两可分且随主题翻转的
+    // 令牌（序列色是身份编码，不是告警等级；告警/事件另有专用色）。
+    // 主题切换时数组整体重算，消费方经 main.qml seriesColor() 刷新。
+    readonly property var seriesPalette: [
+        accent, warning, success, danger, violet, chartSecondary
+    ]
+
+    // ---- 空态三词语义（UX-MI-05）----
+    // 未接入 = 链路/设备层没有连上；等待数据 = 已连接但该类消息还没来；
+    // — = 字段级缺失。禁止各处再自造第四种写法。
+    function emptyText(kind) {
+        if (kind === "device" || kind === "link") return "未接入"
+        if (kind === "data") return "等待数据"
+        return "—"
+    }
+    // 空态下一步提示（说明 + 动作），触摸/键盘用户也能照做。
+    function emptyHint(kind) {
+        if (kind === "video") return "去设置 → 图传 接入"
+        if (kind === "vision") return "去设置 → 视觉 填写伴飞端地址"
+        if (kind === "link") return "点顶栏链路状态重试"
+        if (kind === "data") return "检查对应设备是否上电"
+        return ""
+    }
     // 规划航线双层描边的外层（内层 = mapRoute）：固定深色把 2px 亮航线
     // 从亮/暗影像底图里"抠"出来——单层细线压卫星影像会糊。与 markerEdge
     // 同属地图叠层固定组，不随主题翻转。
@@ -554,6 +606,18 @@ QtObject {
     // 药丸/小控件组的密集间隙（全库 34 处惯例值；4pt 网格外的刻意紧凑档，
     // 收进令牌杜绝再散落——impeccable polish 2026-10-20）
     readonly property int spacePill: 6
+
+    // ---- 布局密度档（UX-PS-01）----
+    // 0 紧凑 / 1 标准 / 2 舒适。只作用于右栏行间距与列表行高——消费点
+    // 显式调用 densityGap()，**不替换全库 space* 令牌**：设置页/对话框
+    // 保持标准节律，避免"改密度把表单挤裂"。字号另有 dataScale 档，
+    // 两者正交（密度不动字号）。
+    property int uiDensity: 1
+    readonly property real densityFactor:
+        uiDensity === 0 ? 0.8 : uiDensity === 2 ? 1.2 : 1.0
+    function densityGap(base) {
+        return Math.round(base * densityFactor)
+    }
 
     // ---- 字体家族令牌（G-typeset：市面 GCS 惯例 = 界面 sans + 遥测等宽）----
     // QGC / Auterion Mission Control / DJI Pilot 2 的遥测读数一律等宽或

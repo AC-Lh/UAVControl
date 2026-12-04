@@ -19,6 +19,8 @@ private slots:
     void readProfileRejectsOversizedFile();
     // CSV 公式注入守卫：= + - @ 开头的非数字字段前置单引号（排查轮 D8）
     void csvFormulaInjectionGuarded();
+    // 路径单点（2026-12-03 R14）：目录名是现场数据位置，必须逐字稳定
+    void appPathsAreStable();
 
 public slots:
     // 每用例独立子目录（init 建立 + 设环境变量），互不污染

@@ -63,6 +63,12 @@ void TestMissionFile::draftLifecycleAndRemoveClearsStaleDraft()
     QVERIFY(mf.saveWpl(key, QStringLiteral("_draft"),
                        sampleWaypoints(), 39.9042, 116.4074, false));
     QVERIFY(mf.hasDraft(key));
+    // UX-ER-06：会话恢复卡摘要（exists/航点数/时间戳）
+    const QVariantMap draft = mf.draftInfo(key);
+    QCOMPARE(draft.value(QStringLiteral("exists")).toBool(), true);
+    QCOMPARE(draft.value(QStringLiteral("waypoints")).toInt(), 2);
+    QVERIFY(draft.value(QStringLiteral("modifiedMs")).toLongLong() > 0);
+    QVERIFY(!draft.value(QStringLiteral("modifiedText")).toString().isEmpty());
     QVERIFY(mf.removeDraft(key));
     QVERIFY(!mf.hasDraft(key));
     QVERIFY(mf.removeDraft(key));   // 幂等

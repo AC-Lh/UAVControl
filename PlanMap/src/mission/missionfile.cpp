@@ -1,6 +1,8 @@
 #include "missionfile.h"
+#include "../core/apppaths.h"
 
 #include <QDebug>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -8,7 +10,6 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
-#include <QStandardPaths>
 #include <QTextStream>
 #include <QRegularExpression>
 #include <QVariantMap>
@@ -50,10 +51,8 @@ QString MissionFile::missionsRoot() const
 {
     // 放在"文档"下而不是 AppData：任务文件是要给人看、拷贝、传给同事、
     // 拿去 QGC 里验证的东西，藏进 AppData 等于每次都要翻路径。
-    const QString base = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-    const QString dir = base + QStringLiteral("/PlanMap/missions");
-    QDir().mkpath(dir);
-    return dir;
+    // 目录拼接收敛到 AppPaths（2026-12-03 R14），返回值与历史路径逐字一致。
+    return AppPaths::missionsDir();
 }
 
 // 过滤掉路径分隔符等，避免传入的 key/name 把文件写到目录之外。
@@ -120,29 +119,24 @@ void MissionFile::setMessage(bool ok, const QString &msg)
     emit lastMessageChanged();
 }
 
-bool MissionFile::saveWpl(const QString &droneKey, const QString &name,
-                          const QVariantList &waypoints,
-                          double homeLat, double homeLon, bool homeIsFallback)
+namespace {
+
+// ---- 纯格式转换（R11 2026-12-03 读写分层）----
+// 这里只做"内存对象 ↔ 文件文本/JSON"，不做任何 IO、不碰 lastMessage。
+// 落盘字段名/顺序/数值小数位是外部契约（WPL110 与 QGC .plan 都会被别的
+// 工具直接读取），搬迁时不得调整任何一处输出。
+
+// WPL110 文本（制表符分隔）。第 0 行是 Home，其余按任务序号逐行。
+QString wplFromWaypoints(const QVariantList &waypoints,
+                         double homeLat, double homeLon)
 {
-    if (waypoints.isEmpty()) {
-        setMessage(false, QStringLiteral("航线为空，没有可保存的内容"));
-        return false;
-    }
-
-    const QString path = filePathFor(droneKey, name);
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        setMessage(false, QStringLiteral("无法写入 %1：%2").arg(path, file.errorString()));
-        return false;
-    }
-
-    QTextStream out(&file);
     // WPL110 用制表符分隔。用空格会被 QGC 拒绝 —— 它在按 tab 切分。
-    out << "QGC WPL 110\n";
+    QString text = QStringLiteral("QGC WPL 110\n");
 
     // 第 0 行必须是 Home，否则 QGC / ArduPilot 不接受该文件。
-    out << "0\t1\t0\t" << kCmdNavWaypoint << "\t0\t0\t0\t0\t"
-        << num(homeLat, 7) << '\t' << num(homeLon, 7) << "\t0.000000\t1\n";
+    text += QStringLiteral("0\t1\t0\t%1\t0\t0\t0\t0\t%2\t%3\t0.000000\t1\n")
+                .arg(kCmdNavWaypoint)
+                .arg(num(homeLat, 7), num(homeLon, 7));
 
     for (int i = 0; i < waypoints.size(); ++i) {
         const QVariantMap w = waypoints.at(i).toMap();
@@ -155,61 +149,30 @@ bool MissionFile::saveWpl(const QString &droneKey, const QString &name,
         // current 标记"当前目标航点"。计划阶段给第一个航点置 1，其余 0 —— QGC 也是这么写的。
         const int current = (seq == 1) ? 1 : 0;
 
-        out << seq << '\t' << current << '\t' << kFrameRelativeAlt << '\t' << cmd
-            << "\t0\t0\t0\t0\t"
-            << num(lat, 7) << '\t' << num(lon, 7) << '\t' << num(alt, 2) << '\t' << 1 << '\n';
+        text += QStringLiteral("%1\t%2\t%3\t%4\t0\t0\t0\t0\t%5\t%6\t%7\t1\n")
+                    .arg(seq).arg(current).arg(kFrameRelativeAlt).arg(cmd)
+                    .arg(num(lat, 7), num(lon, 7), num(alt, 2));
     }
-    out.flush();
-    file.close();
-
-    // 写后必须查设备错误（排查轮 C3）：磁盘满时 QTextStream 只置状态，
-    // 不查就报"已保存 N 个航点"的假成功——拿去上传的文件可能是截断的
-    if (file.error() != QFileDevice::NoError) {
-        setMessage(false, QStringLiteral("保存失败（写入未完成）：%1")
-                              .arg(file.errorString()));
-        return false;
-    }
-
-    QString msg = QStringLiteral("已保存 %1 个航点 → %2")
-                      .arg(waypoints.size())
-                      .arg(QFileInfo(path).fileName());
-    if (homeIsFallback) {
-        // 必须说明：这个 Home 是用第一个航点顶替的，拿去飞可能起点不对
-        msg += QStringLiteral("（Home 用第一个航点顶替 —— 尚无 Home 数据，飞行前请核对）");
-    }
-    setMessage(true, msg);
-    return true;
+    return text;
 }
 
-QVariantList MissionFile::loadWpl(const QString &droneKey, const QString &name)
-{
-    const QString path = filePathFor(droneKey, name);
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        setMessage(false, QStringLiteral("无法读取 %1：%2")
-                              .arg(QFileInfo(path).fileName(), file.errorString()));
-        return {};
-    }
-    // 输入体积上限（与 geometryfilehandler/chartexporter 同族防线）：
-    // 用户可手工放入任意大的文件，readAll 无上限会 OOM/长冻结
-    if (file.size() > 16 * 1024 * 1024) {
-        setMessage(false, QStringLiteral("%1 超过 16MB 体积上限，疑似损坏的航线文件")
-                              .arg(QFileInfo(path).fileName()));
-        return {};
-    }
-
-    const QString all = QString::fromUtf8(file.readAll());
-    file.close();
-
-    const QStringList lines = all.split(QLatin1Char('\n'), kSkipEmptyParts);
-    if (lines.isEmpty()) {
-        setMessage(false, QStringLiteral("文件为空"));
-        return {};
-    }
-
-    QVariantList result;
+struct WplParseResult {
+    QVariantList waypoints;
     int badLines = 0;
+    bool emptyFile = false;
+};
 
+// WPL110 文本 → 航点列表。空文件由 emptyFile 表达（文案由调用方给）。
+WplParseResult wplToWaypoints(const QString &text)
+{
+    WplParseResult result;
+    const QStringList lines = text.split(QLatin1Char('\n'), kSkipEmptyParts);
+    if (lines.isEmpty()) {
+        result.emptyFile = true;
+        return result;
+    }
+
+    int badLines = 0;
     for (int i = 0; i < lines.size(); ++i) {
         QString line = lines.at(i).trimmed();
         if (line.isEmpty())
@@ -261,39 +224,16 @@ QVariantList MissionFile::loadWpl(const QString &droneKey, const QString &name)
         w[QStringLiteral("lat")] = lat;
         w[QStringLiteral("lon")] = lon;
         w[QStringLiteral("alt")] = alt;
-        result.append(w);
+        result.waypoints.append(w);
     }
-
-    if (result.isEmpty()) {
-        setMessage(false, badLines > 0
-                              ? QStringLiteral("没有解析出任何航点（%1 行格式不对）").arg(badLines)
-                              : QStringLiteral("文件里没有航点"));
-        return {};
-    }
-
-    QString msg = QStringLiteral("已载入 %1 个航点").arg(result.size());
-    if (badLines > 0)
-        msg += QStringLiteral("（跳过 %1 行无法解析的内容）").arg(badLines);
-    setMessage(true, msg);
+    result.badLines = badLines;
     return result;
 }
 
-bool MissionFile::savePlan(const QString &droneKey, const QString &name,
-                           const QVariantList &waypoints,
-                           double homeLat, double homeLon, bool homeIsFallback)
+// 航点列表 → QGC .plan 根对象（version 1）。
+QJsonObject planToJson(const QVariantList &waypoints,
+                       double homeLat, double homeLon)
 {
-    if (waypoints.isEmpty()) {
-        setMessage(false, QStringLiteral("航线为空，没有可保存的内容"));
-        return false;
-    }
-
-    const QString path = filePathWithExt(droneKey, name, QStringLiteral(".plan"));
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        setMessage(false, QStringLiteral("无法写入 %1：%2").arg(path, file.errorString()));
-        return false;
-    }
-
     // QGC .plan 结构（version 1）：fileType / mission{plannedHomePosition,
     // items[]} / 空围栏与集合点。任务项用 SimpleItem——survey 等复杂项
     // 本应用表达不了，也不写出去（避免 QGC 打开后看到半条任务）。
@@ -359,8 +299,178 @@ bool MissionFile::savePlan(const QString &droneKey, const QString &name,
     }
     mission[QStringLiteral("items")] = items;
     root[QStringLiteral("mission")] = mission;
+    return root;
+}
 
-    file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+struct PlanParseResult {
+    QVariantList waypoints;
+    int skipped = 0;
+};
+
+// QGC .plan 根对象 → 航点列表。只取 SimpleItem + 相对高度 + 受支持命令，
+// 其余计入 skipped（由调用方报数量，不静默丢数据）。
+PlanParseResult jsonToPlan(const QJsonObject &root)
+{
+    PlanParseResult result;
+    const QJsonArray items =
+        root.value(QStringLiteral("mission")).toObject()
+            .value(QStringLiteral("items")).toArray();
+
+    int skipped = 0;
+    for (int i = 0; i < items.size(); ++i) {
+        const QJsonObject item = items.at(i).toObject();
+        // 只吃 SimpleItem：ComplexItem（survey/structureScan）无法用
+        // "单点命令"表达，跳过并计数，由提示行告诉操作员
+        if (item.value(QStringLiteral("type")).toString() != QStringLiteral("SimpleItem")) {
+            ++skipped;
+            continue;
+        }
+        const int cmd = item.value(QStringLiteral("command")).toInt();
+        // 本应用任务表只支持这五类导航命令（见 main.qml cmdTable）
+        if (cmd != 16 && cmd != 19 && cmd != 20 && cmd != 21 && cmd != 22) {
+            ++skipped;
+            continue;
+        }
+        // 只接受相对高度（frame 3）：别的 frame 的 alt 语义会被当相对高度
+        // 上传给飞控，属于静默数据错误
+        if (item.value(QStringLiteral("frame")).toInt(kFrameRelativeAlt) != kFrameRelativeAlt) {
+            ++skipped;
+            continue;
+        }
+        const QJsonArray params = item.value(QStringLiteral("params")).toArray();
+        if (params.size() < 7) {
+            ++skipped;
+            continue;
+        }
+        // 类型必须先判 isDouble：对字符串/null 调 toDouble() 会静默得 0，
+        // "lat 变 0、lon 有效"的航点会被当合法接收（2026-12-02 审查 S-20）
+        if (!params.at(4).isDouble() || !params.at(5).isDouble()
+                || !params.at(6).isDouble()) {
+            ++skipped;
+            continue;
+        }
+        const double lat = params.at(4).toDouble();
+        const double lon = params.at(5).toDouble();
+        const double alt = params.at(6).toDouble();
+        // (0,0) 是缺失占位，不是有效航点；高度补合理域上限
+        if (lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0
+                || (lat == 0.0 && lon == 0.0)
+                || !qIsFinite(alt) || alt < 0.0 || alt > 1000.0) {
+            ++skipped;
+            continue;
+        }
+        QVariantMap w;
+        w[QStringLiteral("seq")] = result.waypoints.size() + 1;
+        w[QStringLiteral("cmd")] = cmd;
+        w[QStringLiteral("lat")] = lat;
+        w[QStringLiteral("lon")] = lon;
+        w[QStringLiteral("alt")] = alt;
+        result.waypoints.append(w);
+    }
+    result.skipped = skipped;
+    return result;
+}
+
+} // namespace
+
+bool MissionFile::saveWpl(const QString &droneKey, const QString &name,
+                          const QVariantList &waypoints,
+                          double homeLat, double homeLon, bool homeIsFallback)
+{
+    if (waypoints.isEmpty()) {
+        setMessage(false, QStringLiteral("航线为空，没有可保存的内容"));
+        return false;
+    }
+
+    const QString path = filePathFor(droneKey, name);
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        setMessage(false, QStringLiteral("无法写入 %1：%2").arg(path, file.errorString()));
+        return false;
+    }
+
+    QTextStream out(&file);
+    out << wplFromWaypoints(waypoints, homeLat, homeLon);
+    out.flush();
+    file.close();
+
+    // 写后必须查设备错误（排查轮 C3）：磁盘满时 QTextStream 只置状态，
+    // 不查就报"已保存 N 个航点"的假成功——拿去上传的文件可能是截断的
+    if (file.error() != QFileDevice::NoError) {
+        setMessage(false, QStringLiteral("保存失败（写入未完成）：%1")
+                              .arg(file.errorString()));
+        return false;
+    }
+
+    QString msg = QStringLiteral("已保存 %1 个航点 → %2")
+                      .arg(waypoints.size())
+                      .arg(QFileInfo(path).fileName());
+    if (homeIsFallback) {
+        // 必须说明：这个 Home 是用第一个航点顶替的，拿去飞可能起点不对
+        msg += QStringLiteral("（Home 用第一个航点顶替 —— 尚无 Home 数据，飞行前请核对）");
+    }
+    setMessage(true, msg);
+    return true;
+}
+
+QVariantList MissionFile::loadWpl(const QString &droneKey, const QString &name)
+{
+    const QString path = filePathFor(droneKey, name);
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        setMessage(false, QStringLiteral("无法读取 %1：%2")
+                              .arg(QFileInfo(path).fileName(), file.errorString()));
+        return {};
+    }
+    // 输入体积上限（与 geometryfilehandler/chartexporter 同族防线）：
+    // 用户可手工放入任意大的文件，readAll 无上限会 OOM/长冻结
+    if (file.size() > 16 * 1024 * 1024) {
+        setMessage(false, QStringLiteral("%1 超过 16MB 体积上限，疑似损坏的航线文件")
+                              .arg(QFileInfo(path).fileName()));
+        return {};
+    }
+
+    const QString all = QString::fromUtf8(file.readAll());
+    file.close();
+
+    const WplParseResult parsed = wplToWaypoints(all);
+    if (parsed.emptyFile) {
+        setMessage(false, QStringLiteral("文件为空"));
+        return {};
+    }
+    if (parsed.waypoints.isEmpty()) {
+        setMessage(false, parsed.badLines > 0
+                              ? QStringLiteral("没有解析出任何航点（%1 行格式不对）")
+                                    .arg(parsed.badLines)
+                              : QStringLiteral("文件里没有航点"));
+        return {};
+    }
+
+    QString msg = QStringLiteral("已载入 %1 个航点").arg(parsed.waypoints.size());
+    if (parsed.badLines > 0)
+        msg += QStringLiteral("（跳过 %1 行无法解析的内容）").arg(parsed.badLines);
+    setMessage(true, msg);
+    return parsed.waypoints;
+}
+
+bool MissionFile::savePlan(const QString &droneKey, const QString &name,
+                           const QVariantList &waypoints,
+                           double homeLat, double homeLon, bool homeIsFallback)
+{
+    if (waypoints.isEmpty()) {
+        setMessage(false, QStringLiteral("航线为空，没有可保存的内容"));
+        return false;
+    }
+
+    const QString path = filePathWithExt(droneKey, name, QStringLiteral(".plan"));
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        setMessage(false, QStringLiteral("无法写入 %1：%2").arg(path, file.errorString()));
+        return false;
+    }
+
+    file.write(QJsonDocument(planToJson(waypoints, homeLat, homeLon))
+                   .toJson(QJsonDocument::Indented));
     if (file.error() != QFileDevice::NoError) {
         setMessage(false, QStringLiteral("保存失败（写入未完成）：%1")
                               .arg(file.errorString()));
@@ -409,80 +519,63 @@ QVariantList MissionFile::loadPlan(const QString &droneKey, const QString &name)
         return {};
     }
 
-    const QJsonArray items =
-        root.value(QStringLiteral("mission")).toObject()
-            .value(QStringLiteral("items")).toArray();
-
-    QVariantList result;
-    int skipped = 0;
-    for (int i = 0; i < items.size(); ++i) {
-        const QJsonObject item = items.at(i).toObject();
-        // 只吃 SimpleItem：ComplexItem（survey/structureScan）无法用
-        // "单点命令"表达，跳过并计数，由提示行告诉操作员
-        if (item.value(QStringLiteral("type")).toString() != QStringLiteral("SimpleItem")) {
-            ++skipped;
-            continue;
-        }
-        const int cmd = item.value(QStringLiteral("command")).toInt();
-        // 本应用任务表只支持这五类导航命令（见 main.qml cmdTable）
-        if (cmd != 16 && cmd != 19 && cmd != 20 && cmd != 21 && cmd != 22) {
-            ++skipped;
-            continue;
-        }
-        // 只接受相对高度（frame 3）：别的 frame 的 alt 语义会被当相对高度
-        // 上传给飞控，属于静默数据错误
-        if (item.value(QStringLiteral("frame")).toInt(kFrameRelativeAlt) != kFrameRelativeAlt) {
-            ++skipped;
-            continue;
-        }
-        const QJsonArray params = item.value(QStringLiteral("params")).toArray();
-        if (params.size() < 7) {
-            ++skipped;
-            continue;
-        }
-        // 类型必须先判 isDouble：对字符串/null 调 toDouble() 会静默得 0，
-        // "lat 变 0、lon 有效"的航点会被当合法接收（2026-12-02 审查 S-20）
-        if (!params.at(4).isDouble() || !params.at(5).isDouble()
-                || !params.at(6).isDouble()) {
-            ++skipped;
-            continue;
-        }
-        const double lat = params.at(4).toDouble();
-        const double lon = params.at(5).toDouble();
-        const double alt = params.at(6).toDouble();
-        // (0,0) 是缺失占位，不是有效航点；高度补合理域上限
-        if (lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0
-                || (lat == 0.0 && lon == 0.0)
-                || !qIsFinite(alt) || alt < 0.0 || alt > 1000.0) {
-            ++skipped;
-            continue;
-        }
-        QVariantMap w;
-        w[QStringLiteral("seq")] = result.size() + 1;
-        w[QStringLiteral("cmd")] = cmd;
-        w[QStringLiteral("lat")] = lat;
-        w[QStringLiteral("lon")] = lon;
-        w[QStringLiteral("alt")] = alt;
-        result.append(w);
-    }
-
-    if (result.isEmpty()) {
-        setMessage(false, skipped > 0
+    const PlanParseResult parsed = jsonToPlan(root);
+    if (parsed.waypoints.isEmpty()) {
+        setMessage(false, parsed.skipped > 0
                               ? QStringLiteral("没有可载入的任务项（%1 项格式/命令不受支持）")
-                                    .arg(skipped)
+                                    .arg(parsed.skipped)
                               : QStringLiteral("计划文件里没有任务项"));
         return {};
     }
-    QString msg = QStringLiteral("已载入 %1 个航点（QGC .plan）").arg(result.size());
-    if (skipped > 0)
-        msg += QStringLiteral("（跳过 %1 项不受支持的任务项）").arg(skipped);
+    QString msg = QStringLiteral("已载入 %1 个航点（QGC .plan）")
+                      .arg(parsed.waypoints.size());
+    if (parsed.skipped > 0)
+        msg += QStringLiteral("（跳过 %1 项不受支持的任务项）").arg(parsed.skipped);
     setMessage(true, msg);
-    return result;
+    return parsed.waypoints;
 }
 
 bool MissionFile::hasDraft(const QString &droneKey) const
 {
     return QFile::exists(filePathFor(droneKey, QStringLiteral("_draft")));
+}
+
+// UX-ER-06：会话恢复卡的只读摘要。WPL110 第 0 行是格式头、Home 行 seq=0，
+// 航点数 = seq>0 的数据行数（与 loadWpl 的"Home 已剥离"口径一致）。
+QVariantMap MissionFile::draftInfo(const QString &droneKey) const
+{
+    QVariantMap info;
+    info.insert(QStringLiteral("exists"), false);
+    info.insert(QStringLiteral("waypoints"), 0);
+    info.insert(QStringLiteral("modifiedMs"), 0);
+    info.insert(QStringLiteral("modifiedText"), QString());
+
+    const QString path = filePathFor(droneKey, QStringLiteral("_draft"));
+    QFileInfo fi(path);
+    if (!fi.exists()) {
+        return info;
+    }
+    int waypoints = 0;
+    QFile file(path);
+    if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        bool first = true;
+        while (!file.atEnd()) {
+            const QByteArray line = file.readLine().trimmed();
+            if (first) { first = false; continue; }   // "QGC WPL 110"
+            if (line.isEmpty()) continue;
+            bool ok = false;
+            // WPL110 列用制表符分隔；seq 是第 0 列（Home 行 seq=0，不计入）
+            const int seq = line.split('\t').value(0).trimmed().toInt(&ok);
+            if (ok && seq > 0) ++waypoints;
+        }
+    }
+    info.insert(QStringLiteral("exists"), true);
+    info.insert(QStringLiteral("waypoints"), waypoints);
+    info.insert(QStringLiteral("modifiedMs"),
+                QVariant::fromValue(fi.lastModified().toMSecsSinceEpoch()));
+    info.insert(QStringLiteral("modifiedText"),
+                fi.lastModified().toString(QStringLiteral("MM-dd hh:mm")));
+    return info;
 }
 
 // 草稿清空语义（2026-10-27 航线 bug 修复）：删除文件 = 明确的"无草稿"

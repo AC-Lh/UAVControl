@@ -5,6 +5,7 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <QTimer>
 #include <QVariantList>
 
 class MavlinkLink;
@@ -25,11 +26,18 @@ class LinkManager : public QObject
     Q_OBJECT
     // 聚合链路状态（见 linkState() 实现；QML 消费 2=已连接 3=丢失）
     Q_PROPERTY(int linkState READ linkState NOTIFY linkStatesChanged)
+    // 网络往返时延（ICMP，ms；-1=无对端/未测到）。只度量 IP 链路，
+    // 不含 MAVLink 应用层处理，链路页标注为“网络 RTT”。
+    Q_PROPERTY(int rttMs READ rttMs NOTIFY rttChanged)
     // 编译形态是否含串口支持（透传 MavlinkLink）
     Q_PROPERTY(bool serialAvailable READ serialAvailable CONSTANT)
     // 串口自动识别开关（转发给主链路的探针）
     Q_PROPERTY(bool autoConnectEnabled READ autoConnectEnabled
                WRITE setAutoConnectEnabled NOTIFY autoConnectEnabledChanged)
+    // UX-ER-05：断链透明重连（Lost → 3s 一次重启，最多 10 次；成功显示“链路恢复”）
+    Q_PROPERTY(int reconnectAttempt READ reconnectAttempt NOTIFY linkStatesChanged)
+    Q_PROPERTY(int reconnectCountdown READ reconnectCountdown NOTIFY linkStatesChanged)
+    Q_PROPERTY(bool reconnectRecovered READ reconnectRecovered NOTIFY linkStatesChanged)
 
 public:
     explicit LinkManager(QObject *parent = nullptr);
@@ -56,9 +64,13 @@ public:
     Q_INVOKABLE QVariantList setUdpSourceWhitelist(const QStringList &addrs);
 
     int linkState() const;
+    int rttMs() const { return m_rttMs; }
     bool serialAvailable() const;
     bool autoConnectEnabled() const;
     void setAutoConnectEnabled(bool on);
+    int reconnectAttempt() const { return m_reconnectAttempt; }
+    int reconnectCountdown() const { return m_reconnectCountdown; }
+    bool reconnectRecovered() const { return m_reconnectRecovered; }
 
     // 链路快照（设置页链路卡数据源）：
     // [{id, transport, state, primary, peerText, packetsReceived,
@@ -88,8 +100,16 @@ signals:
     // 任何链路状态/统计变化（QML 重读聚合属性与快照）
     void linkStatesChanged();
     void autoConnectEnabledChanged();
+    void rttChanged();
 
 private:
+    // 1 次 ICMP echo；仅 Windows 实现，其他平台返回 -1（QML 显示 —）
+    void updateRtt();
+    static int pingOnce(const QString &host, int timeoutMs);
+    // UX-ER-05：Lost 时启动透明重连；恢复后 3s 显示“链路恢复”
+    void updateReconnectState();
+    void onReconnectTick();
+
     // 创建裸链路并接线（聚合信号转发）；不 start
     MavlinkLink *createLink(const QString &id);
     void destroyLink(const QString &id);
@@ -105,6 +125,16 @@ private:
     };
     QList<LinkEntry> m_links;
     bool m_autoConnect = false;
+    // 网络 RTT（2026-12-03）：2s 一次 ICMP，避免逐帧 ping 干扰链路
+    QTimer m_rttTimer;
+    int m_rttMs = -1;
+    // UX-ER-05：透明重连
+    QTimer m_reconnectTimer;
+    QTimer m_recoveredTimer;
+    int m_reconnectAttempt = 0;
+    int m_reconnectCountdown = 0;
+    bool m_reconnectRecovered = false;
+    bool m_inReconnectUpdate = false;
     // UDP 来源白名单原值（createLink 时套用到新链路；串口链路不适用）
     QStringList m_udpWhitelist;
 };

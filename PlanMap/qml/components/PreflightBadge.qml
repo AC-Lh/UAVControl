@@ -48,9 +48,13 @@ Rectangle {
     readonly property bool advisory: dataReady && requiredFailCount === 0
                                        && optionalFailCount > 0
 
+    // 就绪聚合 chip 点击入口（EM-01）：与徽章共用同一清单
+    function openList() {
+        preflightPopup.open()
+    }
+
     // 未就绪项清单（悬停提示用）：名称 + 原因
-    function failingText() {
-        var parts = []
+    function failingText() {        var parts = []
         for (var i = 0; i < checks.length; ++i) {
             if (!checks[i].ok)
                 parts.push(checks[i].name)
