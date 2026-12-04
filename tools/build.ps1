@@ -45,6 +45,24 @@ $projDir = Join-Path $root 'PlanMap'
 $build   = Join-Path $root 'build-release'
 $sub     = if ($Config -eq 'debug') { 'debug' } else { 'release' }
 
+# E-5（2026-12-04）：qmake 只在 qml.qrc 本身 mtime 变化时重跑 rcc。
+# 只改 .qml 内容时增量构建会继续嵌入旧 QML（release 冒烟假绿）。
+# 构建前若发现 qml/js 比 qml.qrc 新，就刷新 qml.qrc 时间戳，强制 rcc 重编。
+function Sync-QmlQrcStamp {
+    $qmlRoot = Join-Path $projDir 'qml'
+    $qrc = Join-Path $projDir 'qml.qrc'
+    if (-not (Test-Path -LiteralPath $qmlRoot) -or -not (Test-Path -LiteralPath $qrc)) {
+        return
+    }
+    $newest = Get-ChildItem -LiteralPath $qmlRoot -Recurse -File -Include *.qml,*.js -ErrorAction SilentlyContinue |
+              Sort-Object LastWriteTimeUtc -Descending |
+              Select-Object -First 1
+    if ($newest -and (Get-Item -LiteralPath $qrc).LastWriteTimeUtc -lt $newest.LastWriteTimeUtc) {
+        (Get-Item -LiteralPath $qrc).LastWriteTime = Get-Date
+        Write-Host "qml.qrc 时间戳已刷新（$($newest.Name) 比 qrc 新），强制 rcc 重编"
+    }
+}
+
 # ---- -Purge：整目录删除（会连部署一起删掉），必须显式 -Force ----
 if ($Purge) {
     if (-not (Test-Path -LiteralPath $build)) {
@@ -86,6 +104,7 @@ if ($Jobs -le 0) { $Jobs = [Environment]::ProcessorCount }
 
 Push-Location $build
 try {
+    Sync-QmlQrcStamp
     Write-Host "[1/2] qmake（$Config）"
     & qmake.exe (Join-Path $projDir 'PlanMap.pro') "CONFIG+=$Config"
     if ($LASTEXITCODE -ne 0) { throw "qmake 失败（退出码 $LASTEXITCODE）" }
