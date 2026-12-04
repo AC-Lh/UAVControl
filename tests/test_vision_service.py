@@ -186,6 +186,58 @@ def test_ctrl_allow_parsing(monkeypatch):
     assert vs.ctrl_allowed("8.8.8.8") is True
 
 
+class _FakeFc:
+    def __init__(self, armed=True, land_ok=True, rtl_ok=True):
+        self._armed = armed
+        self._land_ok = land_ok
+        self._rtl_ok = rtl_ok
+        self.modes = []
+        self.texts = []
+
+    def armed(self, timeout=1.0):
+        return self._armed
+
+    def set_mode(self, name, retries=5):
+        self.modes.append(name)
+        if name == "LAND":
+            return self._land_ok
+        if name == "RTL":
+            return self._rtl_ok
+        return False
+
+    def statustext(self, text, sev=6):
+        self.texts.append(text)
+
+
+class _FakeCtrl:
+    def __init__(self):
+        self.messages = []
+
+    def broadcast(self, text):
+        self.messages.append(text)
+
+
+def test_safe_land_unarmed_does_not_switch_mode():
+    fc, ctrl = _FakeFc(armed=False), _FakeCtrl()
+    assert vs.safe_land(fc, ctrl, "测试") is True
+    assert fc.modes == []
+    assert ctrl.messages == []
+
+
+def test_safe_land_falls_back_to_rtl():
+    fc, ctrl = _FakeFc(armed=True, land_ok=False, rtl_ok=True), _FakeCtrl()
+    assert vs.safe_land(fc, ctrl, "操作员中止") is True
+    assert fc.modes == ["LAND", "RTL"]
+    assert any("LAND 失败，已切 RTL" in m for m in ctrl.messages)
+
+
+def test_safe_land_both_fail_reports_manual():
+    fc, ctrl = _FakeFc(armed=True, land_ok=False, rtl_ok=False), _FakeCtrl()
+    assert vs.safe_land(fc, ctrl, "任务异常") is False
+    assert fc.modes == ["LAND", "RTL"]
+    assert any("需人工接管" in m for m in ctrl.messages)
+
+
 def test_stamp_jpeg_inserts_com_segment():
     data = b"\xff\xd8\xff\xd9"
     stamped = vs._stamp_jpeg(data, 123456789)

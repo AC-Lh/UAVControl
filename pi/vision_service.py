@@ -1164,6 +1164,63 @@ class Fc:
         return False
 
 
+def safe_land(fc, ctrl, reason):
+    """安全收尾：已解锁先 LAND，失败回退 RTL；两者都失败必须显式告警。
+
+    返回 True 表示已交给飞控自主降落（或本就未解锁），False 表示
+    LAND/RTL 都失败、需要人工接管。调用方必须把 False 的后果写进
+    DONE/STATUSTEXT，禁止静默悬停。
+    """
+    try:
+        armed = fc.armed(1.0)
+    except Exception as e:
+        log(f"[safe] armed 查询失败: {e!r}")
+        try:
+            ctrl.broadcast(f"SAFE armed 查询失败：{e!r}")
+        except Exception:
+            pass
+        return False
+
+    if not armed:
+        return True
+
+    land_error = None
+    try:
+        if fc.set_mode("LAND"):
+            log(f"[safe] {reason}：已切 LAND")
+            try:
+                ctrl.broadcast(f"SAFE {reason}：已切 LAND")
+                fc.statustext("VLS:LAND")
+            except Exception:
+                pass
+            return True
+    except Exception as e:
+        land_error = e
+
+    rtl_error = None
+    try:
+        if fc.set_mode("RTL"):
+            log(f"[safe] {reason}：LAND 失败，已切 RTL")
+            try:
+                ctrl.broadcast(f"SAFE {reason}：LAND 失败，已切 RTL")
+                fc.statustext("VLS:RTL")
+            except Exception:
+                pass
+            return True
+    except Exception as e:
+        rtl_error = e
+
+    msg = (f"SAFE {reason}：LAND/RTL 均失败，需人工接管"
+           f"（LAND={land_error!r} RTL={rtl_error!r}）")
+    log(msg)
+    try:
+        ctrl.broadcast(msg)
+        fc.statustext("VLS:SAFE FAIL")
+    except Exception:
+        pass
+    return False
+
+
 def clamp(v, lim):
     return max(-lim, min(lim, v))
 
@@ -1193,10 +1250,8 @@ class Mission:
             self.abort = True
             self.abort_reason = "操作员中止"
             log("操作员中止：切 LAND")
-            try:
-                self.fc.set_mode("LAND")
-            except Exception:
-                pass
+            if not safe_land(self.fc, self.ctrl, self.abort_reason):
+                self.abort_reason = "操作员中止：LAND/RTL 均失败，需人工接管"
         elif self.check_rc_takeover():
             # ARCH-07：人工接管 → 暂停视觉控制（悬停），不再与飞控抢控制。
             # 只发零速度兜底，不切模式、不切 LAND（飞机保持 GUIDED 悬停等人工）。
@@ -1253,12 +1308,10 @@ class Mission:
         return None
 
     def safe_abort(self, text):
-        """异常收尾：已解锁则切 LAND，再回 DONE（不再只留 GUIDED 悬停）。"""
-        try:
-            if self.fc.armed(1.0):
-                self.fc.set_mode("LAND")
-        except Exception:
-            pass
+        """异常收尾：已解锁则 LAND，失败回退 RTL；失败细节必须进入 DONE。"""
+        ok = safe_land(self.fc, self.ctrl, text)
+        if not ok:
+            text = f"{text}（安全收尾失败，需人工接管）"
         return self.finish(text)
 
     def run(self, outbound_return=False):
@@ -1498,7 +1551,9 @@ def mission_job(ctrl, outbound_return):
         Mission(fc, ctrl).run(outbound_return)
     except Exception as e:
         log(f"任务异常: {e!r}")
-        ctrl.broadcast(f"DONE 任务异常：{e}")
+        ok = safe_land(fc, ctrl, f"任务异常: {e!r}")
+        suffix = "" if ok else "（安全收尾失败，需人工接管）"
+        ctrl.broadcast(f"DONE 任务异常：{e}{suffix}")
         ctrl.set_phase("IDLE")
     finally:
         FC_ACTIVE[0] = None
