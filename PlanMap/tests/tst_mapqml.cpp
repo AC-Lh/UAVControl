@@ -49,6 +49,8 @@ void TestMapQml::flightControlUiContractIsPresent()
 
     const QString source = QString::fromUtf8(qml.readAll());
     QVERIFY(source.contains(QStringLiteral("flightControl")));
+    const QString alarmJs = qmlSource(QStringLiteral(":/qml/components/AlarmModel.js"));
+    QVERIFY2(!alarmJs.isEmpty(), "AlarmModel.js must be embedded");
     QVERIFY(source.contains(QStringLiteral("function requestControl(action, mode)")));
     QVERIFY(source.contains(QStringLiteral("if (!controlActionEnabled(action))")));
     QVERIFY(source.contains(QStringLiteral("\"disarm\" : \"arm\"")));
@@ -99,9 +101,9 @@ void TestMapQml::flightControlUiContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("enabled: !flightControl.busy && flightControl.statusCode !== 0")));
     QVERIFY(source.contains(QStringLiteral("enabled: !flightControl.busy")));
     QVERIFY(source.contains(QStringLiteral("flightControl.clearStatus()")));
-    QVERIFY(source.contains(QStringLiteral("if (hasHeartbeat && !hasGps)")));
-    QVERIFY(source.contains(QStringLiteral("if (hasHeartbeat && !hasPosition)")));
-    QVERIFY(source.contains(QStringLiteral("v.statustextSeverity <= 4")));
+    QVERIFY(alarmJs.contains(QStringLiteral("if (hasHeartbeat && !hasGps)")));
+    QVERIFY(alarmJs.contains(QStringLiteral("if (hasHeartbeat && !hasPosition)")));
+    QVERIFY(alarmJs.contains(QStringLiteral("stSeverity <= 4")));
 
     // ---- 控制页布局分组（2026-11-13 行业标准审计，QGC/Mission Planner 惯例）----
     // 起飞前组（解锁/起飞）与应急机动组（返航/降落）分行，避免安全关键
@@ -592,17 +594,22 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("!inView || retrying")));
 
     // 告警覆盖：电池低于可配阈值（默认 20%，设置页「机群」可调）、
-    // MAVLink 链路丢失、姿态失效超时；文案统一走 alarmLine 模板（EM-03）
-    QVERIFY(source.contains(QStringLiteral("root.alarmLine(\"电池\"")));
-    QVERIFY(source.contains(QStringLiteral("root.alarmLine(\"链路\"")));
-    QVERIFY(source.contains(QStringLiteral("root.alarmLine(\"姿态\"")));
+    // MAVLink 链路丢失、姿态失效超时；文案统一走 alarmLine 模板（EM-03）。
+    // CQ-2：条件/顺序/级别已迁入 AlarmModel.js，源码断言跟着数据走；
+    // 行为由 alarmModelRuntimeProbe 真实例化验证。
+    const QString alarmJs = qmlSource(QStringLiteral(":/qml/components/AlarmModel.js"));
+    QVERIFY2(!alarmJs.isEmpty(), "AlarmModel.js must be embedded");
+    QVERIFY(source.contains(QStringLiteral("AlarmModel.build(")));
+    QVERIFY(alarmJs.contains(QStringLiteral("object: \"电池\"")));
+    QVERIFY(alarmJs.contains(QStringLiteral("object: \"链路\"")));
+    QVERIFY(alarmJs.contains(QStringLiteral("object: \"姿态\"")));
     QVERIFY(source.contains(
         QStringLiteral("function alarmLine(objectName, cause, consequence, action)")));
     QVERIFY(source.contains(QStringLiteral("；建议")));
-    QVERIFY(source.contains(QStringLiteral("var lowPct = appSettings.fleetLowBatteryPct")));
-    QVERIFY(source.contains(QStringLiteral("v.batteryRemaining >= 0 && v.batteryRemaining < lowPct")));
-    QVERIFY(source.contains(QStringLiteral("batt.remainingValid && batt.remaining < lowPct")));
-    QVERIFY(source.contains(QStringLiteral("v.attitudeReceived && !v.attitudeValid")));
+    QVERIFY(alarmJs.contains(QStringLiteral("var lowPct = ctx.batteryLowPct")));
+    QVERIFY(alarmJs.contains(QStringLiteral("v.batteryRemaining >= 0 && v.batteryRemaining < lowPct")));
+    QVERIFY(alarmJs.contains(QStringLiteral("batt.remainingValid && batt.remaining < lowPct")));
+    QVERIFY(alarmJs.contains(QStringLiteral("v.attitudeReceived && !v.attitudeValid")));
 
     // 遥测曲线：TelemetryChart 组件 + "曲线"页签 + 采样定时器缺一不可。
     // 图表是纯接收端 —— VehicleState 无历史序列，缓冲由 UI 层 2Hz 采样累积。
@@ -1721,6 +1728,99 @@ void TestMapQml::newComponentsRuntimeProbe()
                         .arg(warnings.join(QStringLiteral("\n")))));
 }
 
+// CQ-2：AlarmModel.js 真实例化。覆盖告警顺序、级别、电池/Home/姿态/
+// 飞控消息/着陆边界；不再依赖 main.qml 源码文本判断行为。
+void TestMapQml::alarmModelRuntimeProbe()
+{
+    QQmlEngine engine;
+    QQmlComponent probe(&engine);
+    probe.setData(QByteArrayLiteral(R"(
+        import QtQml 2.12
+        import "AlarmModel.js" as AlarmModel
+        QtObject {
+            function build(ctx) { return AlarmModel.build(ctx) }
+        }
+    )"), QUrl(QStringLiteral("qrc:/qml/components/__alarm_probe.qml")));
+    QVERIFY2(!probe.isError(), qPrintable(probe.errorString()));
+    QScopedPointer<QObject> obj(probe.create());
+    QVERIFY2(obj, "AlarmModel probe must instantiate");
+
+    QVariantMap vehicle;
+    vehicle[QStringLiteral("heartbeatValid")] = true;
+    vehicle[QStringLiteral("gpsValid")] = false;
+    vehicle[QStringLiteral("positionValid")] = true;
+    vehicle[QStringLiteral("navigationValid")] = true;
+    vehicle[QStringLiteral("batteryValid")] = true;
+    vehicle[QStringLiteral("batteryRemaining")] = 10;
+    vehicle[QStringLiteral("batteries")] = QVariantList();
+    vehicle[QStringLiteral("armed")] = true;
+    vehicle[QStringLiteral("homeNavigationValid")] = true;
+    vehicle[QStringLiteral("homeDistance")] = 200;
+    vehicle[QStringLiteral("attitudeReceived")] = true;
+    vehicle[QStringLiteral("attitudeValid")] = false;
+    vehicle[QStringLiteral("climbRate")] = -2.5;
+    vehicle[QStringLiteral("lastStatustext")] = QStringLiteral("EKF variance");
+    vehicle[QStringLiteral("statustextSeverity")] = 2;
+
+    QVariantMap ctx;
+    ctx[QStringLiteral("vehicle")] = vehicle;
+    ctx[QStringLiteral("linkState")] = 3;
+    ctx[QStringLiteral("batteryLowPct")] = 20;
+    ctx[QStringLiteral("homeAlarmM")] = 100;
+    ctx[QStringLiteral("descentRateMps")] = 2;
+    ctx[QStringLiteral("hardDescent")] = true;
+    ctx[QStringLiteral("onGround")] = true;
+    ctx[QStringLiteral("wasAirborne")] = true;
+    ctx[QStringLiteral("statustext")] = QStringLiteral("EKF variance");
+    ctx[QStringLiteral("statustextSeverity")] = 2;
+
+    QVariant ret;
+    QVERIFY(QMetaObject::invokeMethod(obj.data(), "build",
+                                      Qt::DirectConnection,
+                                      Q_RETURN_ARG(QVariant, ret),
+                                      Q_ARG(QVariant, ctx)));
+    const QVariantList rows = ret.toList();
+    QCOMPARE(rows.size(), 8);
+    const QStringList objects = {
+        QStringLiteral("链路"), QStringLiteral("GPS"), QStringLiteral("电池"),
+        QStringLiteral("Home 距离"), QStringLiteral("姿态"),
+        QStringLiteral("飞控"), QStringLiteral("着陆"), QStringLiteral("着陆")
+    };
+    const QStringList levels = {
+        QStringLiteral("fatal"), QStringLiteral("warn"), QStringLiteral("fatal"),
+        QStringLiteral("warn"), QStringLiteral("fatal"), QStringLiteral("fatal"),
+        QStringLiteral("fatal"), QStringLiteral("warn")
+    };
+    for (int i = 0; i < rows.size(); ++i) {
+        const QVariantMap row = rows.at(i).toMap();
+        QCOMPARE(row.value(QStringLiteral("object")).toString(), objects.at(i));
+        QCOMPARE(row.value(QStringLiteral("level")).toString(), levels.at(i));
+        QVERIFY(!row.value(QStringLiteral("cause")).toString().isEmpty());
+    }
+
+    // 无 vehicle：只允许链路告警，不能因空对象/缺字段崩溃。
+    QVariantMap emptyCtx;
+    emptyCtx[QStringLiteral("vehicle")] = QVariant();
+    emptyCtx[QStringLiteral("linkState")] = 3;
+    emptyCtx[QStringLiteral("batteryLowPct")] = 20;
+    emptyCtx[QStringLiteral("homeAlarmM")] = 100;
+    emptyCtx[QStringLiteral("descentRateMps")] = 2;
+    emptyCtx[QStringLiteral("hardDescent")] = false;
+    emptyCtx[QStringLiteral("onGround")] = false;
+    emptyCtx[QStringLiteral("wasAirborne")] = false;
+    emptyCtx[QStringLiteral("statustext")] = QString();
+    emptyCtx[QStringLiteral("statustextSeverity")] = 99;
+    QVariant ret2;
+    QVERIFY(QMetaObject::invokeMethod(obj.data(), "build",
+                                      Qt::DirectConnection,
+                                      Q_RETURN_ARG(QVariant, ret2),
+                                      Q_ARG(QVariant, emptyCtx)));
+    const QVariantList emptyRows = ret2.toList();
+    QCOMPARE(emptyRows.size(), 1);
+    QCOMPARE(emptyRows.first().toMap().value(QStringLiteral("object")).toString(),
+             QStringLiteral("链路"));
+}
+
 // UX-ER-04：参数写入范围软提示 + 批量回执。
 // 守护三层：①类型域是协议事实（UINT8 0–255）；②名称规则只覆盖电压/
 // 电流/角度/百分比四类且宁宽勿窄；③回执只在用户显式写入/恢复后消费
@@ -1829,16 +1929,18 @@ void TestMapQml::p1SafetyPresentationContractIsPresent()
 {
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
     QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+    const QString alarmJs = qmlSource(QStringLiteral(":/qml/components/AlarmModel.js"));
+    QVERIFY2(!alarmJs.isEmpty(), "AlarmModel.js must be embedded");
     // 顶栏告警胶囊与豁免带随 S-43 迁入 TopBar（主界面只保留全屏安全条）
     const QString topBarSrc = qmlSource(QStringLiteral(":/qml/components/TopBar.qml"));
     QVERIFY2(!topBarSrc.isEmpty(), "TopBar.qml must be available to the test");
 
     // ---- P1-2：告警分级 + 脉冲知悉 ----
     // fatal 三类（评审点名的后果最严重项）；warn 其余
-    QVERIFY(source.contains(QStringLiteral("text: root.alarmLine(\"链路\"")));
-    QVERIFY(source.contains(QStringLiteral("text: root.alarmLine(\"电池\"")));
-    QVERIFY(source.contains(QStringLiteral("text: root.alarmLine(\"姿态\"")));
-    QVERIFY(source.contains(QStringLiteral("level: \"warn\"")));
+    QVERIFY(alarmJs.contains(QStringLiteral("object: \"链路\"")));
+    QVERIFY(alarmJs.contains(QStringLiteral("object: \"电池\"")));
+    QVERIFY(alarmJs.contains(QStringLiteral("object: \"姿态\"")));
+    QVERIFY(alarmJs.contains(QStringLiteral("level: \"warn\"")));
     // 知悉状态机：键集合 + 脉冲判定 + 知悉动作
     QVERIFY(source.contains(QStringLiteral("property var ackedFatalKeys: []")));
     QVERIFY(source.contains(QStringLiteral("readonly property bool fatalAlarmPulse")));
@@ -3294,6 +3396,8 @@ void TestMapQml::landingMonitorContractIsPresent()
 {
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
     QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+    const QString alarmJs = qmlSource(QStringLiteral(":/qml/components/AlarmModel.js"));
+    QVERIFY2(!alarmJs.isEmpty(), "AlarmModel.js must be embedded");
 
     // ---- 判据与读数 ----
     QVERIFY(source.contains(QStringLiteral("readonly property bool onGround:")));
@@ -3307,12 +3411,12 @@ void TestMapQml::landingMonitorContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("root.landingReadout(false)")));
 
     // ---- 告警双条目（fatal 走呼吸脉冲；已着陆仍解锁只提醒）----
+    QVERIFY(alarmJs.contains(QStringLiteral(
+        "\"下降率 \" + Math.abs(v.climbRate).toFixed(1)")));
+    QVERIFY(alarmJs.contains(QStringLiteral(" m/s 超过 ")));
     QVERIFY(source.contains(QStringLiteral(
-        "\"下降率 \" + descentRate + \" m/s 超过 \"")));
-    QVERIFY(source.contains(QStringLiteral(
-        "appSettings.alarmDescentRateMps + \" m/s\"")));
-    QVERIFY(source.contains(QStringLiteral(
-        "root.alarmLine(\"着陆\", \"已接地但未上锁\"")));
+        "descentRateMps: appSettings.alarmDescentRateMps")));
+    QVERIFY(alarmJs.contains(QStringLiteral("cause: \"已接地但未上锁\"")));
 
     // ---- 接地收尾（LANDED_STATE 驱动 + 离地/换机清空）----
     QVERIFY(source.contains(QStringLiteral("property bool _wasAirborne: false")));

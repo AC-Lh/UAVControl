@@ -8,6 +8,7 @@ import "components"
 import "components/Coords.js" as Coords
 import "components/StatustextCn.js" as StatustextCn
 import "components/VideoSource.js" as VideoSource
+import "components/AlarmModel.js" as AlarmModel
 
 // M2 步骤一：已从 QtQuick.Controls 1.4 + Controls.Styles 1.4 迁到 Controls 2.12。
 // 瓦片引擎、无边框窗口等本步骤不动，待步骤二整体替换为异步 TileImageProvider。
@@ -970,140 +971,33 @@ ApplicationWindow {
         root.refreshStatustextTimeline()
     }
 
-    // P-3（2026-12-04）：原 205 行函数拆成“采集告警行 / 应用模型 / 飞控消息
-    // 时间线”三段；顺序与指纹不变，避免 5Hz 下重建无关模型。
-    function buildConnectionAlarms(v, hasHeartbeat, hasGps, hasPosition) {
-        var rows = []
-        // level 分级：fatal = 飞行中必须立即处置（链路丢失/低电/姿态超时）
-        if (linkManager.linkState === 3) {
-            rows.push({
-                text: root.alarmLine("链路", "MAVLink 丢失",
-                                     "无法监控和控制飞机",
-                                     "检查电台/天线，或点击顶栏链路文字重启"),
-                level: "fatal"
-            })
-        }
-        if (hasHeartbeat && !hasGps) {
-            rows.push({
-                text: root.alarmLine("GPS", "数据无效或超时",
-                                     "定位/返航不可用",
-                                     "等待 3D 定位恢复后再起飞"),
-                level: "warn"
-            })
-        }
-        if (hasHeartbeat && !hasPosition) {
-            rows.push({
-                text: root.alarmLine("位置", "数据无效或超时",
-                                     "无法导航和返航",
-                                     "等待定位恢复，暂缓起飞"),
-                level: "warn"
-            })
-        }
-        return rows
-    }
-
-    function buildBatteryAlarms(v, hasBattery) {
-        var rows = []
-        // 低电：主电池便捷属性与 batteries 列表任一命中；无剩余 % 时静默。
-        var lowPct = appSettings.fleetLowBatteryPct
-        var lowBattery = hasBattery && v.batteryRemaining >= 0 && v.batteryRemaining < lowPct
-        var lowBatteryPct = lowBattery ? v.batteryRemaining : -1
-        if (v) {
-            var batts = v.batteries
-            for (var bi = 0; bi < batts.length && !lowBattery; ++bi) {
-                var batt = batts[bi]
-                lowBattery = batt.remainingValid && batt.remaining < lowPct
-                if (lowBattery)
-                    lowBatteryPct = batt.remaining
-            }
-        }
-        if (lowBattery) {
-            var cause = lowBatteryPct >= 0
-                    ? "剩余 " + lowBatteryPct + "%，低于 " + lowPct + "% 告警线"
-                    : "剩余电量低于 " + lowPct + "% 告警线"
-            rows.push({
-                text: root.alarmLine("电池", cause,
-                                     "续航不足",
-                                     "尽快返航/降落并更换电池"),
-                level: "fatal"
-            })
-        }
-        if (v && v.armed && v.homeNavigationValid
-                && appSettings.alarmHomeDistM > 0
-                && v.homeDistance > appSettings.alarmHomeDistM) {
-            rows.push({
-                text: root.alarmLine("Home 距离",
-                                     "距 Home " + Math.round(v.homeDistance)
-                                     + " m，超过提醒线 "
-                                     + appSettings.alarmHomeDistM + " m",
-                                     "返航余量下降",
-                                     "确认返航点与链路余量，必要时返航"),
-                level: "warn"
-            })
-        }
-        return rows
-    }
-
-    function buildFlightAlarms(v) {
-        var rows = []
-        if (v && v.attitudeReceived && !v.attitudeValid) {
-            rows.push({
-                text: root.alarmLine("姿态", "数据超时",
-                                     "无法判断飞行姿态",
-                                     "悬停/切定点并检查飞控"),
-                level: "fatal"
-            })
-        }
-        // statustext 按协议严重度分级：0-2 升 fatal，3-4 保持 warn。
-        if (v && v.lastStatustext !== "" && v.statustextSeverity <= 4) {
-            var stSeverity = v.statustextSeverity
-            rows.push({
-                text: root.alarmLine(
-                          "飞控", root.statustextCn(v.lastStatustext),
-                          stSeverity <= 2 ? "飞行中必须立即处置"
-                                          : "解锁/起飞可能被拒绝",
-                          stSeverity <= 2 ? "必要时立即返航或降落"
-                                          : "按提示检查后再操作"),
-                level: stSeverity <= 2 ? "fatal" : "warn"
-            })
-        }
-        if (root.hardDescent) {
-            var descentRate = (v && v.navigationValid)
-                    ? Math.abs(v.climbRate).toFixed(1) : ""
-            rows.push({
-                text: root.alarmLine(
-                          "着陆",
-                          descentRate !== ""
-                              ? "下降率 " + descentRate + " m/s 超过 "
-                                + appSettings.alarmDescentRateMps + " m/s"
-                              : "下降率超过 " + appSettings.alarmDescentRateMps + " m/s",
-                          "存在硬着陆风险",
-                          "减小下降率或复飞"),
-                level: "fatal"
-            })
-        }
-        if (root.onGround && v && v.armed && root._wasAirborne) {
-            rows.push({
-                text: root.alarmLine("着陆", "已接地但未上锁",
-                                     "桨叶仍可能转动",
-                                     "立即上锁"),
-                level: "warn"
-            })
-        }
-        return rows
-    }
-
+    // CQ-2（2026-12-04）：告警行条件/顺序/级别移入 AlarmModel.js，
+    // main.qml 只负责把语义行套上 alarmLine 模板。该 JS 由
+    // tst_mapqml::alarmModelRuntimeProbe 真实例化验证，不靠源码文本。
     function buildAlarmRows() {
         var v = root.vehicle
-        var hasPosition = v && v.positionValid
-        var hasNavigation = v && v.navigationValid
-        var hasHeartbeat = v && v.heartbeatValid
-        var hasBattery = v && v.batteryValid
-        var hasGps = v && v.gpsValid
-        // 顺序敏感：连接 → 电池 → 飞行/着陆；指纹和告警时间线依赖此顺序。
-        return root.buildConnectionAlarms(v, hasHeartbeat, hasGps, hasPosition)
-                .concat(root.buildBatteryAlarms(v, hasBattery),
-                        root.buildFlightAlarms(v))
+        var specs = AlarmModel.build({
+            vehicle: v,
+            linkState: linkManager.linkState,
+            batteryLowPct: appSettings.fleetLowBatteryPct,
+            homeAlarmM: appSettings.alarmHomeDistM,
+            descentRateMps: appSettings.alarmDescentRateMps,
+            hardDescent: root.hardDescent,
+            onGround: root.onGround,
+            wasAirborne: root._wasAirborne,
+            statustext: (v && v.lastStatustext !== "")
+                    ? root.statustextCn(v.lastStatustext) : "",
+            statustextSeverity: v ? v.statustextSeverity : 99
+        })
+        var rows = []
+        for (var i = 0; i < specs.length; ++i) {
+            var s = specs[i]
+            rows.push({
+                text: root.alarmLine(s.object, s.cause, s.consequence, s.action),
+                level: s.level
+            })
+        }
+        return rows
     }
 
     function applyAlarmRows(alarmRows) {

@@ -41,6 +41,8 @@ private slots:
     void settingsPageLoadsAndApplies();
     // ARCH-02：新组件运行时探针（属性/信号/方法真实存在，替代纯文本断言）
     void newComponentsRuntimeProbe();
+    // CQ-2：告警行构建逻辑真实例化（AlarmModel.js 的顺序/级别/边界）
+    void alarmModelRuntimeProbe();
     // UX-ER-04：参数写入软校验 + 批量回执（类型域/名称规则/回执状态）
     void paramRangeReceiptContractIsPresent();
     // UX-MI-04 + UX-EM-04：关键读数变化闪 + 可配声音提示（默认仅致命）

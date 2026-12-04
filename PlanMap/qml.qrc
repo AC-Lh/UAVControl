@@ -48,6 +48,7 @@
         <file>qml/components/TimeFmt.js</file>
         <file>qml/components/Coords.js</file>
         <file>qml/components/VideoSource.js</file>
+        <file>qml/components/AlarmModel.js</file>
         <file>qml/components/StatustextCn.js</file>
         <file>qml/components/Theme.qml</file>
         <file>qml/components/qmldir</file>
