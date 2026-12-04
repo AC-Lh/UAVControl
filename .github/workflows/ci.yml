@@ -1,0 +1,16 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    # 需要一台安装 Qt 5.12.12 + MinGW 7.3.0 的 Windows 自托管 runner；
+    # 可用 PLANMAP_QT_BIN / PLANMAP_MINGW_BIN 指定工具链路径。
+    runs-on: [self-hosted, windows, planmap-qt5]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run PlanMap CI
+        run: pwsh -NoProfile -File tools/ci.ps1
