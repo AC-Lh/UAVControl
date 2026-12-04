@@ -249,6 +249,90 @@ def test_stamp_jpeg_inserts_com_segment():
     assert vs._stamp_jpeg(data, 0) == data
 
 
+def test_reproj_rmse_helper(monkeypatch):
+    import numpy as np
+
+    k = np.array([[300.0, 0.0, 320.0],
+                  [0.0, 300.0, 180.0],
+                  [0.0, 0.0, 1.0]])
+    monkeypatch.setattr(vs, "K", k)
+    monkeypatch.setattr(vs, "DIST", np.zeros(5))
+    objp = vs._objp(0.08)
+    rv = np.zeros((3, 1))
+    tv = np.array([[0.0], [0.0], [1.0]])
+    proj, _ = vs.cv2.projectPoints(objp, rv, tv, k, np.zeros(5))
+    assert vs._reproj_rmse(objp, proj, rv, tv) < 1e-6
+    bad = proj.copy()
+    bad[0, 0, 0] += 5.0
+    assert vs._reproj_rmse(objp, bad, rv, tv) > 1.0
+
+
+def test_pose_gate_confirm_and_jump(monkeypatch):
+    import numpy as np
+
+    monkeypatch.setattr(vs, "TAG_CONFIRM", 3)
+    monkeypatch.setattr(vs, "REPROJ_MAX", 0.0)
+    monkeypatch.setattr(vs, "POSE_JUMP_M", 0.3)
+    monkeypatch.setattr(vs, "POSE_JUMP_DEG", 20.0)
+    vs.POSE_STATE.clear()
+    pos = np.array([0.0, 0.0, 1.0])
+    assert vs._pose_gate(0, pos, 0.0, 0.2, 100.0) == (False, "confirm")
+    assert vs._pose_gate(0, pos, 0.0, 0.2, 100.1) == (False, "confirm")
+    assert vs._pose_gate(0, pos, 0.0, 0.2, 100.2) == (True, "ok")
+    ok, reason = vs._pose_gate(0, pos + np.array([1.0, 0, 0]), 0.0, 0.2, 100.3)
+    assert ok is False and reason == "jump"
+    vs.POSE_STATE.clear()
+    monkeypatch.setattr(vs, "TAG_CONFIRM", 1)
+    assert vs._pose_gate(0, pos, 0.0, 5.0, 101.0)[0] is True  # REPROJ_MAX=0 不拦
+    monkeypatch.setattr(vs, "REPROJ_MAX", 1.0)
+    assert vs._pose_gate(0, pos, 0.0, 5.0, 102.0) == (False, "reproj")
+
+
+def test_vision_read_falls_back_to_fresh_tag(monkeypatch):
+    import time
+
+    monkeypatch.setattr(vs, "DUAL_TAG", True)
+    monkeypatch.setattr(vs, "TAG_SWITCH_ALT", 5.0)
+    monkeypatch.setattr(vs, "TAG_BIG_ID", 0)
+    monkeypatch.setattr(vs, "TAG_SMALL_ID", 1)
+    now = time.monotonic()
+    big = (vs.np.array([0.1, 0.0, 1.0]), 1.0, 0.0)
+    small = (vs.np.array([0.2, 0.0, 0.3]), 0.3, 0.0)
+    with vs.LOCK_RES:
+        vs.STATE["cands"] = {0: big, 1: small}
+        vs.STATE["cand_ts"] = now
+    with vs.LOCK_POSE:
+        vs.CAND_META.clear()
+        vs.CAND_META[0] = {"ts": now, "reproj": 0.2}
+        vs.CAND_META[1] = {"ts": now - 1.0, "reproj": 0.2}
+    # alt<5 优先小码，但小码已陈旧 >0.2s → 回退大码
+    assert vs.vision_read(alt=1.0)[0] is big[0]
+    assert vs._USED_TAG[0] == "big"
+
+
+def test_control_require_auth_blocks_open_channel(monkeypatch):
+    monkeypatch.setattr(vs, "REQUIRE_AUTH", True)
+    monkeypatch.setattr(vs, "CTRL_ALLOW", [])
+    monkeypatch.setattr(vs, "CTRL_TOKEN", "")
+    c = vs.Control(port=0)
+    assert c.enabled is False
+    assert c.srv is None
+
+
+def test_control_require_auth_allows_explicit_allowlist(monkeypatch):
+    monkeypatch.setattr(vs, "REQUIRE_AUTH", True)
+    monkeypatch.setattr(vs, "CTRL_ALLOW",
+                        [vs.ipaddress.ip_network("127.0.0.0/8")])
+    monkeypatch.setattr(vs, "CTRL_TOKEN", "")
+    c = vs.Control(port=0)
+    try:
+        assert c.enabled is True
+        assert c.srv is not None
+    finally:
+        if c.srv is not None:
+            c.srv.close()
+
+
 def test_process_frame_encodes_only_for_consumers(monkeypatch):
     frame = np.zeros((vs.H, vs.W, 3), dtype=np.uint8)
     snapshot = dict(vs.STATE)

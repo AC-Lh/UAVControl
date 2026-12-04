@@ -83,6 +83,10 @@
   UAV_RC_TAKEOVER        任务中 RC 接管检测   默认 1（0=关闭）
   UAV_CTRL_ALLOW         8765/8000 白名单   默认空=不限制（逗号分隔 IP/CIDR；回环始终允许）
   UAV_CTRL_TOKEN         8765/8000 共享 token 默认空=不鉴权（8765 首行 AUTH <token>）
+  UAV_REQUIRE_AUTH       真机强制鉴权       默认 0；1 时无 ALLOW/TOKEN 则不启动 8765
+  UAV_REPROJ_MAX         重投影 RMSE 上限 px 默认 0=关闭；建议台架后设 1.0
+  UAV_TAG_CONFIRM        连续帧确认          默认 1=关闭；建议 3
+  UAV_POSE_JUMP_M/DEG    单帧跳变门限        默认 0.3m / 20°
 """
 import os
 import time
@@ -176,6 +180,13 @@ DUAL_TAG = bool(_BIG_SIZE and _SMALL_SIZE)
 TAG_SIZE_BIG = float(_BIG_SIZE) if _BIG_SIZE else TAG_SIZE
 TAG_SIZE_SMALL = float(_SMALL_SIZE) if _SMALL_SIZE else TAG_SIZE
 TAG_SWITCH_ALT = float(os.environ.get("UAV_TAG_SWITCH_ALT", "5.0"))
+
+# 位姿质量门禁（S-1）：默认关闭，台架验证后逐项开启。
+# REPROJ_MAX=0 关闭重投影门控；TAG_CONFIRM=1 关闭连续帧确认。
+REPROJ_MAX = float(os.environ.get("UAV_REPROJ_MAX", "0"))
+TAG_CONFIRM = max(1, int(os.environ.get("UAV_TAG_CONFIRM", "1")))
+POSE_JUMP_M = float(os.environ.get("UAV_POSE_JUMP_M", "0.3"))
+POSE_JUMP_DEG = float(os.environ.get("UAV_POSE_JUMP_DEG", "20.0"))
 
 # 相机系 -> 机体 FRD（下视相机：图像"下"方向 = 机体后方，不是机体下方）。
 # 真机安装若不同，改 UAV_CAM_TO_BODY_* 不在本轮范围，先在台架用打印码复核符号。
@@ -280,6 +291,10 @@ ARMED_FILE = os.environ.get("UAV_ARMED_FILE",
 
 # ---- 控制通道鉴权（ARCH-06）：空=不限制，空 token=不鉴权 ----
 CTRL_TOKEN = os.environ.get("UAV_CTRL_TOKEN", "").strip()
+# S-2：真机要求必须配置白名单或 token 才启动 8765 控制监听。
+# 默认 0 保持现有部署行为；现场设 1 后若两者都空，Control 不启动。
+REQUIRE_AUTH = os.environ.get("UAV_REQUIRE_AUTH", "0").strip().lower() \
+    not in ("0", "false", "no", "off")
 
 
 def _parse_allow(spec):
@@ -597,6 +612,52 @@ def euler_from_rvec(rv):
     return yaw, pitch, roll
 
 
+def _angle_diff_deg(a, b):
+    """两个角度（度）的最小差值，结果 0..180。"""
+    d = (float(a) - float(b)) % 360.0
+    return d if d <= 180.0 else 360.0 - d
+
+
+def _reproj_rmse(objp, corners, rvec, tvec):
+    """4 角点重投影 RMSE（像素）；K/DIST 未就绪时返回 0（不启用门控）。"""
+    if K is None or DIST is None:
+        return 0.0
+    proj, _ = cv2.projectPoints(objp, rvec, tvec, K, DIST)
+    a = corners.reshape(-1, 2).astype(np.float64)
+    b = proj.reshape(-1, 2).astype(np.float64)
+    return float(np.sqrt(np.mean(np.sum((a - b) ** 2, axis=1))))
+
+
+def _pose_gate(tag_id, pos, theta, reproj, now):
+    """S-1 位姿门禁：重投影 → 跳变 → 连续帧确认。
+
+    返回 (accepted, reason)。默认 REPROJ_MAX=0 / TAG_CONFIRM=1 时
+    只有跳变门禁生效（阈值 0.3m/20°，正常飞行不会误杀）。
+    """
+    if REPROJ_MAX > 0 and reproj > REPROJ_MAX:
+        return False, "reproj"
+
+    st = POSE_STATE.setdefault(int(tag_id), {
+        "pos": None, "theta": None, "hits": 0, "last_ts": 0.0})
+    if now - st["last_ts"] > 0.5:
+        st["hits"] = 0
+    if st["pos"] is not None:
+        jump_m = float(np.linalg.norm(np.asarray(pos, dtype=float) - st["pos"]))
+        jump_deg = _angle_diff_deg(theta, st["theta"])
+        if jump_m > POSE_JUMP_M or jump_deg > POSE_JUMP_DEG:
+            st["hits"] = 0
+            return False, "jump"
+
+    st["hits"] += 1
+    st["last_ts"] = now
+    if st["hits"] < TAG_CONFIRM:
+        return False, "confirm"
+
+    st["pos"] = np.array(pos, dtype=float)
+    st["theta"] = float(theta)
+    return True, "ok"
+
+
 # ---------------- 共享状态（唯一机制：原地更新，禁止重新绑定容器） ----------------
 STATE = {
     "mode": "vision",                 # vision | observe
@@ -620,12 +681,19 @@ STATE = {
     "cand_ts": 0.0,                   # 候选结果的 monotonic 时刻
     "alt": 0.0,                       # 飞控相对高度（Mission 更新，显示用）
     "fps": 0.0, "det_ms": 0.0, "det_hz": 0.0,
+    "reproj_px": 0.0,                 # 最近一次被接受的 4 角点重投影 RMSE
+    "gate_rejects": 0,                # 位姿门禁累计拒帧数（诊断用）
+    "tag_used": "",                   # 最近控制选用的码：big/small
 }
 LOCK_MODE = threading.Lock()
 LOCK_GRAY = threading.Lock()
 LOCK_RES = threading.Lock()
 LOCK_JPEG = threading.Lock()
 LOCK_STATS = threading.Lock()
+# S-1：位姿门禁状态（与 LOCK_RES 分开，避免检测线程和 /status 抢同一把锁）
+LOCK_POSE = threading.Lock()
+POSE_STATE = {}          # {tag_id: {pos, theta, hits, last_ts}}
+CAND_META = {}           # {tag_id: {ts, reproj}}，供选码判断新鲜度
 
 # 资源档 → 模式映射（PERF-06）：task=任务期（检测开），observe=待机，vision=识别
 PROFILES = {"task": "vision", "vision": "vision", "observe": "observe"}
@@ -791,6 +859,15 @@ class Control:
         self.cmd = None
         self.tag = ""
         self.state = {"phase": "IDLE", "alt": 0.0, "err": 0.0, "range": 0.0}
+        self.enabled = True
+        self.srv = None
+        if REQUIRE_AUTH and not CTRL_ALLOW and not CTRL_TOKEN:
+            # 真机安全默认：要求鉴权但既没白名单也没 token，拒绝开放控制口；
+            # 图传/HTTP/状态仍可用，现场按 README 配好后重启。
+            self.enabled = False
+            print("[control] 拒绝启动控制通道：UAV_REQUIRE_AUTH=1 但 "
+                  "UAV_CTRL_ALLOW/UAV_CTRL_TOKEN 均为空", flush=True)
+            return
         self.srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.srv.bind(("0.0.0.0", port))
@@ -803,6 +880,8 @@ class Control:
               flush=True)
 
     def _accept(self):
+        if not self.enabled or self.srv is None:
+            return
         while True:
             try:
                 c, addr = self.srv.accept()
@@ -815,6 +894,10 @@ class Control:
                 except Exception:
                     pass
                 continue
+            try:
+                c.settimeout(30.0)  # 半包/僵死连接最多占 30s
+            except Exception:
+                pass
             with self.lock:
                 self.clients.append(c)
             print(f"[control] PlanMap 已连接: {addr}", flush=True)
@@ -834,6 +917,16 @@ class Control:
                         self.clients.remove(c)
                 return
             buf += d
+            if len(buf) > 4096:
+                print(f"[control] 单行超长（{len(buf)}B），断开连接", flush=True)
+                with self.lock:
+                    if c in self.clients:
+                        self.clients.remove(c)
+                try:
+                    c.close()
+                except Exception:
+                    pass
+                return
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
                 raw = line.decode(errors="ignore").strip()
@@ -1678,6 +1771,8 @@ def detect_worker():
             dt = (time.perf_counter() - t0) * 1000
             result = []
             cands = {}
+            with LOCK_POSE:
+                CAND_META.clear()
             if ids is not None:
                 for c, tid in zip(corners, ids.flatten().tolist()):
                     pose = None
@@ -1711,7 +1806,25 @@ def detect_worker():
                             tag_x = (CAM_TO_BODY @ r_ct)[:, 0]
                             theta = math.atan2(float(tag_x[1]),
                                                float(tag_x[0]))
-                            cands[int(tid)] = (pos, rng, theta)
+                            reproj = _reproj_rmse(_objp(size), c, rv, tv)
+                            gate_now = time.monotonic()
+                            accepted, gate_reason = _pose_gate(
+                                int(tid), pos, theta, reproj, gate_now)
+                            if accepted:
+                                cands[int(tid)] = (pos, rng, theta)
+                                with LOCK_POSE:
+                                    CAND_META[int(tid)] = {
+                                        "ts": gate_now, "reproj": reproj}
+                                with LOCK_STATS:
+                                    STATE["reproj_px"] = reproj
+                            else:
+                                with LOCK_STATS:
+                                    STATE["gate_rejects"] += 1
+                                # 诊断节流：每 100 次拒帧打一行，避免刷屏
+                                if STATE["gate_rejects"] % 100 == 1:
+                                    log(f"[detect] 位姿门禁拒帧: id={tid} "
+                                        f"reason={gate_reason} "
+                                        f"reproj={reproj:.2f}px")
                     result.append((c, tid, pose, meta))
                 # 大码优先：小码角点精度差，同帧双码时中心读数用大码
                 result.sort(key=lambda r: 0 if r[1] == TAG_BIG_ID else 1)
@@ -1749,6 +1862,8 @@ def vision_read(max_age=0.6, alt=None):
     with LOCK_RES:
         cands = dict(STATE["cands"])
         ts = STATE["cand_ts"]
+    with LOCK_POSE:
+        cand_meta = {k: dict(v) for k, v in CAND_META.items()}
     if not cands or time.monotonic() - ts > max_age:
         _USED_TAG[0] = ""
         return None, None, None
@@ -1757,15 +1872,29 @@ def vision_read(max_age=0.6, alt=None):
                  else (TAG_BIG_ID, TAG_SMALL_ID))
     else:
         order = (TAG_BIG_ID, TAG_SMALL_ID)
+
+    now = time.monotonic()
+    # 首选 ID 若明显比另一 ID 旧（>0.2s），说明它本帧丢了但旧 cands 还在，
+    # 此时回退到新鲜的另一 ID；两码都新鲜才按高度优先级选。
+    chosen = None
     for tid in order:
-        if tid in cands:
-            _USED_TAG[0] = ("big" if tid == TAG_BIG_ID else
-                            "small" if tid == TAG_SMALL_ID else "")
-            return cands[tid]
-    tid, val = next(iter(cands.items()))
-    _USED_TAG[0] = ("big" if tid == TAG_BIG_ID else
-                    "small" if tid == TAG_SMALL_ID else "")
-    return val
+        if tid in cands and now - cand_meta.get(tid, {}).get("ts", 0.0) <= 0.2:
+            chosen = tid
+            break
+    if chosen is None:
+        for tid in order:
+            if tid in cands:
+                chosen = tid
+                break
+    if chosen is None:
+        _USED_TAG[0] = ""
+        return None, None, None
+
+    _USED_TAG[0] = ("big" if chosen == TAG_BIG_ID else
+                    "small" if chosen == TAG_SMALL_ID else "")
+    with LOCK_STATS:
+        STATE["tag_used"] = _USED_TAG[0]
+    return cands[chosen]
 
 
 def annotate(frame_bgr):
@@ -2228,6 +2357,9 @@ def _h_status(h, qs):
     with LOCK_STATS:
         fps, dms, dhz = (STATE["fps"], STATE["det_ms"], STATE["det_hz"])
         hz_cfg, temp_c = STATE["detect_hz_cur"], STATE["temp_c"]
+        reproj_px = STATE["reproj_px"]
+        gate_rejects = STATE["gate_rejects"]
+        tag_used = STATE["tag_used"]
     age_ms = (time.monotonic() - res_ts) * 1000
     h._json({
         "mode": get_mode(),
@@ -2237,6 +2369,9 @@ def _h_status(h, qs):
         "det_hz": round(dhz, 1),
         "detect_hz_cfg": round(hz_cfg, 1),
         "temp_c": temp_c,
+        "reproj_px": round(reproj_px, 2),
+        "gate_rejects": gate_rejects,
+        "tag_used": tag_used,
         "targets": len(result), "id": tid_out,
         "pose": pose_out, "center": center_out,
         "side_px": side_out, "yaw": yaw_out,

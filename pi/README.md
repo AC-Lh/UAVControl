@@ -210,3 +210,31 @@ sudo bash tools/pi-time-sync.sh --apply-gps    # chrony + gpsd SHM 0（无网现
 ```
 
 两个模式只在 `/etc/chrony/conf.d/` 写独立 drop-in，不改系统 chrony.conf；后执行的模式会删掉另一个 drop-in。
+
+### 8.10 视觉位姿门禁（S-1）
+
+默认全部关闭，台架验证后逐项开启：
+
+| 变量 | 默认 | 建议 | 作用 |
+|---|---|---|---|
+| `UAV_REPROJ_MAX` | 0 | 1.0 | 4 角点重投影 RMSE 超过该值（px）丢弃 |
+| `UAV_TAG_CONFIRM` | 1 | 3 | 连续 N 帧同 ID 才发布位姿 |
+| `UAV_POSE_JUMP_M` | 0.3 | 0.3 | 单帧平移跳变上限（m） |
+| `UAV_POSE_JUMP_DEG` | 20 | 20 | 单帧航向跳变上限（度） |
+
+`/status` 新增 `reproj_px`、`gate_rejects`、`tag_used`；`gate_rejects` 持续快速增长说明阈值过严或标定有偏，先查重投影与标定，不要直接关掉门禁。
+
+### 8.11 真机控制通道强制鉴权（S-2）
+
+`UAV_REQUIRE_AUTH=1` 时，若 `UAV_CTRL_ALLOW` 与 `UAV_CTRL_TOKEN` 都为空，`vision_service` 不启动 8765 控制监听（图传/HTTP 仍工作），日志会打印拒绝原因。
+
+推荐现场配置：
+
+```bash
+UAV_REQUIRE_AUTH=1
+UAV_CTRL_ALLOW=192.168.1.0/24
+# 或
+# UAV_CTRL_TOKEN=<随机长串>
+```
+
+改完 `sudo systemctl restart vision.service`。如果误配把 PlanMap 锁在外面，在本机改 `/etc/default/vision` 后重启即可；本机 `127.0.0.1` 始终允许。
