@@ -7,6 +7,7 @@
 #include <QString>
 #include <QTimer>
 #include <QVariantList>
+#include <QFutureWatcher>
 
 class MavlinkLink;
 
@@ -77,6 +78,11 @@ public:
     //   packetsDropped, packetsRejected, lastMessageId}]
     Q_INVOKABLE QVariantList linksSnapshot() const;
 
+    // 1 次 ICMP echo；仅 Windows 实现，其他平台返回 -1（QML 显示 —）。
+    // 2026-12-04 P-1：公开为静态工具，测试可直接量超时上界；
+    // 实际调用在 QtConcurrent 工作线程，禁止在 GUI 线程直接调用。
+    static int pingOnce(const QString &host, int timeoutMs);
+
     // 主链路（第一条）：探针/PEER 挂载点（C++ 侧用）
     MavlinkLink *primaryLink() const;
     MavlinkLink *linkById(const QString &id) const;
@@ -103,9 +109,9 @@ signals:
     void rttChanged();
 
 private:
-    // 1 次 ICMP echo；仅 Windows 实现，其他平台返回 -1（QML 显示 —）
-    void updateRtt();
-    static int pingOnce(const QString &host, int timeoutMs);
+    // 1 次 ICMP echo 的工作线程入口（P-1）：不在 GUI 线程阻塞
+    void startRttProbe();
+    void onRttProbeFinished();
     // UX-ER-05：Lost 时启动透明重连；恢复后 3s 显示“链路恢复”
     void updateReconnectState();
     void onReconnectTick();
@@ -128,6 +134,9 @@ private:
     // 网络 RTT（2026-12-03）：2s 一次 ICMP，避免逐帧 ping 干扰链路
     QTimer m_rttTimer;
     int m_rttMs = -1;
+    // P-1：ICMP 在工作线程执行，同一时刻只允许一个探测
+    QFutureWatcher<int> *m_rttWatcher = nullptr;
+    bool m_rttInFlight = false;
     // UX-ER-05：透明重连
     QTimer m_reconnectTimer;
     QTimer m_recoveredTimer;

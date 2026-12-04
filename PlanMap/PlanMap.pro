@@ -8,6 +8,7 @@
 # main.cpp 也相应从 QApplication 换回 QGuiApplication。
 QT += core gui qml quick quickcontrols2
 QT += network          # 在线瓦片 / MAVLink UDP / 视频 UDP
+QT += concurrent       # P-1：ICMP RTT 探测移出 GUI 线程
 QT += sql              # MBTiles 离线瓦片 (QSQLITE)
 QT += positioning      # QGeoCoordinate 大圆距离/方位角
 

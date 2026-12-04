@@ -19,4 +19,6 @@ private slots:
     void serialLinkOpenFailureCleansUp();
     // 单上行路由：来源链路刷新上行、sendToSysid 仅当前机放行
     void registryBindingFollowsSourceLink();
+    // P-1：ICMP 探测超时有上界，且非 IPv4 字面量快速返回
+    void rttProbeTimeoutIsBounded();
 };

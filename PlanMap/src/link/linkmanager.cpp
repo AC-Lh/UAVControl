@@ -1,6 +1,7 @@
 #ifdef _WIN32
 // winsock2 必须先于 windows.h（Qt 头可能间接包含），否则 winsock 冲突
 #include <winsock2.h>
+#include <ws2tcpip.h>
 #include <iphlpapi.h>
 #include <icmpapi.h>
 #endif
@@ -10,15 +11,21 @@
 #include "mavlinklink.h"
 
 #include <QDebug>
+#include <QtConcurrent>
 
 LinkManager::LinkManager(QObject *parent)
     : QObject(parent)
 {
-    // 网络 RTT：2s 一次 ICMP echo，只作用于已连接的主链路
+    // 网络 RTT：2s 一次 ICMP echo，只作用于已连接的主链路。
+    // P-1（2026-12-04）：IcmpSendEcho 会阻塞，必须放到工作线程；
+    // GUI 线程只负责取 host、发起 future、收结果。
+    m_rttWatcher = new QFutureWatcher<int>(this);
+    connect(m_rttWatcher, &QFutureWatcher<int>::finished,
+            this, &LinkManager::onRttProbeFinished);
     m_rttTimer.setInterval(2000);
-    connect(&m_rttTimer, &QTimer::timeout, this, &LinkManager::updateRtt);
+    connect(&m_rttTimer, &QTimer::timeout, this, &LinkManager::startRttProbe);
     m_rttTimer.start();
-    updateRtt();
+    startRttProbe();
 
     // UX-ER-05：断链透明重连（1s 倒计时，3s 一次重启，最多 10 次）
     m_reconnectTimer.setInterval(1000);
@@ -40,6 +47,9 @@ int LinkManager::pingOnce(const QString &host, int timeoutMs)
     HANDLE h = IcmpCreateFile();
     if (h == INVALID_HANDLE_VALUE)
         return -1;
+    // 只接受 IPv4 字面量；主机名/IPv6 直接返回 -1（不阻塞）。
+    // MinGW 7.3 + 默认 _WIN32_WINNT 下 InetPtonA 未声明，这里继续用
+    // inet_addr：它只做字面量解析，不会触发 DNS。
     IPAddr addr = inet_addr(host.toLatin1().constData());
     if (addr == INADDR_NONE) {
         IcmpCloseHandle(h);
@@ -64,17 +74,41 @@ int LinkManager::pingOnce(const QString &host, int timeoutMs)
 #endif
 }
 
-void LinkManager::updateRtt()
+void LinkManager::startRttProbe()
 {
-    int rtt = -1;
+    if (m_rttInFlight)
+        return;
+
+    QString host;
     MavlinkLink *link = primaryLink();
     if (link && link->linkState() == MavlinkLink::Connected) {
         const QString peer = link->peerText();
         const int sep = peer.lastIndexOf(QLatin1Char(':'));
-        const QString host = sep > 0 ? peer.left(sep) : peer;
-        if (!host.isEmpty() && host != QStringLiteral("—"))
-            rtt = pingOnce(host, 1000);
+        host = sep > 0 ? peer.left(sep) : peer;
+        if (host == QStringLiteral("—"))
+            host.clear();
     }
+
+    if (host.isEmpty()) {
+        if (m_rttMs != -1) {
+            m_rttMs = -1;
+            emit rttChanged();
+        }
+        return;
+    }
+
+    m_rttInFlight = true;
+    // 超时压到 200ms：即使对端不响应，也不会在退出/重连时拖太久。
+    // host 按值捕获，工作线程不碰 MavlinkLink 生命周期。
+    m_rttWatcher->setFuture(QtConcurrent::run([host]() {
+        return pingOnce(host, 200);
+    }));
+}
+
+void LinkManager::onRttProbeFinished()
+{
+    m_rttInFlight = false;
+    const int rtt = m_rttWatcher->result();
     if (rtt != m_rttMs) {
         m_rttMs = rtt;
         emit rttChanged();
@@ -83,6 +117,8 @@ void LinkManager::updateRtt()
 
 LinkManager::~LinkManager()
 {
+    if (m_rttWatcher)
+        m_rttWatcher->waitForFinished();
     for (const LinkEntry &entry : m_links) {
         entry.link->stop();
         delete entry.link;

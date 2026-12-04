@@ -5,6 +5,7 @@
 #include "link/mavlinklink.h"
 
 #include <QUdpSocket>
+#include <QElapsedTimer>
 #include <QtTest>
 
 namespace {
@@ -125,4 +126,24 @@ void TestLinkManager::registryBindingFollowsSourceLink()
     // 未注册 sysid：不放行（目标机校验语义保留——恒单机化后仅当前机）
     QCOMPARE(registry.linkForSysid(9), static_cast<MavlinkLink *>(nullptr));
     QVERIFY(!registry.sendToSysid(9, heartbeat()));
+}
+
+void TestLinkManager::rttProbeTimeoutIsBounded()
+{
+    // P-1：pingOnce 是工作线程入口，不能无限阻塞；TEST-NET 地址无响应时
+    // 应在 timeoutMs 附近返回。阈值放宽到 1000ms，避免 CI 机器抖动误判。
+    QElapsedTimer timer;
+    timer.start();
+    const int rtt = LinkManager::pingOnce(QStringLiteral("192.0.2.1"), 200);
+    const qint64 elapsed = timer.elapsed();
+    QCOMPARE(rtt, -1);
+    QVERIFY2(elapsed < 1000, qPrintable(QStringLiteral("pingOnce 阻塞 %1ms")
+                                            .arg(elapsed)));
+
+    // 非 IPv4 字面量：不做 DNS（避免 GUI/工作线程被 DNS 拖住），快速返回 -1
+    timer.restart();
+    QCOMPARE(LinkManager::pingOnce(QStringLiteral("not-a-valid-host"), 200), -1);
+    QVERIFY2(timer.elapsed() < 100,
+             qPrintable(QStringLiteral("非 IPv4 主机名耗时 %1ms")
+                            .arg(timer.elapsed())));
 }

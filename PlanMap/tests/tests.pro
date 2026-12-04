@@ -5,6 +5,7 @@
 # QT += quick：PlaybackController 的帧供给器要实现 QQuickImageProvider
 #（QtQuick 模块）。测试进程仍走 offscreen，不创建窗口，只为链接符号。
 QT += core gui network testlib qml quick
+QT += concurrent
 CONFIG += console c++14
 CONFIG -= app_bundle
 TEMPLATE = app
