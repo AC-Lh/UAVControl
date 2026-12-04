@@ -966,32 +966,17 @@ ApplicationWindow {
 
     function refreshTelemetryModelsNow() {
         if (root.appClosing) return
-        var v = root.vehicle
-        var hasPosition = v && v.positionValid
-        var hasNavigation = v && v.navigationValid
-        var hasHeartbeat = v && v.heartbeatValid
-        var hasBattery = v && v.batteryValid
-        var hasGps = v && v.gpsValid
+        root.applyAlarmRows(root.buildAlarmRows())
+        root.refreshStatustextTimeline()
+    }
 
-        // keyTelemetryModel 已随三段对称改造退役（速览数据上移视频两侧，
-        // 直接属性绑定不再走 ListModel）。2026-10-20 设计图定稿：详情卡
-        // 全部直绑 VehicleState（值与有效性同源），navTelemetryModel /
-        // statusTelemetryModel 随之退役——不再有"数值刷新了、有效性忘更新"
-        // 的模型同步问题。
-
-        // 机队列表模型已随恒单机化删除（2026-11-12）：机群列/他机机标
-        // 退役后无消费者，机队指纹同批移除。
-
-        // 告警模型：先在 JS 数组里收集，再按指纹决定是否重建 ListModel。
-        // refreshTelemetryModels 随遥测信号最高 5Hz 进入；旧实现每次
-        // clear()+append 会让打开中的告警列表 Repeater 整体重建（5Hz 闪烁
-        // + 委托 churn）。与机队列表同一防线：内容指纹不变就不动模型。
-        var alarmRows = []
-        // level 分级（P1 评审修复）：fatal = 后果最严重、飞行中必须立即处置的
-        // 三类（链路丢失/低电/姿态超时），告警条对其脉冲提醒（见 fatalAlarmPulse）；
-        // 其余为 warn 级，静态呈现即可。告警历史时间线以 text 为键，不受影响。
-        if (linkManager.linkState === 3) {  // 2026-10-26 路线 B 多链路：聚合丢失态
-            alarmRows.push({
+    // P-3（2026-12-04）：原 205 行函数拆成“采集告警行 / 应用模型 / 飞控消息
+    // 时间线”三段；顺序与指纹不变，避免 5Hz 下重建无关模型。
+    function buildConnectionAlarms(v, hasHeartbeat, hasGps, hasPosition) {
+        var rows = []
+        // level 分级：fatal = 飞行中必须立即处置（链路丢失/低电/姿态超时）
+        if (linkManager.linkState === 3) {
+            rows.push({
                 text: root.alarmLine("链路", "MAVLink 丢失",
                                      "无法监控和控制飞机",
                                      "检查电台/天线，或点击顶栏链路文字重启"),
@@ -999,7 +984,7 @@ ApplicationWindow {
             })
         }
         if (hasHeartbeat && !hasGps) {
-            alarmRows.push({
+            rows.push({
                 text: root.alarmLine("GPS", "数据无效或超时",
                                      "定位/返航不可用",
                                      "等待 3D 定位恢复后再起飞"),
@@ -1007,17 +992,19 @@ ApplicationWindow {
             })
         }
         if (hasHeartbeat && !hasPosition) {
-            alarmRows.push({
+            rows.push({
                 text: root.alarmLine("位置", "数据无效或超时",
                                      "无法导航和返航",
                                      "等待定位恢复，暂缓起飞"),
                 level: "warn"
             })
         }
-        // 低电告警：便捷属性（主电池）与 batteries 列表（多电池）任一命中即告警。
-        // BATTERY_STATUS 未报剩余 % 时（remainingValid=false）静默 —— 没有数据
-        // 不能推出"不低"，但反复弹无依据的告警更糟。
-        // 阈值可配（设置页「通用」，默认 20%，10~40）：appSettings 是唯一真相。
+        return rows
+    }
+
+    function buildBatteryAlarms(v, hasBattery) {
+        var rows = []
+        // 低电：主电池便捷属性与 batteries 列表任一命中；无剩余 % 时静默。
         var lowPct = appSettings.fleetLowBatteryPct
         var lowBattery = hasBattery && v.batteryRemaining >= 0 && v.batteryRemaining < lowPct
         var lowBatteryPct = lowBattery ? v.batteryRemaining : -1
@@ -1031,11 +1018,11 @@ ApplicationWindow {
             }
         }
         if (lowBattery) {
-            var lowBatteryCause = lowBatteryPct >= 0
+            var cause = lowBatteryPct >= 0
                     ? "剩余 " + lowBatteryPct + "%，低于 " + lowPct + "% 告警线"
                     : "剩余电量低于 " + lowPct + "% 告警线"
-            alarmRows.push({
-                text: root.alarmLine("电池", lowBatteryCause,
+            rows.push({
+                text: root.alarmLine("电池", cause,
                                      "续航不足",
                                      "尽快返航/降落并更换电池"),
                 level: "fatal"
@@ -1044,33 +1031,33 @@ ApplicationWindow {
         if (v && v.armed && v.homeNavigationValid
                 && appSettings.alarmHomeDistM > 0
                 && v.homeDistance > appSettings.alarmHomeDistM) {
-            alarmRows.push({
+            rows.push({
                 text: root.alarmLine("Home 距离",
                                      "距 Home " + Math.round(v.homeDistance)
-                                     + " m，超过提醒线 " + appSettings.alarmHomeDistM + " m",
+                                     + " m，超过提醒线 "
+                                     + appSettings.alarmHomeDistM + " m",
                                      "返航余量下降",
                                      "确认返航点与链路余量，必要时返航"),
                 level: "warn"
             })
         }
+        return rows
+    }
+
+    function buildFlightAlarms(v) {
+        var rows = []
         if (v && v.attitudeReceived && !v.attitudeValid) {
-            alarmRows.push({
+            rows.push({
                 text: root.alarmLine("姿态", "数据超时",
                                      "无法判断飞行姿态",
                                      "悬停/切定点并检查飞控"),
                 level: "fatal"
             })
         }
-        // M3（2026-10-26 评审）：statustext 按协议严重度分级——0-2
-        //（EMERGENCY/ALERT/CRITICAL）是飞行中必须立即处置的 failsafe
-        //（EKF variance/crash/radio），升 fatal 走呼吸脉冲；3-4
-        //（ERROR/WARNING）多为 PreArm 提醒，保持 warn 静态（地面反复
-        // 解锁不轰炸操作员）
+        // statustext 按协议严重度分级：0-2 升 fatal，3-4 保持 warn。
         if (v && v.lastStatustext !== "" && v.statustextSeverity <= 4) {
             var stSeverity = v.statustextSeverity
-            alarmRows.push({
-                // 汉化词典命中显示中文，未命中保留英文原文（2026-11-27）；
-                // 动作由模板补——飞控原文不改写（EM-03）
+            rows.push({
                 text: root.alarmLine(
                           "飞控", root.statustextCn(v.lastStatustext),
                           stSeverity <= 2 ? "飞行中必须立即处置"
@@ -1080,12 +1067,10 @@ ApplicationWindow {
                 level: stSeverity <= 2 ? "fatal" : "warn"
             })
         }
-        // 着陆监控（2026-11-06）：低空下降率 >2 m/s = 硬着陆风险，升 fatal；
-        // 已着陆仍解锁 = 漏收尾（上锁门禁仍生效，此处只提醒）
         if (root.hardDescent) {
             var descentRate = (v && v.navigationValid)
                     ? Math.abs(v.climbRate).toFixed(1) : ""
-            alarmRows.push({
+            rows.push({
                 text: root.alarmLine(
                           "着陆",
                           descentRate !== ""
@@ -1098,14 +1083,30 @@ ApplicationWindow {
             })
         }
         if (root.onGround && v && v.armed && root._wasAirborne) {
-            alarmRows.push({
+            rows.push({
                 text: root.alarmLine("着陆", "已接地但未上锁",
                                      "桨叶仍可能转动",
                                      "立即上锁"),
                 level: "warn"
             })
         }
+        return rows
+    }
 
+    function buildAlarmRows() {
+        var v = root.vehicle
+        var hasPosition = v && v.positionValid
+        var hasNavigation = v && v.navigationValid
+        var hasHeartbeat = v && v.heartbeatValid
+        var hasBattery = v && v.batteryValid
+        var hasGps = v && v.gpsValid
+        // 顺序敏感：连接 → 电池 → 飞行/着陆；指纹和告警时间线依赖此顺序。
+        return root.buildConnectionAlarms(v, hasHeartbeat, hasGps, hasPosition)
+                .concat(root.buildBatteryAlarms(v, hasBattery),
+                        root.buildFlightAlarms(v))
+    }
+
+    function applyAlarmRows(alarmRows) {
         // 指纹（级别+文本，顺序敏感）：只有内容变化才重建模型
         var alarmKey = ""
         for (var ark = 0; ark < alarmRows.length; ++ark)
@@ -1117,9 +1118,7 @@ ApplicationWindow {
                 alarmModel.append(alarmRows[arm])
         }
 
-        // M3 告警时间线：diff 本次活跃集合与上次集合 ——
-        // 新出现的记"出现"，消失的记"恢复"。alarmModel 本身是瞬时快照，
-        // 没有这一步 PreArm 序列根本无法回溯。
+        // 时间线 diff：新出现记“出现”，消失记“恢复”。
         var currentKeys = []
         var alarmLevels = {}
         for (var ai = 0; ai < alarmRows.length; ++ai) {
@@ -1141,33 +1140,29 @@ ApplicationWindow {
         }
         root.lastAlarmKeys = currentKeys
 
-        // M5（2026-10-26 评审）：飞控 statustext 历史入时间线——PreArm 连发
-        // 多条时告警条只显示最后一条，时间线必须收全（环形缓冲容量 5）。
-        // 出现即记录、不参与上面的恢复 diff：statustext 无"恢复"语义，
-        // 滑出缓冲不伪造"已恢复"；同文本重发去重（PreArm 消息常重复）
-        if (v) {
-            var stHistory = v.statustextHistory
-            for (var ah = 0; ah < stHistory.length; ++ah) {
-                var st = stHistory[ah]
-                if (st.severity > 4)
-                    continue
-                // 时间线与告警条同一份汉化文本（2026-11-27）：去重键也用
-                // 译文，同一消息的中英文两次到达不会记成两条
-                var stCn = root.statustextCn(st.text)
-                if (root.statustextTimelineKeys.indexOf(stCn) < 0) {
-                    root.statustextTimelineKeys.push(stCn)
-                    root.pushMessage(stCn, st.severity <= 2 ? "fatal" : "warn",
-                                     "statustext", false)
-                }
-            }
-        }
-
-        // P1 评审修复：致命告警键集合。从本次收集行直接取（不依赖 ListModel
-        // get(i) —— 那条路径不建立绑定依赖，也不该在每次刷新里再遍历一遍模型）
+        // 致命告警键集合：从本次收集行直接取，不依赖 ListModel。
         root.fatalAlarmKeys = []
         for (var fi = 0; fi < alarmRows.length; ++fi) {
             if (alarmRows[fi].level === "fatal")
                 root.fatalAlarmKeys.push(alarmRows[fi].text)
+        }
+    }
+
+    function refreshStatustextTimeline() {
+        var v = root.vehicle
+        if (!v) return
+        // 飞控 statustext 历史入时间线：同文本重发去重，滑出不伪造“恢复”。
+        var stHistory = v.statustextHistory
+        for (var ah = 0; ah < stHistory.length; ++ah) {
+            var st = stHistory[ah]
+            if (st.severity > 4)
+                continue
+            var stCn = root.statustextCn(st.text)
+            if (root.statustextTimelineKeys.indexOf(stCn) < 0) {
+                root.statustextTimelineKeys.push(stCn)
+                root.pushMessage(stCn, st.severity <= 2 ? "fatal" : "warn",
+                                 "statustext", false)
+            }
         }
     }
 
