@@ -10,6 +10,7 @@
 
 #include "rtpdepacketizer.h"
 #include "rtspclient.h"
+#include "videofailure.h"
 
 class AvDecoder;
 class ClockSync;
@@ -72,7 +73,7 @@ public:
 
     bool streaming() const { return m_streaming; }
     QString statusText() const { return m_statusText; }
-    QString failureKind() const { return m_failureKind; }
+    QString failureKind() const { return videoFailureKind(m_failureCode); }
     QString failureHint() const;
     QString sourceUrl() const { return m_sourceUrl; }
     void setSourceUrl(const QString &url);
@@ -127,7 +128,7 @@ private:
     // srt:// 与 udp:// 的同一条 FFmpeg 直收通道（无 RTSP 信令）
     void startDirect(const QUrl &target, bool isSrt);
     void startRtsp(const QUrl &target);
-    void finishFailure(const QString &message);
+    void finishFailure(VideoFailure code, const QString &message);
     void scheduleReconnect(const QString &reason);
     void attemptReconnect();
     void resetPipeline();
@@ -155,7 +156,7 @@ private:
     QUrl m_url;
     QString m_sourceUrl;
     QString m_statusText = QStringLiteral("未连接");
-    QString m_failureKind = QStringLiteral("none");
+    VideoFailure m_failureCode = VideoFailure::None;
     RtspClient::Transport m_transport = RtspClient::TcpInterleaved;
 
     bool m_streaming = false;

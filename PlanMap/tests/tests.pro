@@ -82,6 +82,7 @@ HEADERS += \
     ../src/video/rtspclient.h \
     ../src/video/srtreceiver.h \
     ../src/video/videocontroller.h \
+    ../src/video/videofailure.h \
     ../src/video/clocksync.h \
     ../src/video/videorecorder.h \
     ../src/video/playbackcontroller.h
@@ -132,6 +133,7 @@ SOURCES += \
     ../src/video/rtspclient.cpp \
     ../src/video/srtreceiver.cpp \
     ../src/video/videocontroller.cpp \
+    ../src/video/videofailure.cpp \
     ../src/video/clocksync.cpp \
     ../src/video/videorecorder.cpp \
     ../src/video/playbackcontroller.cpp

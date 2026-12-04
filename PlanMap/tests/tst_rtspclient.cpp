@@ -1,4 +1,8 @@
 #include "tst_rtspclient.h"
+
+#include "video/videofailure.h"
+
+Q_CONSTRUCTOR_FUNCTION(registerVideoFailureMetaType)
 #include "rtspservermock.h"
 
 #include "../src/video/rtspclient.h"
@@ -202,7 +206,8 @@ void TestRtspClient::serverRejectSetupFails()
     client.connectToHost();
     QVERIFY(waitForSignal(&client, &RtspClient::failed));
     QCOMPARE(int(client.state()), int(RtspClient::Idle));
-    QVERIFY(!failSpy.first().at(0).toString().isEmpty());
+    QVERIFY(!failSpy.first().at(1).toString().isEmpty());
+    QVERIFY(failSpy.first().at(0).value<VideoFailure>() != VideoFailure::None);
 }
 
 void TestRtspClient::stepTimeoutFails()
@@ -220,7 +225,8 @@ void TestRtspClient::stepTimeoutFails()
     client.connectToHost();
     QVERIFY(waitForSignal(&client, &RtspClient::failed, 2000));
     QCOMPARE(int(client.state()), int(RtspClient::Idle));
-    QVERIFY(failSpy.first().at(0).toString().contains(QStringLiteral("超时")));
+    QCOMPARE(failSpy.first().at(0).value<VideoFailure>(), VideoFailure::Timeout);
+    QVERIFY(failSpy.first().at(1).toString().contains(QStringLiteral("超时")));
 }
 
 void TestRtspClient::teardownSequence()

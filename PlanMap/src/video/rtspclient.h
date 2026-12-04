@@ -1,4 +1,4 @@
-#pragma once
+#include "videofailure.h"
 
 #include <QAbstractSocket>
 #include <QByteArray>
@@ -98,7 +98,7 @@ signals:
     void playOk();
     void teardownOk();
     // 唯一失败出口：协议错误/超时/网络断/4xx5xx（socket 已关闭）
-    void failed(const QString &message);
+    void failed(VideoFailure code, const QString &message);
     // TCP interleaved 数据（RTP channel=偶，RTCP=奇）
     void interleavedData(int channel, const QByteArray &data);
     // UDP 模式的 RTP/RTCP 数据报
@@ -115,7 +115,7 @@ private slots:
 
 private:
     void advanceTo(State next);
-    void finishFailure(const QString &message);
+    void finishFailure(VideoFailure code, const QString &message);
     void sendOptions();
     void sendDescribe();
     void sendSetup();

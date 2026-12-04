@@ -84,7 +84,7 @@ RtspClient::RtspClient(QObject *parent)
             this, &RtspClient::onReadyRead);
     connect(m_socket, &QTcpSocket::disconnected, this, [this]() {
         if (m_state != Idle && m_state != TearingDown)
-            finishFailure(QStringLiteral("TCP 连接已断开"));
+            finishFailure(VideoFailure::Network, QStringLiteral("TCP 连接已断开"));
     });
     // Qt 5.12 没有 errorOccurred（5.15 才引入），用过时的 error 信号；
     // error 同时是信号名与取值方法名，必须 QOverload 消歧
@@ -137,7 +137,8 @@ void RtspClient::connectToHost()
 {
     abortConnection();
     if (!m_url.isValid() || m_url.host().isEmpty()) {
-        emit failed(QStringLiteral("RTSP 地址无效：%1").arg(m_url.toString()));
+        emit failed(VideoFailure::Url,
+                    QStringLiteral("RTSP 地址无效：%1").arg(m_url.toString()));
         return;
     }
     advanceTo(Connecting);
@@ -200,11 +201,11 @@ void RtspClient::advanceTo(State next)
     emit stateChanged();
 }
 
-void RtspClient::finishFailure(const QString &message)
+void RtspClient::finishFailure(VideoFailure code, const QString &message)
 {
     emit logMessage(QStringLiteral("[RTSP] FAILED: %1").arg(message));
     abortConnection();
-    emit failed(message);
+    emit failed(code, message);
 }
 
 void RtspClient::startStepTimer()
@@ -216,7 +217,8 @@ void RtspClient::onStepTimeout()
 {
     if (m_state == Idle)
         return;
-    finishFailure(QStringLiteral("等待 %1 响应超时（%2ms）")
+    finishFailure(VideoFailure::Timeout,
+                  QStringLiteral("等待 %1 响应超时（%2ms）")
                       .arg(m_state == Connecting
                                ? QStringLiteral("TCP 连接")
                                : QStringLiteral("RTSP 指令"))
@@ -244,7 +246,8 @@ void RtspClient::onSocketError(QAbstractSocket::SocketError error)
         return; // disconnected 槽已处理
     if (m_state == Idle)
         return;
-    finishFailure(QStringLiteral("网络错误：%1").arg(m_socket->errorString()));
+    finishFailure(VideoFailure::Network,
+                  QStringLiteral("网络错误：%1").arg(m_socket->errorString()));
 }
 
 // ============ 请求构造 ============
@@ -433,7 +436,8 @@ void RtspClient::sendSetup()
     } else {
         const quint16 base = bindUdpPorts();
         if (base == 0) {
-            finishFailure(QStringLiteral("本地 UDP 端口绑定失败"));
+            finishFailure(VideoFailure::Network,
+                          QStringLiteral("本地 UDP 端口绑定失败"));
             return;
         }
         m_rtpLocalPort = base;
@@ -475,7 +479,8 @@ void RtspClient::onReadyRead()
     }
     if (m_rxBuffer.size() > 4 * 1024 * 1024) {
         // 服务器行为异常（无界头/超大 body），防内存失控
-        finishFailure(QStringLiteral("RTSP 接收缓冲异常膨胀，已断开"));
+        finishFailure(VideoFailure::Protocol,
+                      QStringLiteral("RTSP 接收缓冲异常膨胀，已断开"));
     }
 }
 
@@ -518,7 +523,8 @@ bool RtspClient::parseOneResponse()
                         .arg(QString::fromLatin1(resp.statusLine))
                         .arg(resp.cseq));
     if (resp.cseq != m_cseq && resp.code >= 200) {
-        finishFailure(QStringLiteral("CSeq 错位（期待 %1 收到 %2），服务器协议异常")
+        finishFailure(VideoFailure::Protocol,
+                      QStringLiteral("CSeq 错位（期待 %1 收到 %2），服务器协议异常")
                           .arg(m_cseq).arg(resp.cseq));
         return false;
     }
@@ -538,11 +544,18 @@ bool RtspClient::parseOneResponse()
         return true;
     }
     if (resp.code == 401) {
-        finishFailure(QStringLiteral("认证失败（401）"));
+        finishFailure(VideoFailure::Auth, QStringLiteral("认证失败（401）"));
         return false;
     }
     if (resp.code >= 400) {
-        finishFailure(QStringLiteral("服务器拒绝：%1").arg(
+        VideoFailure code = VideoFailure::Media;
+        if (resp.code == 403)
+            code = VideoFailure::Auth;
+        else if (resp.code == 404)
+            code = VideoFailure::NoVideo;
+        else if (resp.code >= 500)
+            code = VideoFailure::Network;
+        finishFailure(code, QStringLiteral("服务器拒绝：%1").arg(
                           QString::fromLatin1(resp.statusLine)));
         return false;
     }
@@ -612,7 +625,8 @@ RtspClient::HeadOutcome RtspClient::consumeResponseHead(Response *resp)
     if (resp->contentLength < 0) {
         // 恶意/畸形响应：负 Content-Length 会让 totalLen 回绕、缓冲原样
         // 保留，1xx 临时响应分支下就是解析死循环。防御性断开
-        finishFailure(QStringLiteral("RTSP 响应 Content-Length 非法，服务器协议异常"));
+        finishFailure(VideoFailure::Protocol,
+                      QStringLiteral("RTSP 响应 Content-Length 非法，服务器协议异常"));
         return HeadOutcome::Fatal;
     }
     const int totalLen = headerEnd + 4 + resp->contentLength;
@@ -643,7 +657,8 @@ void RtspClient::dispatchSuccessResponse(const Response &resp)
         m_baseUrl = m_url.toString();
         parseSdp(resp.body);
         if (m_tracks.isEmpty()) {
-            finishFailure(QStringLiteral("SDP 中没有任何媒体轨（m= 段）"));
+            finishFailure(VideoFailure::NoVideo,
+                          QStringLiteral("SDP 中没有任何媒体轨（m= 段）"));
             return;
         }
         emit sdpReady(m_tracks, m_baseUrl);

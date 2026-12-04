@@ -125,22 +125,24 @@ void SrtReceiver::run()
 
     AVFormatContext *ctx = nullptr;
     QString openError;
-    if (!openInput(buildFfmpegUrl(url), url, &ctx, &openError)) {
+    VideoFailure openCode = VideoFailure::Unknown;
+    if (!openInput(buildFfmpegUrl(url), url, &ctx, &openError, &openCode)) {
         m_running = false;
         // 空串 = 上下文分配失败（原有实现此处静默返回，不发失败信号）
         if (!m_stop && !openError.isEmpty())
-            emit failed(openError);
+            emit failed(openCode, openError);
         return;
     }
 
     int videoIndex = -1;
     int codecId = 0;
     QString probeError;
-    if (!probeStreams(ctx, &videoIndex, &codecId, &probeError)) {
+    VideoFailure probeCode = VideoFailure::Unknown;
+    if (!probeStreams(ctx, &videoIndex, &codecId, &probeError, &probeCode)) {
         avformat_close_input(&ctx);
         m_running = false;
         if (!m_stop)
-            emit failed(probeError);
+            emit failed(probeCode, probeError);
         return;
     }
 
@@ -149,10 +151,11 @@ void SrtReceiver::run()
     avformat_close_input(&ctx);
     m_running = false;
     if (!m_stop)
-        emit failed(QStringLiteral("SRT 流已断开"));
+        emit failed(VideoFailure::Media, QStringLiteral("SRT 流已断开"));
 #else
     m_running = false;
-    emit failed(QStringLiteral("解码库未启用：third_party/ffmpeg 缺失"));
+    emit failed(VideoFailure::Decoder,
+                QStringLiteral("解码库未启用：third_party/ffmpeg 缺失"));
 #endif
 }
 
@@ -198,7 +201,8 @@ QString SrtReceiver::buildFfmpegUrl(const QUrl &url) const
 }
 
 bool SrtReceiver::openInput(const QString &ffUrl, const QUrl &url,
-                            AVFormatContext **ctxOut, QString *error)
+                            AVFormatContext **ctxOut, QString *error,
+                            VideoFailure *code)
 {
     AVFormatContext *ctx = avformat_alloc_context();
     if (!ctx)
@@ -224,6 +228,8 @@ bool SrtReceiver::openInput(const QString &ffUrl, const QUrl &url,
     if (ret < 0) {
         if (error)
             *error = QStringLiteral("SRT 连接失败：%1").arg(srtAvErr(ret));
+        if (code)
+            *code = VideoFailure::Network;
         return false;
     }
     *ctxOut = ctx;
@@ -231,11 +237,14 @@ bool SrtReceiver::openInput(const QString &ffUrl, const QUrl &url,
 }
 
 bool SrtReceiver::probeStreams(AVFormatContext *ctx, int *videoIndex,
-                               int *codecIdOut, QString *error)
+                               int *codecIdOut, QString *error,
+                               VideoFailure *code)
 {
     if (avformat_find_stream_info(ctx, nullptr) < 0) {
         if (error)
             *error = QStringLiteral("SRT 流信息探测失败");
+        if (code)
+            *code = VideoFailure::Media;
         return false;
     }
     const int vidx = av_find_best_stream(ctx, AVMEDIA_TYPE_VIDEO, -1, -1,
@@ -243,6 +252,8 @@ bool SrtReceiver::probeStreams(AVFormatContext *ctx, int *videoIndex,
     if (vidx < 0) {
         if (error)
             *error = QStringLiteral("SRT 流中无视频轨");
+        if (code)
+            *code = VideoFailure::NoVideo;
         return false;
     }
 

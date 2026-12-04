@@ -1,5 +1,9 @@
 #include "tst_srtreceiver.h"
 
+#include "video/videofailure.h"
+
+Q_CONSTRUCTOR_FUNCTION(registerVideoFailureMetaType)
+
 #include "../src/video/srtreceiver.h"
 
 #include <QtTest>
@@ -22,7 +26,8 @@ void TestSrtReceiver::connectFailureReportsFailed()
     r.start(QUrl(QStringLiteral("srt://127.0.0.1:1/stream")));
     QTRY_VERIFY_WITH_TIMEOUT(failSpy.count() >= 1, 8000);
     r.stop();
-    QVERIFY(failSpy.first().at(0).toString().contains(QStringLiteral("SRT")));
+    QCOMPARE(failSpy.first().at(0).value<VideoFailure>(), VideoFailure::Network);
+    QVERIFY(failSpy.first().at(1).toString().contains(QStringLiteral("SRT")));
 }
 
 #endif // HAVE_FFMPEG
