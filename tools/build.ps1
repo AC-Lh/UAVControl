@@ -33,10 +33,14 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$QtBin    = 'D:\Qt\5.12.12\mingw73_64\bin'
-$MingwBin = 'D:\Qt\Tools\mingw730_64\bin'
+# E-2：工具链路径可用环境变量覆盖，默认保持本机原路径。
+# 新机器/CI 只需设置 PLANMAP_QT_BIN、PLANMAP_MINGW_BIN，不再改脚本。
+$QtBin = $env:PLANMAP_QT_BIN
+if (-not $QtBin) { $QtBin = 'D:\Qt\5.12.12\mingw73_64\bin' }
+$MingwBin = $env:PLANMAP_MINGW_BIN
+if (-not $MingwBin) { $MingwBin = 'D:\Qt\Tools\mingw730_64\bin' }
 foreach ($p in @($MingwBin, $QtBin)) {
-    if (-not (Test-Path -LiteralPath $p)) { throw "缺少工具链目录：$p" }
+    if (-not (Test-Path -LiteralPath $p)) { throw "缺少工具链目录：$p（可用 PLANMAP_QT_BIN / PLANMAP_MINGW_BIN 覆盖）" }
 }
 $env:PATH = "$MingwBin;$QtBin;$env:PATH"
 
