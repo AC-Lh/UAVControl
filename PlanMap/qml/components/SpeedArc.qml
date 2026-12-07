@@ -24,6 +24,7 @@ Item {
     property string title: "地速"
     property string semanticName: "地速"
     property color arcColor: Theme.warning
+    property bool showHeader: true  // 顶部注记；false 时交给外层标题行显示
 
     implicitWidth: 144
     implicitHeight: 130
@@ -31,7 +32,10 @@ Item {
     // ---- 几何：圆心贴底部读数区上缘，半径取宽/高较小者；宽度侧留 18px
     // 给两端的刻度数字（0/30 不压弧端）----
     readonly property real _readoutH: Theme.fontRingValue + 8
-    readonly property real _R: Math.max(20, Math.min(width / 2 - 18, height - _readoutH - 12))
+    // 顶部注记预留高度：注记显示时（showHeader）留出一个注记字高，
+    // 否则矮表/大字号档弧顶与文字重叠；注记移出（false）后仅留最小空隙。
+    readonly property real _topH: root.showHeader ? Theme.fontGaugeTick + 8 : 4
+    readonly property real _R: Math.max(20, Math.min(width / 2 - 18, height - _readoutH - _topH))
     readonly property real _cx: width / 2
     readonly property real _cy: height - _readoutH
     readonly property int _steps: Math.max(1, Math.round(maxValue / tickInterval))
@@ -59,6 +63,7 @@ Item {
 
     // ---- 顶部注记：标题 + 单位；无效态在单位位报"等待数据"（单份提示）----
     Text {
+        visible: root.showHeader
         anchors.horizontalCenter: parent.horizontalCenter
         y: 0
         text: root.title + (root.unit !== "" ? " · " + root.unit : "")

@@ -1552,6 +1552,8 @@ Rectangle {
                                               || videoPresetBox.currentIndex < 0)
                                              ? "预设" : videoPresetBox.currentText
                                 Layout.preferredWidth: Math.round(120 * Theme.screenScale)
+                                showItemDelete: true
+                                showAddFooter: true
                                 onActivated: {
                                     var p = videoPresets[index]
                                     if (!p) return
@@ -1560,6 +1562,21 @@ Rectangle {
                                     if (p.url && p.url.toLowerCase().indexOf("srt://") === 0)
                                         videoTransportBox.currentIndex = 2
                                     videoHint.text = ""
+                                }
+                                onItemDeleteRequested: {
+                                    var idx = index
+                                    if (idx < 0 || idx >= videoPresets.length) return
+                                    if (!saveVideoPresets) return
+                                    var list = []
+                                    for (var i = 0; i < videoPresets.length; ++i) {
+                                        if (i !== idx) list.push(videoPresets[i])
+                                    }
+                                    saveVideoPresets(list)
+                                    videoPresetBox.currentIndex = -1
+                                }
+                                onAddRequested: {
+                                    videoPresetNewNameField.text = ""
+                                    videoPresetNewNameDialog.open()
                                 }
                             }
                         }
@@ -1689,95 +1706,6 @@ Rectangle {
                             text: "控制地址随「设备地址」自动生成（固定 8765）。视觉降落/返航入槽的"
                                   + "阶段、用码与入槽结论在主界面「控制 → 飞行状态」显示，任务开关在"
                                   + "「控制操作」。图传地址另填（SRT/RTSP 各自独立）。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                    }
-
-                    // ---- 地址预设（次任务：命名保存 / 快速填充 / 删除）----
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.spaceSM
-
-                        Text { text: "地址预设"; font.pixelSize: Theme.fontHeading; font.bold: true
-                               color: Theme.textPrimary }
-                        Text {
-                            text: "预设已并入上方「流地址」行右侧下拉：选中即填充地址（{host} 自动展开为设备地址）。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            Text { text: "保存预设"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            ThemeField {
-                                id: presetNameInput
-                                Layout.preferredWidth: Math.round(150 * Theme.screenScale)
-                                placeholderText: "预设名称"
-                            }
-                            ActionButton {
-                                text: "存为预设"
-                                implicitHeight: Math.round(30 * Theme.screenScale)
-                                font.pixelSize: Theme.fontBody
-                                Layout.preferredWidth: Math.round(88 * Theme.screenScale)
-                                baseColor: Theme.accentDeep
-                                pressedColor: Theme.accent
-                                onClicked: {
-                                    var check = VideoSource.validate(videoUrlInput.text)
-                                    if (!check.ok) {
-                                        videoHint.text = check.error
-                                        return
-                                    }
-                                    var host = (store && store.deviceHost) ? store.deviceHost : ""
-                                    // 保存时把设备 IP 压回 {host} 模板，换 IP 不失效
-                                    const url = VideoSource.compact(check.url, host)
-                                    const name = presetNameInput.text.trim()
-                                    if (name === "") {
-                                        videoHint.text = "请输入预设名称"
-                                        return
-                                    }
-                                    if (!saveVideoPresets) return
-                                    // 同名覆盖、异名追加（覆盖项移到末尾）
-                                    var list = []
-                                    for (var i = 0; i < videoPresets.length; ++i) {
-                                        if (videoPresets[i].name !== name)
-                                            list.push(videoPresets[i])
-                                    }
-                                    list.push({ name: name, url: url })
-                                    saveVideoPresets(list)
-                                    videoHint.text = ""
-                                    presetNameInput.text = ""
-                                    videoPresetBox.currentIndex = list.length - 1
-                                }
-                            }
-                            ActionButton {
-                                text: "删除"
-                                implicitHeight: Math.round(30 * Theme.screenScale)
-                                font.pixelSize: Theme.fontBody
-                                Layout.preferredWidth: Math.round(88 * Theme.screenScale)
-                                enabled: videoPresetBox.currentIndex >= 0
-                                baseColor: Theme.dangerDeep
-                                pressedColor: Theme.dangerDeepPressed
-                                onClicked: {
-                                    const idx = videoPresetBox.currentIndex
-                                    if (idx < 0 || idx >= videoPresets.length) return
-                                    if (!saveVideoPresets) return
-                                    var list = []
-                                    for (var i = 0; i < videoPresets.length; ++i) {
-                                        if (i !== idx) list.push(videoPresets[i])
-                                    }
-                                    saveVideoPresets(list)
-                                    videoPresetBox.currentIndex = -1
-                                }
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
-                        Text {
-                            text: "选中预设仅填充地址，连接仍需点击「连接」；同名保存会覆盖旧条目并移到末尾。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -3190,5 +3118,81 @@ Rectangle {
                 exportDiagnostics: root.exportDiagnostics
             }
         }
+    }
+
+    // 新设预设对话框（2026-12-07）：视频区下拉底部「＋」点击后弹出，
+    // 名称 + 「流地址」栏当前值组合保存（与「地址预设」区块同口径）。
+    Dialog {
+        id: videoPresetNewNameDialog
+        title: "新设预设"
+        modal: true
+        x: Math.round((parent.width - width) / 2)
+        y: Math.round((parent.height - height) / 2)
+        width: Math.round(360 * Theme.screenScale)
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceSM
+            Text {
+                text: "地址将使用「流地址」栏当前值："
+                      + (videoUrlInput.text.trim() !== "" ? videoUrlInput.text : "（空）")
+                font.pixelSize: Theme.fontLabel
+                color: Theme.textSecondary
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            ThemeField {
+                id: videoPresetNewNameField
+                Layout.fillWidth: true
+                placeholderText: "预设名称"
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSM
+                Item { Layout.fillWidth: true }
+                ActionButton {
+                    text: "取消"
+                    implicitHeight: Math.round(30 * Theme.screenScale)
+                    font.pixelSize: Theme.fontBody
+                    baseColor: Theme.surfacePressed
+                    pressedColor: Theme.surfaceRaised
+                    onClicked: videoPresetNewNameDialog.close()
+                }
+                ActionButton {
+                    text: "保存"
+                    implicitHeight: Math.round(30 * Theme.screenScale)
+                    font.pixelSize: Theme.fontBody
+                    baseColor: Theme.accentDeep
+                    pressedColor: Theme.accent
+                    onClicked: root.saveNewPreset()
+                }
+            }
+        }
+    }
+
+    // 新增预设（与「地址预设」区块保存口径一致）：校验 → 压回 {host} →
+    // 同名覆盖/异名追加 → 落盘。
+    function saveNewPreset() {
+        var name = videoPresetNewNameField.text.trim()
+        if (name === "") {
+            videoHint.text = "请输入预设名称"
+            return
+        }
+        var check = VideoSource.validate(videoUrlInput.text)
+        if (!check.ok) {
+            videoHint.text = check.error
+            return
+        }
+        var host = (store && store.deviceHost) ? store.deviceHost : ""
+        var url = VideoSource.compact(check.url, host)
+        if (!saveVideoPresets) return
+        var list = []
+        for (var i = 0; i < videoPresets.length; ++i) {
+            if (videoPresets[i].name !== name) list.push(videoPresets[i])
+        }
+        list.push({ name: name, url: url })
+        saveVideoPresets(list)
+        videoHint.text = ""
+        videoPresetNewNameDialog.close()
     }
 }

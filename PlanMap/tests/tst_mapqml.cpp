@@ -1997,14 +1997,15 @@ void TestMapQml::p1SafetyPresentationContractIsPresent()
         QStringLiteral(":/qml/components/GpsStatusBadge.qml"));
     QVERIFY(gpsBadge.contains(QStringLiteral("Theme.gpsFixLabel(valid, fixType)")));
     QVERIFY(gpsBadge.contains(QStringLiteral("Theme.gpsFixColor(valid, fixType)")));
-    // 全屏时视频左上角标让位（防重叠，PRODUCT.md 无重叠约束）；
-    // 有流后"图传"角标也隐藏——画面本身即身份（P-distill 减法）。
-    // 停靠右栏普通态角标也隐藏——图传状态/连接入口上移到顶栏
-    //（2026-10-21 迁入顶栏），此处只服务悬浮/互换态（不重复显示）。
-    // 断言随 main.qml 实际缩进层级更新（critique 全量 UI 改造时同步）
-    QVERIFY(source.contains(QStringLiteral("id: videoHintBox\n"
-                                           "                visible: (root.videoFloating || root.contentSwapped)\n"
-                                           "                         && !root.videoFullscreen && !videoStream.streaming")));
+    // 视频左上角标精简（2026-12-07 界面优化）：删除"图传"占位角标，
+    // "未连接"状态标签改为仅在连接失败时显示（保留失败诊断入口），
+    // 正常未连接/已连接时左上角仅剩"图传源"预设快切。
+    QVERIFY2(!source.contains(QStringLiteral("id: videoHintBox")),
+             "videoHintBox 占位角标已删除，不得复活");
+    QVERIFY(source.contains(QStringLiteral(
+        "visible: !videoStream.streaming\n"
+        "                         && videoStream.failureKind !== \"none\"\n"
+        "                         && !root.videoFullscreen")));
     // 视频叠层 chip 用固定暗玻璃组（overlayDark/overlayBorder/overlayText/
     // overlayForeground，不随主题翻转）——随主题的 overlay 在浅色主题是白玻璃，
     // 压视频区浅灰底上白字直接消失；状态 chip 描边承载连接态（success/中性），

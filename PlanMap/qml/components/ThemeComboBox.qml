@@ -18,6 +18,14 @@ ComboBox {
     font.pixelSize: Theme.fontBody
     hoverEnabled: true
 
+    // 可选：下拉每行显示 ×（删除）、底部显示 +（新增）。默认关闭，
+    // 仅需增删管理的下拉（如图传预设）开启，其余保持纯选择。
+    property bool showItemDelete: false
+    property bool showAddFooter: false
+    property string addFooterText: "＋ 新设预设"
+    signal itemDeleteRequested(int index)
+    signal addRequested()
+
     background: Rectangle {
         color: Theme.fieldBg
         radius: Theme.radiusControl
@@ -68,18 +76,39 @@ ComboBox {
             color: control.currentIndex === index ? Theme.accent : Theme.textPrimary
             font.pixelSize: Theme.fontBody
             verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
+            rightPadding: control.showItemDelete ? 24 : 0
         }
         background: Rectangle {
             radius: Theme.radiusControl
             color: (comboItem.hovered || comboItem.highlighted)
                    ? Theme.surfaceRaised : "transparent"
         }
+        // × 删除（可选）：悬停该行时出现，点击不触发选择
+        Item {
+            visible: control.showItemDelete && comboItem.hovered
+            anchors.right: parent.right
+            anchors.rightMargin: Theme.spaceSM
+            anchors.verticalCenter: parent.verticalCenter
+            width: 18; height: 18
+            Text {
+                anchors.centerIn: parent
+                text: "×"
+                font.pixelSize: Theme.fontBody
+                color: comboDelArea.containsMouse ? Theme.danger : Theme.textSoft
+            }
+            MouseArea {
+                id: comboDelArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: control.itemDeleteRequested(index)
+            }
+        }
     }
 
     popup: Popup {
         y: control.height + 2
-        width: control.width
+        width: Math.max(control.width, Math.round(240 * Theme.screenScale))
         padding: 4
 
         background: Rectangle {
@@ -98,6 +127,33 @@ ComboBox {
             spacing: Theme.spaceTight
             boundsBehavior: Flickable.StopAtBounds
             ScrollIndicator.vertical: ScrollIndicator { }
+            // 底部 + 新增（可选）：点击发出 addRequested，由调用方实现
+            footer: Item {
+                visible: control.showAddFooter
+                width: ListView.view ? ListView.view.width : 0
+                height: visible ? Math.round(30 * Theme.screenScale) : 0
+                Rectangle {
+                    anchors.fill: parent
+                    radius: Theme.radiusControl
+                    color: comboAddArea.containsMouse
+                           ? Theme.surfaceRaised : "transparent"
+                    border.width: 1
+                    border.color: Theme.border
+                }
+                Text {
+                    anchors.centerIn: parent
+                    text: control.addFooterText
+                    font.pixelSize: Theme.fontBody
+                    color: Theme.accent
+                }
+                MouseArea {
+                    id: comboAddArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: control.addRequested()
+                }
+            }
         }
     }
 }

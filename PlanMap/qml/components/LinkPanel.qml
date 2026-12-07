@@ -142,6 +142,7 @@ ColumnLayout {
     readonly property int remotePct: pct(remoteRssiRaw)
 
     spacing: Theme.spaceMD
+    Layout.fillHeight: true
 
     // ---- 头部：链路状态行（圆点 + 状态文案双编码）----
     RowLayout {
@@ -417,6 +418,7 @@ ColumnLayout {
     // RADIO_STATUS 缺失时（IP 电台常见）由本区承担链路可观测性。
     GridLayout {
         Layout.fillWidth: true
+        Layout.fillHeight: true
         // 窄栏（<460）改用下方单卡摘要，避免两卡竖排被视口裁切
         visible: root.width >= 460
         columns: width >= 460 ? 2 : 1
@@ -425,45 +427,38 @@ ColumnLayout {
 
         // ---- MAVLink 链路 ----
         StatCard {
-            Layout.preferredHeight: 168
+            Layout.fillHeight: true
+            Layout.minimumHeight: 168
             title: "MAVLink 链路"
             headerRight: root.linkStateText
             headerRightColor: root.linkUp ? Theme.success : Theme.warning
 
-            StatRow { label: "对端"; value: root.linkField("peerText", "—") }
-            StatRow { label: "收包"; value: String(root.linkField("packetsReceived", 0)) }
-            StatRow { label: "拒包"; value: String(root.linkField("packetsRejected", 0)) }
-            StatRow { label: "丢包"; value: String(root.linkField("packetsDropped", 0)) }
+            StatRow { Layout.fillHeight: true; label: "对端"; value: root.linkField("peerText", "—") }
+            StatRow { Layout.fillHeight: true; label: "收包"; value: String(root.linkField("packetsReceived", 0)) }
+            StatRow { Layout.fillHeight: true; label: "拒包"; value: String(root.linkField("packetsRejected", 0)) }
+            StatRow { Layout.fillHeight: true; label: "丢包"; value: String(root.linkField("packetsDropped", 0)) }
             StatRow {
+                Layout.fillHeight: true
                 label: "延迟"
                 value: root.mavlinkRttMs >= 0 ? root.mavlinkRttMs + " ms" : "—"
             }
-            Item { Layout.fillHeight: true }
         }
 
         // ---- 图传链路 ----
         StatCard {
-            Layout.preferredHeight: 168
+            Layout.fillHeight: true
+            Layout.minimumHeight: 168
             title: "图传链路"
             headerRight: root.videoStreaming
                         ? "已连接"
                         : (root.videoStatus !== "" ? root.videoStatus : "未连接")
             headerRightColor: root.videoStreaming ? Theme.success : Theme.textSecondary
 
-            Text {
-                text: root.videoUrl !== "" ? root.videoUrl : "—"
-                font.pixelSize: Theme.fontCaption
-                font.family: Theme.fontFamilyMono
-                color: Theme.textSecondary
-                elide: Text.ElideMiddle
-                Layout.fillWidth: true
-            }
-            StatRow { label: "码率"; value: root.videoRateText() }
-            StatRow { label: "解码"; value: root.videoFpsText() }
-            StatRow { label: "丢包"; value: root.videoLossText() }
-            StatRow { label: "抖动"; value: root.videoJitterText() }
-            StatRow { label: "延迟"; value: root.videoLatencyText() }
-            Item { Layout.fillHeight: true }
+            StatRow { Layout.fillHeight: true; label: "码率"; value: root.videoRateText() }
+            StatRow { Layout.fillHeight: true; label: "解码"; value: root.videoFpsText() }
+            StatRow { Layout.fillHeight: true; label: "丢包"; value: root.videoLossText() }
+            StatRow { Layout.fillHeight: true; label: "抖动"; value: root.videoJitterText() }
+            StatRow { Layout.fillHeight: true; label: "延迟"; value: root.videoLatencyText() }
         }
     }
 

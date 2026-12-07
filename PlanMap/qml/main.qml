@@ -3409,14 +3409,11 @@ ApplicationWindow {
             // 同一教训（见 leftPanel 注释）。
             readonly property real colAvailH: root.height - 32
 
-            // 第二行最小生存高（2026-11-18 溢出修复）：页签内容视口必须
-            // 容下动力/链路两页的最高需求——动力页 PACK 头 ~20 + 间距 12
-            // + 电机卡 222 = 254；链路页头部 ~20 + 12 + 信号卡 232 = 264，
-            // 头部行高随字体缩放（125% 时 ~23）再加余量 → 内容区 272，
-            // 加内容卡上下边距 spaceSM×2 = 288。第三行内容暴涨（连接后
-            // 操作受限/statustext/着陆卡）时优先压第三行——controlFlick
-            // 滚动兜底可达，第二行信息直览不裁切（去滚动语义）。
-            readonly property real midRowMinH: 288
+            // 第二行最小生存高（2026-12-07 用户要求控制区免滚动，降至内容卡
+            // minimumHeight=200）：页签内容视口可收缩到 200（详情/动力/链路
+            // 卡内容不足时"裁底"而非滚动，见 detailPages 注释）。第三行控制
+            // 区优先完整直览，第二行信息在矮窗时收缩裁底承担。
+            readonly property real midRowMinH: 200
 
             // ---- 第一行：图传视频（左）| 主飞行显示 PFD（右）----
             // 2026-11-17 三行改版（用户需求）：右栏收拢为三行——第一行
@@ -4422,19 +4419,33 @@ ApplicationWindow {
                                 anchors.margins: Theme.spaceSM
                                 spacing: Theme.spaceXS
 
-                                Text {
-                                    text: "关键遥测"
-                                    font.pixelSize: Theme.fontGaugeTick
-                                    font.bold: true
-                                    color: Theme.gaugeTickSec
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spaceXS
+                                    Text {
+                                        text: "关键遥测"
+                                        font.pixelSize: Theme.fontGaugeTick
+                                        font.bold: true
+                                        color: Theme.gaugeTickSec
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    // 顶部注记上移到标题行（与刻度数字分离，避免重叠）
+                                    Text {
+                                        text: gsArc.title + (gsArc.unit !== "" ? " · " + gsArc.unit : "")
+                                              + (gsArc.valid ? "" : " · 等待数据")
+                                        font.pixelSize: Theme.fontGaugeTick
+                                        color: Theme.gaugeTickSec
+                                    }
                                 }
 
                                 // 地速半圆表（0~30 m/s 量程，与 ASPD 竖条同量程）
                                 SpeedArc {
+                                    id: gsArc
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
                                     title: "地速"
                                     semanticName: "地速"
+                                    showHeader: false
                                     maxValue: 30
                                     tickInterval: 10
                                     arcColor: Theme.warning
@@ -4661,22 +4672,13 @@ ApplicationWindow {
                 // 信息/操作分栏判据（2026-11-27）：低于 720 两栏会被状态
                 // 文字（飞控消息/反馈）挤成锯齿，改上下排列。
                 readonly property bool splitWide: width >= 720
-                // 行高由内容驱动，上限按可用高度的 52%（2026-11-18 三次
-                // 修复）：42% 在 1048 可用高下只有 440，而控制区内容会随
-                // 飞行状态动态增长——连接后出现「操作受限」摘要行、飞控
-                // statustext 行，低空再叠加着陆监控卡（+120），42% 上限
-                // 一超就要滑动（用户实测仍在滚）。52% 把基础档全部与
-                // 常见动态行兜住；极端叠加（着陆卡 + 全部状态行）仍由
-                // controlFlick 兜底滚动，不裁切（安全信息优先可达）。
+                // 行高由内容驱动（2026-12-07 用户要求控制区免滚动）：去掉
+                // 百分比上限，完全按内容高度，仅受"给第二行留出 midRowMinH
+                // 生存高"的第三约束限制——控制区基础档与常见动态行完整直览
+                // 不再滚动；空间不足时由第二行收缩裁底承担。
                 Layout.preferredHeight: Math.min(
                     Math.max(150, Math.round(controlFlick.contentHeight) + Theme.spaceSM * 2),
-                    rightPanel.colAvailH * 0.52,
-                    // 溢出修复上限（2026-11-18）：给第二行留出 midRowMinH
-                    // 生存高（动力 254 / 链路 264 页需求 + 内容卡边距），本行
-                    // 装不下的部分走 controlFlick 滚动兜底——第二行信息区
-                    // 优先直览不裁切，安全操作仍可达。
-                    // S-40：预算不足时不再被 Math.max(180) 抬回 180 并把缺口
-                    // 转嫁给第二行，改为保底 150（控制按钮仍可达）
+                    // 保底 150（控制按钮仍可达）；第三约束给第二行留 midRowMinH
                     Math.max(150, rightPanel.colAvailH - rightTopArea.row1H
                         - Theme.densityGap(Theme.spaceXL) * 2 - rightPanel.midRowMinH))
                 // 显式最小高（S-40）：原先只有 preferred，矮窗会被压到 ~105
@@ -7156,29 +7158,17 @@ ApplicationWindow {
             anchors.margins: Theme.spaceXS
             spacing: Theme.spaceXS
 
-            // 停靠右栏普通态由顶栏图传组承担（2026-10-21 迁入顶栏），
-            // 此处只服务悬浮/互换两态，避免同屏两份。
             // 固定暗玻璃组（overlayDark/overlayBorder/overlayForeground/
             // overlayText，不随主题翻转——AGENTS 视频叠层约定）：随主题的
             // overlay 在浅色主题是白玻璃，压视频区浅灰底上白字直接消失。
             // radius 与顶栏状态 chip 同语义对齐为 4。
             Rectangle {
-                id: videoHintBox
-                visible: (root.videoFloating || root.contentSwapped)
-                         && !root.videoFullscreen && !videoStream.streaming
-                width: videoHint.width + 12; height: videoHint.height + 6
-                radius: 4; color: Theme.overlayDark
-                border.width: 1; border.color: Theme.overlayBorder
-                Text { id: videoHint; anchors.centerIn: parent
-                       text: "图传"; font.pixelSize: Theme.fontBody; color: Theme.overlayForeground }
-            }
-            Rectangle {
                 id: videoStatusBox
-                // 失败态在停靠普通栏也显示：否则用户只看到空占位，
-                // 不知道是"没配"还是"配了连不上"（ER-02）
-                visible: ((root.videoFloating || root.contentSwapped)
-                          || (!videoStream.streaming
-                              && videoStream.failureKind !== "none"))
+                // 仅连接失败时显示（保留失败诊断入口）：正常未连接/已连接
+                // 不再显示状态标签——画面中央空态文字已提示"未接入"，角标
+                // 冗余（2026-12-07 界面优化）。
+                visible: !videoStream.streaming
+                         && videoStream.failureKind !== "none"
                          && !root.videoFullscreen
                 width: videoStatusText.width + 12; height: videoStatusText.height + 6
                 radius: 4; color: Theme.overlayDark
@@ -7939,7 +7929,7 @@ ApplicationWindow {
     // 放大看态势，恰恰丢掉安全信息，这是评审点名的 P1。
     // 本条挂到 leftPanel（全屏时地图/视频都独占 leftPanel），左上角是
     // 唯一空位：地图工具列在右上、HUD 航向窗在顶部居中、视频连接钮在
-    // 右上（videoHintBox/statusBox 全屏时已隐藏让位）。承载全屏期间的
+    // 右上（statusBox 全屏时已隐藏让位）。承载全屏期间的
     // 最低安全集：告警状态 + 解锁状态 + 解锁/上锁按钮，全部复用右栏
     // 同一数据源与门禁链路，不做第二份逻辑。
     // 暗玻璃底 = 与地图工具/HUD 角标同一套压影像惯例（overlayDark，
