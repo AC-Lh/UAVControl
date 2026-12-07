@@ -27,6 +27,8 @@ export DISPLAY=:0
 # 关键：WSLg 默认用 llvmpipe 软件渲染（CPU 跑 3D，非常卡）
 # 指定 d3d12 后走 Windows 的 D3D12 -> Radeon 核显硬件加速
 export GALLIUM_DRIVER=d3d12
+# ArduPilot 依赖装在 venv（install-prereqs 拒绝 root），统一用 venv 的 python/mavproxy
+export PATH="/home/uav/venv-ardupilot/bin:$PATH"
 
 # ---------- 1. Gazebo ----------
 echo "[1/3] 启动 Gazebo ($WORLD)..."
