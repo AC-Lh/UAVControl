@@ -3,28 +3,24 @@
 
 变更记录：
   v3.1 2026-12-03 资源档与健壮性（PERF-02/03/06、ARCH-03/04/05/06/07/08、QUAL-07）：
-      - 路B 可按需暂停：地面 `/watch` 心跳（2s 窗口）+ `/stream` 在连才发；
-        默认 `UAV_B_ON_DEMAND=0` 保持现状（第三方 RTSP 观众不会被误停）。
       - 动态检测档：无 tag 20Hz / 有 tag 30Hz；>75°C 降一档并 STATUSTEXT；
         末端（<5m 或 Mission 下降/着陆）禁止降档。
       - `/profile?value=task|observe|vision` 资源档端点（`/mode` 保持兼容）。
       - 发送线程外层 5s 重试（IP 变化/OSError 重建 socket，线程不退出）；
-        H264 编码器 30s 重试，连续失败降级只发路B。
+        H264 编码器 30s 重试，连续失败降级为仅 HTTP /stream。
       - 8765/8000 可选 IP 白名单与 token；任务期 RC 接管检测并暂停视觉控制。
       - 日志行加 monotonic 时间戳；采集/端点共用 `process_frame()` 与路由字典。
       - 模块导入不再强依赖 picamera2/fcntl（开发机/单测可 import）。
-  v3 2026-11-27 双路图传：
+      - 2026-12-07：B 路组播与 /watch 按需门禁已彻底删除（单路带框流形态）。
+  v3 2026-11-27 双路图传（B 路已于 2026-12-07 退役，仅 A 路 + HTTP /stream）：
       - 主码流改为 YUV420（H264Encoder 硬编只接受 YUV420），OpenCV 侧每帧
         用 COLOR_YUV2BGR_I420 转 BGR 后再做检测/标注，检测行为不变。
-      - 本进程独占摄像头（picamera2），同时输出两路 UDP 组播：
-          路A：原始画面 H.264 硬编码 → 225.0.0.22:7008（一帧一报文，Annex B）
-          路B：带识别标注画面 MJPEG  → 225.0.0.23:7009（一帧一报文，限帧 ~15fps）
+      - 本进程独占摄像头（picamera2），输出一路 UDP 组播与 HTTP 兜底：
+          路A：带检测框的 H.264 硬编码 → 239.255.42.22:57008（一帧一报文，Annex B）
+          /stream：按需 MJPEG（HTTP 单播，供调试与本机 SRT relay）
       - 路A 用 picamera2 自带 H264Encoder（只占一路硬件编码会话），
-        Annex-B 字节经 NALU 重帧（与 send_h264_udp.py 完全同构）后逐帧发送；
-        路B 复用 /stream 已编码的标注 JPEG，采样限帧后直接逐帧发送。
-      - 两路的 UDP 报文粒度与地面 srt_fdt / srt_server 协议栈完全兼容
-        （该协议栈 codec 无关，只搬字节，故 H.264 与 MJPEG 都能透明穿过）。
-      - 编码器启动失败做成非致命：仅路A 不可用，检测/路B/HTTP 继续。
+        Annex-B 字节经 NALU 重帧（与 send_h264_udp.py 完全同构）后逐帧发送。
+      - 编码器启动失败做成非致命：仅路A 不可用，检测/HTTP 继续。
       - 相机异常看门狗（自动释放重建）保留；重建时编码器随之重启。
   v2 2026-11-13 结构性加固：
       - 共享状态统一收进 STATE 字典：只做 STATE["k"]=v 原地更新，
@@ -43,23 +39,19 @@
   GET /mode?value=vision     切识别模式（兼容旧地面站）
   GET /mode?value=observe    切观测模式
   GET|POST /profile?value=task|observe|vision   资源档（task=vision）
-  GET /watch                 观众心跳（选中 B 预设时周期上报；配合 UAV_B_ON_DEMAND）
   GET /health                存活探针
   TCP 8765                   视觉伴飞控制通道（START/RETURN/ABORT/STATUS
                              + PHASE/DONE/RC_TAKEOVER，协议与 sim/vision_service.py 一致）
 
 双路图传环境变量（可选，默认已与地面端匹配，一般无需改）：
   UAV_IFACE      推流出口网卡        默认 eth0
-  UAV_A_GROUP    路A 组播地址        默认 225.0.0.22
-  UAV_A_PORT     路A 端口            默认 7008
-  UAV_B_GROUP    路B 组播地址        默认 225.0.0.23
-  UAV_B_PORT     路B 端口            默认 7009
+  UAV_A_GROUP    路A 组播地址        默认 239.255.42.22（RFC 2365 本地作用域）
+  UAV_A_PORT     路A 端口            默认 57008（IANA 动态/私有段）
   UAV_A_BITRATE  路A H.264 码率 bps  默认 1000000
-  UAV_A_FPS      路A H.264 标称帧率  默认 25（只写 SPS timing，不改采集帧率）
-  UAV_B_FPS      路B 发送帧率        默认 15（实际受 UAV_JPEG_FPS 上限约束）
+  UAV_A_FPS      路A 输入/标称帧率   默认 51（必须与实际采集一致，否则码率翻倍）
   UAV_ENABLE_A   路A 总开关          默认 1（0 = 不启动编码器与发送线程）
   UAV_DETECT_HZ  固定检测档 Hz       未设=按 IDLE/TAG 动态切档（见下）
-  UAV_JPEG_FPS   标注/JPEG 上限帧率  默认 15（只在路B 或 /stream 有人看时编码）
+  UAV_JPEG_FPS   标注/JPEG 上限帧率  默认 15（只在 /stream 有人看时编码）
   UAV_JPEG_QUALITY 标注 JPEG 质量    默认 70（1–100，越低带宽越小）
   UAV_OBSERVE_JPEG_FPS observe 档上限 默认 5（观测模式无人看时不占满链路）
   UAV_TAG_SIZE        单码黑框边长 m       默认 0.18925（现有测试码）
@@ -73,7 +65,6 @@
   UAV_TIME_PORT       精确延迟时钟服务端口  默认 8770（0=禁用）
 
 资源档 / 健壮性环境变量（默认值保持现状，按需开启）：
-  UAV_B_ON_DEMAND        路B 按需发送        默认 0（1=仅 /watch 2s 内或 /stream 在连时发）
   UAV_DETECT_HZ_IDLE     无 tag 检测档 Hz    默认 20（红线：不低于 20）
   UAV_DETECT_HZ_TAG      有 tag 检测档 Hz    默认 30
   UAV_DETECT_HZ          固定检测档 Hz       未设=按 IDLE/TAG 切档；设置=固定（兼容旧配置）
@@ -99,6 +90,11 @@ import socket
 import struct
 import subprocess
 import threading
+import collections
+
+from vision_cameras import (
+    CameraError, CameraFactory, CameraProfile)
+
 import cv2
 import numpy as np
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -225,20 +221,17 @@ except Exception as e:
 
 
 # ============================================================
-# 双路图传：路A (H.264 原始) / 路B (MJPEG 标注)
+# 单路带框主图传（2026-12-07：A/B 合并，B 路组播已退役）
+# 地址标准：RFC 2365 本地管理作用域 239.255.0.0/16，项目块
+# 239.255.42.0/24；端口取 IANA 动态/私有段 49152-65535。
 # ============================================================
 STREAM_IFACE   = os.environ.get("UAV_IFACE", "eth0")
-STREAM_A_GROUP = os.environ.get("UAV_A_GROUP", "225.0.0.22")
-STREAM_A_PORT  = int(os.environ.get("UAV_A_PORT", "7008"))
-STREAM_B_GROUP = os.environ.get("UAV_B_GROUP", "225.0.0.23")
-STREAM_B_PORT  = int(os.environ.get("UAV_B_PORT", "7009"))
+STREAM_A_GROUP = os.environ.get("UAV_A_GROUP", "239.255.42.22")
+STREAM_A_PORT  = int(os.environ.get("UAV_A_PORT", "57008"))
 STREAM_A_BITRATE = int(os.environ.get("UAV_A_BITRATE", "1000000"))
-STREAM_A_FPS   = float(os.environ.get("UAV_A_FPS", "25"))
-STREAM_B_FPS   = float(os.environ.get("UAV_B_FPS", "15"))
+STREAM_A_FPS   = float(os.environ.get("UAV_A_FPS", "51"))
 # ---- CPU 降占用（2026-12-03）----
-# 检测与标注/JPEG 都按需限频：地面控制拍 80–100ms，25Hz 已是 2 倍余量；
-# 标注/JPEG 是给人看的，15fps 足够。无人看 /stream 且路B 关闭时完全跳过
-# annotate + imencode（每帧约 7ms×50fps 的固定开销）。
+# 检测与 JPEG 按需限频：/stream 仅在有 HTTP 观众或本机 relay 时编码。
 # PERF-03：检测档按"最近是否有 tag"切档（无 tag IDLE / 有 tag TAG），
 # 过温降一档；末端禁止降档。UAV_DETECT_HZ 若显式设置则固定该档（兼容旧配置/回滚）。
 DETECT_HZ_FLOOR = 20.0            # 红线：检测不低于 20 Hz
@@ -257,25 +250,27 @@ OBSERVE_JPEG_MIN_DT = (1.0 / OBSERVE_JPEG_FPS if OBSERVE_JPEG_FPS > 0
                        else JPEG_MIN_DT)
 RAW_MIN_DT = 0.1              # /raw 编码上限 10fps
 RAW_JPEG_QUALITY = 60         # /raw 画质（对机位/排障用）
-# PERF-02：路B 按需发送。默认 0=保持现状（无人看也持续发），
-# 1=仅"最近 2s 有 /watch"或"/stream 有客户端"时发（第三方 RTSP 观众不受 /watch 影响）。
-B_ON_DEMAND = os.environ.get("UAV_B_ON_DEMAND", "0").strip().lower() \
-    not in ("0", "false", "no", "off")
-WATCH_GRACE_S = 2.0           # /watch 心跳有效期
-# A 路关键帧间隔固定 0.3s：iperiod 由标称帧率反算（25fps → 8）。
+# A 路关键帧间隔固定 0.3s：iperiod 由实际帧率反算（51fps → 15）。
 A_IPERIOD = max(1, int(round(0.3 * STREAM_A_FPS))) if STREAM_A_FPS > 0 else 15
-STREAM_B_ENABLE = STREAM_B_FPS > 0
 CLIENT_GRACE_S = 2.0          # /stream /raw 断连后仍继续编码的宽限
 # 路A 总开关：0 时编码器、A_Q、发送线程一律不启动（省一个硬件编码会话，
 # 也避免发送线程缺失时 A_Q 无限堆积吃内存）。
 STREAM_A_ENABLE = os.environ.get("UAV_ENABLE_A", "1").strip().lower() \
     not in ("0", "false", "no", "off")
-# ARCH-05：编码器启动失败每 30s 重试，连续 N 次失败降级只发路B（相机重建后重置）
+# ARCH-05：编码器启动失败每 30s 重试，连续 N 次失败保留采集/检测/HTTP。
 ENCODER_RETRY_S = 30.0
 ENCODER_MAX_RETRY = 3
 # ARCH-04：发送线程外层重试间隔（网卡/IP 变化时重建 socket）
 SEND_RETRY_S = 5.0
 PKT_MAX = 65000
+# H.264 SEI 时间戳（2026-12-07）：每帧在首个 VCL NALU 前插入一条
+# user_data_unregistered(5) SEI，携带 Pi 采集单调时钟（ns）。UUID 与时间戳
+# 全用可打印 ASCII（无 0x00 字节），天然规避 H.264 防竞争字节插入问题，
+# 地面站可直接按 UUID 定位并解析，无需去转义。UAV_SEI_TS=0 可关闭。
+SEI_TS_ENABLE = os.environ.get("UAV_SEI_TS", "1").strip().lower() \
+    not in ("0", "false", "no", "off")
+SEI_UUID = b"PLMAP-H264-TS-01"      # 16 字节，与 PlanMap 解析端约定
+A_TS_Q = collections.deque(maxlen=240)   # 每帧采集时刻（pre_callback 入队）
 
 # ---- 温度自适应（PERF-03）----
 THERMAL_ZONE = "/sys/class/thermal/thermal_zone0/temp"
@@ -369,7 +364,7 @@ def mcast_sock(local_ip):
     s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF,
                  socket.inet_aton(local_ip))
     s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
-    s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 0)
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
     return s
 
 
@@ -428,12 +423,35 @@ class StreamAOutput(Output):
                     pass
 
 
+def _sei_nalu(ts_ns):
+    """构造携带采集时刻的 SEI NALU（不含起始码）。
+
+    payload = UUID(16) + ASCII 十进制纳秒；payload_type=5，单字节长度。
+    末尾 0x80 为 RBSP trailing bits。全部字节 ≥0x30（无 0x00），
+    不触发 H.264 的 0x000001 竞争序列，无需 emulation prevention。
+    """
+    payload = SEI_UUID + str(int(ts_ns)).encode("ascii")
+    if len(payload) >= 0xFF:
+        return b""
+    return b"\x06\x05" + bytes([len(payload)]) + payload + b"\x80"
+
+
 def _send_frame(sock, nalus, group, port):
     """把一组 NALU 拼成一帧 Annex-B（4 字节起始码 + NALU）作为一个 UDP 报文发送。
 
-    单帧超 PKT_MAX 返回 False（丢该帧）；socket 层的 OSError 直接抛出，
-    由发送线程外层重建 socket（ARCH-04：网卡/IP 变化后自动恢复）。"""
-    frame_bytes = b"".join(b"\x00\x00\x00\x01" + n for n in nalus)
+    SEI 时间戳插在首个 VCL NALU（IDR/non-IDR）之前，符合访问单元顺序
+    （SPS/PPS 之后、slice 之前）。单帧超 PKT_MAX 返回 False（丢该帧）；
+    socket 层的 OSError 直接抛出，由发送线程外层重建 socket（ARCH-04）。"""
+    prefix_nalus = list(nalus)
+    if SEI_TS_ENABLE and A_TS_Q:
+        ts_ns = A_TS_Q.popleft()
+        sei = _sei_nalu(ts_ns)
+        if sei:
+            for i, n in enumerate(prefix_nalus):
+                if nal_type(n) in (NAL_SLICE_NON_IDR, NAL_SLICE_IDR):
+                    prefix_nalus.insert(i, sei)
+                    break
+    frame_bytes = b"".join(b"\x00\x00\x00\x01" + n for n in prefix_nalus)
     if len(frame_bytes) >= PKT_MAX:
         return False
     sock.sendto(frame_bytes, (group, port))
@@ -519,87 +537,12 @@ def _stream_a_loop():
                       flush=True)
 
 
-def _stamp_jpeg(data, ts_ns):
-    """在 JPEG SOI 后插入 COM(FFFE) 段：PLMAP_TS=<monotonic_ns>。
-    解码器（ffmpeg/ffplay）忽略 COM；地面站据此算采集→解码的真实延迟。"""
-    if not data or data[:2] != b"\xff\xd8" or not ts_ns:
-        return data
-    payload = b"PLMAP_TS=%d" % int(ts_ns)
-    seg = b"\xff\xfe" + struct.pack(">H", len(payload) + 2) + payload
-    return data[:2] + seg + data[2:]
-
-
-def watch_active(mono=None):
-    """/watch 心跳是否在有效窗口内（PERF-02）。"""
+def jpeg_needed(mono=None):
+    """是否有 JPEG 消费者：仅 /stream 客户端（2026-12-07 B 路组播退役）。"""
     mono = time.monotonic() if mono is None else mono
-    return mono - STATE["last_watch_client"] < WATCH_GRACE_S
-
-
-def stream_b_needed(mono=None):
-    """是否有 JPEG 消费者：路B 开启（按需模式下还需 /watch 有效）或 /stream 在连。"""
-    mono = time.monotonic() if mono is None else mono
-    if STREAM_B_ENABLE and (not B_ON_DEMAND or watch_active(mono)):
-        return True
     return mono - STATE["last_stream_client"] < CLIENT_GRACE_S
 
 
-def stream_b_worker():
-    """路B 发送线程（ARCH-04）：外层 5s 重试；内层逻辑见 _stream_b_loop。
-    PERF-02：UAV_B_ON_DEMAND=1 时只在"最近 2s 有 /watch"或"/stream 在连"时发送，
-    默认 0 保持现状（第三方 RTSP 观众不依赖 /watch，不会被误停）。"""
-    while True:
-        try:
-            _stream_b_loop()
-        except Exception as e:
-            print(f"[streamB] 发送异常，{SEND_RETRY_S:.0f}s 后重建 socket 重试: {e}",
-                  flush=True)
-        time.sleep(SEND_RETRY_S)
-
-
-def _stream_b_loop():
-    """路B：复用 STATE["jpeg"]（已编码的标注画面），采样限帧后逐帧发到组播。
-    一帧一报文，地面 ffplay -f mjpeg 直接解码显示。"""
-    try:
-        local_ip = iface_ip(STREAM_IFACE)
-    except OSError as e:
-        raise RuntimeError(f"网卡 {STREAM_IFACE} 无 IPv4（{e}），路B 等待重试") from e
-    sock = mcast_sock(local_ip)
-    interval = 1.0 / STREAM_B_FPS if STREAM_B_FPS > 0 else 0
-    print(f"[streamB] 出口 {STREAM_IFACE}={local_ip} -> udp://{STREAM_B_GROUP}:{STREAM_B_PORT} "
-          f"(@{STREAM_B_FPS:.0f}fps on_demand={int(B_ON_DEMAND)})", flush=True)
-    last_id = -1
-    sent = 0
-    t0 = time.time()
-    gated = None
-    while True:
-        mono = time.monotonic()
-        # 按需门控：没有观众时不发包（也不刷新 last_id，恢复后从最新帧继续）
-        allowed = (not B_ON_DEMAND) or watch_active(mono) or \
-            (mono - STATE["last_stream_client"] < CLIENT_GRACE_S)
-        if allowed != gated:
-            gated = allowed
-            print(f"[streamB] 按需门控: {'恢复发送' if allowed else '暂停发送'}"
-                  f"（/watch 观众{'在' if watch_active(mono) else '无'}）", flush=True)
-        if not allowed:
-            time.sleep(max(interval, 0.2))
-            continue
-        with LOCK_JPEG:
-            data = STATE["jpeg"]
-            cur_id = STATE["jpeg_id"]
-            cap_ts = STATE["jpeg_cap_ts"]
-            cap_ns = STATE["jpeg_cap_ns"]
-        if data is not None and cur_id != last_id:
-            pkt = _stamp_jpeg(data, cap_ns)
-            if len(pkt) < PKT_MAX:
-                sock.sendto(pkt, (STREAM_B_GROUP, STREAM_B_PORT))
-                last_id = cur_id
-                sent += 1
-                if sent % 100 == 0:
-                    dt = max(time.time() - t0, 0.001)
-                    age_ms = (time.time() - cap_ts) * 1000 if cap_ts else 0.0
-                    print(f"[streamB] frames={sent} fps={sent / dt:.1f} "
-                          f"frame_age_pi={age_ms:.0f}ms", flush=True)
-        time.sleep(interval)
 # ============================================================
 
 
@@ -667,13 +610,10 @@ STATE = {
     "jpeg_id": 0,                     # JPEG 版本号, 每产一帧新图自增
     "raw_jpeg": None,                 # 最新原始画面 JPEG（无标注，/raw 用）
     "raw_id": 0,                      # 原始 JPEG 版本号
-    "jpeg_cap_ts": 0.0,               # 该 JPEG 对应帧从 capture_array 取出的墙钟时刻(测帧年龄用)
-    "jpeg_cap_ns": 0,                 # 同帧的 monotonic_ns（精确延迟测量用）
     "jpeg_ts": 0.0,                   # 上次标注 JPEG 编码的 monotonic 时刻
     "raw_ts": 0.0,                    # 上次原始 JPEG 编码时刻
     "last_stream_client": 0.0,        # /stream 客户端最近一次活跃时刻
     "last_raw_client": 0.0,           # /raw 客户端最近一次活跃时刻
-    "last_watch_client": 0.0,         # /watch 心跳最近一次时刻（PERF-02）
     "profile": "vision",              # 资源档 task|observe|vision（PERF-06）
     "temp_c": None,                   # SoC 温度 °C（PERF-03，None=读不到）
     "detect_hz_cur": 0.0,             # 当前生效的检测档 Hz（PERF-03）
@@ -1954,10 +1894,10 @@ def process_frame(frame, cap_ts, cap_ns=None, mode=None):
                 STATE["raw_jpeg"] = bufr.tobytes()
                 STATE["raw_id"] += 1
             STATE["raw_ts"] = mono
-    # 标注/JPEG 只在有消费者（路B 按需门控通过、或 /stream 客户端）时编码；
+    # 标注/JPEG 只在 /stream 有客户端时编码（B 路组播已退役）；
     # observe 档检测关闭，画面只供监看，按 OBSERVE_JPEG_FPS 更低频编码。
     jpeg_dt = OBSERVE_JPEG_MIN_DT if mode == "observe" else JPEG_MIN_DT
-    if not stream_b_needed(mono) or mono - STATE["jpeg_ts"] < jpeg_dt:
+    if not jpeg_needed(mono) or mono - STATE["jpeg_ts"] < jpeg_dt:
         return False
     out = annotate(frame)
     ok, buf = cv2.imencode(".jpg", out,
@@ -1967,70 +1907,8 @@ def process_frame(frame, cap_ts, cap_ns=None, mode=None):
     with LOCK_JPEG:
         STATE["jpeg"] = buf.tobytes()
         STATE["jpeg_id"] += 1
-        STATE["jpeg_cap_ts"] = cap_ts
-        STATE["jpeg_cap_ns"] = cap_ns
     STATE["jpeg_ts"] = mono
     return True
-
-
-def capture_loop_http(url):
-    """外部视频源（视频注入）：ffmpeg 读 HTTP/RTSP -> rawvideo BGR 管道。
-
-    检测/PnP/标注/双路推流逻辑与相机模式完全一致；差别只是取帧来源。
-    """
-    nbytes = W * H * 3
-    while True:
-        proc = None
-        try:
-            # UDP/MPEG-TS 需要更大的探测窗口才能识别流（32 字节只适合
-            # 已知格式的低延迟 RTSP）；stderr 留档便于排障。
-            if url.startswith("rtsp://"):
-                probe = ["-probesize", "32", "-analyzeduration", "0",
-                         "-rtsp_transport", "tcp"]
-            elif url.startswith("http://") or url.startswith("https://"):
-                # HTTP MJPEG：显式格式避免探测死锁
-                probe = ["-f", "mjpeg", "-probesize", "65536",
-                         "-analyzeduration", "0"]
-            else:
-                # tcp/udp 上是 MPEG-TS：显式指定格式，避免大 probesize 与
-                # 直连推流形成死锁（推流方写满 TCP 缓冲、拉流方等 1 MB 才探测）
-                probe = ["-f", "mpegts", "-probesize", "32768",
-                         "-analyzeduration", "0"]
-            errf = open(os.path.expanduser("~/vision/vsrc.log"), "ab")
-            proc = subprocess.Popen(
-                ["ffmpeg", "-hide_banner", "-loglevel", "error",
-                 "-fflags", "nobuffer", "-flags", "low_delay"]
-                + probe +
-                ["-i", url,
-                 "-vf", "scale=%d:%d" % (W, H),
-                 "-pix_fmt", "bgr24", "-f", "rawvideo", "-"],
-                stdout=subprocess.PIPE, stderr=errf,
-                bufsize=nbytes)
-            print(f"[capture] 外部视频源: {url}", flush=True)
-            n, t_stat = 0, time.perf_counter()
-            while True:
-                buf = proc.stdout.read(nbytes)
-                if len(buf) < nbytes:
-                    break
-                cap_ts = time.time()
-                cap_ns = time.monotonic_ns()
-                frame = np.frombuffer(buf, np.uint8).reshape(H, W, 3).copy()
-                process_frame(frame, cap_ts, cap_ns)
-                n += 1
-                now = time.perf_counter()
-                if now - t_stat >= 1.0:
-                    with LOCK_STATS:
-                        STATE["fps"] = n / (now - t_stat)
-                    n, t_stat = 0, now
-        except Exception as e:
-            print(f"[capture] 外部源异常，3s 重试: {e}", flush=True)
-        finally:
-            try:
-                if proc is not None:
-                    proc.kill()
-            except Exception:
-                pass
-        time.sleep(3)
 
 
 def _external_source():
@@ -2054,131 +1932,130 @@ def _external_source():
     return None
 
 
-def _start_h264(picam2):
-    """启动路A 硬件 H.264 编码器（ARCH-05 重试复用同一入口）。
+def yuv_annotate(arr, ts_ns=None):
+    """A 路硬编前的 YUV(I420) 平面画框（ARCH-CAM 单路带框流）。
 
-    constrained baseline = 无 B 帧 + CAVLC，解码端无需重排缓冲，延迟最低；
-    iperiod 按"关键帧间隔 0.3s"反算（25fps → 8），ffplay 丢关键帧后最多
-    0.3s 自愈；framerate + enable_sps_framerate = 把标称帧率写进 SPS timing，
-    让 ffplay 探测到正确帧率（raw 裸流无 PTS，误判帧率会缓冲堆积→卡几分钟）。
+    picamera2 pre_callback 在帧写入编码器/各流之前调用，就地修改反映到
+    编码输入。只画核心视觉证据（绿框 + ID + 中心十字）——坐标数字/状态行
+    由 PlanMap VisionStatusBlock 承载，不在机内 YUV 平面重复。检测 30Hz
+    vs 采集 51fps 的帧差 ~20ms，与原 B 路 annotate 同一机制。stale/无目标
+    时不画（画面干净即"搜索中"信号，PlanMap 另有 STALE 告警）。异常必须
+    吞掉：pre_callback 在 picamera2 内部线程运行，不能拖垮采集。
+
+    ts_ns：本帧采集单调时钟（ns，缺省取当前时刻），入 A_TS_Q 供发送线程
+    在 H.264 SEI 中携带——每帧都记录，与是否有检测目标无关。
     """
-    enc = H264Encoder(bitrate=STREAM_A_BITRATE, repeat=True,
-                      iperiod=A_IPERIOD, profile="constrained baseline",
-                      framerate=int(round(STREAM_A_FPS)),
-                      enable_sps_framerate=True)
-    picam2.start_recording(enc, StreamAOutput())
-    return enc
+    try:
+        A_TS_Q.append(int(ts_ns) if ts_ns else time.monotonic_ns())
+        h, w = H, W
+        with LOCK_RES:
+            result, res_ts = STATE["result"]
+        if not result or (time.monotonic() - res_ts) > STALE_S:
+            return
+        y = arr[:h, :]
+        # UV 平面从扁平字节流分离（I420 布局：Y[h,w]+U[h*w/4]+V[h*w/4]），
+        # 拷贝重组为连续 2D 绘制后经同一扁平视图写回
+        flat = arr[h:].reshape(-1)
+        u = flat[:h * w // 4].reshape(h // 2, w // 2).copy()
+        v = flat[h * w // 4:h * w // 2].reshape(h // 2, w // 2).copy()
+        gy, gu, gv = 150, 43, 21          # RGB(0,255,0) 的 YUV 值
+        for corners, tid, pose, meta in result:
+            pts = corners.reshape(-1, 2).astype(int)
+            cv2.polylines(y, [pts], True, gy, 2)
+            cv2.polylines(u, [pts // 2], True, gu, 1)
+            cv2.polylines(v, [pts // 2], True, gv, 1)
+            cx, cy = pts.mean(axis=0).astype(int)
+            cv2.putText(y, f"ID {tid}", (cx - 30, cy - 14),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, gy, 2)
+            cv2.drawMarker(y, (int(cx), int(cy)), gy, cv2.MARKER_CROSS, 24, 2)
+            cv2.drawMarker(u, (int(cx) // 2, int(cy) // 2), gu,
+                           cv2.MARKER_CROSS, 12, 1)
+            cv2.drawMarker(v, (int(cx) // 2, int(cy) // 2), gv,
+                           cv2.MARKER_CROSS, 12, 1)
+        flat[:h * w // 4] = u.ravel()
+        flat[h * w // 4:h * w // 2] = v.ravel()
+    except Exception:
+        pass
+
+
+def _down_profile(ext=None):
+    """下视相机 profile（ARCH-CAM）：来源=外部 ffmpeg 或本机 CSI。"""
+    if ext:
+        return CameraProfile(role="down", source="ffmpeg", url=ext,
+                             width=W, height=H)
+    return CameraProfile(role="down", source="picamera2", width=W, height=H,
+                         focus=FOCUS_DIOPTRE, af_range=AF_RANGE)
 
 
 def capture_loop():
-    """采集主循环 + 看门狗（相机异常自动释放重建，杜绝静默冻结）。
-    路A 硬件编码器随相机生命周期启停：相机起来后 start_recording，
-    相机异常重建前 stop_recording。编码器启动失败不影响采集/检测，
-    失败后每 30s 重试，连续失败降级只发路B（ARCH-05）。"""
+    """采集主循环（ARCH-CAM：来源抽象化，FrameSource 统一契约）+ 看门狗。
+    路A 硬件编码器随相机生命周期启停；ARCH-05 重试/降级节奏保留在调用侧。"""
     ext = _external_source()
-    if ext:
-        capture_loop_http(ext)
-        return
-    if not HAVE_PICAMERA2:
+    if ext is None and not HAVE_PICAMERA2:
         log("[capture] 未安装 picamera2/libcamera，采集线程不启动"
             "（开发机/无相机环境属预期）")
         return
+    profile = _down_profile(ext)
     while True:
-        picam2 = None
-        encoder = None
+        src = None
         # ARCH-05：编码器重试计数随相机生命周期重置（相机重建=新会话，重新计时）
         enc_fail = 0
         enc_down = False
         enc_next_try = 0.0
         try:
-            picam2 = Picamera2()
-            # 主码流必须是 YUV420：picamera2 的 H264Encoder 只吃 YUV420 输入，
-            # 配成 RGB888 会让 start_recording 直接抛异常（路A 起不来）。
-            # OpenCV 侧在下面每帧用 COLOR_YUV2BGR_I420 转成 BGR 再检测/标注。
-            # buffer_count 尽量小: capture_array() 从内部环形缓冲按 FIFO 取帧,
-            # 缓冲越大取到的帧越旧 -> 路B 端到端延迟越大。3 已足够路A 硬件编码器运行,
-            # 又能把取帧滞后从默认 ~5 帧降到 ~2 帧 (51fps 下省 ~60ms)。
-            cfg = picam2.create_video_configuration(
-                main={"size": (W, H), "format": "YUV420"},
-                controls={"FrameDurationLimits": FPS_LOCK},
-                buffer_count=3)
-            picam2.configure(cfg)
-            # ---- 对焦控制 (IMX708): 默认连续自动对焦; 设了 UAV_FOCUS 则固定焦点 ----
-            try:
-                if FOCUS_DIOPTRE:
-                    _lp = float(FOCUS_DIOPTRE)
-                    picam2.set_controls({"AfMode": controls.AfModeEnum.Manual,
-                                         "LensPosition": _lp})
-                    print(f"[af] 手动对焦 LensPosition={_lp} (≈{100/_lp:.0f}cm)", flush=True)
-                else:
-                    _rmap = {"full": controls.AfRangeEnum.Full,
-                             "macro": controls.AfRangeEnum.Macro,
-                             "normal": controls.AfRangeEnum.Normal}
-                    for _r in [AF_RANGE] + [x for x in ("full", "macro", "normal") if x != AF_RANGE]:
-                        try:
-                            picam2.set_controls({"AfMode": controls.AfModeEnum.Continuous,
-                                                 "AfRange": _rmap[_r],
-                                                 "AfSpeed": controls.AfSpeedEnum.Fast})
-                            print(f"[af] 连续自动对焦 AfRange={_r}", flush=True)
-                            break
-                        except Exception:
-                            continue
-            except Exception as e:
-                print(f"[af] 设置失败(忽略): {e}", flush=True)
-            picam2.start()
-            if not FOCUS_DIOPTRE:
-                try:
-                    picam2.set_controls({"AfTrigger": controls.AfTriggerEnum.Start})
-                except Exception:
-                    pass
-            # 路A：硬件 H.264 编码，Annex-B 输出喂给 A_Q（失败非致命）
-            # STREAM_A_ENABLE=0：整条路A 不启动（编码器/队列/发送线程全免）
+            src = CameraFactory.create(profile)
             if STREAM_A_ENABLE:
+                src.set_sink(StreamAOutput())
+            # 单路带框流：检测框画进硬编输入（原 B 路标注内容的核心证据）
+            src.set_pre_callback(yuv_annotate)
+            src.open()
+            # 路A：硬件 H.264 编码，Annex-B 输出喂给 A_Q（失败非致命，30s 重试）
+            if STREAM_A_ENABLE and src.h264_supported():
                 try:
-                    encoder = _start_h264(picam2)
-                    print(f"[streamA] H264 编码器已启动 {W}x{H} @ {STREAM_A_BITRATE}bps "
-                          f"{STREAM_A_FPS:.0f}fps iperiod={A_IPERIOD}", flush=True)
+                    src.start_h264((STREAM_A_BITRATE, STREAM_A_FPS, A_IPERIOD))
+                    print(f"[streamA] H264 编码器已启动 {W}x{H} @ "
+                          f"{STREAM_A_BITRATE}bps {STREAM_A_FPS:.0f}fps "
+                          f"iperiod={A_IPERIOD}", flush=True)
                 except Exception as e:
-                    encoder = None
-                    enc_fail += 1
                     enc_next_try = time.monotonic() + ENCODER_RETRY_S
-                    print(f"[streamA] 编码器启动失败（第 {enc_fail} 次，"
-                          f"{ENCODER_RETRY_S:.0f}s 后重试，路B/检测继续）: {e}",
+                    print(f"[streamA] 编码器启动失败（第 1 次，"
+                          f"{ENCODER_RETRY_S:.0f}s 后重试，检测/HTTP 继续）: {e}",
                           flush=True)
         except Exception as e:
-            print(f"[capture] 启动失败 5s 重试: {e}", flush=True)
+            delay = src.start_retry_delay if src is not None else 5.0
+            print(f"[capture] 启动失败 {delay:.0f}s 重试: {e}", flush=True)
             try:
-                if picam2 is not None:
-                    if encoder is not None:
-                        picam2.stop_recording()
-                    picam2.stop()
-                    picam2.close()
+                if src is not None:
+                    src.close()
             except Exception:
                 pass
-            time.sleep(5)
+            time.sleep(delay)
             continue
 
         n, t_stat = 0, time.perf_counter()
         try:
             while True:
-                # YUV420(I420) 缓冲 -> BGR；Y 平面是全分辨率，灰度检测不受色度抽样影响
-                yuv = picam2.capture_array()
-                cap_ts = time.time()
-                cap_ns = time.monotonic_ns()  # 取帧时刻, 用于测路B 帧年龄(取帧->发送)
-                # 测缓冲驻留: 该帧 SensorTimestamp(ns, 开机单调时钟) 与当前单调时钟之差
-                # = 帧在相机/picamera2 内部缓冲里待了多久才被取到(不含后续处理)。
-                # 若此值≈280ms -> 延迟在取帧; 若很小 -> 延迟在地面 ffplay。
-                if n % 50 == 0:
+                frame, cap_ts, cap_ns = src.read()
+                # ARCH-05：编码器未起来时每 30s 重试；连续失败降级为仅 HTTP /stream
+                if (STREAM_A_ENABLE and src.h264_supported()
+                        and not src.h264_active() and not enc_down
+                        and time.monotonic() >= enc_next_try):
                     try:
-                        _md = picam2.capture_metadata()
-                        _sts = _md.get("SensorTimestamp")
-                        if _sts is not None:
-                            _buf_ms = (time.monotonic() * 1e9 - _sts) / 1e6
-                            print(f"[capture] buffer_age_ms={_buf_ms:.0f}", flush=True)
-                    except Exception:
-                        pass
-                frame = cv2.cvtColor(np.ascontiguousarray(yuv),
-                                     cv2.COLOR_YUV2BGR_I420)
+                        src.start_h264((STREAM_A_BITRATE, STREAM_A_FPS,
+                                        A_IPERIOD))
+                        enc_fail = 0
+                        log("[streamA] 编码器重试成功，路A 恢复")
+                    except Exception as e:
+                        enc_fail += 1
+                        src.stop_h264()
+                        if enc_fail >= ENCODER_MAX_RETRY:
+                            enc_down = True
+                            log(f"[streamA] 编码器连续 {enc_fail} 次启动失败，"
+                                f"降级为仅 HTTP /stream（相机重建后重试）: {e}")
+                        else:
+                            enc_next_try = time.monotonic() + ENCODER_RETRY_S
+                            log(f"[streamA] 编码器第 {enc_fail} 次重试失败，"
+                                f"{ENCODER_RETRY_S:.0f}s 后再试: {e}")
                 process_frame(frame, cap_ts, cap_ns)
                 n += 1
                 now = time.perf_counter()
@@ -2186,40 +2063,14 @@ def capture_loop():
                     with LOCK_STATS:
                         STATE["fps"] = n / (now - t_stat)
                     n, t_stat = 0, now
-                # ARCH-05：编码器未起来时每 30s 重试；连续失败降级只发路B
-                if STREAM_A_ENABLE and encoder is None and not enc_down \
-                        and time.monotonic() >= enc_next_try:
-                    try:
-                        encoder = _start_h264(picam2)
-                        enc_fail = 0
-                        log("[streamA] 编码器重试成功，路A 恢复")
-                    except Exception as e:
-                        enc_fail += 1
-                        try:
-                            picam2.stop_recording()
-                        except Exception:
-                            pass
-                        if enc_fail >= ENCODER_MAX_RETRY:
-                            enc_down = True
-                            log(f"[streamA] 编码器连续 {enc_fail} 次启动失败，"
-                                f"降级为只发路B（相机重建后重试）: {e}")
-                        else:
-                            enc_next_try = time.monotonic() + ENCODER_RETRY_S
-                            log(f"[streamA] 编码器第 {enc_fail} 次重试失败，"
-                                f"{ENCODER_RETRY_S:.0f}s 后再试: {e}")
         except Exception as e:
             print(f"[capture] 采集异常，重建相机: {e}", flush=True)
+        finally:
             try:
-                if encoder is not None:
-                    picam2.stop_recording()
+                src.close()
             except Exception:
                 pass
-            try:
-                picam2.stop()
-                picam2.close()
-            except Exception:
-                pass
-            time.sleep(1.0)
+        time.sleep(src.run_retry_delay)
 
 
 class StreamHandler(BaseHTTPRequestHandler):
@@ -2318,19 +2169,6 @@ def _h_profile(h, qs):
              "previous": old_profile})
 
 
-def _h_watch(h, qs):
-    """/watch：地面选中 B 预设时的心跳（PERF-02），只刷新时间戳、不做重活。"""
-    mono = time.monotonic()
-    STATE["last_watch_client"] = mono
-    with LOCK_JPEG:
-        jid = STATE["jpeg_id"]
-    h._json({"ok": True, "on_demand": B_ON_DEMAND,
-             "grace_s": WATCH_GRACE_S, "jpeg_id": jid,
-             "b_fps": STREAM_B_FPS, "mode": get_mode(),
-             "stream_active":
-                 mono - STATE["last_stream_client"] < CLIENT_GRACE_S})
-
-
 def _h_status(h, qs):
     with LOCK_RES:
         result, res_ts = STATE["result"]
@@ -2379,7 +2217,6 @@ def _h_status(h, qs):
         "pose_age_ms": round(age_ms),
         "stale": bool(result) and age_ms > STALE_S * 1000,
         "alt": round(STATE["alt"], 2),
-        "b_on_demand": B_ON_DEMAND,
         "uptime_s": round(time.time() - T0),
     })
 
@@ -2437,7 +2274,6 @@ ROUTES = {
     ("GET", "/mode"): _h_mode,
     ("GET", "/profile"): _h_profile,
     ("POST", "/profile"): _h_profile,
-    ("GET", "/watch"): _h_watch,
     ("GET", "/status"): _h_status,
     ("GET", "/health"): _h_health,
     ("GET", "/stream"): _h_stream,
@@ -2466,16 +2302,12 @@ if __name__ == "__main__":
         threading.Thread(target=stream_a_worker, daemon=True).start()
     else:
         print("[streamA] 已按 UAV_ENABLE_A=0 禁用", flush=True)
-    threading.Thread(target=stream_b_worker, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), StreamHandler)
     print(f"[vision_service] v3.1 ready on :{PORT} (mode={get_mode()} "
           f"profile={STATE['profile']})", flush=True)
     a_info = (f"路A udp://{STREAM_A_GROUP}:{STREAM_A_PORT}"
               if STREAM_A_ENABLE else "路A 已禁用(UAV_ENABLE_A=0)")
-    print(f"[vision_service] {a_info} "
-          f"| 路B udp://{STREAM_B_GROUP}:{STREAM_B_PORT} "
-          f"(@{STREAM_B_FPS:.0f}fps on_demand={int(B_ON_DEMAND)}, "
-          f"/watch 宽限 {WATCH_GRACE_S:.0f}s) | iface={STREAM_IFACE}", flush=True)
+    print(f"[vision_service] {a_info} | iface={STREAM_IFACE}", flush=True)
     print(f"[vision_service] 检测档 idle={DETECT_HZ_IDLE:.0f}Hz tag={DETECT_HZ_TAG:.0f}Hz "
           f"| 过温阈值 {THERMAL_LIMIT_C:.0f}°C | RC 接管检测="
           f"{'on' if RC_TAKEOVER_ON else 'off'} | armed 保护="
