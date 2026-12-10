@@ -2,8 +2,11 @@
 #include "rtspservermock.h"
 
 #include "../src/video/videocontroller.h"
+#include "../src/video/srtreceiver.h"
 
 #include <QtTest>
+#include <QHostAddress>
+#include <QUrlQuery>
 
 namespace {
 // 构造最小 H264 RTP 包（STAP-A 包装两个假 NALU，marker=1）
@@ -170,4 +173,101 @@ void TestVideoController::stopDisablesReconnect()
     const int connectionsBefore = server.connectionCount();
     QTest::qWait(2200); // 越过首次退避窗口（2s）
     QCOMPARE(server.connectionCount(), connectionsBefore); // 无新连接
+}
+
+void TestVideoController::h264SeiStampExtraction()
+{
+    const QByteArray uuid("PLMAP-H264-TS-01");
+    const QByteArray digits("1234567890123");
+    const QByteArray payload = uuid + digits;
+    auto startCode = QByteArray("\x00\x00\x00\x01", 4);
+
+    QByteArray sei;
+    sei += startCode;
+    sei.append(char(0x06));                 // SEI
+    sei.append(char(0x05));                 // user_data_unregistered
+    sei.append(char(payload.size()));
+    sei += payload;
+    sei.append(char(0x80));                 // rbsp trailing
+
+    // SPS → SEI → IDR，模拟 Pi 的访问单元顺序
+    QByteArray frame;
+    frame += startCode;
+    frame.append(char(0x67));
+    frame.append("\x42\x00\x1e", 3);
+    frame += sei;
+    frame += startCode;
+    frame.append(char(0x65));
+    frame.append("abc", 3);
+
+    QCOMPARE(h264SeiStampNs(
+                 reinterpret_cast<const unsigned char *>(frame.constData()),
+                 frame.size()),
+             qint64(1234567890123));
+
+    // 无 SEI（普通 P 帧）返回 0，不能误把 slice 数据当时间戳
+    QByteArray plain;
+    plain += startCode;
+    plain.append(char(0x65));
+    plain.append("abc", 3);
+    QCOMPARE(h264SeiStampNs(
+                 reinterpret_cast<const unsigned char *>(plain.constData()),
+                 plain.size()),
+             qint64(0));
+
+    // 三字节起始码同样可解析
+    QByteArray shortSc;
+    shortSc.append("\x00\x00\x01", 3);
+    shortSc.append(sei.mid(4));
+    QCOMPARE(h264SeiStampNs(
+                 reinterpret_cast<const unsigned char *>(shortSc.constData()),
+                 shortSc.size()),
+             qint64(1234567890123));
+}
+
+void TestVideoController::multicastUrlNormalization()
+{
+    VideoController controller;
+
+    // 无设备地址：不猜测网卡，URL 保持原样
+    const QUrl group(QStringLiteral("udp://@239.255.42.22:57008"));
+    const QUrl unchanged = controller.normalizeMulticastUrl(group);
+    QCOMPARE(unchanged, group);
+
+    // 显式 localaddr 永远优先，即使配置值已过期也不静默覆盖
+    controller.setClockHost(QStringLiteral("192.168.1.20"));
+    const QUrl explicitUrl(QStringLiteral(
+        "udp://@239.255.42.22:57008?localaddr=192.168.1.102"));
+    QCOMPARE(controller.normalizeMulticastUrl(explicitUrl), explicitUrl);
+
+    // 空 host（仿真监听）与单播 UDP 均不补 localaddr
+    const QUrl listenAll(QStringLiteral("udp://@:5000"));
+    QCOMPARE(controller.normalizeMulticastUrl(listenAll), listenAll);
+    const QUrl unicast(QStringLiteral("udp://192.168.1.20:5000"));
+    QCOMPARE(controller.normalizeMulticastUrl(unicast), unicast);
+
+    // 同网段选择函数对非法输入安全返回空；真实网卡匹配结果可为空，
+    // 但只要非空就必须是本机 IPv4 地址。
+    QVERIFY(VideoController::selectLocalForDevice(QStringLiteral("bad-ip")).isEmpty());
+    const QString local = VideoController::selectLocalForDevice(
+        QStringLiteral("192.168.1.20"));
+    if (!local.isEmpty()) {
+        const QHostAddress addr(local);
+        QVERIFY(!addr.isNull());
+        QCOMPARE(addr.protocol(), QAbstractSocket::IPv4Protocol);
+    }
+}
+
+void TestVideoController::legacyMulticastMigration()
+{
+    // 这里只校验标准化后的 URL 仍可被 QUrl 正确解析且端口/组地址不变；
+    // 字符串迁移规则由 tst_mapqml 对 VideoSource.js 的契约断言守护。
+    const QUrl url(QStringLiteral(
+        "udp://@239.255.42.22:57008?localaddr=192.168.1.102"));
+    QVERIFY(url.isValid());
+    QCOMPARE(url.host(), QStringLiteral("239.255.42.22"));
+    QCOMPARE(url.port(), 57008);
+    QUrlQuery q(url);
+    QCOMPARE(q.queryItemValue(QStringLiteral("localaddr")),
+             QStringLiteral("192.168.1.102"));
 }

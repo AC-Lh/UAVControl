@@ -1,0 +1,20 @@
+# vision_service 运行参数（改完执行 systemctl restart vision.service）
+# UAV_ENABLE_A=1          # 路A 总开关：0 = 不启动编码器/A_Q/发送线程
+# UAV_DETECT_HZ=25        # 检测上限频率（M3 实现后生效）
+# UAV_JPEG_FPS=15         # 标注/JPEG 上限帧率（M3 实现后生效）
+# UAV_A_FPS=25            # 路A 标称帧率（M3 实现后生效）
+# UAV_A_BITRATE=1000000   # 路A 码率 bps（M3 实现后生效）
+# UAV_B_FPS=25            # 路B 标注帧率
+# UAV_IFACE=eth0
+
+# v2.1 双通道嵌套检测
+UAV_NESTED=1
+UAV_TAG_BIG_SIZE=0.750
+UAV_TAG_SMALL_SIZE=0.100
+UAV_TAG_BIG_ID=0
+UAV_TAG_SMALL_ID=1
+
+# ---- 2026-12-07 高优修复：B路按需发送+降体积（带宽 3.9M -> 无人看约 1.1M）----
+UAV_JPEG_FPS=10
+UAV_JPEG_QUALITY=60
+UAV_A_FPS=51

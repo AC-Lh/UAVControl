@@ -38,7 +38,7 @@ Flickable {
                 ]},
                 { group: "图传与消息", items: [
                     { keys: "Ctrl+K", desc: "命令面板：搜索并执行全部动作" },
-                    { keys: "Ctrl+1 / Ctrl+2", desc: "切换原始 A / 标注 B 图传（按预设角色匹配）" },
+                    { keys: "Ctrl+1", desc: "切换带框主图传（按预设角色匹配）" },
                     { keys: "Ctrl+R", desc: "开始 / 停止图传录像" },
                     { keys: "Ctrl+M", desc: "打开 / 关闭消息中心" }
                 ]}

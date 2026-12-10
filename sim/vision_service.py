@@ -97,6 +97,9 @@ LOST_HOVER = 1.0
 LOST_REACQ = 3.0
 REACQ_STEP = 1.0
 LAND_ALT = 0.30
+# DEC-09：与真机同构的中止分层（auto=高空 RTL、低空 LAND）。
+ABORT_MODE = os.environ.get("UAV_ABORT_MODE", "auto").strip().lower()
+ABORT_RTL_ALT = float(os.environ.get("UAV_ABORT_RTL_ALT", "8.0"))
 
 # ---------------- 末段硬化（方案 v1.1 第 5 节）----------------
 # 剖面：主降分档（高空 0.4 / 低空 0.3）→ 末端 1.2 m 起 -0.2 缓降且
@@ -730,6 +733,48 @@ def clamp(v, lim):
     return max(-lim, min(lim, v))
 
 
+def safe_land(fc, ctrl, reason):
+    """DEC-09：仿真中止也执行 RTL/LAND 分层收尾，与真机同构。"""
+    try:
+        if not fc.armed(1.0):
+            return True
+    except Exception:
+        pass
+    try:
+        alt = fc.alt(0.5)
+    except Exception:
+        alt = None
+    if ABORT_MODE == "land":
+        order = ["LAND", "RTL"]
+    elif ABORT_MODE == "rtl":
+        order = ["RTL", "LAND"]
+    else:
+        order = (["RTL", "LAND"]
+                 if (alt is None or alt > ABORT_RTL_ALT)
+                 else ["LAND", "RTL"])
+    alt_txt = "?" if alt is None else "%.2f m" % alt
+    for mode in order:
+        try:
+            if fc.set_mode(mode):
+                log("[safe] %s：alt=%s，已切 %s" % (reason, alt_txt, mode))
+                try:
+                    ctrl.broadcast("SAFE %s：alt=%s，已切 %s"
+                                   % (reason, alt_txt, mode))
+                    fc.statustext("VLS:%s" % mode)
+                except Exception:
+                    pass
+                return True
+        except Exception:
+            continue
+    msg = "SAFE %s：%s 均失败，需人工接管" % (reason, "/".join(order))
+    log(msg)
+    try:
+        ctrl.broadcast(msg)
+    except Exception:
+        pass
+    return False
+
+
 class Mission:
     """视觉引导降落状态机"""
 
@@ -738,6 +783,7 @@ class Mission:
         self.ctrl = ctrl
         self.fc = fc
         self.abort = False
+        self._abort_safe = False
 
     def phase(self, name):
         log("阶段 %s" % name)
@@ -979,6 +1025,10 @@ class Mission:
     def check_abort(self):
         if self.ctrl.take_cmd() == "ABORT":
             self.abort = True
+        if self.abort and not self._abort_safe:
+            self._abort_safe = True
+            # 与真机一致：中止不能只停制导，必须交给飞控 RTL/LAND。
+            safe_land(self.fc, self.ctrl, "操作员中止")
         return self.abort
 
     def finish(self, text):

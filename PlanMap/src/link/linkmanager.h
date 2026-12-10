@@ -144,6 +144,10 @@ private:
     int m_reconnectCountdown = 0;
     bool m_reconnectRecovered = false;
     bool m_inReconnectUpdate = false;
+    // 本轮 10 次自动重连已耗尽：禁止 updateReconnectState 收到自身
+    // linkStatesChanged 后重新武装（旧实现会无限循环，每次 3s）。
+    // 手动 restartAll / 重新连上都清零，允许下一轮从零开始。
+    bool m_reconnectExhausted = false;
     // UDP 来源白名单原值（createLink 时套用到新链路；串口链路不适用）
     QStringList m_udpWhitelist;
 };

@@ -126,6 +126,16 @@ void RtspClient::setTimeoutMs(int ms)
     m_timeoutMs = ms > 0 ? ms : 5000;
 }
 
+QString RtspClient::requestUri() const
+{
+    // user:pass 只用于 Authorization；请求行带凭据既不符合 RTSP 惯例，
+    // 也会把密码写进 message center/日志（安全审查项）。
+    // 复制后清 userInfo 再 toEncoded：保持与旧实现的百分号转义逐字一致。
+    QUrl sanitized(m_url);
+    sanitized.setUserInfo(QString());
+    return QString::fromLatin1(sanitized.toEncoded());
+}
+
 QString RtspClient::basicAuthValue(const QString &user, const QString &password)
 {
     return QStringLiteral("Basic ")
@@ -299,7 +309,8 @@ QByteArray RtspClient::digestAuthValue(const QByteArray &challenge,
 
     const QByteArray user = m_url.userName().toUtf8();
     const QByteArray pass = m_url.password().toUtf8();
-    const QByteArray uri = m_url.toEncoded(); // Request-URI 与认证 uri 一致
+    // Request-URI 与认证 uri 必须一致；且与请求行同样剥掉 userinfo
+    const QByteArray uri = requestUri().toUtf8();
 
     auto md5hex = [](const QByteArray &data) -> QByteArray {
         return QCryptographicHash::hash(data, QCryptographicHash::Md5).toHex();
@@ -353,14 +364,14 @@ void RtspClient::sendRequest(const QByteArray &method, const QString &uri,
 void RtspClient::sendOptions()
 {
     advanceTo(Options);
-    sendRequest("OPTIONS", m_url.toString());
+    sendRequest("OPTIONS", requestUri());
     startStepTimer();
 }
 
 void RtspClient::sendDescribe()
 {
     advanceTo(Describe);
-    sendRequest("DESCRIBE", m_url.toString());
+    sendRequest("DESCRIBE", requestUri());
     startStepTimer();
 }
 
@@ -453,13 +464,13 @@ void RtspClient::sendPlay()
 {
     advanceTo(Playing);
     QByteArray extra = "Range: npt=0.000-" + QByteArray(kCrlf);
-    sendRequest("PLAY", m_url.toString(), extra);
+    sendRequest("PLAY", requestUri(), extra);
     startStepTimer();
 }
 
 void RtspClient::sendTeardown()
 {
-    sendRequest("TEARDOWN", m_url.toString());
+    sendRequest("TEARDOWN", requestUri());
     startStepTimer();
 }
 
@@ -654,7 +665,7 @@ void RtspClient::dispatchSuccessResponse(const Response &resp)
     }
     case Describe: {
         m_stepTimer->stop();
-        m_baseUrl = m_url.toString();
+        m_baseUrl = requestUri();
         parseSdp(resp.body);
         if (m_tracks.isEmpty()) {
             finishFailure(VideoFailure::NoVideo,
@@ -672,8 +683,12 @@ void RtspClient::dispatchSuccessResponse(const Response &resp)
             const int semi = sessionField.indexOf(';');
             m_session = semi > 0 ? QString::fromLatin1(sessionField.left(semi).trimmed())
                                  : QString::fromLatin1(sessionField);
+            // 无 ";timeout=" 时不能把整个 Session id 当超时解析：纯数字
+            // session id（常见）会被读成数千万秒，保活间隔随之失控，
+            // 服务端会话先超时断开（2026-12-09 审查）。
             bool ok = false;
-            const int timeout = sessionField.mid(semi + 1).toLongLong(&ok);
+            const int timeout = semi > 0
+                ? sessionField.mid(semi + 1).toLongLong(&ok) : 0;
             m_sessionTimeoutSec = ok && timeout > 0 ? static_cast<int>(timeout) : 60;
         }
         const RtspMediaTrack &track = m_tracks.at(m_setupIndex);

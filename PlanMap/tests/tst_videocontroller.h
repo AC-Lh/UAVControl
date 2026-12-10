@@ -21,4 +21,9 @@ private slots:
     void transportPropertyNotifies();
     // 失败分类（ER-02）：无额外网络依赖的 url/stop 路径
     void failureKindClassifiedFromStatus();
+    // 组播地址标准化：仅组播补 localaddr，单播/监听地址/显式绑定不动
+    void multicastUrlNormalization();
+    void legacyMulticastMigration();
+    // H.264 SEI 采集时间戳解析（Pi 每帧注入）
+    void h264SeiStampExtraction();
 };

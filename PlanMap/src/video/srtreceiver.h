@@ -6,6 +6,10 @@
 
 struct AVFormatContext;
 
+// 从 Annex-B H.264 包解析 Pi 注入的 SEI 采集时间戳（单调 ns）；无则 0。
+// 与 jpegStampNs（MJPEG COM 段）同语义，供接收端统一计算端到端延迟。
+qint64 h264SeiStampNs(const unsigned char *data, int size);
+
 // SRT 拉流接收器（FFmpeg avformat 内建 libsrt 协议，BtbN 构建已确认）。
 //
 // 工作线程循环 av_read_frame 读 MPEG-TS 流（mediamtx 的 SRT 承载是 TS），

@@ -7,6 +7,8 @@ class TestVehicleState : public QObject
     Q_OBJECT
 private slots:
     void heartbeatUpdatesModeAndArmed();
+    // compid 只跟随飞控心跳：其他组件报文不得改变控制指令目标
+    void componentIdTracksAutopilotHeartbeatOnly();
     void attitudeUpdatesDegrees();
     // 畸形包防御：超大 yaw O(1) 归一化、非有限姿态包整包拒绝
     void hugeYawNormalizesWithoutHang();

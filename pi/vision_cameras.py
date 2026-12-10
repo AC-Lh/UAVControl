@@ -30,6 +30,13 @@ except Exception:
     Picamera2 = H264Encoder = controls = MappedArray = None
     HAVE_PICAMERA2 = False
 
+# VIS-03：相机按测量设备而非"人眼观看"配置。默认启动后锁定曝光/增益/
+# 白平衡，避免下降过程中 AE/AWB 突变改变标签对比度；UAV_LOCK_AE=0 可关。
+_LOCK_AE = os.environ.get("UAV_LOCK_AE", "1").strip().lower() \
+    not in ("0", "false", "no", "off")
+# 连续对焦速度默认 Normal：Fast 在下降/阴影切换时容易来回搜索导致丢标。
+_AF_SPEED = os.environ.get("UAV_AF_SPEED", "normal").strip().lower()
+
 
 class CameraError(Exception):
     """相机来源启动/读取失败；调用方按 retry_delay 重建。"""
@@ -149,9 +156,38 @@ class Picamera2Source(FrameSource):
                         {"AfTrigger": controls.AfTriggerEnum.Start})
                 except Exception:
                     pass
+            self._lock_exposure()
         except Exception as e:
             self.close()
             raise CameraError(f"相机启动失败: {e}") from e
+
+    def _lock_exposure(self):
+        """VIS-03：预热后把 AE/AWB 当前值写成手动，锁定测量工况。
+
+        启动场景（地面/甲板）与下降场景的光照接近；锁定后标签灰度对比度
+        不再随云影/逆光变化。元数据不可用或控制不支持时保持自动，不阻断启动。
+        """
+        if not _LOCK_AE:
+            return
+        try:
+            time.sleep(0.8)                    # 让 AE/AWB 先收敛
+            md = self.picam2.capture_metadata()
+            exp = int(md.get("ExposureTime", 0) or 0)
+            gain = float(md.get("AnalogueGain", 0.0) or 0.0)
+            gains = md.get("ColourGains")
+            if exp <= 0 or gain <= 0:
+                print("[ae] 元数据无效，保持自动曝光", flush=True)
+                return
+            ctl = {"AeEnable": False, "ExposureTime": exp,
+                   "AnalogueGain": gain}
+            if gains:
+                ctl["AwbEnable"] = False
+                ctl["ColourGains"] = tuple(float(g) for g in gains)
+            self.picam2.set_controls(ctl)
+            print("[ae] 已锁定 ExposureTime=%dus Gain=%.2f ColourGains=%s"
+                  % (exp, gain, ctl.get("ColourGains")), flush=True)
+        except Exception as e:
+            print(f"[ae] 锁定失败(保持自动): {e}", flush=True)
 
     def _apply_focus(self):
         """对焦控制（IMX708）：默认连续自动对焦；设了屈光度则固定焦点。"""
@@ -170,11 +206,15 @@ class Picamera2Source(FrameSource):
                                               ("full", "macro", "normal")
                                               if x != self.p.af_range]:
                     try:
+                        speed = (controls.AfSpeedEnum.Fast
+                                 if _AF_SPEED == "fast"
+                                 else controls.AfSpeedEnum.Normal)
                         self.picam2.set_controls(
                             {"AfMode": controls.AfModeEnum.Continuous,
                              "AfRange": rmap[r],
-                             "AfSpeed": controls.AfSpeedEnum.Fast})
-                        print(f"[af] 连续自动对焦 AfRange={r}", flush=True)
+                             "AfSpeed": speed})
+                        print(f"[af] 连续自动对焦 AfRange={r} "
+                              f"AfSpeed={_AF_SPEED}", flush=True)
                         break
                     except Exception:
                         continue
@@ -315,17 +355,33 @@ class FfmpegSource(FrameSource):
             probe = ["-f", "mpegts", "-probesize", "32768",
                      "-analyzeduration", "0"]
         # stderr 留档便于排障；目录不存在时（开发机/单测）静默丢弃
+        errf = None
         try:
             errf = open(os.path.expanduser("~/vision/vsrc.log"), "ab")
         except OSError:
-            errf = subprocess.DEVNULL
-        self.proc = subprocess.Popen(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error",
-             "-fflags", "nobuffer", "-flags", "low_delay"]
-            + probe
-            + ["-i", url, "-vf", "scale=%d:%d" % (self.p.width, self.p.height),
-               "-pix_fmt", "bgr24", "-f", "rawvideo", "-"],
-            stdout=subprocess.PIPE, stderr=errf, bufsize=nbytes)
+            errf = None
+        try:
+            self.proc = subprocess.Popen(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error",
+                 "-fflags", "nobuffer", "-flags", "low_delay"]
+                + probe
+                + ["-i", url, "-vf", "scale=%d:%d" % (self.p.width, self.p.height),
+                   "-pix_fmt", "bgr24", "-f", "rawvideo", "-"],
+                stdout=subprocess.PIPE,
+                stderr=errf if errf is not None else subprocess.DEVNULL,
+                bufsize=nbytes)
+        except Exception:
+            # Popen 失败（ffmpeg 缺失/参数错误）不能让已打开的日志句柄悬挂：
+            # 采集循环会每 retry_delay 重试一次，逐次泄漏最终耗尽 fd。
+            self.proc = None
+            raise
+        finally:
+            # 子进程已复制/继承 stderr 描述符，父进程不需要保留该句柄
+            if errf is not None:
+                try:
+                    errf.close()
+                except Exception:
+                    pass
 
     def read(self):
         buf = self.proc.stdout.read(self._nbytes)
@@ -338,12 +394,26 @@ class FfmpegSource(FrameSource):
         return frame, cap_ts, cap_ns
 
     def close(self):
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
         try:
-            if self.proc is not None:
-                self.proc.kill()
+            if proc.poll() is None:
+                proc.kill()
+                # 回收子进程：只 kill 不 wait 会留下僵尸并触发
+                # subprocess 的 "still running" 资源告警。
+                try:
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    pass
         except Exception:
             pass
-        self.proc = None
+        finally:
+            try:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+            except Exception:
+                pass
 
     def is_healthy(self):
         return self.proc is not None and self.proc.poll() is None

@@ -1,0 +1,13 @@
+[Unit]
+Description=RTSP server (mediamtx) for PlanMap video feed
+After=network.target
+
+[Service]
+User=zf
+WorkingDirectory=/home/zf
+ExecStart=/home/zf/mediamtx
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

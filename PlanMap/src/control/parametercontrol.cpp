@@ -13,6 +13,7 @@
 #include <QHash>
 #include <QRegExp>
 #include <QTextStream>
+#include <algorithm>
 #include <cstring>
 
 namespace {
@@ -207,6 +208,13 @@ void ParameterControl::maybeAutoRead()
     // 失败不重试（窄带链路不能被参数流反复占满），手动按钮兜底
     if (!m_autoReadOnConnect || !m_autoReadArmed || m_busy
         || m_autoReadTimer.isActive() || !m_params.isEmpty()) {
+        return;
+    }
+    // GCS-01：解锁/上电后立即全量拉参数会与飞控启动、EKF 初始化抢带宽，
+    // 也可能在已解锁飞行中触发一次大流量传输。自动读取只在地面解锁前做，
+    // 飞行中保持沉默；解锁态由操作员手动读取。
+    if (m_registry && m_registry->current()
+        && m_registry->current()->armed()) {
         return;
     }
     if (!canControl()) {
@@ -495,6 +503,15 @@ bool ParameterControl::startRestore(const QString &fileName)
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         finishRestoreFailure(QStringLiteral("无法打开参数文件：%1")
                                  .arg(QFileInfo(path).fileName()));
+        return false;
+    }
+    // 恢复文件是文本参数表，正常量级 ~100 KB；上限 10 MB 足以拦截误传的
+    // 大文件/被替换的二进制，避免逐行 readLine 把超大文件读进内存。
+    constexpr qint64 kMaxRestoreBytes = 10LL * 1024 * 1024;
+    if (file.size() > kMaxRestoreBytes) {
+        finishRestoreFailure(QStringLiteral(
+            "参数文件过大（%1 MB），已拒绝——请确认文件未损坏或被误替换")
+            .arg(file.size() / (1024 * 1024)));
         return false;
     }
     QTextStream in(&file);

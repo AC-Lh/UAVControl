@@ -11,6 +11,7 @@ namespace {
 
 // 允许地面站切换的模式白名单（业务策略，与模式数值映射分离）。
 // 数值一律取自 VehicleState 的单一权威表（S-15），这里只决定"允许哪些"。
+// LAND 保留给应急：COMMAND_LONG 可能被拒或丢包，操作员仍需可手动切 LAND。
 const QStringList &approvedModeNames()
 {
     static const QStringList names = {
@@ -21,7 +22,8 @@ const QStringList &approvedModeNames()
         QStringLiteral("AUTO"),
         QStringLiteral("RTL"),
         QStringLiteral("POSHOLD"),
-        QStringLiteral("BRAKE")
+        QStringLiteral("BRAKE"),
+        QStringLiteral("LAND")
     };
     return names;
 }
@@ -148,9 +150,22 @@ bool FlightControl::arm()
     if (!ensureReady()) {
         return false;
     }
-    if (m_registry->current()->armed()) {
+    VehicleState *vehicle = m_registry->current();
+    if (vehicle->armed()) {
         finishFailure(QStringLiteral("飞机已经解锁"));
         return false;
+    }
+    // 空中解锁：飞机不在 OnGround 时，ArduPilot 会以"正在飞行"拒绝普通
+    // 解锁，必须带 param2=21196（force）才放行。这是误上锁后恢复动力的
+    // 唯一入口；地面仍走普通解锁，不改变原有行为。
+    const bool airborne =
+        (vehicle->landedStateValid()
+         && vehicle->landedState() != MAV_LANDED_STATE_ON_GROUND)
+        || (!vehicle->landedStateValid() && vehicle->altRel() > 0.5);
+    if (airborne) {
+        return sendCommandLong(QStringLiteral("空中解锁（强制）"),
+                               MAV_CMD_COMPONENT_ARM_DISARM,
+                               1.0f, 21196.0f);
     }
     return sendCommandLong(QStringLiteral("解锁"),
                            MAV_CMD_COMPONENT_ARM_DISARM, 1.0f);

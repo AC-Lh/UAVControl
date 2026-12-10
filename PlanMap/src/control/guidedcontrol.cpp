@@ -75,6 +75,10 @@ QString GuidedControl::blockReason() const
     if (!m_enabled) {
         return QStringLiteral("控制功能未启用");
     }
+    // 视觉降落任务进行中：机上伴飞端是唯一 setpoint 源，地面站引导必须让位。
+    if (m_externalControlActive) {
+        return QStringLiteral("视觉降落任务进行中，禁止地面站引导控制");
+    }
     if (m_busy) {
         return QStringLiteral("上一条引导指令仍在等待确认");
     }
@@ -97,6 +101,22 @@ QString GuidedControl::blockReason() const
         return QStringLiteral("仅支持 ArduPilot 飞控模式");
     }
     return QString();
+}
+
+void GuidedControl::setExternalControlActive(bool active)
+{
+    if (m_externalControlActive == active) {
+        return;
+    }
+    m_externalControlActive = active;
+    if (active) {
+        // 控制权被视觉任务接管：立即收口绕点，避免后台继续推进位置目标。
+        stopOrbitIfNeeded();
+        if (m_busy) {
+            finishFailure(QStringLiteral("视觉降落任务接管控制权，引导指令已取消"));
+        }
+    }
+    emit stateChanged();
 }
 
 void GuidedControl::setAckTimeoutMs(int timeoutMs)
@@ -230,15 +250,20 @@ bool GuidedControl::orbitStart(double radiusMeters)
         return false;
     }
     VehicleState *vehicle = m_registry->current();
-    m_orbitCenterLat = vehicle->lat();
-    m_orbitCenterLon = vehicle->lon();
     m_orbitAltRel = vehicle->altRel();
     m_orbitRadius = radiusMeters;
-    // 从飞机当前方位角起绕，避免切到绕点瞬间横移一整个半径
-    const double dNorth = (vehicle->lat() - m_orbitCenterLat) * kMetersPerDegLat;
-    const double dEast = (vehicle->lon() - m_orbitCenterLon) * kMetersPerDegLat
-        * qCos(qDegreesToRadians(m_orbitCenterLat));
-    m_orbitAngle = qAtan2(dEast, dNorth);
+    // 以飞机当前位置为圆周起点：圆心沿当前航向反方向偏移一个半径，
+    // 初始相位 = 当前航向。旧实现圆心取当前位置、相位 atan2(0,0)=0，
+    // 首拍目标固定在正北一个半径外——点击瞬间会横移整整一个半径，
+    // 与"避免切到绕点瞬间横移"的设计意图相反（2026-12-09 审查）。
+    // 航向无效时 yaw() 为 0，首拍仍落在当前位置，行为安全。
+    const double headingRad = qDegreesToRadians(vehicle->yaw());
+    m_orbitCenterLat = vehicle->lat()
+        - (radiusMeters * qCos(headingRad)) / kMetersPerDegLat;
+    m_orbitCenterLon = vehicle->lon()
+        - (radiusMeters * qSin(headingRad))
+            / (kMetersPerDegLat * qCos(qDegreesToRadians(vehicle->lat())));
+    m_orbitAngle = headingRad;
     m_orbitActive = true;
     m_orbitTimer.start();
     emit orbitChanged();

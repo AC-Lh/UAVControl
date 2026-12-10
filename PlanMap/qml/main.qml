@@ -533,6 +533,14 @@ ApplicationWindow {
         root.executeConfirmedControl()
     }
 
+    // 空中判定：优先用 EXTENDED_SYS_STATE，数据缺失时用相对高度兜底。
+    // 决定"解锁"按钮是否进入"空中解锁"（C++ 侧发 force=21196）路径。
+    function vehicleAirborne(v) {
+        if (!v) return false
+        if (v.landedStateValid) return v.landedState !== 1
+        return v.altRel > 0.5
+    }
+
     // 控制门禁单一策略（2026-12-03 重构）：enabled 与 reason 由同一处判定，
     // 避免两个 switch 条件镜像不同步（曾出现"按钮可点但提示不允许"的隐患）。
     // 返回 { enabled: bool, reason: string }；reason 仅在不允许时非空。
@@ -655,13 +663,18 @@ ApplicationWindow {
             if (reason)
                 reasons.push(actions[i][1] + "：" + reason)
         }
+        // 空中未解锁时明确提示这是强制恢复动力的高风险入口
+        if (v && !v.armed && root.vehicleAirborne(v))
+            reasons.unshift("空中解锁：强制恢复动力，仅在误上锁时使用")
         return reasons.join("；")
     }
 
     // 唯一执行收口：requestControl 直接调它（无弹窗）。首行仍复判
     // 勾选与逐操作前置条件——双保险，防双击/状态在两次求值之间变化。
     function executeConfirmedControl() {
-        if (!controlConfirmCheck.checked
+        // 与 controlActionPolicy 同款判空：窗口关闭的拆除序列里该 CheckBox
+        // 可能已销毁（undefined），直接读 .checked 会抛 TypeError
+        if (!controlConfirmCheck || !controlConfirmCheck.checked
                 || !controlActionEnabled(pendingControlAction)) {
             pendingControlAction = ""
             pendingControlMode = ""
@@ -692,8 +705,12 @@ ApplicationWindow {
             break
         case "dock":
             // 视觉入槽全程由伴飞端编排（返航→对准→下降→LAND），
-            // 地面站只做任务级开关（方案第 8 节），不重复制导
-            visionLink.startReturnDocking()
+            // 地面站只做任务级开关（方案第 8 节），不重复制导。
+            // 发送失败必须显示失败态，不能先报"已下发"再丢弃命令。
+            if (!visionLink.startReturnDocking()) {
+                root.controlFeedbackCode = 3
+                controlFeedbackReset.restart()
+            }
             break
         case "mode": flightControl.setMode(pendingControlMode); break
         }
@@ -1480,12 +1497,9 @@ ApplicationWindow {
     property var commandRecentIds: []
     function commandRegistry() {
         return [
-            { id: "video.a", name: "切换到原始 A 图传", keys: "Ctrl+1",
+            { id: "video.a", name: "切换到带框主图传", keys: "Ctrl+1",
               enabled: root.videoPresetUrlForRole("A") !== "",
               run: function() { var u = root.videoPresetUrlForRole("A"); if (u) root.switchVideoPreset(u) } },
-            { id: "video.b", name: "切换到标注 B 图传", keys: "Ctrl+2",
-              enabled: root.videoPresetUrlForRole("B") !== "",
-              run: function() { var u = root.videoPresetUrlForRole("B"); if (u) root.switchVideoPreset(u) } },
             { id: "video.record", name: "开始 / 停止录像", keys: "Ctrl+R",
               enabled: videoStream.streaming && videoStream.decoderAvailable,
               run: function() { root.toggleVideoRecording() } },
@@ -1647,11 +1661,9 @@ ApplicationWindow {
     // 手动改（预设是起点不是锁）。图传只切已有 A/B 角色预设，找不到就
     // 保持当前流（不造地址）。
     function applyScenePreset(key) {
-        if (key === "inspect") {            // 巡检：卫星底图 + 标注 B + 5 分钟窗
+        if (key === "inspect") {            // 巡检：卫星底图 + 5 分钟窗（视频沿用当前带框主流）
             root.switchMapSource("gaode_sat")
             root.applyChartWindowSec(300)
-            var bUrl = root.videoPresetUrlForRole("B")
-            if (bUrl !== "") root.switchVideoPreset(bUrl)
         } else if (key === "survey") {      // 测绘：路网底图 + 原始 A + 15 分钟窗
             root.switchMapSource("gaode_road")
             root.applyChartWindowSec(900)
@@ -1672,43 +1684,6 @@ ApplicationWindow {
         root.saveFleetVideoUrl(root.activeDroneSysid, url)
         root.recordVideoPresetUse(presetUrl)
     }
-    // ---- 路 B 按需发送心跳（PERF-02，Pi 侧 /watch）----
-    // Pi 的 UAV_B_ON_DEMAND=1 时只有 2s 内收到 /watch 才继续发标注流；
-    // 这里只在"当前播放的正是 B 角色预设"时每 2s 打点——切回原始 A 或
-    // 断开后 Timer 自然停发，Pi 侧 2s 窗口到点即暂停 B。地址取设备根
-    // 地址（HTTP 8000 与视觉 8765 同一台 Pi）；未配置/仿真本机不发，
-    // 失败静默（心跳只影响省流，不是功能依赖）。
-    function watchPingUrl() {
-        var host = appSettings.deviceHost.trim()
-        if (host === "") return ""
-        var bUrl = root.videoPresetUrlForRole("B")
-        if (bUrl === "") return ""
-        if (!videoStream.streaming
-                || videoStream.sourceUrl !== root.expandVideoUrl(bUrl))
-            return ""
-        return "http://" + host + ":8000/watch"
-    }
-    function sendWatchPing() {
-        var url = root.watchPingUrl()
-        if (url === "") return
-        var xhr = new XMLHttpRequest()
-        xhr.open("GET", url, true)
-        xhr.timeout = 1500
-        xhr.onreadystatechange = function () {
-            if (xhr.readyState === 4) xhr.abort()
-        }
-        xhr.ontimeout = function () { xhr.abort() }
-        xhr.send()
-    }
-    Timer {
-        id: watchPingTimer
-        interval: 2000
-        repeat: true
-        running: root.watchPingUrl() !== ""
-        onRunningChanged: if (running) root.sendWatchPing()
-        onTriggered: root.sendWatchPing()
-    }
-
     // 当前流命中的预设名（chip 文案）；未命中返回空串。
     // 比较用展开后的地址：预设存的是 {host} 模板，sourceUrl 是实际 URL。
     function videoPresetName() {
@@ -1720,14 +1695,14 @@ ApplicationWindow {
         return ""
     }
 
-    // A/B 双流角色解析（G10 / UX-EF-03）：预设允许用户改名/改地址，
-    // 快捷键不能按"第几个"硬编码。先按默认组播地址识别，再退回名称关键词；
-    // 都匹配不到返回空串——宁可不动作，也不误切到别的流。
+    // ---- 图传预设角色解析（G10 / UX-EF-03）----
+    // 预设允许用户改名/改地址，快捷键不能按"第几个"硬编码。按默认组播
+    // 地址识别，再退回名称关键词；匹配不到返回空串——宁可不动作，也不误切。
+    // 2026-12-07 单路带框流：B 路 7009 已退役，只保留 A/主流角色。
     function videoPresetUrlForRole(role) {
+        if (role !== "A") return ""
         var list = root.videoPresets()
-        var keys = role === "A"
-                ? ["225.0.0.22:7008", "原始 A", "原始A"]
-                : ["225.0.0.23:7009", "标注 B", "标注B"]
+        var keys = ["239.255.42.22:57008", "225.0.0.22:7008", "原始 A", "原始A", "带框主流"]
         for (var k = 0; k < keys.length; ++k) {
             for (var i = 0; i < list.length; ++i) {
                 var u = (list[i] && list[i].url) ? String(list[i].url) : ""
@@ -3144,6 +3119,10 @@ ApplicationWindow {
         // 首帧绑定后必须显式注入一次（否则加载期一直连着默认 127.0.0.1）
         if (appSettings.deviceHost === "")
             appSettings.deviceHost = appSettings.visionEndpoint.split(":")[0]
+        // 旧组播地址一次性迁移（保留 {host} 模板形态，不展开成具体 IP）
+        var migratedLast = VideoSource.migrateLegacy(appSettings.videoLastUrl)
+        if (migratedLast !== appSettings.videoLastUrl)
+            appSettings.videoLastUrl = migratedLast
         visionLink.endpoint = appSettings.visionEndpoint
         // 图传时钟同步目标与视觉伴飞端同源（Pi 的 IP）
         videoStream.clockHost = appSettings.deviceHost
@@ -5005,7 +4984,9 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     spacing: Theme.spacePill
                                     ActionButton {
-                                        text: root.vehicle && root.vehicle.armed ? "上锁" : "解锁"
+                                        text: root.vehicle && root.vehicle.armed ? "上锁"
+                                              : (root.vehicleAirborne(root.vehicle)
+                                                 ? "空中解锁" : "解锁")
                                         implicitHeight: root.touchMode ? 44 : 28
                                         font.pixelSize: Theme.fontLabel
                                         Layout.fillWidth: true
@@ -5031,11 +5012,14 @@ ApplicationWindow {
                                         HoverHandler { id: controlArmHover }
                                         ToolTip.visible: controlArmHover.hovered && !enabled
                                         ToolTip.delay: 500
-                                        ToolTip.text: root.activeDroneOnline
-                                            ? root.controlActionDisabledReason(
-                                                  root.vehicle && root.vehicle.armed
-                                                  ? "disarm" : "arm")
-                                            : "未连接飞机——建立 MAVLink 链路后可用"
+                                        ToolTip.text: !root.activeDroneOnline
+                                            ? "未连接飞机——建立 MAVLink 链路后可用"
+                                            : (root.vehicle && !root.vehicle.armed
+                                               && root.vehicleAirborne(root.vehicle)
+                                               ? "空中解锁：强制恢复动力，仅在误上锁且飞机仍可控时使用"
+                                               : root.controlActionDisabledReason(
+                                                     root.vehicle && root.vehicle.armed
+                                                     ? "disarm" : "arm"))
                                     }
                                     ActionButton {
                                         text: "起飞"
@@ -7288,7 +7272,7 @@ ApplicationWindow {
                 }
             }
 
-            // 图传预设快切（G1，2026-12-03）：原始 A / 标注 B 等预设一步
+            // 图传预设快切（G1，2026-12-03）：带框主流等预设一步
             // 切换——选中即重建流，不必进设置页改地址再连接。这是纯动作
             // 入口，不是配置层：地址/预设的增删改仍在「系统设置 → 图传」。
             // 全屏态隐藏让位左上 fullscreenSafetyBar（z=30），与状态 chip
@@ -7575,8 +7559,8 @@ ApplicationWindow {
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: (videoStream.streaming ? videoStream.decodeFps : "—")
-                              + "fps"
+                        text: videoStream.streaming
+                              ? videoStream.decodeFps + "fps" : "—"
                         font.pixelSize: Theme.fontCaption
                         font.family: Theme.fontFamilyMono
                         color: Theme.overlayText
@@ -8066,7 +8050,9 @@ ApplicationWindow {
             // 确认链路（requestControl），全屏不降低任何安全门槛；
             // 语义色走 controlActionButtonColor 单一真相
             ActionButton {
-                text: root.vehicle && root.vehicle.armed ? "上锁" : "解锁"
+                text: root.vehicle && root.vehicle.armed ? "上锁"
+                      : (root.vehicleAirborne(root.vehicle)
+                         ? "空中解锁" : "解锁")
                 implicitHeight: root.touchMode ? 44 : 28
                 font.pixelSize: Theme.fontLabel
                 Layout.preferredWidth: root.touchMode ? 76 : 56
@@ -8710,7 +8696,7 @@ ApplicationWindow {
             if (!root.measureMode) root.clearMeasure()
         }
     }
-    // Ctrl+1/2：原始 A / 标注 B 一键切换（G10 / UX-EF-03）。
+    // Ctrl+1：切回带框主图传（G10 / UX-EF-03）。
     // 只在能解析到对应预设时生效；预设改名/改地址后匹配不到就无动作，
     // 不按"第几个"硬编码，避免误切到 SRT/RTSP 等其它源。
     Shortcut {
@@ -8718,14 +8704,6 @@ ApplicationWindow {
         enabled: root._windowShortcutEnabled
         onActivated: {
             var url = root.videoPresetUrlForRole("A")
-            if (url !== "") root.switchVideoPreset(url)
-        }
-    }
-    Shortcut {
-        sequence: "Ctrl+2"
-        enabled: root._windowShortcutEnabled
-        onActivated: {
-            var url = root.videoPresetUrlForRole("B")
             if (url !== "") root.switchVideoPreset(url)
         }
     }
@@ -9134,27 +9112,48 @@ exit: PopupExitTransition { }
     readonly property var videoPresetDefaults: [
         { name: "树莓派 SRT",  url: "srt://{host}:8890/stream" },
         { name: "树莓派 RTSP", url: "rtsp://{host}:8554/stream" },
-        { name: "树莓派 原始 A", url: "udp://@225.0.0.22:7008?localaddr=192.168.1.100" },
-        { name: "树莓派 标注 B", url: "udp://@225.0.0.23:7009?localaddr=192.168.1.100" },
+        { name: "树莓派 带框主流", url: "udp://@239.255.42.22:57008" },
         { name: "仿真下视 (WSL)", url: "udp://@:5000" }
     ]
     // 预设里的 {host} 与设备根地址的展开/压缩规则统一在 VideoSource.js
     //（连接、保存、主界面一键重连共用同一份，避免两套逻辑漂移）
     function expandVideoUrl(url) {
-        return VideoSource.expand(url, appSettings.deviceHost)
+        return VideoSource.expand(VideoSource.migrateLegacy(url),
+                                  appSettings.deviceHost)
     }
     function compactVideoUrl(url) {
-        return VideoSource.compact(url, appSettings.deviceHost)
+        return VideoSource.compact(VideoSource.migrateLegacy(url),
+                                   appSettings.deviceHost)
     }
     function videoPresets() {
+        var list = null
         if (appSettings.videoPresetsJson !== "") {
             try {
                 var arr = JSON.parse(appSettings.videoPresetsJson)
                 if (arr !== null && typeof arr === "object" && arr.length !== undefined)
-                    return arr
+                    list = arr
             } catch (e) { /* 损坏 JSON 回默认 */ }
         }
-        return root.videoPresetDefaults
+        if (list === null)
+            list = root.videoPresetDefaults
+        // 2026-12-07：B 路 7009 组播随单路带框流退役。用户已持久化的旧
+        // 「标注 B」条目也要隐藏，仅删默认数组无法清除 QSettings 旧值。
+        var filtered = []
+        for (var i = 0; i < list.length; ++i) {
+            var item = list[i]
+            if (!item)
+                continue
+            var rawUrl = item.url ? String(item.url) : ""
+            // 旧 B 预设已退役，不再出现在列表；其历史连接记忆由
+            // expandVideoUrl 迁移到 A 主流。旧 A 预设就地标准化。
+            if (VideoSource.isRetiredB(rawUrl))
+                continue
+            var migratedUrl = VideoSource.migrateLegacy(rawUrl)
+            if (migratedUrl !== rawUrl)
+                item = { name: item.name || "带框主流", url: migratedUrl }
+            filtered.push(item)
+        }
+        return filtered
     }
     function saveVideoPresets(list) {
         appSettings.videoPresetsJson = JSON.stringify(list)
@@ -9219,13 +9218,17 @@ exit: PopupExitTransition { }
         if (appSettings.fleetVideoJson === "" || sysid <= 0) return ""
         try {
             var map = JSON.parse(appSettings.fleetVideoJson)
-            if (map !== null && typeof map === "object")
-                return map[String(sysid)] !== undefined ? map[String(sysid)] : ""
+            if (map !== null && typeof map === "object") {
+                var saved = map[String(sysid)]
+                return saved !== undefined && saved !== ""
+                        ? root.expandVideoUrl(String(saved)) : ""
+            }
         } catch (e) { /* 损坏 JSON 回无记忆 */ }
         return ""
     }
     function saveFleetVideoUrl(sysid, url) {
         if (sysid <= 0) return
+        url = root.expandVideoUrl(url)
         var map = {}
         if (appSettings.fleetVideoJson !== "") {
             try {

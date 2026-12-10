@@ -57,6 +57,8 @@ void TestVisionLink::returnDockingSendsReturnCommand()
     VisionLink link;
     harness.accept(link);
 
+    // 连接成功后 VisionLink 先发 STATUS 同步阶段（防重连后 UI 停在旧阶段）
+    QCOMPARE(harness.readLine(), QStringLiteral("STATUS"));
     link.startReturnDocking();
     QCOMPARE(harness.readLine(), QStringLiteral("RETURN"));
     QVERIFY(link.lastMessage().contains(QStringLiteral("返航入槽")));
@@ -69,6 +71,7 @@ void TestVisionLink::startAndAbortSendProtocolLines()
     VisionLink link;
     harness.accept(link);
 
+    QCOMPARE(harness.readLine(), QStringLiteral("STATUS"));
     link.startVisionLanding();
     QCOMPARE(harness.readLine(), QStringLiteral("START"));
     QVERIFY(link.taskActive());
@@ -99,6 +102,8 @@ void TestVisionLink::offlineAbortIsQueuedAndResentOnReconnect()
     QCOMPARE(QString::fromUtf8(harness.peer->readLine()).trimmed(),
              QStringLiteral("ABORT"));
     QVERIFY(link.lastMessage().contains(QStringLiteral("补发")));
+    // 连接同步 STATUS 紧随 ABORT 补发之后
+    QCOMPARE(harness.readLine(), QStringLiteral("STATUS"));
 }
 
 // 说明：PHASE/DONE 的"服务端→客户端"解析用例未纳入。Qt 5.12(MinGW) 下

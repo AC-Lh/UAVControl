@@ -70,6 +70,10 @@ private:
 
     QList<quint8> m_allowedSysIds;
     QHash<quint8, VehicleState *> m_vehicles;
+    // 各 sysid 首次注册的 epoch 毫秒：从未收到心跳的车辆
+    // heartbeatSilenceMs() 恒为 -1，需靠注册年龄回退判定回收，
+    // 否则只发非心跳报文的组件会让 7×24 地面站无界积累对象。
+    QHash<quint8, qint64> m_registeredAtMs;
     // 单上行（2026-11-12 恒单机化）= 当前机来源链路：handleMessage 随
     // 最新来包刷新。QHash 容器保留（飞控重启换 sysid 的协议现实 +
     // accepts 过滤），容器内同时只有当前一架机

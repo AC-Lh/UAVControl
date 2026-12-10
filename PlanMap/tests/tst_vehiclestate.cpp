@@ -299,6 +299,31 @@ void TestVehicleState::heartbeatUpdatesModeAndArmed()
              static_cast<int>(MAV_TYPE_QUADROTOR));
 }
 
+// 同一 sysid 下的云台/相机/机载计算机会发各自 compid 的报文。控制指令
+// 目标 compid 若跟随任意报文漂移，指令会发错组件且 ACK 被过滤（永远超时）。
+void TestVehicleState::componentIdTracksAutopilotHeartbeatOnly()
+{
+    VehicleState state;
+    state.handleMessage(heartbeatMessage());
+    QCOMPARE(state.componentId(), 1);
+
+    // 非心跳报文（模拟云台 compid=154）不得改写控制目标组件
+    mavlink_message_t gimbalAttitude = attitudeMessage();
+    gimbalAttitude.compid = 154;
+    state.handleMessage(gimbalAttitude);
+    QCOMPARE(state.componentId(), 1);
+
+    // 非飞控心跳（GCS/机载计算机，autopilot=INVALID）同样不得改写
+    mavlink_message_t onboardHeartbeat = heartbeatMessage();
+    onboardHeartbeat.compid = 191;
+    onboardHeartbeat.payload64[0] = 0;   // 重新打包前先清空旧载荷
+    mavlink_msg_heartbeat_pack(1, 191, &onboardHeartbeat,
+                               MAV_TYPE_ONBOARD_CONTROLLER,
+                               MAV_AUTOPILOT_INVALID, 0, 0, 0);
+    state.handleMessage(onboardHeartbeat);
+    QCOMPARE(state.componentId(), 1);
+}
+
 void TestVehicleState::attitudeUpdatesDegrees()
 {
     VehicleState state;

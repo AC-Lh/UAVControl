@@ -37,3 +37,27 @@ function transportFor(url, fallback) {
     if (lower.indexOf("srt://") === 0) return "srt"
     return fallback
 }
+
+// 2026-12-07 组播标准化（RFC 2365 本地作用域 + IANA 动态端口段）：
+// 旧 A 路 225.0.0.22:7008 -> 239.255.42.22:57008；
+// 旧 B 路 225.0.0.23:7009 已随单路带框流退役，历史记忆统一迁到 A 主流。
+// 只迁移可明确识别的项目默认地址，用户自定义组播地址不动。
+function migrateLegacy(url) {
+    if (!url) return url
+    var s = String(url)
+    var hadB = s.indexOf("225.0.0.23:7009") >= 0
+    var hadA = s.indexOf("225.0.0.22:7008") >= 0
+    if (!hadA && !hadB) return s
+    s = s.replace("225.0.0.22:7008", "239.255.42.22:57008")
+    s = s.replace("225.0.0.23:7009", "239.255.42.22:57008")
+    // 旧默认预设的 localaddr=192.168.1.100 是失效的固定值，删除后由
+    // C++ 按设备地址自动选择同网段网卡；其它显式 localaddr 保留。
+    s = s.replace(/([?&])localaddr=192\.168\.1\.100(?=&|$)/i, "$1")
+    s = s.replace(/[?&]$/, "")
+    s = s.replace(/\?&/, "?")
+    return s
+}
+
+function isRetiredB(url) {
+    return !!url && String(url).indexOf("225.0.0.23:7009") >= 0
+}

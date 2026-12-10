@@ -126,6 +126,50 @@ void TestVehicleRegistry::silentVehicleIsRemovedAfterGracePeriod()
     QVERIFY2(tracked.isNull(), "静默超宽限期的车辆未被移除 —— 无界增长成立");
 }
 
+void TestVehicleRegistry::neverHeartbeatVehicleIsReclaimedByRegistrationAge()
+{
+    QPointer<VehicleState> tracked;
+    VehicleRegistry registry;
+    registry.setRemovalTimeoutMs(20);
+    // 构造一个非心跳报文（SYS_STATUS）：只设 sysid/compid/msgid，
+    // registry 与 VehicleState 均不做 CRC 校验（链路层已校验），
+    // 零 payload 被 decode 为全 0，无副作用。
+    mavlink_message_t nonHb{};
+    nonHb.sysid = 9;
+    nonHb.compid = 1;
+    nonHb.msgid = MAVLINK_MSG_ID_SYS_STATUS;
+    registry.handleMessage(nonHb);
+    tracked = registry.vehicle(9);
+    QVERIFY(tracked != nullptr);
+    QCOMPARE(tracked->heartbeatSilenceMs(), qint64(-1));   // 从未心跳
+
+    QTest::qWait(60);   // 60ms > 2×20ms 回退阈值
+    registry.expireStaleData();
+
+    QVERIFY(registry.vehicle(9) == nullptr);
+    QVERIFY2(tracked.isNull(),
+             "从未发心跳的车辆未被回收 —— 无界增长成立");
+}
+
+void TestVehicleRegistry::lateHeartbeatSavesVehicleFromAgeReclaim()
+{
+    VehicleRegistry registry;
+    registry.setRemovalTimeoutMs(50);
+    mavlink_message_t nonHb{};
+    nonHb.sysid = 5;
+    nonHb.compid = 1;
+    nonHb.msgid = MAVLINK_MSG_ID_SYS_STATUS;
+    registry.handleMessage(nonHb);
+    QCOMPARE(registry.vehicle(5)->heartbeatSilenceMs(), qint64(-1));
+
+    QTest::qWait(30);   // 30ms < 2×50ms 回退阈值
+    registry.handleMessage(heartbeat(5));   // 窗口内补发心跳
+    QVERIFY(registry.vehicle(5)->heartbeatSilenceMs() >= 0);
+
+    registry.expireStaleData();
+    QVERIFY(registry.vehicle(5) != nullptr);   // 不得被年龄回退误杀
+}
+
 void TestVehicleRegistry::activeVehicleIsNeverRemoved()
 {
     // 心跳活跃的车辆绝不能被移除：周期性补心跳，静默从不超过宽限期

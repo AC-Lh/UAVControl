@@ -64,7 +64,9 @@ public:
     // 返航入槽（方案 v1.1 2.③）：伴飞端把飞机从外面 GUIDED 带回 home 上空
     // （home = 机槽中心 = EKF 原点），再交视觉对准/下降段。地面站侧必须
     // 经 requestControl("dock") 门禁与确认框后才调用本方法。
-    Q_INVOKABLE void startReturnDocking();
+    // 返回是否真正写出：未连接时返回 false，调用方必须显示失败而不是
+    // 先报"已下发"（2026-12-09 返航入槽无响应修复）。
+    Q_INVOKABLE bool startReturnDocking();
     Q_INVOKABLE void abortVision();
 
 signals:
@@ -87,7 +89,11 @@ private:
     QTcpSocket m_socket;
     QTimer m_retry;
     QTimer m_tick;               // 任务计时心跳（1 s 刷新 taskSeconds，DONE 停表）
+    QTimer m_keepAlive;          // STATUS 保活：检测半开连接并同步阶段
+    QElapsedTimer m_lastRx;      // 最近一次收到服务端 PHASE/DONE 的时刻
     QString m_endpoint;          // "host:port"
+    // COM-02：与伴飞端 UAV_CTRL_TOKEN 对应；空 = 旧行为（首行 STATUS）。
+    QString m_token;
     QString m_phase;
     bool m_taskActive = false;
     QString m_tag;

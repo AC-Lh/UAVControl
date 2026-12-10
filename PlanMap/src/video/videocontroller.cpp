@@ -8,6 +8,9 @@
 
 #include <QDebug>
 #include <QDateTime>
+#include <QHostAddress>
+#include <QNetworkInterface>
+#include <QUrlQuery>
 
 #ifdef HAVE_FFMPEG
 #include <libavcodec/avcodec.h>
@@ -463,17 +466,68 @@ void VideoController::setClockHost(const QString &host)
     }
 }
 
+QString VideoController::selectLocalForDevice(const QString &deviceHost)
+{
+    const QHostAddress device(deviceHost.trimmed());
+    if (device.isNull() || device.protocol() != QAbstractSocket::IPv4Protocol)
+        return QString();
+    const auto interfaces = QNetworkInterface::allInterfaces();
+    for (const QNetworkInterface &iface : interfaces) {
+        if (!(iface.flags() & QNetworkInterface::IsUp)
+                || !(iface.flags() & QNetworkInterface::IsRunning)
+                || (iface.flags() & QNetworkInterface::IsLoopBack))
+            continue;
+        const auto entries = iface.addressEntries();
+        for (const QNetworkAddressEntry &entry : entries) {
+            const QHostAddress local = entry.ip();
+            if (local.protocol() != QAbstractSocket::IPv4Protocol)
+                continue;
+            if (local.isInSubnet(device, entry.prefixLength()))
+                return local.toString();
+        }
+    }
+    return QString();
+}
+
+QUrl VideoController::normalizeMulticastUrl(const QUrl &url) const
+{
+    const QString group = url.host();
+    if (group.isEmpty())
+        return url; // udp://@:5000 监听全部网卡，不补 localaddr
+    const QHostAddress groupAddr(group);
+    if (groupAddr.isNull() || !groupAddr.isMulticast())
+        return url; // 单播 UDP 不需要组播接口绑定
+
+    QUrlQuery query(url);
+    if (query.hasQueryItem(QStringLiteral("localaddr")))
+        return url; // 用户显式指定优先，不覆盖
+
+    // 用设备地址（clockHost 与视频设备同源）匹配本机同网段网卡；
+    // 例如 deviceHost=192.168.1.20、本机 192.168.1.102/24。
+    const QString best = selectLocalForDevice(m_clockHost);
+    if (best.isEmpty())
+        return url; // 匹配不到时交给操作系统，保持原有行为
+
+    query.addQueryItem(QStringLiteral("localaddr"), best);
+    QUrl out(url);
+    out.setQuery(query);
+    qInfo() << "[CTRL] 组播接收自动绑定网卡" << best << "设备" << m_clockHost;
+    return out;
+}
+
 void VideoController::start(const QUrl &url)
 {
     stop();
     m_userStopped = false;
 
-    const QUrl target = url.isValid() && !url.isEmpty() ? url : QUrl(m_sourceUrl);
+    QUrl target = url.isValid() && !url.isEmpty() ? url : QUrl(m_sourceUrl);
     const bool isSrt = target.scheme().compare(QStringLiteral("srt"),
                                                 Qt::CaseInsensitive) == 0;
     // udp:// 走同一条 FFmpeg 直收通道（MPEG-TS），host 允许为空（@ 表示监听任意地址）
     const bool isUdp = target.scheme().compare(QStringLiteral("udp"),
                                                 Qt::CaseInsensitive) == 0;
+    if (isUdp)
+        target = normalizeMulticastUrl(target);
     if (!target.isValid() || (!isUdp && target.host().isEmpty())
             || (!isSrt && !isUdp
                 && target.scheme().compare(QStringLiteral("rtsp"),
@@ -535,8 +589,9 @@ void VideoController::startDirect(const QUrl &target, bool isSrt)
     }
     m_statusText = QStringLiteral("等待画面…");
     emit stateChanged();
+    // 日志脱敏：user:pass 只用于协议认证，绝不能进 message center/日志
     emit logMessage(QStringLiteral("[CTRL] start %1 (%2)")
-                        .arg(target.toString(),
+                        .arg(target.toString(QUrl::RemoveUserInfo),
                              isSrt ? QStringLiteral("srt")
                                    : QStringLiteral("udp")));
     if (!m_srt->start(target)) {
@@ -553,7 +608,8 @@ void VideoController::startRtsp(const QUrl &target)
     m_rtsp->setTransport(m_transport);
     m_rtsp->setTimeoutMs(5000);
     emit logMessage(QStringLiteral("[CTRL] start %1 (%2)")
-                        .arg(target.toString(), transportText()));
+                        .arg(target.toString(QUrl::RemoveUserInfo),
+                             transportText()));
     m_rtsp->connectToHost();
 }
 

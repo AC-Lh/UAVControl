@@ -500,8 +500,10 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY(source.contains(QStringLiteral(": controlPanel.width < 800 ? 176 : 192")));
 
     // 解锁/上锁常驻按钮：最高频安全操作一次点击直达（确认弹窗与 SITL 门禁
-    // 完全复用），文案随 armed 状态切换 —— 常驻 + 控制页各一处，≥2 验证常驻存在
-    QVERIFY(source.count(QStringLiteral("armed ? \"上锁\" : \"解锁\"")) >= 2);
+    // 完全复用），文案随 armed 状态切换 —— 常驻 + 控制页各一处，≥2 验证常驻存在；
+    // 空中未解锁时文案升级为「空中解锁」（强制 force=21196）。
+    QVERIFY(source.count(QStringLiteral("? \"上锁\"")) >= 2);
+    QVERIFY(source.contains(QStringLiteral("? \"空中解锁\" : \"解锁\"")));
 
     // 顶部遥测卡 2+2 卡列已退役（2026-10-21 环表仪表簇取代，a86282c）：
     // 组件文件保留，main.qml 用法与专属属性归零守护
@@ -1014,7 +1016,7 @@ void TestMapQml::videoStreamContractIsPresent()
         QStringLiteral("地址需以 rtsp://、srt:// 或 udp:// 开头")));
     QVERIFY(videoSourceJs.contains(QStringLiteral("function validate(raw)")));
     QVERIFY(settingsVideo.contains(
-        QStringLiteral("VideoSource.validate(videoUrlInput.text)")));
+        QStringLiteral("VideoSource.migrateLegacy(videoUrlInput.text)")));
     QVERIFY(source.contains(QStringLiteral("VideoSource.expand")));
     // 传输模式含 srt 选项（抗丢包，无线链路差时选用）
     QVERIFY(settingsVideo.contains(QStringLiteral("model: [\"tcp\", \"udp\", \"srt\"]")));
@@ -2294,8 +2296,9 @@ void TestMapQml::fleetDrawerContractIsPresent()
     QVERIFY2(!shortcutPage.isEmpty(),
              "SettingsShortcutPage.qml must be available to the test");
     QVERIFY(shortcutPage.contains(QStringLiteral("Ctrl+Shift+方向键")));
-    // UX-EF-03：快捷键页必须能发现 A/B 切换与录像/消息中心
-    QVERIFY(shortcutPage.contains(QStringLiteral("Ctrl+1 / Ctrl+2")));
+    // UX-EF-03：快捷键页必须能发现主流切换与录像/消息中心
+    QVERIFY(shortcutPage.contains(QStringLiteral("Ctrl+1")));
+    QVERIFY(!shortcutPage.contains(QStringLiteral("Ctrl+1 / Ctrl+2")));
     QVERIFY(shortcutPage.contains(QStringLiteral("Ctrl+R")));
     QVERIFY(shortcutPage.contains(QStringLiteral("Ctrl+M")));
     QVERIFY(shortcutPage.contains(QStringLiteral("Ctrl+K")));
@@ -4079,14 +4082,30 @@ void TestMapQml::videoQuickSwitchContractIsPresent()
     QVERIFY(mainSrc.contains(QStringLiteral("id: videoFailurePopup")));
     QVERIFY(mainSrc.contains(QStringLiteral("text: \"重试连接\"")));
     QVERIFY(mainSrc.contains(QStringLiteral("text: \"去设置\"")));
-    // EF-03 / G10：Ctrl+1/2 按角色解析 A/B，不按预设序号硬编码
+    // EF-03 / G10：Ctrl+1 按角色解析主流预设，不按预设序号硬编码。
+    // 2026-12-07 单路带框流：B 路 7009 退役，Ctrl+2/B 角色与 /watch 心跳删除。
     QVERIFY(mainSrc.contains(QStringLiteral("function videoPresetUrlForRole(role)")));
     QVERIFY(mainSrc.contains(QStringLiteral("sequence: \"Ctrl+1\"")));
-    QVERIFY(mainSrc.contains(QStringLiteral("sequence: \"Ctrl+2\"")));
+    QVERIFY(!mainSrc.contains(QStringLiteral("sequence: \"Ctrl+2\"")));
     QVERIFY(mainSrc.contains(
         QStringLiteral("root.videoPresetUrlForRole(\"A\")")));
+    QVERIFY(mainSrc.contains(QStringLiteral("if (role !== \"A\") return \"\"")));
+    QVERIFY(!mainSrc.contains(QStringLiteral("function watchPingUrl()")));
+    QVERIFY(!mainSrc.contains(QStringLiteral("id: watchPingTimer")));
+    QVERIFY(!mainSrc.contains(QStringLiteral("{ name: \"树莓派 标注 B\"")));
+    // 已持久化在 QSettings 的旧 B 预设也要过滤，不能只删默认数组
+    QVERIFY(mainSrc.contains(QStringLiteral("VideoSource.isRetiredB(rawUrl)")));
+    // 组播标准化：RFC 2365 本地作用域 + IANA 动态端口；旧地址自动迁移
+    const QString videoSourceJs = qmlSource(
+        QStringLiteral(":/qml/components/VideoSource.js"));
     QVERIFY(mainSrc.contains(
-        QStringLiteral("root.videoPresetUrlForRole(\"B\")")));
+        QStringLiteral("udp://@239.255.42.22:57008")));
+    QVERIFY(videoSourceJs.contains(
+        QStringLiteral("function migrateLegacy(url)")));
+    QVERIFY(videoSourceJs.contains(
+        QStringLiteral("225.0.0.22:7008\", \"239.255.42.22:57008")));
+    QVERIFY(videoSourceJs.contains(
+        QStringLiteral("225.0.0.23:7009\", \"239.255.42.22:57008")));
     // UX-EF-03 补齐：录像/消息中心快捷键，动作与按钮共用同一入口函数
     QVERIFY(mainSrc.contains(QStringLiteral("function toggleVideoRecording()")));
     QVERIFY(mainSrc.contains(QStringLiteral("sequence: \"Ctrl+R\"")));
@@ -4101,11 +4120,6 @@ void TestMapQml::videoQuickSwitchContractIsPresent()
     QVERIFY(mainSrc.contains(QStringLiteral("Keys.onDownPressed")));
     QVERIFY(mainSrc.contains(QStringLiteral("root.touchMode ? 44 : 28")));
     QVERIFY(mainSrc.contains(QStringLiteral("videoPresetPopup.activate(index)")));
-    // PERF-02：B 路按需发送——PlanMap 仅在播放 B 角色预设时每 2s 打点
-    QVERIFY(mainSrc.contains(QStringLiteral("function watchPingUrl()")));
-    QVERIFY(mainSrc.contains(QStringLiteral("id: watchPingTimer")));
-    QVERIFY(mainSrc.contains(QStringLiteral("\"http://\" + host + \":8000/watch\"")));
-    QVERIFY(mainSrc.contains(QStringLiteral("xhr.open(\"GET\", url, true)")));
     // EF-04：预设 MRU 置顶 + “上次使用”行
     QVERIFY(mainSrc.contains(QStringLiteral("property string videoPresetMrJson")));
     QVERIFY(mainSrc.contains(QStringLiteral("function videoPresetsByMru()")));

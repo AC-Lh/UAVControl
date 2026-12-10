@@ -886,7 +886,7 @@ Rectangle {
                             Item { Layout.fillWidth: true }
                         }
                         Text {
-                            text: "巡检 = 卫星底图 + 标注 B + 5 分钟曲线窗；测绘 = 路网底图 + 原始 A + 15 分钟窗；演示 = 深色 + 大字 + 完整动效。只改既有设置，应用后仍可手动调整。"
+                            text: "巡检 = 卫星底图 + 5 分钟曲线窗；测绘 = 路网底图 + 原始 A + 15 分钟窗；演示 = 深色 + 大字 + 完整动效。只改既有设置，应用后仍可手动调整。"
                             font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -1622,8 +1622,10 @@ Rectangle {
                                         videoStream.stop()
                                         return
                                     }
-                                    // 校验与 {host} 展开统一走 VideoSource.js
-                                    var check = VideoSource.validate(videoUrlInput.text)
+                                    // 校验与 {host} 展开统一走 VideoSource.js；
+                                    // 旧组播地址先迁移，避免历史值继续连接退役端口
+                                    var check = VideoSource.validate(
+                                        VideoSource.migrateLegacy(videoUrlInput.text))
                                     if (!check.ok) {
                                         videoHint.text = check.error
                                         return

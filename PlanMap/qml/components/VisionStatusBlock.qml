@@ -24,8 +24,11 @@ ColumnLayout {
     readonly property int currentStep: phaseStep(visionLink.phase)
 
     function phaseStep(phase) {
-        // RTL 返航段（2026-11-30）：标准返航由飞控执行，仍归"返航"这一步
-        if (phase === "INIT" || phase === "RETURN" || phase === "RETURN_RTL")
+        // INIT 是任务刚启动的瞬态（伴飞端 mission_job 启动后先置 INIT，
+        // 紧接着才进入 RETURN_RTL/ALIGN），尚未推进到任一大段——与
+        // IDLE/OFFLINE/ABORT 同属"无可归属段"，全灰不冒充进度。
+        // RTL 返航段（2026-11-30）：标准返航由飞控执行，仍归"返航"这一步。
+        if (phase === "RETURN" || phase === "RETURN_RTL")
             return 0
         if (phase === "ALIGN")
             return 1

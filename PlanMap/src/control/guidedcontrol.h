@@ -39,6 +39,10 @@ class GuidedControl : public QObject
     Q_PROPERTY(StatusCode statusCode READ statusCode NOTIFY stateChanged)
     Q_PROPERTY(bool orbitActive READ orbitActive NOTIFY orbitChanged)
     Q_PROPERTY(double orbitRadius READ orbitRadius NOTIFY orbitChanged)
+    // GCS-02：视觉降落任务进行中，地面站引导与机上制导会争抢同一
+    // GUIDED setpoint。该标志由 main.cpp 跟随 VisionLink::taskActive 维护，
+    // 置位时 blockReason() 拒绝所有引导/摇杆指令，避免两路目标交替。
+    Q_PROPERTY(bool externalControlActive READ externalControlActive NOTIFY stateChanged)
     // 虚拟摇杆门禁与提示：必须做成 Q_PROPERTY（NOTIFY stateChanged），
     // 否则 QML 绑定只在启动时求值一次——链路连上/解锁后不会刷新，
     // "启用摇杆"会永远置灰、提示语永远停在"未连接"（2026-12-01 实证）。
@@ -65,6 +69,10 @@ public:
     StatusCode statusCode() const { return m_statusCode; }
     bool orbitActive() const { return m_orbitActive; }
     double orbitRadius() const { return m_orbitRadius; }
+    bool externalControlActive() const { return m_externalControlActive; }
+
+    // 视觉任务占用控制权时置位；幂等，仅在状态变化时发 stateChanged。
+    void setExternalControlActive(bool active);
 
     void setAckTimeoutMs(int timeoutMs);
     void setMaxRetries(int retries);
@@ -120,6 +128,7 @@ private:
     LinkManager *m_links = nullptr;
     VehicleRegistry *m_registry = nullptr;
     bool m_enabled = false;
+    bool m_externalControlActive = false;
     bool m_busy = false;
     quint8 m_targetSysid = 0;
     quint8 m_targetComponent = 1;

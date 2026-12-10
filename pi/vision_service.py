@@ -60,8 +60,11 @@
   UAV_TAG_SMALL_SIZE  小码边长 m
   UAV_TAG_BIG_ID / UAV_TAG_SMALL_ID       默认 0 / 1
   UAV_TAG_SWITCH_ALT  双尺度切换高度 m     默认 5.0
+  UAV_NESTED          嵌套大码读取器       默认 0；1=启用（需配 BIG/SMALL 尺寸）
+  UAV_NEST_IDLE_SCAN  非任务也做嵌套扫描   默认 0；台架调试可设 1
   UAV_CAM_OFFSET_X/Y/Z 相机相对机体偏移 m  默认 0（台架标定后填）
   UAV_MAV_CONN        MAVLink 连接        默认 udp:127.0.0.1:14560
+  UAV_MAVLINK_KEY     MAVLink 签名密钥（64 hex，空=不启用，需飞控/地面站同钥）
   UAV_TIME_PORT       精确延迟时钟服务端口  默认 8770（0=禁用）
 
 资源档 / 健壮性环境变量（默认值保持现状，按需开启）：
@@ -75,8 +78,12 @@
   UAV_CTRL_ALLOW         8765/8000 白名单   默认空=不限制（逗号分隔 IP/CIDR；回环始终允许）
   UAV_CTRL_TOKEN         8765/8000 共享 token 默认空=不鉴权（8765 首行 AUTH <token>）
   UAV_REQUIRE_AUTH       真机强制鉴权       默认 0；1 时无 ALLOW/TOKEN 则不启动 8765
-  UAV_REPROJ_MAX         重投影 RMSE 上限 px 默认 0=关闭；建议台架后设 1.0
-  UAV_TAG_CONFIRM        连续帧确认          默认 1=关闭；建议 3
+  UAV_REPROJ_MAX         重投影 RMSE 上限 px 默认 2.0（0=关闭）；台架后可收紧到 1.0
+  UAV_TAG_CONFIRM        连续帧确认          默认 2（1=关闭）；台架后可提到 3
+  UAV_FUSION             双码互验+EKF 融合   默认 1（0=退回按高度选码）
+  UAV_FUSION_YAW_COMP    机体系偏航补偿      默认 1（0=关闭）
+UAV_FUSION_TRUST_POLICY 先验未确认时选码   默认 range（近地小码优先）；hover=丢帧悬停
+UAV_FUSION_SWITCH_HYST 近地切换迟滞(m)     默认 0.3
   UAV_POSE_JUMP_M/DEG    单帧跳变门限        默认 0.3m / 20°
 """
 import os
@@ -87,6 +94,7 @@ import hmac
 import ipaddress
 import queue
 import socket
+import select
 import struct
 import subprocess
 import threading
@@ -137,7 +145,7 @@ SCALE_K = 640.0 / 2304.0          # 标定(2304 全 FOV) -> 640 等比 (cx/cy �
 # 中心裁剪 (crop_limits 3072x1728, 即 2/3 FOV) -> 等效焦距放大 4608/3072=1.5 倍;
 # 再叠加实测残差 (真值 2.41m / 原解算 1.696m = 1.421), 总系数 1.421。仅乘 fx/fy;
 # cx/cy 不变 (中心裁剪后主点仍在画面中心, SCALE_K 已给出 ~320/180)。
-FX_CORRECT = 1.421
+FX_CORRECT = float(os.environ.get("UAV_FX_CORRECT", "1.421"))
 PORT = 8000
 # M1：PlanMap 视觉伴飞控制通道（协议与 sim/vision_service.py 一致）
 CTRL_PORT = int(os.environ.get("UAV_CTRL_PORT", "8765"))
@@ -177,10 +185,83 @@ TAG_SIZE_BIG = float(_BIG_SIZE) if _BIG_SIZE else TAG_SIZE
 TAG_SIZE_SMALL = float(_SMALL_SIZE) if _SMALL_SIZE else TAG_SIZE
 TAG_SWITCH_ALT = float(os.environ.get("UAV_TAG_SWITCH_ALT", "5.0"))
 
-# 位姿质量门禁（S-1）：默认关闭，台架验证后逐项开启。
-# REPROJ_MAX=0 关闭重投影门控；TAG_CONFIRM=1 关闭连续帧确认。
-REPROJ_MAX = float(os.environ.get("UAV_REPROJ_MAX", "0"))
-TAG_CONFIRM = max(1, int(os.environ.get("UAV_TAG_CONFIRM", "1")))
+# ---- 方案 A/B：双码互验 + 质量评分 + EKF 融合 ----
+# UAV_FUSION=0 可完全退回旧的"按高度选码"逻辑。
+FUSION_ON = os.environ.get("UAV_FUSION", "1").strip().lower() \
+    not in ("0", "false", "no", "off")
+FUSION_FRESH_S = 0.2          # 两码都需在该时长内更新才做互验
+FUSION_XY_TOL_BASE = float(os.environ.get(
+    "UAV_FUSION_XY_TOL_BASE", "0.10"))   # 同心中心差门限基数 m
+FUSION_XY_TOL_RANGE = float(os.environ.get(
+    "UAV_FUSION_XY_TOL_RANGE", "0.03"))  # 随斜距增长的中心差门限
+FUSION_RATIO_TOL = float(os.environ.get(
+    "UAV_FUSION_RATIO_TOL", "0.25"))     # 视觉边长比允许偏差
+FUSION_MIN_SCORE = float(os.environ.get(
+    "UAV_FUSION_MIN_SCORE", "0.25"))     # 低于该质量分记一次坏帧
+FUSION_BAD_FRAMES = max(1, int(os.environ.get(
+    "UAV_FUSION_BAD_FRAMES", "5")))      # 连续坏帧达到该数标记污染
+FUSION_GOOD_FRAMES = max(1, int(os.environ.get(
+    "UAV_FUSION_GOOD_FRAMES", "10")))    # 连续好帧达到该数恢复
+FUSION_RESET_S = float(os.environ.get(
+    "UAV_FUSION_RESET_S", "0.5"))        # EKF 超过该时长无更新则重置
+FUSION_GATE_CHI2 = float(os.environ.get(
+    "UAV_FUSION_GATE_CHI2", "16.27"))    # 4 自由度 99.5% 新息门限
+# 双码从未"一致"过时，先验不可信：不一致先悬停，不立即给任一码判坏。
+FUSION_UNRESOLVED_FRAMES = max(1, int(os.environ.get(
+    "UAV_FUSION_UNRESOLVED_FRAMES", "8")))
+FUSION_TRUST_HOLD_S = float(os.environ.get(
+    "UAV_FUSION_TRUST_HOLD_S", "1.0"))
+# 先验未经双码一致确认时的选码策略：
+#   range = 近地优先小码（大码更易被污染，小码是精密码）
+#   hover = 无法判定就丢帧悬停
+FUSION_TRUST_POLICY = os.environ.get(
+    "UAV_FUSION_TRUST_POLICY", "range").strip().lower()
+# range 策略的切换迟滞：小码刚出现在 5 m 边界时避免大小码来回跳
+FUSION_SWITCH_HYST = float(os.environ.get(
+    "UAV_FUSION_SWITCH_HYST", "0.3"))
+FUSION_YAW_COMP = os.environ.get("UAV_FUSION_YAW_COMP", "1").strip().lower() \
+    not in ("0", "false", "no", "off")
+
+# ---- 嵌套大码读取器（v2.4 移植，2026-12-09）----
+# 大码中心被小码的 quiet zone 污染时，标准 Aruco 检测器解不出大码 ID，
+# 双尺度会退化为只有小码、远距无引导。嵌套读取器用轮廓找四边形，
+# 透视展开后只比对 6x6 数据位的外圈 32 位（中心 2x2 视为污染区丢弃），
+# 零差异匹配才接受，再按大码真实边长做 PnP。
+# 默认关闭；UAV_NESTED=1 且已配置大/小码尺寸时启用。
+_NESTED_REQ = os.environ.get("UAV_NESTED", "0").strip().lower() \
+    not in ("0", "false", "no", "off")
+NESTED = _NESTED_REQ and DUAL_TAG
+NEST_MASK = np.ones((6, 6), np.int32)
+NEST_MASK[2:4, 2:4] = 0           # 中心 2x2 被内嵌小码压坏，不参与匹配
+NEST_MIN_AREA_PX = 150.0          # 轮廓最小面积（像素）
+NEST_QUAD_RATIO = 1.2             # 四边最长/最短比上限（透视过大丢弃）
+# 非任务（IDLE/observe）是否允许全帧嵌套扫描：默认关闭，避免飞机在地面、
+# 相机对着桌面/墙面时把任意方形当目标；台架调试可显式设 1。
+NEST_IDLE_SCAN = os.environ.get("UAV_NEST_IDLE_SCAN", "0").strip().lower() \
+    not in ("0", "false", "no", "off")
+BIG_SIG = []                      # 大码 6x6 数据位真值的 4 个旋转方向
+if _NESTED_REQ and not DUAL_TAG:
+    print("[nested] UAV_NESTED=1 但未配置 UAV_TAG_BIG_SIZE/SMALL_SIZE，"
+          "嵌套读取器不启用", flush=True)
+if NESTED:
+    try:
+        _mk = cv2.aruco.generateImageMarker(TAG_DICT, TAG_BIG_ID, 320)
+        _g = _mk if _mk.ndim == 2 else cv2.cvtColor(_mk, cv2.COLOR_BGR2GRAY)
+        _bits8 = (_g.reshape(8, 40, 8, 40).mean(axis=(1, 3)) < 128).astype(np.int32)
+        _d6 = _bits8[1:7, 1:7]
+        for _ in range(4):
+            BIG_SIG.append(_d6.copy())
+            _d6 = np.rot90(_d6)
+        print(f"[nested] 嵌套大码读取器已启用: id{TAG_BIG_ID} "
+              f"({TAG_SIZE_BIG:.3f}m)，忽略中心 2x2", flush=True)
+    except Exception as e:
+        NESTED = False
+        print(f"[nested] 初始化失败，已关闭: {e}", flush=True)
+
+# 位姿质量门禁（S-1）：默认开启重投影 + 连续 2 帧确认，拦截单帧误检。
+# 台架标定后可 UAV_REPROJ_MAX=1.0 / UAV_TAG_CONFIRM=3 收紧。
+REPROJ_MAX = float(os.environ.get("UAV_REPROJ_MAX", "2.0"))
+TAG_CONFIRM = max(1, int(os.environ.get("UAV_TAG_CONFIRM", "2")))
 POSE_JUMP_M = float(os.environ.get("UAV_POSE_JUMP_M", "0.3"))
 POSE_JUMP_DEG = float(os.environ.get("UAV_POSE_JUMP_DEG", "20.0"))
 
@@ -216,6 +297,10 @@ try:
     K[1, 1] *= FX_CORRECT
     K[2, 2] = 1.0
     print(f"[calib] K640 fx={K[0,0]:.1f} fy={K[1,1]:.1f} (FX_CORRECT={FX_CORRECT})", flush=True)
+    if abs(FX_CORRECT - 1.0) > 0.01:
+        print("[calib] 警告: FX_CORRECT=%.3f 是经验补偿（真值 2.41m 实测），"
+              "不是标定结果；完成 1536x864 标定后设 UAV_FX_CORRECT=1.0"
+              % FX_CORRECT, flush=True)
 except Exception as e:
     print(f"[calib] 加载失败，仅检测不解算位姿: {e}", flush=True)
 
@@ -260,6 +345,8 @@ STREAM_A_ENABLE = os.environ.get("UAV_ENABLE_A", "1").strip().lower() \
 # ARCH-05：编码器启动失败每 30s 重试，连续 N 次失败保留采集/检测/HTTP。
 ENCODER_RETRY_S = 30.0
 ENCODER_MAX_RETRY = 3
+# COM-08：连续失败后进入冷却，不永久停流；相机健康时仍可自愈恢复路A。
+ENCODER_DOWN_RETRY_S = 120.0
 # ARCH-04：发送线程外层重试间隔（网卡/IP 变化时重建 socket）
 SEND_RETRY_S = 5.0
 PKT_MAX = 65000
@@ -286,9 +373,10 @@ ARMED_FILE = os.environ.get("UAV_ARMED_FILE",
 
 # ---- 控制通道鉴权（ARCH-06）：空=不限制，空 token=不鉴权 ----
 CTRL_TOKEN = os.environ.get("UAV_CTRL_TOKEN", "").strip()
-# S-2：真机要求必须配置白名单或 token 才启动 8765 控制监听。
-# 默认 0 保持现有部署行为；现场设 1 后若两者都空，Control 不启动。
-REQUIRE_AUTH = os.environ.get("UAV_REQUIRE_AUTH", "0").strip().lower() \
+# S-2：真机默认 fail-closed——必须配置 UAV_CTRL_ALLOW 或 UAV_CTRL_TOKEN
+# 才启动 8765 控制监听；两者都空则拒绝开放控制口。
+# 受控试验/回环调试可显式设 UAV_REQUIRE_AUTH=0 放开（不推荐用于实机）。
+REQUIRE_AUTH = os.environ.get("UAV_REQUIRE_AUTH", "1").strip().lower() \
     not in ("0", "false", "no", "off")
 
 
@@ -574,8 +662,8 @@ def _reproj_rmse(objp, corners, rvec, tvec):
 def _pose_gate(tag_id, pos, theta, reproj, now):
     """S-1 位姿门禁：重投影 → 跳变 → 连续帧确认。
 
-    返回 (accepted, reason)。默认 REPROJ_MAX=0 / TAG_CONFIRM=1 时
-    只有跳变门禁生效（阈值 0.3m/20°，正常飞行不会误杀）。
+    返回 (accepted, reason)。默认重投影 2.0 px / 连续 2 帧确认；
+    跳变门禁（0.3m/20°）始终生效。
     """
     if REPROJ_MAX > 0 and reproj > REPROJ_MAX:
         return False, "reproj"
@@ -583,7 +671,12 @@ def _pose_gate(tag_id, pos, theta, reproj, now):
     st = POSE_STATE.setdefault(int(tag_id), {
         "pos": None, "theta": None, "hits": 0, "last_ts": 0.0})
     if now - st["last_ts"] > 0.5:
+        # 超过 0.5s 没有"非跳变"检测（目标丢失/连续跳变）：旧基线已失效，
+        # 必须连 pos/theta 一起清空，否则新位置永远与旧基线比较、被 jump
+        # 门禁无限拒绝，视觉跟踪再也回不来（2026-12-09 功能审查）。
         st["hits"] = 0
+        st["pos"] = None
+        st["theta"] = None
     if st["pos"] is not None:
         jump_m = float(np.linalg.norm(np.asarray(pos, dtype=float) - st["pos"]))
         jump_deg = _angle_diff_deg(theta, st["theta"])
@@ -599,6 +692,421 @@ def _pose_gate(tag_id, pos, theta, reproj, now):
     st["pos"] = np.array(pos, dtype=float)
     st["theta"] = float(theta)
     return True, "ok"
+
+
+# ---------------- 双码互验 / 质量评分 / EKF（方案 A+B） ----------------
+
+def _wrap_pi(a):
+    while a > math.pi:
+        a -= 2.0 * math.pi
+    while a < -math.pi:
+        a += 2.0 * math.pi
+    return a
+
+
+def _quality_score(reproj, edge_cv, temporal, source="standard"):
+    """0..1 质量分：重投影、四边一致性、时间残差；嵌套命中略加分。"""
+    s = 1.0 / (1.0 + max(0.0, float(reproj)))
+    s *= 1.0 / (1.0 + 2.0 * max(0.0, float(edge_cv)))
+    if temporal is not None:
+        s *= 1.0 / (1.0 + max(0.0, float(temporal)) / 0.15)
+    if source == "nested":
+        s = min(1.0, s * 1.10)
+    return max(0.0, min(1.0, s))
+
+
+def _health_update(tag_id, good):
+    """方案 A：连续好/坏帧迟滞；返回该码当前是否可用。"""
+    with LOCK_HEALTH:
+        st = TAG_HEALTH.setdefault(int(tag_id), {
+            "bad": False, "bad_n": 0, "good_n": 0})
+        if good:
+            st["good_n"] += 1
+            st["bad_n"] = 0
+            if st["bad"] and st["good_n"] >= FUSION_GOOD_FRAMES:
+                st["bad"] = False
+        else:
+            st["bad_n"] += 1
+            st["good_n"] = 0
+            if st["bad_n"] >= FUSION_BAD_FRAMES:
+                st["bad"] = True
+        return not st["bad"]
+
+
+def _health_bad(tag_id):
+    with LOCK_HEALTH:
+        st = TAG_HEALTH.get(int(tag_id))
+        return bool(st and st["bad"])
+
+
+def _cross_tag_ok(cb, cs, mb, ms):
+    """同心双码几何一致性：中心差 + 视觉边长比。返回 (ok, d, ratio)。"""
+    d = float(np.linalg.norm(np.asarray(cb[0], float)
+                             - np.asarray(cs[0], float)))
+    rng = 0.5 * (float(cb[1]) + float(cs[1]))
+    tol_d = FUSION_XY_TOL_BASE + FUSION_XY_TOL_RANGE * max(0.0, rng)
+    ratio = float(mb.get("side", 0.0)) / max(1e-6, float(ms.get("side", 0.0)))
+    expect = TAG_SIZE_BIG / max(1e-6, TAG_SIZE_SMALL)
+    ratio_ok = abs(ratio - expect) <= FUSION_RATIO_TOL * expect
+    return (d <= tol_d and ratio_ok), d, ratio
+
+
+def _fuse_measurements(cb, cs, mb, ms):
+    """按质量/重投影加权融合两个码，返回 pos/rng/theta/score/sigma_xy。"""
+    def sigma(meta):
+        return 0.02 + 0.01 * max(0.0, float(meta.get("reproj", 0.0)))
+
+    wb = max(1e-3, float(mb.get("score", 0.0))) / (sigma(mb) ** 2)
+    ws = max(1e-3, float(ms.get("score", 0.0))) / (sigma(ms) ** 2)
+    # 轻度距离先验：远距偏向大码、近距偏向小码，但不再是硬切换。
+    if float(cb[1]) > TAG_SWITCH_ALT:
+        wb *= 1.25
+    if float(cs[1]) <= TAG_SWITCH_ALT:
+        ws *= 1.25
+    pb = np.asarray(cb[0], float)
+    ps = np.asarray(cs[0], float)
+    pos = (wb * pb + ws * ps) / (wb + ws)
+    rng = (wb * cb[1] + ws * cs[1]) / (wb + ws)
+    tb, ts = float(cb[2]), float(cs[2])
+    theta = math.atan2(wb * math.sin(tb) + ws * math.sin(ts),
+                       wb * math.cos(tb) + ws * math.cos(ts))
+    score = 1.0 - (1.0 - mb.get("score", 0.0)) * \
+        (1.0 - ms.get("score", 0.0))
+    return pos, float(rng), theta, score, math.sqrt(1.0 / (wb + ws))
+
+
+class VisionEKF:
+    """方案 B：7 维常速度 EKF（位置/速度/θ_tag），带新息门限。"""
+
+    def __init__(self):
+        self.x = np.zeros(7, dtype=float)
+        self.P = np.eye(7, dtype=float)
+        self.last_t = None
+        self.reject_n = 0
+
+    def reset(self, pos, theta):
+        self.x = np.zeros(7, dtype=float)
+        self.x[:3] = np.asarray(pos, float)
+        self.x[6] = float(theta)
+        self.P = np.eye(7, dtype=float)
+        self.P[:3, :3] *= 0.05
+        self.P[3:, 3:] *= 0.5
+        self.last_t = None
+        self.reject_n = 0
+
+    def _predict(self, dt):
+        F = np.eye(7)
+        F[0, 3] = F[1, 4] = F[2, 5] = dt
+        q = np.array([0.002, 0.002, 0.002,
+                      0.05, 0.05, 0.05, 0.002]) * max(dt, 0.02)
+        self.x = F @ self.x
+        self.P = F @ self.P @ F.T + np.diag(q)
+
+    def _out(self):
+        pos = self.x[:3].copy()
+        rng = float(np.linalg.norm(pos - CAM_OFFSET_FRD))
+        return pos, max(0.0, rng), float(self.x[6])
+
+    def update(self, pos, theta, sigma_xy, sigma_z, sigma_th, now):
+        """返回 (输出, accepted)。连续 3 次被门限拒绝则重置到测量。"""
+        pos = np.asarray(pos, float)
+        if self.last_t is None or now - self.last_t > FUSION_RESET_S:
+            self.reset(pos, theta)
+            self.last_t = now
+            return self._out(), True
+        # 机体系随偏航旋转：用 θ_tag 变化先把状态/协方差转到新机体系，
+        # 否则无人机原地转向时 EKF 会把"正确旋转"当成跳变而滞后。
+        dth = _wrap_pi(theta - self.x[6])
+        if abs(dth) > 0.6:
+            self.reset(pos, theta)
+            self.last_t = now
+            return self._out(), True
+        if FUSION_YAW_COMP and abs(dth) > 0.02:
+            # 机体系旋转 -ψ 时 θ_tag 变化 dth=-ψ；把旧状态按 +dth 转到新机体系。
+            c, s = math.cos(dth), math.sin(dth)
+            Rc = np.eye(7)
+            Rc[0, 0] = Rc[1, 1] = c
+            Rc[0, 1], Rc[1, 0] = -s, s
+            Rc[3, 3] = Rc[4, 4] = c
+            Rc[3, 4], Rc[4, 3] = -s, s
+            self.x = Rc @ self.x
+            self.P = Rc @ self.P @ Rc.T
+        dt = max(1e-3, now - self.last_t)
+        self._predict(dt)
+        self.last_t = now
+        z = np.array([pos[0], pos[1], pos[2], theta], float)
+        H = np.zeros((4, 7))
+        H[0, 0] = H[1, 1] = H[2, 2] = H[3, 6] = 1.0
+        R = np.diag([sigma_xy ** 2, sigma_xy ** 2,
+                     sigma_z ** 2, sigma_th ** 2])
+        nu = z - H @ self.x
+        nu[3] = _wrap_pi(nu[3])
+        S = H @ self.P @ H.T + R
+        try:
+            d2 = float(nu @ np.linalg.solve(S, nu))
+        except Exception:
+            d2 = 1e9
+        if d2 > FUSION_GATE_CHI2:
+            self.reject_n += 1
+            if self.reject_n >= 3:
+                self.reset(pos, theta)
+                self.last_t = now
+                return self._out(), True
+            return self._out(), False
+        self.reject_n = 0
+        K = self.P @ H.T @ np.linalg.inv(S)
+        self.x = self.x + K @ nu
+        self.x[6] = _wrap_pi(self.x[6])
+        self.P = (np.eye(7) - K @ H) @ self.P
+        return self._out(), True
+
+    def predict_only(self, now):
+        if self.last_t is None:
+            return self._out()
+        dt = now - self.last_t
+        if dt > 0:
+            self._predict(dt)
+            self.last_t = now
+        return self._out()
+
+
+FUSION_EKF = VisionEKF()
+FUSION_STATE = {"last_meas_ts": 0.0}
+
+
+def _fusion_read(cands, cand_meta, now, max_age=0.6, ref_pos=None,
+                 prior_trusted=False):
+    """方案 A：双码新鲜度/健康/互验/加权融合。
+
+    两码都在 FUSION_FRESH_S 内才做互验。先验只有在双码曾经一致过
+    （fusion_trust_ts 新鲜）时才用于判定谁漂了；否则先验可能已被
+    唯一可见的污染码带偏。此时按 FUSION_TRUST_POLICY 处理：
+    range 近地优先小码，hover 丢帧悬停；绝不把新出现的健康码判坏。
+    返回 (pos, rng, theta, tag, score, sigma_xy)；无可用码返回 None。
+    """
+    entries = {}
+    for tid in (TAG_BIG_ID, TAG_SMALL_ID):
+        if tid not in cands:
+            continue
+        m = cand_meta.get(tid, {})
+        age = now - m.get("ts", 0.0)
+        if age > max_age:
+            continue
+        if _health_bad(tid):
+            continue
+        entries[tid] = (m, age)
+    if not entries:
+        return None
+
+    both = (TAG_BIG_ID in entries and TAG_SMALL_ID in entries
+            and entries[TAG_BIG_ID][1] <= FUSION_FRESH_S
+            and entries[TAG_SMALL_ID][1] <= FUSION_FRESH_S)
+    if both:
+        mb = entries[TAG_BIG_ID][0]
+        ms = entries[TAG_SMALL_ID][0]
+        cb, cs = cands[TAG_BIG_ID], cands[TAG_SMALL_ID]
+        ok, d, ratio = _cross_tag_ok(cb, cs, mb, ms)
+        if not ok:
+            # 不一致：只有"双码曾一致"的先验才可信；否则先验可能已被
+            # 高空唯一可见的污染码带偏，新出现的另一码不能立即判坏。
+            score_b = float(mb.get("score", 0.0))
+            score_s = float(ms.get("score", 0.0))
+            with LOCK_STATS:
+                STATE["fusion_rejects"] = STATE.get("fusion_rejects", 0) + 1
+                unresolved = STATE.get("fusion_unresolved", 0) + 1
+                STATE["fusion_unresolved"] = unresolved
+                rejects = STATE["fusion_rejects"]
+            chosen = None
+            if prior_trusted:
+                if ref_pos is not None:
+                    db = float(np.linalg.norm(
+                        np.asarray(cb[0], float)
+                        - np.asarray(ref_pos, float)))
+                    ds = float(np.linalg.norm(
+                        np.asarray(cs[0], float)
+                        - np.asarray(ref_pos, float)))
+                    tol_ref = max(
+                        0.5, 0.2 * 0.5 * (float(cb[1]) + float(cs[1])))
+                    if min(db, ds) <= tol_ref:
+                        chosen = TAG_BIG_ID if db <= ds else TAG_SMALL_ID
+                if chosen is None and abs(score_b - score_s) >= 0.15:
+                    chosen = TAG_BIG_ID if score_b > score_s else TAG_SMALL_ID
+            elif FUSION_TRUST_POLICY == "range":
+                # 领域先验：近地小码是精密码，大码在外圈更易被污染。
+                # 用少量迟滞避免 5 m 边界大小码来回跳。远近判定用两码
+                # 斜距均值：任一码尺度被污染时比单点参考更稳。
+                # entries 已在入口过滤坏码，无需再查健康码。
+                rng_ref = 0.5 * (float(cb[1]) + float(cs[1]))
+                chosen = (TAG_SMALL_ID
+                          if rng_ref <= TAG_SWITCH_ALT + FUSION_SWITCH_HYST
+                          else TAG_BIG_ID)
+            elif (unresolved >= FUSION_UNRESOLVED_FRAMES
+                    and abs(score_b - score_s) >= 0.25):
+                # 先验未确认，只有质量差距足够大才敢选
+                chosen = TAG_BIG_ID if score_b > score_s else TAG_SMALL_ID
+            if chosen is None:
+                if rejects % 50 == 1:
+                    log("[fusion] 双码不一致 d=%.3f ratio=%.2f，先验%s，"
+                        "本帧丢弃" % (d, ratio,
+                                      "已确认" if prior_trusted else "未确认"))
+                return None
+            other = (TAG_SMALL_ID if chosen == TAG_BIG_ID else TAG_BIG_ID)
+            _health_update(other, False)
+            if rejects % 50 == 1:
+                log("[fusion] 双码不一致 d=%.3f ratio=%.2f，选 id%d"
+                    % (d, ratio, chosen))
+            m = entries[chosen][0]
+            pos, rng, theta = cands[chosen]
+            return (pos, rng, theta,
+                    "big" if chosen == TAG_BIG_ID else "small",
+                    m.get("score", 0.0),
+                    0.02 + 0.01 * max(0.0, float(m.get("reproj", 0.0))))
+        pos, rng, theta, score, sigma = _fuse_measurements(cb, cs, mb, ms)
+        with LOCK_STATS:
+            STATE["fusion_hits"] = STATE.get("fusion_hits", 0) + 1
+            # 双码一致 -> 建立/刷新先验可信窗口
+            STATE["fusion_trust_ts"] = now
+            STATE["fusion_unresolved"] = 0
+        # 控制/UI 显示主导码；融合本身由 fusion_hits/tag_score 诊断体现。
+        label = ("big" if mb.get("score", 0.0) >= ms.get("score", 0.0)
+                 else "small")
+        return pos, rng, theta, label, score, sigma
+
+    # 只有一个码可用：选最新鲜的那个；单码不建立"双码一致"可信窗口
+    tid = min(entries, key=lambda k: entries[k][1])
+    with LOCK_STATS:
+        STATE["fusion_unresolved"] = 0
+    m = entries[tid][0]
+    pos, rng, theta = cands[tid]
+    return (pos, rng, theta, "big" if tid == TAG_BIG_ID else "small",
+            m.get("score", 0.0),
+            0.02 + 0.01 * max(0.0, float(m.get("reproj", 0.0))))
+
+
+# ---------------- 嵌套大码读取器（v2.4 移植） ----------------
+def _order_quad(ap):
+    """四点多边形排序为 [TL, TR, BR, BL]（图像坐标）。"""
+    pts = ap.reshape(-1, 2).astype(np.float32)
+    s = pts.sum(axis=1)
+    d = pts[:, 1] - pts[:, 0]
+    return np.array([pts[np.argmin(s)], pts[np.argmin(d)],
+                     pts[np.argmax(s)], pts[np.argmax(d)]], dtype=np.float32)
+
+
+def _nest_read_bits(gray, quad):
+    """透视展开 8x8，Otsu 二值化，采样内部 6x6 数据位（1=黑）。"""
+    dst = np.array([[0, 0], [799, 0], [799, 799], [0, 799]], np.float32)
+    m = cv2.getPerspectiveTransform(quad, dst)
+    warp = cv2.warpPerspective(gray, m, (800, 800))
+    _, bw = cv2.threshold(warp, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    cell = 100
+    bits = np.zeros((6, 6), np.int32)
+    for r in range(6):
+        for c in range(6):
+            y0 = (r + 1) * cell + cell // 4
+            x0 = (c + 1) * cell + cell // 4
+            patch = bw[y0:y0 + cell // 2, x0:x0 + cell // 2]
+            bits[r, c] = 1 if patch.mean() < 128 else 0
+    return bits
+
+
+def _nest_quiet_ok(gray, quad, side):
+    """黑框外一圈应为浅色 quiet zone：四边中点外扩采样，至少 3 边为浅色。"""
+    h, w = gray.shape
+    center = quad.mean(axis=0)
+    vals = []
+    for i in range(4):
+        p0, p1 = quad[i], quad[(i + 1) % 4]
+        mid = (p0 + p1) / 2.0
+        edge = p1 - p0
+        n = np.array([-edge[1], edge[0]], np.float32)
+        norm = float(np.linalg.norm(n))
+        if norm < 1e-6:
+            return False
+        n /= norm
+        # 法向必须指向远离 quad 中心（黑框外侧）
+        if float(np.dot(n, center - mid)) > 0:
+            n = -n
+        p = mid + n * (side / 16.0)
+        x, y = int(round(p[0])), int(round(p[1]))
+        if x < 0 or y < 0 or x >= w or y >= h:
+            return False
+        patch = gray[max(0, y - 2):y + 3, max(0, x - 2):x + 3]
+        if patch.size == 0:
+            return False
+        vals.append(float(patch.mean()))
+    return sum(1 for v in vals if v > 110) >= 3
+
+
+def nested_big_quad(gray, max_area_ratio=0.9):
+    """嵌套感知大码读取器：外圈 32 位与大码真值零差异匹配。
+
+    中心 2x2 被内嵌小码污染，NEST_MASK 将其排除；支持四个旋转方向。
+    为防止把任意方形当目标，额外校验：四边比例、对角线比、黑框外
+    quiet zone 亮度，并做角点亚像素精化。
+    返回 [TL,TR,BR,BL] 角点（float32）或 None。
+    """
+    if not NESTED or not BIG_SIG:
+        return None
+    h, w = gray.shape
+    frame_area = h * w
+    bw = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C,
+                               cv2.THRESH_BINARY_INV, 51, 7)
+    cnts, _ = cv2.findContours(bw, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    best, best_a = None, 0.0
+    for c in cnts:
+        a = cv2.contourArea(c)
+        if a < NEST_MIN_AREA_PX or a <= best_a or a > max_area_ratio * frame_area:
+            continue
+        ap = cv2.approxPolyDP(c, 0.02 * cv2.arcLength(c, True), True)
+        if len(ap) != 4 or not cv2.isContourConvex(ap):
+            continue
+        quad = _order_quad(ap)
+        e = [float(np.linalg.norm(quad[i] - quad[(i + 1) % 4])) for i in range(4)]
+        if min(e) < 8 or max(e) / max(min(e), 1e-6) > NEST_QUAD_RATIO:
+            continue
+        # 正方形对角线应接近相等；菱形/梯形不接收
+        d1 = float(np.linalg.norm(quad[0] - quad[2]))
+        d2 = float(np.linalg.norm(quad[1] - quad[3]))
+        if min(d1, d2) < 8 or abs(d1 - d2) / max(d1, d2) > 0.35:
+            continue
+        # 角点亚像素精化（失败则沿用轮廓角点）
+        try:
+            quad = cv2.cornerSubPix(
+                gray, quad.reshape(-1, 1, 2), (5, 5), (-1, -1),
+                (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER,
+                 20, 0.05)).reshape(4, 2)
+        except Exception:
+            pass
+        side = float(np.mean(
+            [np.linalg.norm(quad[i] - quad[(i + 1) % 4]) for i in range(4)]))
+        if not _nest_quiet_ok(gray, quad, side):
+            continue
+        bits = _nest_read_bits(gray, quad)
+        for sig in BIG_SIG:
+            if int(((bits != sig) * NEST_MASK).sum()) == 0:
+                best, best_a = quad, a
+                break
+    return best
+
+
+def nested_big_quad_roi(gray, box):
+    """ROI 跟踪扫描：只在上帧大码位置附近找，连续丢失后再全帧扫。
+
+    box=(cx, cy, half)。命中返回全帧坐标角点，否则 None。
+    """
+    cx, cy, half = box
+    h, w = gray.shape
+    x0 = max(int(cx - half), 0)
+    y0 = max(int(cy - half), 0)
+    x1 = min(int(cx + half), w)
+    y1 = min(int(cy + half), h)
+    if x1 - x0 < 40 or y1 - y0 < 40:
+        return None
+    q = nested_big_quad(gray[y0:y1, x0:x1])
+    if q is None:
+        return None
+    return q + np.array([x0, y0], dtype=np.float32)
 
 
 # ---------------- 共享状态（唯一机制：原地更新，禁止重新绑定容器） ----------------
@@ -623,7 +1131,14 @@ STATE = {
     "fps": 0.0, "det_ms": 0.0, "det_hz": 0.0,
     "reproj_px": 0.0,                 # 最近一次被接受的 4 角点重投影 RMSE
     "gate_rejects": 0,                # 位姿门禁累计拒帧数（诊断用）
-    "tag_used": "",                   # 最近控制选用的码：big/small
+    "tag_used": "",                   # 最近控制选用的码：big/small/fused
+    "tag_score": 0.0,                 # 最近选用码的质量分 0..1
+    "fusion_hits": 0,                 # 双码一致并融合的帧数
+    "fusion_rejects": 0,              # 双码不一致的帧数
+    "fusion_unresolved": 0,           # 先验未确认时连续不一致帧数
+    "fusion_trust_ts": 0.0,           # 最近一次双码一致的 monotonic 时间
+    "big_scan": False,                # 本帧是否运行嵌套大码扫描（/status 诊断）
+    "nested_hit": False,              # 本帧嵌套读取器是否命中（/status 诊断）
 }
 LOCK_MODE = threading.Lock()
 LOCK_GRAY = threading.Lock()
@@ -633,7 +1148,10 @@ LOCK_STATS = threading.Lock()
 # S-1：位姿门禁状态（与 LOCK_RES 分开，避免检测线程和 /status 抢同一把锁）
 LOCK_POSE = threading.Lock()
 POSE_STATE = {}          # {tag_id: {pos, theta, hits, last_ts}}
-CAND_META = {}           # {tag_id: {ts, reproj}}，供选码判断新鲜度
+CAND_META = {}           # {tag_id: {ts, reproj, score, side, source}}
+# 方案 A：每个码的连续好/坏帧计数，用于污染迟滞（坏 5 帧标记，恢复 10 帧）
+LOCK_HEALTH = threading.Lock()
+TAG_HEALTH = {}          # {tag_id: {bad, bad_n, good_n}}
 
 # 资源档 → 模式映射（PERF-06）：task=任务期（检测开），observe=待机，vision=识别
 PROFILES = {"task": "vision", "vision": "vision", "observe": "observe"}
@@ -799,6 +1317,9 @@ class Control:
         self.cmd = None
         self.tag = ""
         self.state = {"phase": "IDLE", "alt": 0.0, "err": 0.0, "range": 0.0}
+        # 最后一次 DONE 结论文本：重连时随 PHASE 一起补发，避免 UI 只看到
+        # "完成"却丢掉入槽偏差结论（任务可能在断线期间结束）。
+        self.last_done = ""
         self.enabled = True
         self.srv = None
         if REQUIRE_AUTH and not CTRL_ALLOW and not CTRL_TOKEN:
@@ -843,9 +1364,26 @@ class Control:
             print(f"[control] PlanMap 已连接: {addr}", flush=True)
             threading.Thread(target=self._recv, args=(c,), daemon=True).start()
 
+    def _send_phase(self, c):
+        """向单个客户端补发当前阶段：重连后立即同步，避免 UI 停在旧阶段。"""
+        tag_suffix = (" TAG %s" % self.tag) if self.tag else ""
+        line = "PHASE %s ALT %.2f ERR %.2f RANGE %.2f%s\n" % (
+            self.state["phase"], self.state["alt"], self.state["err"],
+            self.state["range"], tag_suffix)
+        try:
+            c.sendall(line.encode())
+            if self.state["phase"] == "DONE" and self.last_done:
+                c.sendall(("DONE %s\n" % self.last_done).encode())
+        except Exception:
+            pass
+
     def _recv(self, c):
         buf = b""
         authed = not CTRL_TOKEN
+        if authed:
+            # 任务可能在断线期间已结束（DONE 广播没收到）；连接即补发当前
+            # 阶段，否则 PlanMap 会一直停在最后一次 PHASE（如"对准"）。
+            self._send_phase(c)
         while True:
             try:
                 d = c.recv(256)
@@ -880,6 +1418,8 @@ class Control:
                         if hmac.compare_digest(raw[5:].strip(), CTRL_TOKEN):
                             authed = True
                             print("[control] AUTH 通过", flush=True)
+                            # 鉴权通过后补发当前阶段（连接时未鉴权不发）
+                            self._send_phase(c)
                             continue
                     print("[control] 未鉴权，断开连接", flush=True)
                     try:
@@ -898,12 +1438,30 @@ class Control:
 
     def broadcast(self, text):
         data = (text + "\n").encode()
+        # COM-01：控制环每轮都会 broadcast。绝不能在持锁状态下对半开/不读
+        # 数据的客户端做阻塞 sendall——先复制客户端列表并释放锁，再逐个
+        # 只对 50 ms 内可写的 socket 发送；不可写直接判死并关闭，让 GCS
+        # 收到 FIN 后重连，而不是把视觉制导线程卡住最长 30 s。
         with self.lock:
-            for c in list(self.clients):
-                try:
-                    c.sendall(data)
-                except Exception:
-                    self.clients.remove(c)
+            clients = list(self.clients)
+        dead = []
+        for c in clients:
+            try:
+                _, writable, _ = select.select([], [c], [], 0.05)
+                if not writable:
+                    raise OSError("send buffer not writable")
+                c.sendall(data)
+            except Exception:
+                dead.append(c)
+        if dead:
+            with self.lock:
+                for c in dead:
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
+                    if c in self.clients:
+                        self.clients.remove(c)
 
     def broadcast_phase(self):
         tag_suffix = (" TAG %s" % self.tag) if self.tag else ""
@@ -943,17 +1501,38 @@ HOLD_TIME = 1.5
 LOST_HOVER = 1.0
 LOST_REACQ = 3.0
 REACQ_STEP = 1.0
-LAND_ALT = 0.30
+LAND_ALT = 0.30              # 真机窄视场下 0.25 m 小码会顶出画面，切 LAND 保 0.30
 TERMINAL_ALT = 1.2
-BLIND_LAND_ALT = 1.2
-TERMINAL_VZ = 0.2
-TERMINAL_VMAX = 0.5
+BLIND_LAND_ALT = 0.5        # 盲降门限：从 1.2 降到 0.5，低空仍优先视觉
+# 盲降 LAND 横向门限（0.25 是"允许无视觉收尾"的合格线，严于 LAND_GATE_ERR）；
+# 盲降下降段同样受 BLIND_DESCEND_ERR 约束，超过则走重捕而不是带误差下冲。
+BLIND_LAND_ERR = float(os.environ.get("UAV_BLIND_LAND_ERR", "0.25"))
+BLIND_DESCEND_ERR = float(os.environ.get("UAV_BLIND_DESCEND_ERR", "0.5"))
+TERMINAL_VZ = 0.15          # 末端下降更慢，增加视觉修正帧数
+TERMINAL_VMAX = 0.4         # 末端横移限速收紧，减少过冲
 TERMINAL_KP = 0.8
 TERMINAL_KP_FINE = 1.8
 TERMINAL_FINE_ERR = 0.1
 CORRECT_TOL = 0.5
 REACQ_MAX = 2
-LAND_ERR_MAX = 0.35
+LAND_ERR_MAX = 0.25         # 入槽合格线收紧（实测 0.005-0.008 m）
+# P0 安全门禁（DEC-01/DEC-03）：未收敛不切 LAND，高度陈旧即悬停。
+# 0.25 m 是质量合格线；0.50 m 是"允许就地 LAND"的安全门限，可用环境变量调整。
+LAND_GATE_ERR = float(os.environ.get("UAV_LAND_GATE_ERR", "0.50"))
+LAND_POSE_STALE_S = 1.0     # 到达 LAND 高度时，末端位姿超过该时长视为陈旧
+ALIGN_MAX_ERR = float(os.environ.get("UAV_ALIGN_MAX_ERR", "1.0"))
+ALT_STALE_S = 1.0           # 高度遥测超过该时长未更新，停止下降并悬停
+ALT_STALE_ABORT_S = 5.0     # 悬停等待上限，超过则收尾等人工
+# EXE-01：独立监督线程。控制阶段 setpoint 停发 >1s 发零速，>3s 收尾。
+WATCHDOG_ON = os.environ.get("UAV_WATCHDOG", "1").strip().lower() \
+    not in ("0", "false", "no", "off")
+WATCHDOG_ZERO_S = float(os.environ.get("UAV_WATCHDOG_ZERO_S", "1.0"))
+WATCHDOG_SAFE_S = float(os.environ.get("UAV_WATCHDOG_SAFE_S", "3.0"))
+WATCHDOG_PHASES = {"ALIGN", "DESCEND", "CORRECT", "TERMINAL",
+                   "DESCEND_BLIND", "REACQ", "HOVER", "LOST"}
+# DEC-05/EXE-06：中止分层。auto=高空 RTL、低空 LAND；可强制 land/rtl。
+ABORT_MODE = os.environ.get("UAV_ABORT_MODE", "auto").strip().lower()
+ABORT_RTL_ALT = float(os.environ.get("UAV_ABORT_RTL_ALT", "8.0"))
 YAW_KP = 1.2
 YAW_MAX = 0.6
 YAW_TRACK_MAX = 0.4
@@ -962,6 +1541,9 @@ RETURN_ALT = 15.0
 RETURN_TOL = 2.0
 RETURN_TIMEOUT = 150.0
 MAV_CONN = os.environ.get("UAV_MAV_CONN", "udp:127.0.0.1:14560")
+# COM-04：可选 MAVLink 签名。启用后伴飞端所有包带签名，防注入/伪造；
+# 必须与飞控及地面站使用同一 32 字节密钥（SIGNING_REQUIRE 由飞控侧决定）。
+MAV_SIGN_KEY = os.environ.get("UAV_MAVLINK_KEY", "").strip()
 
 # MISSION / ABORT_EVT 在共享状态区定义（PERF-03/ARCH-07 需提前引用）
 ABORT_EVT = threading.Event()
@@ -974,21 +1556,72 @@ class Fc:
         if not HAVE_PYMAVLINK:
             raise RuntimeError("未安装 pymavlink（apt install python3-pymavlink）")
         self.mav = mavutil.mavlink_connection(MAV_CONN)
+        if MAV_SIGN_KEY:
+            try:
+                key = bytes.fromhex(MAV_SIGN_KEY)
+                if len(key) != 32:
+                    raise ValueError("密钥必须为 64 个 hex 字符（32 字节）")
+                self.mav.setup_signing(key, sign_outgoing=True)
+                log("MAVLink signing 已启用")
+            except Exception as e:
+                raise RuntimeError(f"MAVLink signing 配置失败: {e}")
         if not self.mav.wait_heartbeat(timeout=20):
             raise RuntimeError(f"未收到飞控心跳（{MAV_CONN}）")
+        # 只记飞控心跳：总线上还混着 PlanMap/GCS 的 255 心跳（armed=0、
+        # autopilot=INVALID），不过滤会让 armed()/mode_num() 随机误判。
+        self._fc_hb = None
+        self._fc_hb_ts = None
+        # 显式锁定飞控来源，避免 target_system 被 GCS 心跳（255）污染
+        t0 = time.time()
+        while time.time() - t0 < 5.0:
+            m = self.mav.recv_match(type="HEARTBEAT", blocking=True,
+                                    timeout=0.5)
+            if self._is_fc_heartbeat(m):
+                self.mav.target_system = m.get_srcSystem()
+                self.mav.target_component = m.get_srcComponent()
+                self._fc_hb = m
+                self._fc_hb_ts = time.time()
+                break
         self.mav.mav.request_data_stream_send(
             self.mav.target_system, self.mav.target_component, 0, 20, 1)
 
     # ---- 链路/模式看门狗（任务中每拍检查）----
+    def _is_fc_heartbeat(self, m):
+        return (m is not None
+                and m.get_type() == "HEARTBEAT"
+                and m.autopilot != mavutil.mavlink.MAV_AUTOPILOT_INVALID)
+
     def heartbeat_age(self):
-        """距最后一个飞控心跳的秒数；没收到过返回一个大值。"""
-        hb = getattr(self.mav, "messages", {}).get("HEARTBEAT")
-        if hb is None:
+        """距最后一个飞控心跳的秒数；只认飞控（非 GCS）心跳。
+
+        注意：任务循环里的 alt()/ned() 也在收消息，HEARTBEAT 会被它们
+        解析进 mav.messages 而不经过本方法的 recv_match；所以必须同时看
+        messages 里的最后一条心跳，否则会误报链路丢失。
+        """
+        now = time.time()
+        while True:
+            m = self.mav.recv_match(type="HEARTBEAT", blocking=False)
+            if m is None:
+                break
+            if self._is_fc_heartbeat(m):
+                self._fc_hb = m
+                self._fc_hb_ts = now
+        ts = self._fc_hb_ts or 0.0
+        hb = self.mav.messages.get("HEARTBEAT")
+        if self._is_fc_heartbeat(hb):
+            self._fc_hb = hb
+            ts = max(ts, getattr(hb, "_timestamp", 0.0))
+            self._fc_hb_ts = ts
+        if ts <= 0.0:
             return 999.0
-        return max(0.0, time.time() - getattr(hb, "_timestamp", 0.0))
+        return max(0.0, now - ts)
 
     def mode_num(self):
-        hb = getattr(self.mav, "messages", {}).get("HEARTBEAT")
+        hb = self._fc_hb
+        if hb is None or not self._is_fc_heartbeat(hb):
+            cand = self.mav.messages.get("HEARTBEAT")
+            if self._is_fc_heartbeat(cand):
+                hb = cand
         return None if hb is None else int(hb.custom_mode)
 
     def mode_num_of(self, name):
@@ -1016,6 +1649,40 @@ class Fc:
             time.sleep(0.5)
         return False
 
+    def request_mode(self, name):
+        """只发模式切换请求，不等 ACK（供监督线程使用，避免并发 recv）。"""
+        m = self.mav.mode_mapping() or {}
+        if name not in m:
+            return False
+        try:
+            self.mav.mav.set_mode_send(
+                self.mav.target_system,
+                mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, m[name])
+            return True
+        except Exception:
+            return False
+
+    def param(self, name, timeout=1.5):
+        """读一个飞控参数；超时/不存在返回 None（EXE-03 航前校验）。"""
+        try:
+            self.mav.mav.param_request_read_send(
+                self.mav.target_system, self.mav.target_component,
+                name.encode(), -1)
+        except Exception:
+            return None
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            m = self.mav.recv_match(type="PARAM_VALUE", blocking=True,
+                                    timeout=0.5)
+            if m is None:
+                continue
+            pid = m.param_id
+            if isinstance(pid, bytes):
+                pid = pid.decode(errors="ignore")
+            if pid.strip("\x00") == name:
+                return float(m.param_value)
+        return None
+
     def statustext(self, text, sev=6):
         try:
             self.mav.mav.statustext_send(sev, text.encode()[:50])
@@ -1026,6 +1693,29 @@ class Fc:
         m = self.mav.recv_match(type="GLOBAL_POSITION_INT", blocking=True,
                                 timeout=timeout)
         return m.relative_alt / 1000.0 if m else None
+
+    def alt_cached(self, max_age=ALT_STALE_S):
+        """DEC-04：读 latest-value 缓存，控制环不再阻塞等高度。"""
+        m = self.mav.messages.get("GLOBAL_POSITION_INT")
+        if m is None:
+            return None
+        ts = getattr(m, "_timestamp", None)
+        if ts is None or time.time() - ts > max_age:
+            return None
+        return m.relative_alt / 1000.0
+
+    def landed_state(self, max_age=2.0):
+        """EXTENDED_SYS_STATE.landed_state（1=ON_GROUND）；不新鲜返回 None。"""
+        m = self.mav.messages.get("EXTENDED_SYS_STATE")
+        if m is None:
+            return None
+        ts = getattr(m, "_timestamp", None)
+        if ts is None or time.time() - ts > max_age:
+            return None
+        try:
+            return int(m.landed_state)
+        except Exception:
+            return None
 
     def ned(self, timeout=0.4):
         m = self.mav.recv_match(type="LOCAL_POSITION_NED", blocking=True,
@@ -1113,7 +1803,7 @@ class Fc:
                     return True
         return cur > 0.5
 
-    def body_vel(self, vf, vr, vd, yaw_rate=None):
+    def body_vel(self, vf, vr, vd, yaw_rate=None, _watchdog=False):
         if yaw_rate is None:
             mask = 0b0000111111000111
             yr = 0.0
@@ -1124,6 +1814,9 @@ class Fc:
             0, self.mav.target_system, self.mav.target_component,
             mavutil.mavlink.MAV_FRAME_BODY_OFFSET_NED,
             mask, 0, 0, 0, vf, vr, vd, 0, 0, 0, 0, yr)
+        # 监督线程自己发的零速不算"任务存活"信号，否则卡死检测会被自己重置。
+        if not _watchdog:
+            STATE["last_setpoint_ts"] = time.monotonic()
 
     def hold(self, x, y, z, dur):
         t0 = time.time()
@@ -1132,22 +1825,44 @@ class Fc:
                 0, self.mav.target_system, self.mav.target_component,
                 mavutil.mavlink.MAV_FRAME_LOCAL_NED,
                 0b110111111000, x, y, z, 0, 0, 0, 0, 0, 0, 0, 0)
+            STATE["last_setpoint_ts"] = time.monotonic()
+            # 只发不收会让 messages["HEARTBEAT"] 的时间戳停滞：hold 结束后的
+            # 第一轮 guard() 会把 heartbeat_age() 判成 >2s（链路丢失误报）。
+            self._pump()
             time.sleep(0.1)
+
+    def _pump(self):
+        """非阻塞读空已到达的消息，保持飞控心跳/遥测时间戳新鲜。"""
+        while True:
+            m = self.mav.recv_match(blocking=False)
+            if m is None:
+                break
+            if self._is_fc_heartbeat(m):
+                self._fc_hb = m
+                self._fc_hb_ts = time.time()
+
+    def pump(self):
+        """DEC-04：控制环每周期排空接收队列，后续只读最新值。"""
+        self._pump()
 
     def armed(self, timeout=3.0):
         t0 = time.time()
         while time.time() - t0 < timeout:
             m = self.mav.recv_match(type="HEARTBEAT", blocking=True,
                                     timeout=0.5)
-            if m is not None:
+            if self._is_fc_heartbeat(m):
                 return bool(m.base_mode
                             & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
         return False
 
-    def rc_channels(self):
-        """最近一帧 RC_CHANNELS 的 1–4 通道值（µs）；没收到/为 0 返回 None。"""
+    def rc_channels(self, max_age=1.0):
+        """最近一帧 RC_CHANNELS 的 1–4 通道值（µs）；过期/为 0 返回 None。"""
         m = getattr(self.mav, "messages", {}).get("RC_CHANNELS")
         if m is None:
+            return None
+        # EXE-04：RC 遥测超时不参与接管判定，避免用最后值带着杆量误判。
+        ts = getattr(m, "_timestamp", None)
+        if ts is None or time.time() - ts > max_age:
             return None
         ch = tuple(int(v) for v in (m.chan1_raw, m.chan2_raw,
                                     m.chan3_raw, m.chan4_raw))
@@ -1197,12 +1912,39 @@ class Fc:
         return False
 
 
-def safe_land(fc, ctrl, reason):
-    """安全收尾：已解锁先 LAND，失败回退 RTL；两者都失败必须显式告警。
+def preflight_check(fc):
+    """EXE-03：航前校验 LAND 相关飞控参数；缺失/异常只告警不阻断。"""
+    warnings = []
+    rng = fc.param("RNGFND1_TYPE")
+    if rng is None:
+        warnings.append("未读到 RNGFND1_TYPE（无测距仪？触地检测依赖气压）")
+    elif rng == 0:
+        warnings.append("RNGFND1_TYPE=0（未配置测距仪，触地检测依赖气压）")
+    max_cm = fc.param("RNGFND1_MAX_CM")
+    if max_cm is not None and max_cm < 500:
+        warnings.append("RNGFND1_MAX_CM=%.0f cm < 5 m，低空测距可能失效"
+                        % max_cm)
+    speed = fc.param("LAND_SPEED")
+    if speed is not None and speed > 50:
+        warnings.append("LAND_SPEED=%.0f cm/s > 50，触地冲击偏大" % speed)
+    reposition = fc.param("LAND_REPOSITION")
+    if reposition is not None and reposition == 0:
+        warnings.append("LAND_REPOSITION=0，LAND 不修正落点")
+    for w in warnings:
+        log("[preflight] " + w)
+        try:
+            fc.statustext(("VLS:PRE " + w)[:50])
+        except Exception:
+            pass
+    return warnings
 
-    返回 True 表示已交给飞控自主降落（或本就未解锁），False 表示
-    LAND/RTL 都失败、需要人工接管。调用方必须把 False 的后果写进
-    DONE/STATUSTEXT，禁止静默悬停。
+
+def safe_land(fc, ctrl, reason):
+    """安全收尾：按高度分层选择 RTL/LAND，失败必须显式告警。
+
+    DEC-05/EXE-06：高空直接在障碍/人员上方 LAND 可能比返航更危险，因此
+    auto 模式下 alt > ABORT_RTL_ALT 先 RTL，低空才 LAND；UAV_ABORT_MODE
+    可强制 land/rtl。返回 True 表示已交给飞控自主收尾。
     """
     try:
         armed = fc.armed(1.0)
@@ -1217,34 +1959,38 @@ def safe_land(fc, ctrl, reason):
     if not armed:
         return True
 
-    land_error = None
+    alt = None
     try:
-        if fc.set_mode("LAND"):
-            log(f"[safe] {reason}：已切 LAND")
-            try:
-                ctrl.broadcast(f"SAFE {reason}：已切 LAND")
-                fc.statustext("VLS:LAND")
-            except Exception:
-                pass
-            return True
-    except Exception as e:
-        land_error = e
+        alt = fc.alt(0.5)
+    except Exception:
+        pass
+    if ABORT_MODE == "land":
+        order = ["LAND", "RTL"]
+    elif ABORT_MODE == "rtl":
+        order = ["RTL", "LAND"]
+    else:
+        # 高度未知按 RTL：宁可返航，不在未知位置上方就地降落。
+        order = (["RTL", "LAND"]
+                 if (alt is None or alt > ABORT_RTL_ALT)
+                 else ["LAND", "RTL"])
+    alt_txt = "?" if alt is None else "%.2f m" % alt
 
-    rtl_error = None
-    try:
-        if fc.set_mode("RTL"):
-            log(f"[safe] {reason}：LAND 失败，已切 RTL")
-            try:
-                ctrl.broadcast(f"SAFE {reason}：LAND 失败，已切 RTL")
-                fc.statustext("VLS:RTL")
-            except Exception:
-                pass
-            return True
-    except Exception as e:
-        rtl_error = e
+    errors = {}
+    for mode in order:
+        try:
+            if fc.set_mode(mode):
+                log(f"[safe] {reason}：alt={alt_txt}，已切 {mode}")
+                try:
+                    ctrl.broadcast(f"SAFE {reason}：alt={alt_txt}，已切 {mode}")
+                    fc.statustext("VLS:%s" % mode)
+                except Exception:
+                    pass
+                return True
+        except Exception as e:
+            errors[mode] = e
 
-    msg = (f"SAFE {reason}：LAND/RTL 均失败，需人工接管"
-           f"（LAND={land_error!r} RTL={rtl_error!r}）")
+    msg = (f"SAFE {reason}：{'/'.join(order)} 均失败，需人工接管"
+           f"（{errors!r}）")
     log(msg)
     try:
         ctrl.broadcast(msg)
@@ -1282,7 +2028,7 @@ class Mission:
             ABORT_EVT.clear()
             self.abort = True
             self.abort_reason = "操作员中止"
-            log("操作员中止：切 LAND")
+            log("操作员中止：执行分层安全收尾")
             if not safe_land(self.fc, self.ctrl, self.abort_reason):
                 self.abort_reason = "操作员中止：LAND/RTL 均失败，需人工接管"
         elif self.check_rc_takeover():
@@ -1405,8 +2151,13 @@ class Mission:
             self.phase("ALIGN")
             t0 = time.time()
             hold = None
+            aligned_ok = False
+            align_err = None
             alt = CONFIRM_ALT
+            last_alt_ts = time.time()
+            alt_stale_since = None
             while time.time() - t0 < 40:
+                fc.pump()
                 if self.check_abort():
                     return self.finish(self.abort_reason)
                 g = self.guard("GUIDED")
@@ -1416,10 +2167,30 @@ class Mission:
                     return self.finish(
                         f"飞控模式被接管（{self.fc.mode_name()}），已停止制导")
                 p, r, yaw = vision_read(0.6, alt)
-                a = fc.alt(0.2)
+                fc.pump()
+                a = fc.alt_cached()
                 if a is not None:
                     alt = a
                     STATE["alt"] = alt
+                    last_alt_ts = time.time()
+                    alt_stale_since = None
+                    # 飞机已被人工/飞控降落：不要在对准循环里空转 40s，
+                    # 更不要继续发速度；立即收尾并广播 DONE。
+                    if alt < LAND_ALT:
+                        log(f"已在地面 alt={alt:.2f} m，结束对准")
+                        return self.finish(
+                            "飞机已在地面（alt=%.2f m），任务结束" % alt)
+                elif time.time() - last_alt_ts > ALT_STALE_S:
+                    # DEC-03：高度遥测陈旧时继续对准有撞地风险，先悬停。
+                    alt_stale_since = alt_stale_since or time.time()
+                    self.ctrl.set_phase("HOVER")
+                    fc.body_vel(0, 0, 0)
+                    if time.time() - alt_stale_since > ALT_STALE_ABORT_S:
+                        return self.finish(
+                            "高度遥测连续 %.1fs 不可用，已悬停等人工"
+                            % ALT_STALE_ABORT_S)
+                    time.sleep(0.2)
+                    continue
                 vz_cmd = -clamp((CONFIRM_ALT - alt) * 0.8, 0.5)
                 self.ctrl.tag = _USED_TAG[0]
                 if p is None:
@@ -1427,6 +2198,7 @@ class Mission:
                     time.sleep(0.1)
                     continue
                 err = math.hypot(p[0], p[1])
+                align_err = err
                 ctrl.set_phase("ALIGN", alt, err, r)
                 yr = None if yaw is None else clamp(YAW_KP * yaw, YAW_MAX)
                 fc.body_vel(clamp(KP * p[0], VMAX), clamp(KP * p[1], VMAX),
@@ -1438,10 +2210,25 @@ class Mission:
                     if time.time() - hold > HOLD_TIME:
                         log(f"对中完成 err={err:.3f} m yaw={yaw:.3f} rad "
                             f"tag={_USED_TAG[0] or '-'}")
+                        aligned_ok = True
                         break
                 else:
                     hold = None
                 time.sleep(0.08)
+            if not aligned_ok:
+                # DEC-01：对中失败不得盲目进入下降。无有效标签或偏差超过
+                # 安全门限时悬停等人工，而不是继续下降。
+                if align_err is None:
+                    self.ctrl.set_phase("HOVER")
+                    fc.body_vel(0, 0, 0)
+                    return self.finish("对中阶段未获得有效标签，已悬停等人工")
+                if align_err > ALIGN_MAX_ERR:
+                    self.ctrl.set_phase("HOVER")
+                    fc.body_vel(0, 0, 0)
+                    return self.finish(
+                        "对中超时且横向偏差 %.2f m 超过门限 %.2f m，已悬停等人工"
+                        % (align_err, ALIGN_MAX_ERR))
+                log("对中 40s 超时，未达门限，继续下降（不等于对齐成功）")
 
             # ---- 视觉引导下降 ----
             self.phase("DESCEND")
@@ -1452,7 +2239,11 @@ class Mission:
             landed_err = None
             last_yaw = None
             alt = CONFIRM_ALT
+            last_alt_ts = time.time()
+            alt_stale_since = None
+            land_requested = False
             while time.time() - t0 < 90:
+                fc.pump()
                 if self.check_abort():
                     return self.finish(self.abort_reason)
                 g = self.guard("GUIDED")
@@ -1462,10 +2253,24 @@ class Mission:
                     return self.finish(
                         f"飞控模式被接管（{self.fc.mode_name()}），已停止制导")
                 p, r, yaw = vision_read(0.6, alt)
-                a = fc.alt(0.2)
+                fc.pump()
+                a = fc.alt_cached()
                 if a is not None:
                     alt = a
                     STATE["alt"] = alt
+                    last_alt_ts = time.time()
+                    alt_stale_since = None
+                elif time.time() - last_alt_ts > ALT_STALE_S:
+                    # DEC-03：高度陈旧时绝不再下发下降速度。
+                    alt_stale_since = alt_stale_since or time.time()
+                    self.ctrl.set_phase("HOVER")
+                    fc.body_vel(0, 0, 0)
+                    if time.time() - alt_stale_since > ALT_STALE_ABORT_S:
+                        return self.finish(
+                            "高度遥测连续 %.1fs 不可用，已悬停等人工"
+                            % ALT_STALE_ABORT_S)
+                    time.sleep(0.2)
+                    continue
                 self.ctrl.tag = _USED_TAG[0]
                 if p is not None:
                     last_p, last_p_t = p, time.time()
@@ -1476,6 +2281,23 @@ class Mission:
                 if alt < LAND_ALT:
                     if last_p is not None:
                         landed_err = math.hypot(last_p[0], last_p[1])
+                        pose_age = time.time() - last_p_t
+                        # DEC-01：到达 LAND 高度后，若位姿陈旧或横向偏差
+                        # 超过安全门限，不允许就地 LAND。
+                        if pose_age > LAND_POSE_STALE_S:
+                            self.ctrl.set_phase("HOVER")
+                            fc.body_vel(0, 0, 0)
+                            return self.finish(
+                                "到达 LAND 高度但末端位姿已陈旧 %.1fs，已悬停等人工"
+                                % pose_age)
+                        if landed_err > LAND_GATE_ERR:
+                            self.ctrl.set_phase("HOVER")
+                            fc.body_vel(0, 0, 0)
+                            return self.finish(
+                                "到达 LAND 高度但横向偏差 %.2f m 超过安全门限 "
+                                "%.2f m，已悬停等人工"
+                                % (landed_err, LAND_GATE_ERR))
+                    land_requested = True
                     log(f"到达 {alt:.2f} m，切 LAND（tag={_USED_TAG[0] or '-'} "
                         f"err={'—' if landed_err is None else '%.3f m' % landed_err}）")
                     break
@@ -1484,14 +2306,19 @@ class Mission:
                     lost_at = lost_at or time.time()
                     lost = time.time() - lost_at
                     if alt <= BLIND_LAND_ALT and last_p is not None \
-                            and math.hypot(last_p[0], last_p[1]) < 0.4 \
+                            and time.time() - last_p_t < 6.0 \
+                            and math.hypot(last_p[0], last_p[1]) \
+                            < BLIND_LAND_ERR \
                             and lost >= LOST_HOVER:
                         landed_err = math.hypot(last_p[0], last_p[1])
+                        land_requested = True
                         log(f"末端丢标，切 LAND 收尾 alt={alt:.2f} "
                             f"err={landed_err:.2f}")
                         break
                     if last_p is not None and time.time() - last_p_t < 6 \
-                            and TERMINAL_ALT < alt < 5.0:
+                            and TERMINAL_ALT < alt < 5.0 \
+                            and math.hypot(last_p[0], last_p[1]) \
+                            <= BLIND_DESCEND_ERR:
                         ctrl.set_phase("DESCEND_BLIND", alt, 0.0, 0.0)
                         fc.body_vel(0, 0, DESCEND_SLOW)
                     elif lost < LOST_HOVER:
@@ -1507,7 +2334,12 @@ class Mission:
                             return self.finish(
                                 f"视觉连续 {lost_episodes} 次丢失未恢复，已悬停等人工")
                         ctrl.set_phase("REACQ", alt, 0.0, 0.0)
-                        fc.hold(0, 0, -max(alt, 3.0), 1.5)
+                        # 原地爬升重捕：不假设码板在 EKF 原点。丢失多因漂移，
+                        # 码板大概率仍在当前位置下方附近；读不到位置再回退原点。
+                        ned0, _h0 = fc.ned(0.3)
+                        rx, ry = (ned0[0], ned0[1]) if ned0 is not None \
+                            else (0.0, 0.0)
+                        fc.hold(rx, ry, -max(alt, 3.0), 1.5)
                         lost_at = None
                     time.sleep(0.1)
                     continue
@@ -1534,24 +2366,64 @@ class Mission:
                                 clamp(KP * p[1] * 1.5, vlim), vz, yr)
                 time.sleep(0.08)
 
+            if not land_requested:
+                # DEC-01：90 s 未收敛（或循环因其它原因退出）不得发 LAND。
+                self.ctrl.set_phase("HOVER")
+                fc.body_vel(0, 0, 0)
+                return self.finish(
+                    "下降超时 %.0fs 未到达 LAND 高度（alt=%.2f m），已悬停等人工"
+                    % (time.time() - t0, alt))
+
             # ---- LAND ----
             self.phase("LAND")
-            fc.set_mode("LAND")
+            # DEC-06：记录切 LAND 瞬间的位姿年龄，供入槽结论标注可信度。
+            land_pose_age = (None if last_p_t <= 0.0
+                             else time.time() - last_p_t)
+            # DEC-02：LAND 切换失败必须收口，不能继续报"降落完成"。
+            if not fc.set_mode("LAND"):
+                self.ctrl.set_phase("HOVER")
+                fc.body_vel(0, 0, 0)
+                return self.finish("切换 LAND 模式失败，已悬停等人工")
             t0 = time.time()
+            landed_confirmed = False
             while time.time() - t0 < 40:
                 a = fc.alt(0.5)
+                ls = fc.landed_state()
+                if ls == 1:                    # MAV_LANDED_STATE_ON_GROUND
+                    landed_confirmed = True
+                    break
                 if a is not None and a < LAND_ALT:
+                    landed_confirmed = True
                     break
                 time.sleep(0.5)
             ned, alt = fc.ned(1.0)
+            # 高度遥测可能带气压偏差：LAND 模式下低于 LAND_ALT+0.5 m 视为已触地。
+            if not landed_confirmed and alt is not None \
+                    and alt < LAND_ALT + 0.5:
+                landed_confirmed = True
+            if not landed_confirmed:
+                self.ctrl.set_phase("HOVER")
+                return self.finish(
+                    "LAND 未确认（mode=%s alt=%s m），飞机可能仍在空中，请人工接管"
+                    % (fc.mode_name(),
+                       "?" if alt is None else "%.2f" % alt))
             verdict = ""
+            pose_stale = (land_pose_age is None
+                          or land_pose_age > LAND_POSE_STALE_S)
             if landed_err is not None:
                 verdict = " 入槽偏差 %.3f m %s" % (
-                    landed_err, "OK" if landed_err < LAND_ERR_MAX else "偏大")
+                    landed_err,
+                    ("STALE(%s)" % ("?" if land_pose_age is None
+                                    else "%.1fs" % land_pose_age))
+                    if pose_stale
+                    else ("OK" if landed_err < LAND_ERR_MAX else "偏大"))
             if last_yaw is not None:
                 verdict += " 航向偏差 %.1f° %s" % (
                     math.degrees(abs(last_yaw)),
-                    "OK" if abs(last_yaw) < YAW_TOL else "偏大")
+                    "STALE" if pose_stale
+                    else ("OK" if abs(last_yaw) < YAW_TOL else "偏大"))
+            if pose_stale:
+                verdict += " 末端位姿陈旧，精度结论不可信"
             self.finish("降落完成 alt=%.2f%s ned=%s" % (
                 alt or 0, verdict,
                 "None" if ned is None else np.round(ned, 2)))
@@ -1561,9 +2433,52 @@ class Mission:
     def finish(self, text):
         log(text)
         MISSION["phase"] = "DONE"
+        self.ctrl.last_done = text
         self.ctrl.set_phase("DONE")
         self.ctrl.broadcast("DONE %s" % text)
         self.fc.statustext("VLS:DONE")
+
+
+def watchdog_job(fc, ctrl):
+    """EXE-01：独立监督线程。任务线程/控制环卡死时先零速、再切 RTL/LAND。"""
+    if not WATCHDOG_ON:
+        return
+    tripped_zero = False
+    while True:
+        time.sleep(0.2)
+        if not MISSION.get("running") or \
+                MISSION.get("phase") not in WATCHDOG_PHASES:
+            tripped_zero = False
+            continue
+        age = time.monotonic() - STATE.get("last_setpoint_ts", 0.0)
+        if age < WATCHDOG_ZERO_S:
+            tripped_zero = False
+            continue
+        if not tripped_zero:
+            tripped_zero = True
+            log(f"[watchdog] setpoint 停发 {age:.1f}s，发零速")
+            try:
+                ctrl.set_phase("HOVER")
+                fc.body_vel(0, 0, 0, _watchdog=True)
+            except Exception:
+                pass
+        if age >= WATCHDOG_SAFE_S:
+            # 高度未知/偏高按 RTL；只有确证低于 2 m 才 LAND，避免在别处落地。
+            alt = STATE.get("alt", 0.0) or 0.0
+            action = "LAND" if 0.05 < alt < 2.0 else "RTL"
+            log(f"[watchdog] setpoint 停发 {age:.1f}s，请求切 {action}")
+            fc.request_mode(action)
+            try:
+                ctrl.broadcast(
+                    "DONE 监督线程接管：setpoint 停发 %.1fs，已请求切 %s"
+                    % (age, action))
+            except Exception:
+                pass
+            # 任务线程可能已卡死，无法执行 finally：由监督线程收口运行标志，
+            # 否则后续 START 会一直被 "任务已在运行" 拒绝。
+            MISSION["running"] = False
+            MISSION["phase"] = "DONE"
+            return
 
 
 def mission_job(ctrl, outbound_return):
@@ -1580,6 +2495,15 @@ def mission_job(ctrl, outbound_return):
         set_profile("observe")
         return
     FC_ACTIVE[0] = fc
+    STATE["last_setpoint_ts"] = time.monotonic()
+    try:
+        ctrl.set_phase("INIT")      # 参数校验期间给 GCS 一个明确阶段
+        preflight_check(fc)
+    except Exception as e:
+        log(f"[preflight] 参数检查异常: {e!r}")
+    if WATCHDOG_ON:
+        threading.Thread(target=watchdog_job, args=(fc, ctrl),
+                         daemon=True).start()
     try:
         Mission(fc, ctrl).run(outbound_return)
     except Exception as e:
@@ -1628,7 +2552,15 @@ def control_loop(ctrl):
             else:
                 MISSION["running"] = True
                 MISSION["phase"] = "INIT"
+                ctrl.last_done = ""
                 STATE["alt"] = 0.0        # 高度未读到前按 0 处理（不影响末端判定）
+                # 新任务重置双码融合状态，避免上一任务的速度/位姿残留
+                FUSION_STATE["last_meas_ts"] = 0.0
+                FUSION_EKF.reset(np.zeros(3), 0.0)
+                STATE["fusion_hits"] = 0
+                STATE["fusion_rejects"] = 0
+                STATE["fusion_unresolved"] = 0
+                STATE["fusion_trust_ts"] = 0.0
                 ABORT_EVT.clear()
                 # PERF-06：任务期切 task 档（vision），DONE 由 mission_job 切回 observe
                 set_profile("task")
@@ -1678,6 +2610,11 @@ def detect_worker():
     first_log = False
     last_detect = 0.0
     last_hz = 0.0
+    # 嵌套大码读取器状态：ROI 跟踪 + 小码丢失 failsafe
+    nested_log = False
+    last_small_ts = 0.0
+    nested_roi = None
+    nested_miss = 0
     while True:
         if get_mode() != "vision":
             with LOCK_GRAY:
@@ -1707,16 +2644,94 @@ def detect_worker():
         last_detect = mono
         try:
             t0 = time.perf_counter()
-            corners, ids, _ = DETECTOR.detectMarkers(frame)
-            dt = (time.perf_counter() - t0) * 1000
             result = []
             cands = {}
             with LOCK_POSE:
                 CAND_META.clear()
+
+            def ingest(c, tid, size, ref_range=None, source="standard"):
+                """标准/嵌套共用：PnP + 距离一致性 + 位姿门禁 + cands/result。"""
+                c = np.ascontiguousarray(c, dtype=np.float32)
+                pose = None
+                meta = None
+                if K is not None and size is not None:
+                    okp, rv, tv = cv2.solvePnP(
+                        _objp(size), c, K, DIST,
+                        flags=cv2.SOLVEPNP_IPPE_SQUARE)
+                    if okp:
+                        t = tv.ravel()
+                        # P0-2：嵌套大码必须与参考距离一致（飞控高度或小码
+                        # 斜距 ±35%）。防止同 ID 不同尺寸的码板/远距误检
+                        # 被当成目标大码，导致 PnP 距离错误、控制飞错目标。
+                        if (ref_range is not None and ref_range > 0.2
+                                and abs(float(t[2]) - ref_range)
+                                > 0.35 * ref_range):
+                            with LOCK_STATS:
+                                STATE["gate_rejects"] += 1
+                            _health_update(int(tid), False)
+                            return None
+                        pose = (rv, tv)
+                        cc = c.reshape(4, 2)
+                        edges = [np.linalg.norm(cc[i] - cc[(i + 1) % 4])
+                                 for i in range(4)]
+                        side = float(np.mean(edges))
+                        edge_cv = float(np.std(edges) / max(1e-6, side))
+                        yaw, pitch, roll = euler_from_rvec(rv)
+                        meta = (side, yaw, pitch, roll)
+                        # ---- 机体系位置 / 斜距 / θ_tag（控制用）----
+                        pos = np.array([-t[1], t[0], t[2]]) + CAM_OFFSET_FRD
+                        rng = float(np.linalg.norm(t))
+                        r_ct, _ = cv2.Rodrigues(rv)
+                        tag_x = (CAM_TO_BODY @ r_ct)[:, 0]
+                        theta = math.atan2(float(tag_x[1]),
+                                           float(tag_x[0]))
+                        reproj = _reproj_rmse(_objp(size), c, rv, tv)
+                        gate_now = time.monotonic()
+                        # 方案 A：时间残差用斜距+航向，避免偏航时把机体系
+                        # 位置的正常旋转误判成污染。
+                        prev = POSE_STATE.get(int(tid))
+                        temporal = None
+                        if (prev is not None and prev.get("pos") is not None
+                                and gate_now - prev.get("last_ts", 0.0) <= 0.5):
+                            prev_rng = float(np.linalg.norm(
+                                prev["pos"] - CAM_OFFSET_FRD))
+                            temporal = abs(float(rng) - prev_rng) + 0.01 * abs(
+                                _angle_diff_deg(theta, prev["theta"]))
+                        score = _quality_score(reproj, edge_cv, temporal,
+                                               source)
+                        accepted, gate_reason = _pose_gate(
+                            int(tid), pos, theta, reproj, gate_now)
+                        if accepted:
+                            cands[int(tid)] = (pos, rng, theta)
+                            with LOCK_POSE:
+                                CAND_META[int(tid)] = {
+                                    "ts": gate_now, "reproj": reproj,
+                                    "score": score, "side": side,
+                                    "source": source}
+                            _health_update(int(tid),
+                                           score >= FUSION_MIN_SCORE)
+                            with LOCK_STATS:
+                                STATE["reproj_px"] = reproj
+                        else:
+                            # confirm 只是连续帧确认过程，不算污染
+                            if gate_reason != "confirm":
+                                _health_update(int(tid), False)
+                            with LOCK_STATS:
+                                STATE["gate_rejects"] += 1
+                            # 诊断节流：每 100 次拒帧打一行，避免刷屏
+                            if STATE["gate_rejects"] % 100 == 1:
+                                log(f"[detect] 位姿门禁拒帧: id={tid} "
+                                    f"reason={gate_reason} "
+                                    f"reproj={reproj:.2f}px")
+                result.append((c, tid, pose, meta))
+                return (pose, meta)
+
+            corners, ids, _ = DETECTOR.detectMarkers(frame)
+            found_ids = set()
             if ids is not None:
                 for c, tid in zip(corners, ids.flatten().tolist()):
-                    pose = None
-                    meta = None
+                    tid = int(tid)
+                    found_ids.add(tid)
                     size = None
                     if DUAL_TAG:
                         if tid == TAG_BIG_ID:
@@ -1726,55 +2741,102 @@ def detect_worker():
                     else:
                         # 单码：默认任意 ID 都解算；配了 UAV_TAG_ID 则只认该 ID
                         size = TAG_SIZE if (TAG_ID < 0 or tid == TAG_ID) else None
-                    if K is not None and size is not None:
-                        okp, rv, tv = cv2.solvePnP(
-                            _objp(size), c, K, DIST,
-                            flags=cv2.SOLVEPNP_IPPE_SQUARE)
-                        if okp:
-                            pose = (rv, tv)
-                            cc = c.reshape(4, 2)
-                            edges = [np.linalg.norm(cc[i] - cc[(i + 1) % 4])
-                                     for i in range(4)]
-                            side = float(np.mean(edges))
-                            yaw, pitch, roll = euler_from_rvec(rv)
-                            meta = (side, yaw, pitch, roll)
-                            # ---- 机体系位置 / 斜距 / θ_tag（控制用）----
-                            t = tv.ravel()
-                            pos = np.array([-t[1], t[0], t[2]]) + CAM_OFFSET_FRD
-                            rng = float(np.linalg.norm(t))
-                            r_ct, _ = cv2.Rodrigues(rv)
-                            tag_x = (CAM_TO_BODY @ r_ct)[:, 0]
-                            theta = math.atan2(float(tag_x[1]),
-                                               float(tag_x[0]))
-                            reproj = _reproj_rmse(_objp(size), c, rv, tv)
-                            gate_now = time.monotonic()
-                            accepted, gate_reason = _pose_gate(
-                                int(tid), pos, theta, reproj, gate_now)
-                            if accepted:
-                                cands[int(tid)] = (pos, rng, theta)
-                                with LOCK_POSE:
-                                    CAND_META[int(tid)] = {
-                                        "ts": gate_now, "reproj": reproj}
-                                with LOCK_STATS:
-                                    STATE["reproj_px"] = reproj
+                    ingest(c, tid, size)
+
+            # ---- 嵌套大码读取器（v2.4 移植）----
+            nested_hit = False
+            big_scan = False
+            now_m = time.monotonic()
+            if TAG_SMALL_ID in found_ids:
+                last_small_ts = now_m
+            if NESTED and TAG_BIG_ID not in found_ids:
+                alt_now = float(STATE.get("alt") or 0.0)
+                # P0-3：非任务默认不做全帧嵌套扫描。地面/杂景下持续扫描
+                # 会把任意方形送进读取器，是"无明确触发条件误识别"的根因。
+                # 台架调试用 UAV_NEST_IDLE_SCAN=1 显式打开。
+                if not MISSION.get("running") and not NEST_IDLE_SCAN:
+                    big_scan = False
+                elif alt_now > TAG_SWITCH_ALT:
+                    big_scan = True                 # 远距：需要大码补扫
+                elif nested_roi is not None and nested_miss < 3:
+                    # 近地且有大码 ROI 跟踪框：小码可见时也扫，制造双码
+                    # 同帧窗口（互验的前提）。ROI 扫描算力极低；误识别由
+                    # 下方"近地命中必须小码同帧同心"校验兜底。旧的
+                    # "小码丢失 >0.7s 才扫"与小码可见互斥，导致融合窗口
+                    # 结构性为零（2026-12-10 悬停验证实测 both%=0）。
+                    big_scan = True
+                else:
+                    # 无跟踪框：只在小码丢失 >0.7s 后重开全帧扫描
+                    big_scan = now_m - last_small_ts > 0.7
+                if big_scan:
+                    quad = None
+                    if nested_roi is not None and nested_miss < 3:
+                        quad = nested_big_quad_roi(frame, nested_roi)
+                        if quad is None:
+                            nested_miss += 1
+                    if quad is None and (nested_roi is None
+                                         or nested_miss >= 3):
+                        quad = nested_big_quad(frame)
+                    if quad is not None:
+                        big_pts = quad.reshape(4, 2)
+                        big_side = float(np.mean([
+                            np.linalg.norm(big_pts[i] - big_pts[(i + 1) % 4])
+                            for i in range(4)]))
+                        # P0-1：近地时小码必须同帧可见且与大码同心，否则
+                        # 视为非目标方形。远距小码物理上检不出，改由 P0-2
+                        # 距离一致性与 quiet zone 校验兜底。
+                        if 0.0 < alt_now <= TAG_SWITCH_ALT:
+                            small_c = None
+                            for c_i, tid_i, _p, _m in result:
+                                if tid_i == TAG_SMALL_ID:
+                                    small_c = np.asarray(
+                                        c_i).reshape(4, 2).mean(axis=0)
+                                    break
+                            if (small_c is None
+                                    or np.linalg.norm(
+                                        big_pts.mean(axis=0) - small_c)
+                                    > 0.35 * big_side):
+                                nested_miss += 1
+                                nested_roi = None
+                                quad = None
+                        if quad is not None:
+                            # P0-2：优先飞控高度做参考；否则用小码斜距
+                            ref_range = alt_now if alt_now > 0.2 else None
+                            if ref_range is None and TAG_SMALL_ID in cands:
+                                ref_range = float(cands[TAG_SMALL_ID][1])
+                            got = ingest(quad.reshape(1, 4, 2),
+                                         TAG_BIG_ID, TAG_SIZE_BIG,
+                                         ref_range=ref_range,
+                                         source="nested")
+                            if got is not None:
+                                nested_hit = True
+                                nested_miss = 0
+                                if not nested_log:
+                                    print(f"[nested] 首次命中大码 ID{TAG_BIG_ID}"
+                                          f"（外圈 32 位匹配）", flush=True)
+                                    nested_log = True
                             else:
-                                with LOCK_STATS:
-                                    STATE["gate_rejects"] += 1
-                                # 诊断节流：每 100 次拒帧打一行，避免刷屏
-                                if STATE["gate_rejects"] % 100 == 1:
-                                    log(f"[detect] 位姿门禁拒帧: id={tid} "
-                                        f"reason={gate_reason} "
-                                        f"reproj={reproj:.2f}px")
-                    result.append((c, tid, pose, meta))
-                # 大码优先：小码角点精度差，同帧双码时中心读数用大码
-                result.sort(key=lambda r: 0 if r[1] == TAG_BIG_ID else 1)
-                if not first_log:
-                    z_info = ""
-                    if result and result[0][2] is not None:
-                        z_info = f"，z={result[0][2][1][2][0]:.3f}m"
-                    print(f"[detect] 首次检出 ID {ids.flatten().tolist()}{z_info}"
-                          f"，耗时 {dt:.1f}ms", flush=True)
-                    first_log = True
+                                nested_miss += 1
+                                nested_roi = None
+
+            # 大码优先：小码角点精度差，同帧双码时中心读数用大码
+            result.sort(key=lambda r: 0 if r[1] == TAG_BIG_ID else 1)
+            # 命中过大码则更新 ROI 跟踪框（标准/嵌套共用）
+            for c, tid, pose, meta in result:
+                if tid == TAG_BIG_ID and meta:
+                    cc = np.asarray(c).reshape(4, 2)
+                    nested_roi = (float(cc[:, 0].mean()),
+                                  float(cc[:, 1].mean()),
+                                  float(meta[0]) * 0.75 + 20.0)
+                    nested_miss = 0
+            dt = (time.perf_counter() - t0) * 1000
+            if not first_log and result:
+                z_info = ""
+                if result[0][2] is not None:
+                    z_info = f"，z={result[0][2][1][2][0]:.3f}m"
+                print(f"[detect] 首次检出 ID {sorted({r[1] for r in result})}"
+                      f"{z_info}，耗时 {dt:.1f}ms", flush=True)
+                first_log = True
         except Exception as e:
             print(f"[detect] 检测异常(继续): {e}", flush=True)
             time.sleep(0.01)
@@ -1788,6 +2850,8 @@ def detect_worker():
         with LOCK_STATS:
             STATE["det_ms"] = dt
             STATE["det_hz"] = 1000.0 / dt if dt > 0 else 0.0
+            STATE["big_scan"] = big_scan
+            STATE["nested_hit"] = nested_hit
 
 
 _USED_TAG = [""]
@@ -1796,8 +2860,8 @@ _USED_TAG = [""]
 def vision_read(max_age=0.6, alt=None):
     """读最新候选解，返回 (机体系位置, 斜距, θ_tag)。
 
-    alt 给出当前相对高度：双尺度下高于 TAG_SWITCH_ALT 优先大码，低于优先
-    小码，首选缺失自动回退另一个；单码模式不区分 ID。
+    双码且 UAV_FUSION=1：先做中心/边长比互验与质量加权，再进 EKF；
+    UAV_FUSION=0 时退回按高度选码。单码模式不区分 ID。
     """
     with LOCK_RES:
         cands = dict(STATE["cands"])
@@ -1807,31 +2871,75 @@ def vision_read(max_age=0.6, alt=None):
     if not cands or time.monotonic() - ts > max_age:
         _USED_TAG[0] = ""
         return None, None, None
-    if DUAL_TAG and alt is not None:
-        order = ((TAG_SMALL_ID, TAG_BIG_ID) if alt <= TAG_SWITCH_ALT
-                 else (TAG_BIG_ID, TAG_SMALL_ID))
-    else:
-        order = (TAG_BIG_ID, TAG_SMALL_ID)
-
     now = time.monotonic()
-    # 首选 ID 若明显比另一 ID 旧（>0.2s），说明它本帧丢了但旧 cands 还在，
-    # 此时回退到新鲜的另一 ID；两码都新鲜才按高度优先级选。
-    chosen = None
-    for tid in order:
-        if tid in cands and now - cand_meta.get(tid, {}).get("ts", 0.0) <= 0.2:
-            chosen = tid
-            break
-    if chosen is None:
+    if DUAL_TAG and FUSION_ON:
+        # 方案 A+B：双码互验/质量加权/EKF 融合；不再按高度硬切。
+        # 双码不一致时用 EKF 先验判定哪个码漂了。
+        ref_pos = None
+        if (FUSION_EKF.last_t is not None
+                and now - FUSION_EKF.last_t <= FUSION_RESET_S):
+            ref_pos = FUSION_EKF.x[:3].copy()
+        prior_trusted = (now - STATE.get("fusion_trust_ts", 0.0)
+                         <= FUSION_TRUST_HOLD_S)
+        fused = _fusion_read(cands, cand_meta, now, max_age, ref_pos,
+                             prior_trusted)
+        if fused is None:
+            _USED_TAG[0] = ""
+            with LOCK_STATS:
+                STATE["tag_used"] = ""
+            return None, None, None
+        pos, rng, theta, tag, score, sigma_xy = fused
+        # 先取上一帧主导码再写新值：读取顺序反了会让换码重置分支永不触发。
+        prev_tag = _USED_TAG[0]
+        _USED_TAG[0] = tag
+        with LOCK_STATS:
+            STATE["tag_used"] = tag
+            STATE["tag_score"] = round(float(score), 2)
+        meas_ts = max(cand_meta.get(TAG_BIG_ID, {}).get("ts", 0.0),
+                      cand_meta.get(TAG_SMALL_ID, {}).get("ts", 0.0))
+        if (meas_ts > FUSION_STATE["last_meas_ts"] + 1e-6
+                or FUSION_EKF.last_t is None):
+            FUSION_STATE["last_meas_ts"] = meas_ts
+            # 先验未确认且换码：旧先验可能被污染码带偏，直接重置到新码，
+            # 避免新息门限把正确的健康码拒绝 3 帧（近地交接抖动）。
+            if not prior_trusted and prev_tag and prev_tag != tag:
+                FUSION_EKF.reset(pos, theta)
+            # σ_z 随斜距放宽：远距 PnP 的 z 向噪声远大于近距固定 0.03 m。
+            out, _ok = FUSION_EKF.update(
+                pos, theta, float(sigma_xy),
+                max(float(sigma_xy) * 1.5, 0.02 * float(rng)),
+                0.03, now)
+        else:
+            out = FUSION_EKF.predict_only(now)
+        return out
+    if DUAL_TAG:
+        order = ((TAG_SMALL_ID, TAG_BIG_ID) if alt is not None
+                 and alt <= TAG_SWITCH_ALT
+                 else (TAG_BIG_ID, TAG_SMALL_ID))
+        # 首选 ID 若明显比另一 ID 旧（>0.2s），说明它本帧丢了但旧 cands 还在，
+        # 此时回退到新鲜的另一 ID；两码都新鲜才按高度优先级选。
+        chosen = None
         for tid in order:
-            if tid in cands:
+            if tid in cands and now - cand_meta.get(tid, {}).get("ts", 0.0) <= 0.2:
                 chosen = tid
                 break
-    if chosen is None:
+        if chosen is None:
+            for tid in order:
+                if tid in cands:
+                    chosen = tid
+                    break
+        if chosen is None:
+            _USED_TAG[0] = ""
+            return None, None, None
+        _USED_TAG[0] = ("big" if chosen == TAG_BIG_ID else
+                        "small" if chosen == TAG_SMALL_ID else "")
+    else:
+        # 单码模式：检测侧已按 TAG_ID 白名单过滤（TAG_ID<0 = 任意 ID）。
+        # 不能只认 TAG_BIG_ID/TAG_SMALL_ID（默认 0/1）——否则现场把码换成
+        # 任意 ID 时会"检测得到却永远读不到"，控制侧持续丢标。
+        # 同帧多码（极少）取最新候选；单码无大小码语义，tag 显示为空。
+        chosen = max(cands, key=lambda t: cand_meta.get(t, {}).get("ts", 0.0))
         _USED_TAG[0] = ""
-        return None, None, None
-
-    _USED_TAG[0] = ("big" if chosen == TAG_BIG_ID else
-                    "small" if chosen == TAG_SMALL_ID else "")
     with LOCK_STATS:
         STATE["tag_used"] = _USED_TAG[0]
     return cands[chosen]
@@ -2000,7 +3108,6 @@ def capture_loop():
         src = None
         # ARCH-05：编码器重试计数随相机生命周期重置（相机重建=新会话，重新计时）
         enc_fail = 0
-        enc_down = False
         enc_next_try = 0.0
         try:
             src = CameraFactory.create(profile)
@@ -2038,7 +3145,7 @@ def capture_loop():
                 frame, cap_ts, cap_ns = src.read()
                 # ARCH-05：编码器未起来时每 30s 重试；连续失败降级为仅 HTTP /stream
                 if (STREAM_A_ENABLE and src.h264_supported()
-                        and not src.h264_active() and not enc_down
+                        and not src.h264_active()
                         and time.monotonic() >= enc_next_try):
                     try:
                         src.start_h264((STREAM_A_BITRATE, STREAM_A_FPS,
@@ -2049,9 +3156,11 @@ def capture_loop():
                         enc_fail += 1
                         src.stop_h264()
                         if enc_fail >= ENCODER_MAX_RETRY:
-                            enc_down = True
-                            log(f"[streamA] 编码器连续 {enc_fail} 次启动失败，"
-                                f"降级为仅 HTTP /stream（相机重建后重试）: {e}")
+                            enc_fail = 0
+                            enc_next_try = (time.monotonic()
+                                            + ENCODER_DOWN_RETRY_S)
+                            log(f"[streamA] 编码器连续失败，降级为仅 HTTP /stream，"
+                                f"{ENCODER_DOWN_RETRY_S:.0f}s 后自愈重试: {e}")
                         else:
                             enc_next_try = time.monotonic() + ENCODER_RETRY_S
                             log(f"[streamA] 编码器第 {enc_fail} 次重试失败，"
@@ -2062,6 +3171,7 @@ def capture_loop():
                 if now - t_stat >= 1.0:
                     with LOCK_STATS:
                         STATE["fps"] = n / (now - t_stat)
+                    STATE["h264_ok"] = bool(src.h264_active())
                     n, t_stat = 0, now
         except Exception as e:
             print(f"[capture] 采集异常，重建相机: {e}", flush=True)
@@ -2146,6 +3256,11 @@ def _value_of(qs):
 
 def _h_mode(h, qs):
     """/mode?value=vision|observe：兼容旧地面站（内部同步 profile，错误码仍为 200）。"""
+    # COM-03：任务运行中禁止把检测降到 observe——否则视觉环会丢标。
+    if MISSION.get("running") and _value_of(qs) == "observe":
+        h._json({"ok": False,
+                 "error": "mission running; observe downgrade rejected"}, 409)
+        return
     v = _value_of(qs)
     if v in ("vision", "observe"):
         old = set_mode(v)
@@ -2157,6 +3272,11 @@ def _h_mode(h, qs):
 
 def _h_profile(h, qs):
     """/profile?value=task|observe|vision（PERF-06）：任务开始切 task、DONE 切 observe。"""
+    # COM-03：任务运行中禁止切到 observe（低帧率空闲档），避免误停检测。
+    if MISSION.get("running") and _value_of(qs) == "observe":
+        h._json({"ok": False,
+                 "error": "mission running; observe downgrade rejected"}, 409)
+        return
     v = _value_of(qs)
     r = set_profile(v)
     if r is None:
@@ -2192,16 +3312,25 @@ def _h_status(h, qs):
             yaw_out = round(yaw_out, 2)
             pitch_out = round(pitch_out, 2)
             roll_out = round(roll_out, 2)
+    # 双通道真实检出状态（嵌套读取器命中的大码也在 result 里）
+    big_side = small_side = None
+    for _, tid, _, meta in result:
+        if tid == TAG_BIG_ID and big_side is None and meta:
+            big_side = meta[0]
+        elif tid == TAG_SMALL_ID and small_side is None and meta:
+            small_side = meta[0]
     with LOCK_STATS:
         fps, dms, dhz = (STATE["fps"], STATE["det_ms"], STATE["det_hz"])
         hz_cfg, temp_c = STATE["detect_hz_cur"], STATE["temp_c"]
         reproj_px = STATE["reproj_px"]
         gate_rejects = STATE["gate_rejects"]
         tag_used = STATE["tag_used"]
+        big_scan, nested_hit = STATE["big_scan"], STATE["nested_hit"]
     age_ms = (time.monotonic() - res_ts) * 1000
     h._json({
         "mode": get_mode(),
         "profile": STATE["profile"],
+        "h264_ok": bool(STATE.get("h264_ok", False)),
         "fx": round(float(K[0, 0]), 1) if K is not None else None,
         "fps": round(fps, 1), "det_ms": round(dms, 2),
         "det_hz": round(dhz, 1),
@@ -2210,6 +3339,16 @@ def _h_status(h, qs):
         "reproj_px": round(reproj_px, 2),
         "gate_rejects": gate_rejects,
         "tag_used": tag_used,
+        "tag_score": round(float(STATE.get("tag_score", 0.0)), 2),
+        "fusion_hits": int(STATE.get("fusion_hits", 0)),
+        "fusion_rejects": int(STATE.get("fusion_rejects", 0)),
+        "fusion_unresolved": int(STATE.get("fusion_unresolved", 0)),
+        "ch_big": {"detected": big_side is not None,
+                   "side_px": round(big_side, 1) if big_side else None},
+        "ch_small": {"detected": small_side is not None,
+                     "side_px": round(small_side, 1) if small_side else None},
+        "big_scan": bool(big_scan),
+        "nested": bool(nested_hit),
         "targets": len(result), "id": tid_out,
         "pose": pose_out, "center": center_out,
         "side_px": side_out, "yaw": yaw_out,

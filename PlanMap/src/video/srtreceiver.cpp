@@ -61,6 +61,78 @@ qint64 jpegStampNs(const unsigned char *data, int size)
 }
 } // namespace
 
+// H.264 SEI 时间戳（2026-12-07）：Pi 每帧在首个 VCL NALU 前插入
+// user_data_unregistered(5) SEI，payload = "PLMAP-H264-TS-01" + ASCII 纳秒。
+// 字节全为可打印字符（无 0x00），无需去 emulation prevention。
+// 在 Annex-B 包内扫描 SEI NALU；无则返回 0。
+qint64 h264SeiStampNs(const unsigned char *data, int size)
+{
+    if (!data || size < 8)
+        return 0;
+    static const char kUuid[] = "PLMAP-H264-TS-01";
+    const int uuidLen = int(sizeof(kUuid) - 1);   // 16
+    int i = 0;
+    while (i + 4 < size) {
+        int hdr = -1;
+        if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
+            hdr = i + 3;
+        } else if (i + 4 < size && data[i] == 0 && data[i + 1] == 0
+                   && data[i + 2] == 0 && data[i + 3] == 1) {
+            hdr = i + 4;
+        }
+        if (hdr < 0 || hdr >= size) {
+            ++i;
+            continue;
+        }
+        const int nalType = data[hdr] & 0x1F;
+        // NAL 结束位置 = 下一个起始码（找不到则到包尾）
+        int end = size;
+        for (int k = hdr + 1; k + 3 <= size; ++k) {
+            if (data[k] == 0 && data[k + 1] == 0
+                    && (data[k + 2] == 1
+                        || (k + 3 < size && data[k + 2] == 0
+                            && data[k + 3] == 1))) {
+                end = k;
+                break;
+            }
+        }
+        if (nalType != 6) {          // 6 = SEI
+            i = end;
+            continue;
+        }
+        int p = hdr + 1;
+        while (p + 1 < end) {
+            int payloadType = data[p++];
+            while (payloadType == 0xFF && p < end)     // 长格式累加
+                payloadType += data[p++];
+            if (p >= end)
+                break;
+            int payloadSize = data[p++];
+            while (payloadSize == 0xFF && p < end)
+                payloadSize += data[p++];
+            if (payloadSize <= 0 || p + payloadSize > end)
+                break;
+            if (payloadType == 5 && payloadSize > uuidLen
+                    && std::memcmp(data + p, kUuid, size_t(uuidLen)) == 0) {
+                qint64 v = 0;
+                int n = 0;
+                for (int k = p + uuidLen; k < p + payloadSize; ++k) {
+                    const unsigned char c = data[k];
+                    if (c < '0' || c > '9')
+                        break;
+                    v = v * 10 + (c - '0');
+                    ++n;
+                }
+                if (n > 0)
+                    return v;
+            }
+            p += payloadSize;
+        }
+        i = end;
+    }
+    return 0;
+}
+
 SrtReceiver::SrtReceiver(QObject *parent)
     : QThread(parent)
 {
@@ -286,8 +358,12 @@ void SrtReceiver::readLoop(AVFormatContext *ctx, int videoIndex, int codecId)
             if (!m_stop) {
                 const QByteArray bytes(
                     reinterpret_cast<const char *>(pkt->data), pkt->size);
-                const qint64 stampNs = (codecId == static_cast<int>(AV_CODEC_ID_MJPEG))
-                    ? jpegStampNs(pkt->data, pkt->size) : 0;
+                // 时间戳：MJPEG 取 JPEG COM 段，H.264 取 SEI（Pi 每帧注入）
+                qint64 stampNs = 0;
+                if (codecId == static_cast<int>(AV_CODEC_ID_MJPEG))
+                    stampNs = jpegStampNs(pkt->data, pkt->size);
+                else if (codecId == static_cast<int>(AV_CODEC_ID_H264))
+                    stampNs = h264SeiStampNs(pkt->data, pkt->size);
                 emit frameReady(bytes, pkt->pts, stampNs);
                 emit bytesReceived(pkt->size);
             }
