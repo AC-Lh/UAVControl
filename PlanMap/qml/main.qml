@@ -197,6 +197,26 @@ ApplicationWindow {
     property real controlTakeoffAltitude: 10
     property string pendingControlAction: ""
     property string pendingControlMode: ""
+    // 切机提示（A1）：切入的飞机没有本地航线时明说一句，避免"归属已换、
+    // 内容还是上一架"的错觉。改动航线即自动清除（见 onMissionRevisionChanged）。
+    property string missionNotice: ""
+    // 覆盖层汇总（A3）：任一对话框 / 弹出层 / 设置页可见即视为"有覆盖层"。
+    // 全局 Shortcut 是 WindowShortcut，会在焦点项之前拦截按键 —— 只排除
+    // 航线文件对话框不够：图传地址、方案存档名、设置页端口框里按退格
+    // 都会删掉选中的航点（设置页是 z=60 覆盖层，用户根本看不见）。
+    readonly property bool anyOverlayOpen:
+        settingsPage.visible
+        || missionFileDialog.visible
+        || videoUrlDialog.visible
+        || exitConfirmDialog.visible
+        || offlinePackDialog.visible
+        || controlConfirmDialog.visible
+        || clearMissionConfirmDialog.visible
+        || setCurrentItemConfirmDialog.visible
+        || alarmListPopup.visible
+        || fullscreenAlarmPopup.visible
+        || chartFieldConfigPopup.visible
+        || chartProfilePopup.visible
 
     // 任务归属的飞机标识 —— "每机一个航线任务"的落地方式。
     // 任务目录按它分：missions/<key>/。未连接时归入 unassigned，
@@ -269,7 +289,10 @@ ApplicationWindow {
         var v = root.vehicle
         if (!flightControl.canControl)
             return flightControl.blockReason
-        if (!controlConfirmCheck.checked)
+        // 判空与 controlActionEnabled/controlGateSummary 同规矩：窗口关闭的
+        // 拆除序列里绑定仍会重估，此时 CheckBox 已销毁（undefined）。
+        // （C7 让全屏安全条的禁用原因也读本函数，判空不能只靠调用点。）
+        if (!controlConfirmCheck || !controlConfirmCheck.checked)
             return "请确认当前连接是 SITL 仿真"
         if (!v)
             return "没有当前飞机"
@@ -491,6 +514,19 @@ ApplicationWindow {
         for (var fi = 0; fi < alarmModel.count; ++fi) {
             if (alarmModel.get(fi).level === "fatal")
                 root.fatalAlarmKeys.push(alarmModel.get(fi).text)
+        }
+
+        // A2（P0）：已知悉集合必须随告警恢复收缩。原实现只增不减——断链→
+        // 知悉→恢复→再断链时键仍是同一个文本，脉冲永不复发，等于"安全
+        // 提醒只生效一次"。此处做集合交集：只保留当前仍活跃的致命键。
+        if (root.ackedFatalKeys.length > 0) {
+            var stillAcked = []
+            for (var fa = 0; fa < root.ackedFatalKeys.length; ++fa) {
+                if (root.fatalAlarmKeys.indexOf(root.ackedFatalKeys[fa]) >= 0)
+                    stillAcked.push(root.ackedFatalKeys[fa])
+            }
+            if (stillAcked.length !== root.ackedFatalKeys.length)
+                root.ackedFatalKeys = stillAcked
         }
     }
 
@@ -1195,12 +1231,15 @@ ApplicationWindow {
 
     // 保存的公共实现：显式保存与草稿自动保存共用，
     // 避免两处各写一遍 Home 回退逻辑而分叉。
-    function saveMissionAs(name) {
+    // key 可选：切机时需要按"旧机/新机"的显式目录落盘——切机瞬间
+    // currentDroneKey 已经指向新机，用默认值会把旧机的航线写进新机目录。
+    function saveMissionAs(name, key) {
         if (missionModel.count === 0) return false
+        var dir = key ? key : currentDroneKey
         var fallback = !homeValid
         var hLat = homeValid ? homeLat : Number(missionModel.get(0).lat)
         var hLon = homeValid ? homeLon : Number(missionModel.get(0).lon)
-        return missionFile.saveWpl(currentDroneKey, name, missionToVariantList(), hLat, hLon, fallback)
+        return missionFile.saveWpl(dir, name, missionToVariantList(), hLat, hLon, fallback)
     }
 
     function doSaveMission() {
@@ -1232,16 +1271,21 @@ ApplicationWindow {
     // 选"静默自动保存"而不是"弹框提醒"，是因为提醒会被习惯性忽略，自动保存不会 ——
     // 而丢一条规划好的航线比丢一个数字严重得多。
     // M3/M4 实现切换飞机时，只需：切走前 saveDraft()、切入后 restoreDraft()。
-    function saveDraft() {
-        if (missionModel.count === 0) return
-        saveMissionAs("_draft")
+    // 两函数都接受显式 key：切机流程要在 setCurrentSysid 前后分别对
+    // "旧机 / 新机"操作，靠 currentDroneKey 隐式取会取到切换后的那一架。
+    function saveDraft(key) {
+        if (missionModel.count === 0) return false
+        return saveMissionAs("_draft", key)
     }
 
-    function restoreDraft() {
-        if (!missionFile.hasDraft(currentDroneKey)) return
-        var list = missionFile.loadWpl(currentDroneKey, "_draft")
-        if (list.length > 0)
-            replaceMission(list)
+    // 返回是否真的载入了草稿 —— 调用方据此决定"清空 + 提示"还是"静默载入"。
+    function restoreDraft(key) {
+        var dir = key ? key : currentDroneKey
+        if (!missionFile.hasDraft(dir)) return false
+        var list = missionFile.loadWpl(dir, "_draft")
+        if (list.length === 0) return false
+        replaceMission(list)
+        return true
     }
 
     // 防抖：编辑时 missionRevision 每次都变，不能每次落盘
@@ -1251,7 +1295,11 @@ ApplicationWindow {
         repeat: false
         onTriggered: root.saveDraft()
     }
-    onMissionRevisionChanged: draftTimer.restart()
+    onMissionRevisionChanged: {
+        draftTimer.restart()
+        // 切机提示只服务"刚切过去还没动过"的那一瞬间
+        root.missionNotice = ""
+    }
 
     // ---- 窗口分辨率档（2026-10-16 设置页"显示"节）----
     // 把 appSettings.windowResolution 应用到本窗口。命令式赋值会取代
@@ -1525,11 +1573,23 @@ ApplicationWindow {
                         Text {
                             id: videoTitleChipText
                             anchors.centerIn: parent
+                            // D2：状态文本可能是"重连中（第 N 次，Xs 后）：原因"这类
+                            // 长文案，原实现 width = 内容宽、无上限 —— 一次失败重连就
+                            // 把顶栏其余项（含告警条）全部挤走，恰在链路最差的时候。
+                            // 上限 + elide；完整文案见 ToolTip（下方 HoverHandler）。
+                            width: Math.min(implicitWidth, 220)
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
                             text: videoStream.streaming ? videoStream.statusText : "未连接"
                             font.pixelSize: Theme.fontCaption
                             font.family: Theme.fontFamilyMono
                             color: videoStream.streaming ? Theme.success : Theme.textSecondary
                         }
+                        HoverHandler { id: videoChipHover }
+                        ToolTip.visible: videoChipHover.hovered
+                        ToolTip.delay: 600
+                        ToolTip.text: videoStream.streaming
+                                      ? videoStream.statusText : "未连接图传 · 点击设置地址"
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
@@ -1539,7 +1599,12 @@ ApplicationWindow {
                     ActionButton {
                         id: videoLinkBtn
                         text: videoStream.streaming ? "断开图传" : "连接图传"
-                        implicitHeight: root.szSmall
+                        // D3：顶栏固定 32（main.cpp setTitleBarHeight(32) 同源），
+                        // 触摸档的 44 在这里必然被压扁并裁字。视觉高度收到 ≤26
+                        //（与告警条同档）；触摸档的真实 44 命中区要靠透明扩展层，
+                        // 需与 FramelessHelper 的 setCaptionExcludeRight 同步，
+                        // 属 C++ 侧改动（见交付说明的"C++ 依赖"）。
+                        implicitHeight: Math.min(root.szSmall, 26)
                         font.pixelSize: Math.round(11 * uiScale)
                         baseColor: videoStream.streaming ? Theme.border : Theme.accent
                         pressedColor: videoStream.streaming
@@ -3025,14 +3090,33 @@ ApplicationWindow {
                                 // P-distill：原三钮行加入编辑模式后触摸档 5 控件超
                                 // 右栏最小宽 340——改为文本行 + 按钮网格（随宽 4/2 列
                                 // 回流，与控制页同款策略），归属文本独立整行可完整读。
-                                Text {
-                                    // 标明归属：每机一个任务，编辑对象搞错会把 A 的航线
-                                    // 规划到 B 上。这个信息必须始终可见，不能只靠"我记得我选了谁"。
-                                    text: root.currentDroneLabel + " · " + missionModel.count + " 航点"
-                                          + (missionModel.count > 1
-                                             ? " · " + root.fmtDistance(root.missionDistanceM) : "")
-                                    font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                                    Layout.fillWidth: true; elide: Text.ElideRight
+                                // A1：归属是安全信息（每机一个任务，编辑对象搞错会把
+                                // A 的航线规划到 B 上），用识别色块 + 主色粗体承载，
+                                // 不再降级为次要色小字。
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spacePill
+                                    Rectangle {
+                                        width: 10; height: 10; radius: 2
+                                        color: root.activeDroneColor
+                                        border.width: 1; border.color: Theme.markerEdge
+                                    }
+                                    Text {
+                                        text: root.currentDroneLabel + " · " + missionModel.count + " 航点"
+                                              + (missionModel.count > 1
+                                                 ? " · " + root.fmtDistance(root.missionDistanceM) : "")
+                                        font.pixelSize: Theme.fontLabel
+                                        font.bold: true
+                                        color: root.activeDroneOnline ? Theme.accent : Theme.warning
+                                        Layout.fillWidth: true; elide: Text.ElideRight
+                                    }
+                                    // 切机后该机无草稿：明说，不让空表被误读成"航线还在加载"
+                                    Text {
+                                        visible: root.missionNotice !== ""
+                                        text: root.missionNotice
+                                        font.pixelSize: Theme.fontCaption
+                                        color: Theme.warning
+                                    }
                                 }
                                 GridLayout {
                                     Layout.fillWidth: true
@@ -3888,7 +3972,10 @@ exit: PopupExitTransition { }
                                     font.pixelSize: Theme.fontBody
                                     baseColor: Theme.border
                                     onClicked: {
-                                        controlConfirmCheck.checked = false
+                                        // A4：取消只撤销这次待执行动作，不动
+                                        // SITL 勾选 —— 勾选是"本会话保持"的确认，
+                                        // 只在门禁关闭/断链/换机时复位（见三处已有
+                                        // 实现）。误点后取消还要重勾，等于退回起点。
                                         root.pendingControlAction = ""
                                         root.pendingControlMode = ""
                                         controlConfirmDialog.close()
@@ -4189,7 +4276,11 @@ exit: PopupExitTransition { }
                 y: root.latToPixelY(model.lat, root.mapZoom)
                    - root.latToPixelY(root.mapCenterLat, root.mapZoom)
                    + mapContainer.height / 2 - height / 2
-                width: 26; height: 26
+                // A8：触摸档把命中区扩到 44（视觉标记仍 16px，只扩 MouseArea
+                // 所在的 Item）；26px 在颠簸/戴手套时选不中。x/y 用 width/2
+                // 居中，扩大后标记中心仍精确落在经纬度像素点上。
+                width: root.touchMode ? 44 : 26
+                height: width
                 z: wpMouse.pressed ? 100 : 10
 
                 // 选中环
@@ -4209,7 +4300,7 @@ exit: PopupExitTransition { }
                     radius: root.markerRadius(model.cmd)
                     color: Theme.markerBlue
                     border.width: 2
-                    border.color: "white"
+                    border.color: Theme.markerWhite
                 }
                 // 序号：MAVLink 的 seq 是任务项标识，必须能和上传的航线对上号
                 Text {
@@ -4217,7 +4308,7 @@ exit: PopupExitTransition { }
                     text: model.seq
                     font.pixelSize: Theme.fontMapPin
                     font.bold: true
-                    color: "white"
+                    color: Theme.markerWhite
                 }
                 MouseArea {
                     id: wpMouse
@@ -4236,7 +4327,9 @@ exit: PopupExitTransition { }
                     }
                     onPositionChanged: {
                         if (!pressed) return
-                        if (Math.abs(mouse.x - pressX) > 2 || Math.abs(mouse.y - pressY) > 2)
+                        // A8：拖动阈值与地图的 clickSlop（4px）对齐 —— 2px 在
+                        // 触摸档手抖即误拖，把航点位置改成"没打算改的地方"。
+                        if (Math.abs(mouse.x - pressX) > 4 || Math.abs(mouse.y - pressY) > 4)
                             moved = true
                         if (!moved) return
                         // 把光标位置换算成经纬度写回模型，而**不是**直接改标记的 x/y。
@@ -4281,14 +4374,14 @@ exit: PopupExitTransition { }
                 radius: 8
                 color: Theme.success
                 border.width: 2
-                border.color: "white"
+                border.color: Theme.markerWhite
             }
             Text {
                 anchors.centerIn: parent
                 text: "H"
                 font.pixelSize: Theme.fontMapPin
                 font.bold: true
-                color: "white"
+                color: Theme.markerWhite
             }
         }
 
@@ -4428,7 +4521,7 @@ exit: PopupExitTransition { }
             border.width: 1; border.color: Theme.border
             Text { id: coordText; anchors.centerIn: parent
                 text: "Lat: " + cursorLat.toFixed(6) + "  Lon: " + cursorLon.toFixed(6) + "  Zoom: " + mapZoom
-                font.pixelSize: Theme.fontBody; font.family: Theme.fontFamilyMono; color: "white" }
+                font.pixelSize: Theme.fontBody; font.family: Theme.fontFamilyMono; color: Theme.markerWhite }
         }
 
         // ============ 地图工具（右上竖排）============
@@ -5019,6 +5112,7 @@ exit: PopupExitTransition { }
             // 确认链路（requestControl），全屏不降低任何安全门槛；
             // 语义色走 controlActionButtonColor 单一真相
             ActionButton {
+                id: safetyUnlockBtn
                 text: root.vehicle && root.vehicle.armed ? "上锁" : "解锁"
                 implicitHeight: root.touchMode ? 44 : 28
                 font.pixelSize: Theme.fontLabel
@@ -5031,6 +5125,30 @@ exit: PopupExitTransition { }
                                   root.vehicle && root.vehicle.armed ? "disarm" : "arm")
                 onClicked: root.requestControl(
                                root.vehicle && root.vehicle.armed ? "disarm" : "arm")
+                // C7：置灰不能是哑状态。全屏态右栏控制页不可见，"未勾 SITL
+                // 确认"这个原因在现场没有任何可发现的路径 —— 悬停给全量原因
+                //（HoverHandler 独立于 enabled，Button.hovered 置灰后停更）。
+                HoverHandler { id: safetyUnlockHover }
+                ToolTip.visible: safetyUnlockHover.hovered && !enabled
+                ToolTip.delay: 500
+                ToolTip.text: root.activeDroneOnline
+                    ? root.controlActionDisabledReason(
+                          root.vehicle && root.vehicle.armed ? "disarm" : "arm")
+                    : "未连接飞机——建立 MAVLink 链路后可用"
+            }
+
+            // C7：禁用原因的直接可见副本（不全靠悬停——触摸档没有 hover）。
+            // 只补"飞机在线但不让按"这一段：未连接时左侧状态行已明说"未连接"，
+            // 不重复。截断显示，完整原因在按钮 ToolTip。
+            Text {
+                visible: root.activeDroneOnline && !safetyUnlockBtn.enabled
+                text: root.controlActionDisabledReason(
+                          root.vehicle && root.vehicle.armed ? "disarm" : "arm")
+                font.pixelSize: Theme.fontLabel
+                color: Theme.overlayForeground
+                opacity: 0.8
+                elide: Text.ElideRight
+                Layout.maximumWidth: 180
             }
         }
 
@@ -5178,7 +5296,10 @@ exit: PopupExitTransition { }
         // 只要窗口有焦点就生效，而且会在焦点项之前拦截按键 ——
         // 结果是在"航线文件"对话框里输入文件名时按退格，会删掉选中的航点而不是删字符。
         // 这类冲突只有真正往文本框里打字才会暴露，静态检查与"能启动"都发现不了。
-        enabled: root.selectedWaypoint > 0 && !missionFileDialog.visible
+        // A3：原实现只排除航线文件对话框，图传地址 / 方案存档名 / 设置页端口
+        // 三个输入框仍会被退格删掉航点（设置页为 z=60 覆盖层，看不见删除）。
+        // 改为"任一覆盖层可见即整体失效"（anyOverlayOpen 汇总）。
+        enabled: root.selectedWaypoint > 0 && !root.anyOverlayOpen
         onActivated: root.deleteSelectedWaypoint()
     }
 
@@ -5235,7 +5356,8 @@ exit: PopupExitTransition { }
     // 呈现预算与后果倒挂。现在致命级未"知悉"时告警条呼吸脉冲（350ms×2
     // 往复，视觉提醒不侵入——按用户决策不引入声音）；点击告警条即知悉
     // （键集合记录），同级别新告警（键不在已知悉集合）重新触发脉冲。
-    // 告警恢复后键自然失效：fatalAlarmKeys 不再含它，脉冲随之停止。
+    // 告警恢复后键必须从已集合里移除（A2，在 refreshTelemetryModels 里做
+    // 集合交集）——否则"断链→知悉→恢复→再断链"第二次不再脉冲。
     property var ackedFatalKeys: []
     property var fatalAlarmKeys: []
     readonly property bool fatalAlarmPulse: {
@@ -5475,7 +5597,24 @@ exit: PopupExitTransition { }
     // 2) 目标机有记忆视频地址且与当前流不同 → 自动重连（同址或无记忆
     //    不动流——重复断流重连是操作员最反感的"切一下闪一下"）。
     function switchToFleetVehicle(sysid) {
+        // A1（P0）：切机必须同时切换"航线任务"这个操作对象。
+        // 只换 current 时，右栏航线页的归属文本立刻变成新机，而
+        // missionModel 仍是上一架的内容 —— 此时点"上传任务"就是把 A 机的
+        // 航线写进 B 机的飞控。切走前把旧机未保存的编辑落成草稿，
+        // 切入后按新机目录载入；新机没有草稿则清空并明说。
+        var prevKey = root.currentDroneKey
+        var nextKey = String(sysid)
+        if (prevKey !== nextKey)
+            root.saveDraft(prevKey)
         if (!vehicleRegistry.setCurrentSysid(sysid)) return
+        if (prevKey !== nextKey) {
+            if (root.restoreDraft(nextKey)) {
+                root.missionNotice = ""
+            } else {
+                root.replaceMission([])
+                root.missionNotice = "该机无本地航线"
+            }
+        }
         var url = root.fleetVideoUrl(sysid)
         if (url !== "" && videoStream.sourceUrl !== url) {
             videoStream.transport =
@@ -5868,7 +6007,7 @@ exit: PopupExitTransition { }
     // 与全项目确认弹窗统一为 Controls 2 Dialog：Escape / 点击遮罩外可关闭，
     // 打开时焦点落在「取消」（回车 = 安全侧），文字颜色走 Theme 令牌。
     // 原实现是裸 Rectangle + MouseArea 遮罩，键盘完全无法退出（WCAG 可操作性），
-    // 且硬编码 "white" 绕过了 Theme。
+    // 且硬编码白色字面量绕过了 Theme。
     Dialog {
         id: exitConfirmDialog
         anchors.centerIn: parent
