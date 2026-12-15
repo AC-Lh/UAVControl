@@ -260,15 +260,16 @@ CI 的已知边界（刻意写清楚，避免"CI 绿 = 什么都有"的误解）
 3. 补齐 FFmpeg 运行期 DLL 的部署（`deploy.ps1`）与检查，消除第 6 节第 4 条缺口。
 4. CI 首次跑通后，把 `windows-2019` 换成团队长期使用的镜像，并把构建耗时与缓存策略记录下来。
 
-## 10. 交接信息（B0 + B1）
+## 10. 交接信息（B0 + B1 + 环境预检）
 
 - 分支：`trae/agent-2a092007f9a4061d`
-- 提交：
-  - `ffbded5 feat: update workspace` —— 工作区整棵快照（**已含 B0 构建参数化改动**）；
-  - 紧随其后的 `build(B1): 构建门禁 P0-4 ...` —— 本批 B1 改动（守卫 / qmllint / gate / CI / 清理硬编码）。
-- 补丁：仓库根 `b1-build-gate.patch`（`git diff` 生成，在快照提交之上可用 `git apply` 应用；
-  生成后已用 `git apply --check` 校验可应用）。
-- 说明：B0 的改动因基线提交在当前仓库被压缩成快照提交而**没有独立的 patch**，
+- 提交（用 `git log --oneline` 看当前实际哈希，下列为写作时的结构）：
+  - `feat: update workspace` —— 工作区快照，**已含 B0 构建参数化与 B1 构建门禁的全部改动**；
+  - `feat(tools): 开发环境预检 check-env.ps1 + 环境准备文档 env-setup.md` —— 环境统一配置这一批。
+- 补丁（仓库根，`git apply` 可直接应用，均做过 `git apply --check`）：
+  - `b1-build-gate.patch` —— B1 构建门禁（平台守卫 / qmllint / gate / CI / 清理硬编码）；
+  - `env-check.patch` —— 环境预检脚本与 `docs/env-setup.md`。
+- 说明：B0 的改动因基线提交在当前仓库被压缩成快照提交而**没有独立 patch**，
   其文件级"改前 / 改后"完整记录在第 2、3 节；接收方若分支上没有 B0，
   以第 3 节为施工单落一遍，然后跑第 4 节命令即可。
 - 接手后的第一条命令：
