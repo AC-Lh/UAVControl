@@ -1,0 +1,386 @@
+diff --git a/README.md b/README.md
+index 5494b40..da934ca 100644
+--- a/README.md
++++ b/README.md
+@@ -240,8 +240,11 @@ pwsh -NoProfile -File tools\run-tests.ps1 -Incremental -Class TestVehicleState
+ pwsh -NoProfile -File tools\run-tests.ps1 -RequireFFmpeg
+ ```
+ 
+-- **用例总数随依赖变化**：FFmpeg 就位时 AvDecoder 6 项、全量 214；缺失时 3 项、全量 211。
++- **用例总数随依赖变化**：FFmpeg 就位时全量 **232** 项（AvDecoder 6、SrtReceiver 4）；
++  缺失时 **228** 项（AvDecoder 3、SrtReceiver 3）——差 4 项。
+   每次构建的依赖快照在 `build-tests\build-info.txt`，与 Totals 对不上就是功能集漂移。
++  （本组数字为 2026-12-15 在 Wine + 官方 Windows Qt 5.12.12/MinGW 7.3 下实测，见
++  [docs/validation-report.md](docs/validation-report.md)。）
+ 
+ ### 6.1 构建门禁（B1）
+ 
+@@ -263,13 +266,15 @@ CI 见 `.github/workflows/build-gate.yml`（边界与限制见 [docs/build-basel
+   不要直接盯着控制台等输出。
+ - **exit code = 失败数**，0 = 全过。
+ - `build-tests\` 里是历次验收留下的测试日志证据，**不要清理**。
+-- 截至 2026-10-11 全量 15 类全绿，逐类 Totals 合计 214 项（含各类自动的
++- 截至 2026-10-11 的历史基线：全量 15 类、Totals 合计 214 项（含各类自动的
+   initTestCase/cleanupTestCase 各 2 项，实际用例 194）：Smoke 4 / MavlinkLink 16 /
+   VehicleState 36 / VehicleRegistry 11 / MapQml 13 / FlightControl 24 /
+   MissionControl 30 / ParameterControl 23 / TileDownloader 6 / ChartExporter 8 /
+   RtspClient 9 / RtpSession 11 / RtpDepacketizer 11 / AvDecoder 6 / VideoController 6。
+-  （AvDecoder 按 FFmpeg 就位口径 6 项；二进制缺失时桩口径 3 项，全量相应 -3。）
+-  逐类数字以 `-o` 落盘文件的 Totals 行为准（exit code = 失败数）。
++- **2026-12-15 实测（当前口径）**：全量 16 类、**232** 项全绿（新增 TestSrtReceiver；
++  VehicleState 37 / VehicleRegistry 13 / MapQml 23 / RtpDepacketizer 12 / SrtReceiver 4）。
++  缺 FFmpeg 时 228 项（AvDecoder 3、SrtReceiver 3）。逐类数字以 `-o` 落盘文件的 Totals 行为准
++  （exit code = 失败数）；明细见 [docs/validation-report.md](docs/validation-report.md)。
+ 
+ ## 7. 分发给不用编译的人
+ 
+diff --git a/docs/build-baseline.md b/docs/build-baseline.md
+index 46d38e6..a218971 100644
+--- a/docs/build-baseline.md
++++ b/docs/build-baseline.md
+@@ -42,7 +42,7 @@
+ 
+ | 依赖 | 判定位置 | 缺失时行为 | 后果 |
+ |---|---|---|---|
+-| FFmpeg | `PlanMap.pro` / `tests.pro` 的 `exists(include/libavcodec/avcodec.h)` | 只打印一行 `message`，`HAVE_FFMPEG` 不定义 | 视频只有协议栈没有画面；**测试少 3 项**（AvDecoder 6 → 3，全量 214 → 211）。两个工程判定口径还不一致 |
++| FFmpeg | `PlanMap.pro` / `tests.pro` 的 `exists(include/libavcodec/avcodec.h)` | 只打印一行 `message`，`HAVE_FFMPEG` 不定义 | 视频只有协议栈没有画面；**测试少 4 项**（AvDecoder 6 → 3、SrtReceiver 4 → 3，全量 232 → 228）。两个工程判定口径还不一致 |
+ | FFmpeg 半装（有头无库） | 同上 | 判定"有"，照常编译 | 头文件检查通过、链接期才炸（undefined reference），错误信息与依赖无关 |
+ | MAVLink 头 | 两个 `.pro` 各自 `exists()` | 主工程降级为"无遥测"，测试工程直接编译失败 | 可能产出一个"能启动但收不到任何车"的地面站 |
+ | OpenSSL | **没有构建期判定**，只在 `deploy.ps1` 里校验运行时 | 构建成功，部署可能失败/跳过 | 应用能启动但在线地图全白，且无报错（只有 main.cpp 的 `[SSL]` 日志能看出来） |
+@@ -145,9 +145,10 @@ pwsh -NoProfile -File tools\run-tests.ps1
+ #    期望：退出码 0（= 失败数）；档案 build-tests\build-info.txt
+ ```
+ 
+-基线参考值（FFmpeg 就位口径，来自 README 第 6 节）：全量 15 类、逐类 Totals 合计 **214** 项；
+-缺 FFmpeg 时 AvDecoder 3 项，合计 **211** 项。数字落在 `build-tests\build-info.txt` 对应的依赖快照上，
+-两者必须自洽。
++实测基线（2026-12-15，Wine + 官方 Windows Qt 5.12.12 / MinGW 7.3，见
++[validation-report.md](validation-report.md)）：全量 **16 类**；FFmpeg 就位时 Totals 合计 **232** 项，
++缺失时 **228** 项（AvDecoder 6 → 3、SrtReceiver 4 → 3）。数字落在 `build-tests\build-info.txt`
++对应的依赖快照上，两者必须自洽。
+ 
+ ## 5. 验证方法（含负向验证）
+ 
+@@ -167,7 +168,7 @@ D:\Qt\5.12.12\mingw73_64\bin\qmake.exe -E <仓库>\PlanMap\tests\tests.pro
+ 
+ | 场景 | 操作 | 期望 |
+ |---|---|---|
+-| FFmpeg 未安装（降级） | 临时把 `PlanMap\third_party\ffmpeg` 改名 | `warning` 出现 `PLANMAP-DEP\|FFMPEG\|DEGRADED`；构建继续；测试 AvDecoder 3 项、全量 211 |
++| FFmpeg 未安装（降级） | 临时把 `PlanMap\third_party\ffmpeg` 改名 | `warning` 出现 `PLANMAP-DEP\|FFMPEG\|DEGRADED`；构建继续；测试 AvDecoder 3 项、全量 228 |
+ | FFmpeg 缺失但要求必备 | 同上，加 `-RequireFFmpeg` | qmake `error()` 退出非 0；`build.ps1` 打印 qmake 日志并以非 0 退出 |
+ | FFmpeg 半装 | 只留 `include\`、删掉 `lib\*.dll.a` | `PLANMAP-DEP\|FFMPEG\|ERROR\|incomplete install`，构建立即失败（不再等到链接期） |
+ | MAVLink 头缺失 | 临时改名 `src\link\mavlink` | 默认 `ERROR`；加 `PLANMAP_ALLOW_MISSING_MAVLINK=1` 才降级为 `DEGRADED` |
+@@ -205,10 +206,10 @@ D:\Qt\5.12.12\mingw73_64\bin\qmake.exe -E <仓库>\PlanMap\tests\tests.pro
+ | `tools\verify-b1.ps1` 自身 | **已验证** | 在 Linux + 桩工具链上 A–F 共 15 项断言全 PASS（退出码 0） |
+ | CI 工作流 YAML | **已验证（可解析）** | pyyaml 解析通过，7 个步骤；**未在 GitHub 上实跑** |
+ | 真实 qmllint 5.12 二进制在本沙箱的运行 | **未验证** | Qt 官方 Linux 包依赖系统 ICU 56，沙箱无该库；Windows 上不受影响 |
+-| 真实 Windows/MinGW 编译 | **未验证** | 沙箱为 Linux，缺 Windows 工具链 |
+-| QtTest 全量与用例数（214 / 211） | **未验证** | 未构建测试二进制 |
++| 真实 Windows/MinGW 编译 | **已验证（Wine）** | 官方 Windows Qt 5.12.12 mingw73_64 + MinGW 7.3 在 Wine 下 qmake/mingw32-make 成功：应用 39 个编译单元、测试 63 个，产物 PlanMap.exe / planmap_tests.exe；原生 Windows 复跑仍建议（见 validation-report.md） |
++| QtTest 全量与用例数（232 / 228） | **已验证** | Wine + 官方 Windows Qt 5.12.12/MinGW 7.3 真实构建并运行：16 类、232 全绿（FFmpeg 就位）/ 228 全绿（缺失） |
+ | `deploy.ps1` 启动自检、OpenSSL 版本校验 | **未验证** | 依赖 Windows 文件版本信息与真实 GUI 进程 |
+-| FFmpeg 真实链接（`-lav*`） | **未验证** | 沙箱内用伪 FFmpeg 树验证的是判定逻辑，不是链接结果 |
++| FFmpeg 真实链接（`-lav*`） | **已验证（Wine）** | gyan.dev win64-shared（FFmpeg 9.1）经 dlltool 生成 .dll.a 后链接成功，AvDecoder 6 项全过 |
+ 
+ ## 8. B1 构建门禁（P0-4）
+ 
+@@ -246,7 +247,7 @@ B0 解决的是"同一 commit 能不能复现同一份构建"；B1 解决的是"
+ CI 的已知边界（刻意写清楚，避免"CI 绿 = 什么都有"的误解）：
+ 
+ - **不加 `-RequireFFmpeg`**：FFmpeg 二进制不入库，CI 上必然是 FFmpeg 降级口径，
+-  测试比本地完整口径少 3 项（AvDecoder 6 → 3）。要 CI 也要求完整功能集，
++  测试比本地完整口径少 4 项（AvDecoder 6 → 3、SrtReceiver 4 → 3）。要 CI 也要求完整功能集，
+   需先把 FFmpeg 预置到 `third_party\ffmpeg`（或走缓存/私有包），再给 gate 加 `-RequireFFmpeg`。
+ - **不跑 `deploy.ps1`**：它需要 OpenSSL DLL 与 GUI 会话，属目标机验收，不进 CI。
+ 
+diff --git a/docs/env-setup.md b/docs/env-setup.md
+index 2ff41a4..419ff10 100644
+--- a/docs/env-setup.md
++++ b/docs/env-setup.md
+@@ -26,7 +26,7 @@ pwsh -NoProfile -File tools\gate.ps1
+ | MinGW | **7.3.0 64-bit**（Qt 安装器 Tools 组件） | 必需 | 与 Qt 套件同源；`cc1plus` 依赖同目录运行库 DLL |
+ | PowerShell | **pwsh 7+** | 必需 | 5.1 会按 GBK 解析 UTF-8 脚本，直接语法报错（不是脚本坏了） |
+ | OpenSSL | **1.1.1h 及以上**，基线 **1.1.1w** | 必需（运行时） | 不参与编译，但缺了在线地图全白且无报错；见第 5 节 |
+-| FFmpeg | 4.4 / 5.1 的 **win64-shared**（MinGW 版） | 可选 | 缺失 = 视频无画面、测试少 3 项（AvDecoder 6→3，全量 214→211）；`check-env` 标 WARN |
++| FFmpeg | 4.4 / 5.1 的 **win64-shared**（MinGW 版） | 可选 | 缺失 = 视频无画面、测试少 4 项（AvDecoder 6→3、SrtReceiver 4→3；全量 232→228）；`check-env` 标 WARN |
+ | MAVLink 头 | ardupilotmega 方言 | 随仓库 | 在 `PlanMap\src\link\mavlink`，不需要单独安装 |
+ | Git | 任意近期版本 | 必需 | 拉仓库、看 diff、打 patch |
+ 
+@@ -143,7 +143,7 @@ setx PLANMAP_MINGW_ROOT 'D:\Qt\Tools\mingw730_64'
+ | `pwsh -NoProfile -File tools\check-env.ps1 -RequireFFmpeg` | 同上，但 FFmpeg 缺失为 FAIL | 发布口径自检 |
+ | `pwsh -NoProfile -File tools\verify-b1.ps1 -SkipBuild -SkipTests` | `结果：PASS=12 FAIL=0` | 退出码 0 |
+ | `pwsh -NoProfile -File tools\gate.ps1` | 三行 `PASS`（qmllint / build / tests），`B1 门禁通过` | 退出码 0 |
+-| `pwsh -NoProfile -File tools\run-tests.ps1` | `Totals` 落盘、退出码 = 失败数 | 0；FFmpeg 就位 214 项、缺失 211 项 |
++| `pwsh -NoProfile -File tools\run-tests.ps1` | `Totals` 落盘、退出码 = 失败数 | 0；FFmpeg 就位 232 项、缺失 228 项（2026-12-15 实测） |
+ 
+ `check-env.ps1` 的检查项编号速查：
+ 
+diff --git a/docs/validation-report.md b/docs/validation-report.md
+new file mode 100644
+index 0000000..d985508
+--- /dev/null
++++ b/docs/validation-report.md
+@@ -0,0 +1,217 @@
++# 构建与环境改动验收报告
++
++- 日期：2026-12-15
++- 范围：B0（构建参数化/依赖显式降级）、B1（构建门禁）、环境预检（check-env）三批改动的验证
++- 结论一句话：**依赖判定、真实编译、真实测试、真实 qmllint 已在沙箱内跑通**（Wine + 官方 Windows
++  Qt 5.12.12/MinGW 7.3）；`deploy.ps1` 的启动自检、OpenSSL 版本校验与 CI 实跑仍**未验证**，原因见第 6 节。
++
++## 1. 结论总览
++
++| # | 验证项 | 方式 | 结果 |
++|---|---|---|---|
++| 1 | `check-env.ps1` 九类场景判定 | 桩环境真实执行 | **9/9 PASS** |
++| 2 | `verify-b1.ps1` 静态段（守卫/硬编码/qrc/依赖矩阵） | 真实 Linux qmake 5.12.12 + 桩工具链 | **12/12 PASS** |
++| 3 | `verify-b1.ps1` 含构建段 | 桩工具链 | **15/15 PASS** |
++| 4 | `gate.ps1` 编排（qmllint→构建→测试） | 桩工具链 | **通过**（exit 0，产出 gate-summary.txt）；失败路径 exit 1 且其余步骤仍执行 |
++| 5 | 真实 qmake 解析两个 `.pro` | 官方 Windows Qt 5.12.12（Wine） | **成功**，依赖行与预期一致 |
++| 6 | 真实编译（应用） | MinGW 7.3 + Wine | **成功**，39 个编译单元，`PlanMap.exe` 795 KB（无 FFmpeg）/807 KB（含 FFmpeg） |
++| 7 | 真实编译（测试） | 同上 | **成功**，63 个编译单元，`planmap_tests.exe` 1.53/1.60 MB |
++| 8 | 真实 QtTest 全量（无 FFmpeg） | Wine 运行 exe | **16 类 228 项全过** |
++| 9 | 真实 QtTest 全量（含 FFmpeg） | 同上 + FFmpeg 9.1 DLL | **16 类 232 项全过** |
++| 10 | 真实 `qmllint.exe` 5.12.12 | Wine 运行 | **29 个 QML 全绿**；故意写坏的语法文件 exit 255（负向对照成立） |
++| 11 | 应用启动冒烟 | Wine 运行 PlanMap.exe | **不确定**：进程存活 25 s，但一次运行出现 Wine 层 page fault，且 Windows GUI 子系统的 Qt 日志抓不到（见 5.3） |
++| 12 | `deploy.ps1`（windeployqt + OpenSSL + 启动自检） | — | **未验证**：需要真实 Windows 文件版本信息与 GUI 会话 |
++| 13 | CI 工作流实跑 | — | **未验证**：GitHub Actions 环境不可在沙箱复现 |
++
++## 2. 验证环境
++
++| 组件 | 版本/来源 | 用途 |
++|---|---|---|
++| Wine | 10.0（Debian `wine64` 10.0~repack-6） | 运行 Windows 工具链 |
++| Qt（Windows） | **官方 5.12.12 win64_mingw73**，aqt 安装 qtbase/qtdeclarative/qtquickcontrols2/qtlocation/qtlocation/qtserialport | 真实 qmake/moc/rcc/qmllint |
++| MinGW | 官方 `qt.tools.win64_mingw730`（x86_64-7.3.0-release-posix-seh） | 真实 g++/mingw32-make |
++| FFmpeg | gyan.dev `ffmpeg-9.1-full_build-shared`（win64 DLL + .def/.lib） | 验证 `HAVE_FFMPEG` 路径；用 `dlltool` 生成 `.dll.a` |
++| Qt（Linux） | 官方 5.12.12 gcc_64 | `qmake -E` 静态评估 |
++| PowerShell | pwsh 7.4.6（Linux） | 运行全部 .ps1 |
++| 沙箱 | Debian 13（Linux x64），X display `:99` 可用 | — |
++
++> 说明：Windows Qt/MinGW/FFmpeg 都是**真实的 Windows 二进制**，只是在 Wine 上执行；
++> 因此"编译是否通过""测试是否通过"是真实验证，"Windows 原生行为（GUI/版本信息/自检）"不是。
++
++## 3. 第 1 组：既有检查重跑
++
++### 3.1 `check-env.ps1`（桩环境，9 个场景）
++
++命令（节选）：`pwsh -NoProfile -File tools/check-env.ps1 -SkipHostCheck -QtRoot /tmp/envqt ...`
++
++| 场景 | 期望 | 实测 |
++|---|---|---|
++| 环境齐备 | exit 0 | exit 0，`[PASS] C2` |
++| FFmpeg 未装 | WARN，exit 0 | `[WARN] C2`，exit 0 |
++| 同上 + `-RequireFFmpeg` | FAIL | exit 1 |
++| 同上 + `-Strict` | WARN 计入退出码 | exit 2 |
++| FFmpeg 半装（ERROR 行） | FAIL | exit 1 |
++| OpenSSL 目录缺失 | FAIL | `[FAIL] D1`，exit 1 |
++| qrc 引用缺失文件 | FAIL | `[FAIL] E1`，exit 1 |
++| qml 目录有未登记文件 | WARN，exit 0 | `[WARN] E2`，exit 0 |
++| `-JsonPath` | 可解析 | `json ok` |
++
++**9/9 PASS。**
++
++### 3.2 `verify-b1.ps1`
++
++```
++[PASS] A1..A3  [PASS] B1（-ldwmapi win32 守卫）[PASS] B2/B3（无硬编码 Qt 路径，兜底恰 2 处）
++[PASS] B4（OpenSSL 兜底唯一且有告警）[PASS] C1（qml.qrc == qml 目录，32 项）
++[PASS] D1/D2/D3（两工程依赖状态一致）[PASS] E1（qmllint 退出码 0）
++结果：PASS=12 FAIL=0            # -SkipBuild -SkipTests
++结果：PASS=15 FAIL=0            # 含 F1-F3（桩构建 + build-info 一致性）
++```
++
++依赖矩阵实测（Linux 侧，真实 qmake 5.12.12）：
++`应用 FFMPEG=DEGRADED MAVLINK=OK OPENSSL=DEGRADED PLATFORM=DEGRADED SERIALPORT=DEGRADED`，
++`测试 FFMPEG=DEGRADED MAVLINK=OK OPENSSL=DEGRADED`（SERIALPORT/PLATFORM 属工程间正常差异，已排除比较）。
++
++### 3.3 `gate.ps1`（桩工具链）
++
++- 全绿路径：三行 `PASS`（qmllint/build/tests），`B1 门禁通过`，exit 0，
++  产出 `build-release/gate-summary.txt` 与 `gate-1/2/3-*.log`。
++- 失败路径（桩 qmllint 返回非 0）：`FAIL qmllint（exit=29）`，build/tests 仍执行并 PASS，整体 exit 1。
++
++## 4. 第 2 组：Wine 下的真实构建
++
++### 4.1 卡点与解决（按发生顺序）
++
++| 现象 | 原因 | 处理 |
++|---|---|---|
++| `wine64` 不存在 | Debian 的 `wine64` 包只装 `/usr/lib/wine/wine64`，`/usr/bin` 包装器在 `wine` 包（拉 32 位多架构） | 直接调用 `/usr/lib/wine/wine64` |
++| `cmd` 报 `syswow64\rundll32.exe` 缺失 | 无 wine32 | 忽略：目标是 64 位 Qt，不影响 |
++| qmllint/qmake 启动即 `c0000135`（缺 DLL） | Windows Qt/MinGW 二进制需要 **libstdc++-6.dll / libgcc_s_seh-1.dll / libwinpthread-1.dll** | 把 `Tools\mingw730_64\bin` 也放进 `WINEPATH` |
++| `Unknown module(s) in QT: positioning` | Qt 5.12 的 QtPositioning 打在 **qtlocation** 归档里，`--archives qtpositioning` 静默无产出 | 改 `--archives qtlocation` |
++| FFmpeg 归档解压失败 | gyan 的 `.7z` 用了 BCJ2 滤镜，py7zr 不支持 | 装 `p7zip-full`，用 `7z x` |
++| gyan 只提供 `.lib`/`.def`（MSVC 风格） | 不是 MinGW shared 包 | 用 `x86_64-w64-mingw32-dlltool -d <name>.def -l lib<name>.dll.a -D <dll>` 生成导入库 |
++
++### 4.2 真实构建命令与结果
++
++```bash
++# 生成 Makefile（真实 Windows qmake）
++WINEPATH='Z:\tmp\wineqt\Tools\mingw730_64\bin;Z:\tmp\wineqt\5.12.12\mingw73_64\bin' \
++  wine64 Z:\\tmp\\wineqt\\5.12.12\\mingw73_64\\bin\\qmake.exe \
++         Z:\\workspace\\UAVControl-sklyrx07\\PlanMap\\PlanMap.pro -spec win32-g++ CONFIG+=release
++# 编译链接
++wine64 Z:\\tmp\\wineqt\\Tools\\mingw730_64\\bin\\mingw32-make.exe -f Makefile.Release -j4
++```
++
++| 工程 | 编译单元 | 结果 | 产物 |
++|---|---|---|---|
++| PlanMap.pro（无 FFmpeg） | 39 × `g++ -c` | `make exit=0` | `PlanMap.exe` 795 136 B |
++| PlanMap.pro（含 FFmpeg 9.1） | 39 | `make exit=0` | `PlanMap.exe` 806 912 B |
++| tests.pro（无 FFmpeg） | 63 | `make exit=0` | `planmap_tests.exe` 1 569 792 B |
++| tests.pro（含 FFmpeg） | 63 | `make exit=0` | `planmap_tests.exe` 1 600 000 B |
++
++链接行证据（截取自实际日志）：`g++ -Wl,-s -Wl,-subsystem,windows ... -o release\PlanMap.exe ... -ldwmapi
++... release\PlanMap_res.o ... libQt5QuickControls2.a libQt5Quick.a ... libQt5SerialPort.a libQt5Core.a`
++—— 说明 `win32: LIBS += -ldwmapi` 在 win32 下生效、`PlanMap.rc` 被 windres 编入、Qt 模块链接齐全。
++
++qmake 依赖报告（真实 Windows kit）：
++`FFMPEG|OK`（装了 FFmpeg 时）/`FFMPEG|DEGRADED`（未装时）、`MAVLINK|OK`、`SERIALPORT|OK`（真实 Windows Qt 自带）。
++
++## 5. 第 3 组：真实测试与 QML 检查
++
++### 5.1 QtTest 全量（逐类，`-o` 落盘）
++
++| 测试类 | 无 FFmpeg | 含 FFmpeg |
++|---|---|---|
++| TestSmoke | 4 | 4 |
++| TestMavlinkLink | 16 | 16 |
++| TestVehicleState | 37 | 37 |
++| TestVehicleRegistry | 13 | 13 |
++| TestMapQml | 23 | 23 |
++| TestFlightControl | 24 | 24 |
++| TestMissionControl | 30 | 30 |
++| TestParameterControl | 23 | 23 |
++| TestTileDownloader | 6 | 6 |
++| TestChartExporter | 8 | 8 |
++| TestRtspClient | 9 | 9 |
++| TestRtpSession | 11 | 11 |
++| TestRtpDepacketizer | 12 | 12 |
++| TestAvDecoder | 3 | **6** |
++| TestVideoController | 6 | 6 |
++| TestSrtReceiver | 3 | **4** |
++| **合计** | **228 全过** | **232 全过** |
++
++- 16 类全部 `exit=0`、`0 failed`、`0 skipped`。
++- FFmpeg 就位时多 4 项（AvDecoder +3、SrtReceiver +1）——这修正了文档里"少 3 项"的旧说法。
++- `TestMapQml` 23 项全过 = QML 组件在**真实 Qt 5.12.12 运行时**被实例化成功（比 qmllint 更强的证据）。
++
++### 5.2 真实 `qmllint.exe`（5.12.12，Windows 版）
++
++```
++29 个 .qml 文件 → 全部 exit 0
++负向对照：故意语法错误的 /tmp/bad.qml → exit 255
++```
++
++说明：退出码可用于门禁判定；**在 Wine 下 qmllint 的错误文本没有落到 stdout/stderr**
++（`QT_ASSUME_STDERR_HAS_CONSOLE=1` 也不行），因此"失败时不显示具体原因"这一点无法在沙箱确认，
++需要在原生 Windows 上复核（`tools/qmllint.ps1` 会把捕获到的输出原样打印，若为空则只报退出码）。
++
++### 5.3 应用启动冒烟（不确定）
++
++两次运行 `PlanMap.exe`（`QT_QPA_PLATFORM=offscreen` + `QML2_IMPORT_PATH` + `QT_PLUGIN_PATH`）：
++
++- 第一次：存活 25 s 后被 timeout 杀掉，但 stderr 出现
++  `wine: Unhandled page fault ... starting debugger`（Wine 层线程异常，可能来自 Win32 原生调用）。
++- 第二次：存活至超时，stderr 为空。
++- 两种情况下都抓不到 `[SSL] ...` 这类 Qt 日志（Windows GUI 子系统 + Wine 无控制台的已知限制）。
++
++结论：**"能启动且不立即退出"成立；"QML 加载无报错"无法据此判定**。
++QML 侧的可靠性由 5.2 与 TestMapQml 覆盖；正式启动冒烟仍需在原生 Windows 上跑 `tools\deploy.ps1`。
++
++## 6. 未验证项与原因
++
++| 项 | 原因 |
++|---|---|
++| `deploy.ps1`（windeployqt、OpenSSL 版本校验、启动自检） | 依赖 Windows `VersionInfo.ProductVersion`、真实 GUI 会话与 `windeployqt` 行为；Wine 下不可信 |
++| 全部 PowerShell 脚本在**原生 Windows PowerShell** 下的端到端执行 | 沙箱是 Linux：`& qmake.exe` 不能直接执行 PE，脚本只能用桩或手工等价命令替代 |
++| `build-info.txt` 含真实 Qt 版本（`qmake -query`）字段 | 同上：脚本未在真实 Windows 跑过；字段逻辑已用桩 qmake 验证 |
++| CI 工作流（`.github/workflows/build-gate.yml`）实跑 | 需要 GitHub Actions Windows runner |
++| GUI 视觉/无边框/DPI、告警脉冲等界面行为 | Wine 无法替代真实 Windows 渲染 |
++| 真机/数传/图传联调 | 无硬件 |
++
++## 7. 本轮发现的问题（已修 / 已记录）
++
++| # | 问题 | 证据 | 处理 |
++|---|---|---|---|
++| 1 | **Windows 上 qmake 默认 `debug_and_release`，同一工程被评估多遍**，导致 `PLANMAP-DEP` 行重复，`build-info.txt` 与汇总会重复计数 | 真实 Windows qmake 日志中同一条依赖出现 2–3 次 | **已修**：`tools/common.ps1` 的 `Read-PlanMapDepReport` 按名字去重（并已加单测：3 行 → 2 条） |
++| 2 | 用例基线过期：文档写"15 类 214/211、缺 FFmpeg 少 3 项" | 实测 16 类 232/228，缺 FFmpeg 少 4 项（AvDecoder -3、SrtReceiver -1） | **已更新** README、build-baseline、env-setup、check-env/common 的提示文案 |
++| 3 | Wine 下 qmllint 报错文本缺失、GUI 应用日志抓不到 | 见 5.2/5.3 | 记录在案，待原生 Windows 复核；不影响退出码门禁 |
++| 4 | QtPositioning 在 Qt 5.12 属 `qtlocation` 归档（aqt 传 `qtpositioning` 会静默无产出） | qmake 报 `Unknown module(s) in QT: positioning` | 已写入本报告；`docs/env-setup.md` 的获取方式未涉及 aqt 细节，暂不改 |
++
++## 8. 复现命令（关键摘录）
++
++```bash
++# 1) 装 Wine 与 Windows 工具链（沙箱）
++apt-get install -y --no-install-recommends wine64 p7zip-full binutils-mingw-w64-x86-64
++pip install aqtinstall
++aqt install-qt windows desktop 5.12.12 win64_mingw73 -O /tmp/wineqt --archives qtbase qtdeclarative qtquickcontrols2 qtlocation qtserialport
++aqt install-tool windows desktop tools_mingw qt.tools.win64_mingw730 -O /tmp/wineqt
++
++# 2) qmake + make（应用 / 测试）
++WINEPATH='Z:\tmp\wineqt\Tools\mingw730_64\bin;Z:\tmp\wineqt\5.12.12\mingw73_64\bin' \
++  /usr/lib/wine/wine64 /tmp/wineqt/5.12.12/mingw73_64/bin/qmake.exe <pro> -spec win32-g++ CONFIG+=release
++/usr/lib/wine/wine64 /tmp/wineqt/Tools/mingw730_64/bin/mingw32-make.exe -f Makefile.Release -j4
++
++# 3) 跑测试（逐类，结果落盘）
++PLANMAP_TEST_CLASS=TestAvDecoder /usr/lib/wine/wine64 ./planmap_tests.exe -o 'Z:\tmp\logs\t.txt,txt'
++
++# 4) 真实 qmllint
++/usr/lib/wine/wine64 .../bin/qmllint.exe 'Z:\workspace\UAVControl-sklyrx07\PlanMap\qml\main.qml'
++```
++
++## 9. 遗留物与边界
++
++- 临时安装均在仓库外：`/tmp/wineqt`（3.4 GB）、`/tmp/wineprefix`、`/tmp/wbuild*`、`/tmp/logs/*`。
++- 为验证 FFmpeg 路径，`PlanMap/third_party/ffmpeg/`（238 MB）曾临时放入（`.gitignore` 已忽略、未提交），
++  **验证完成后已删除**，仓库内不留二进制。
++- 本轮只改了构建工具与文档（`tools/common.ps1` 去重与文案、`tools/check-env.ps1` 文案、
++  README / docs 的用例数），**未改业务代码**。
+diff --git a/tools/check-env.ps1 b/tools/check-env.ps1
+index 9dc39d1..b66b045 100644
+--- a/tools/check-env.ps1
++++ b/tools/check-env.ps1
+@@ -248,7 +248,7 @@ if ($tc) {
+                 '本次要求完整功能集（-RequireFFmpeg）：请安装 FFmpeg win64-shared 到 PlanMap\third_party\ffmpeg（见 docs\env-setup.md）。'
+         } else {
+             Add-Result 'C2' 'FFmpeg（可选，视频解码）' 'WARN' $ff.Detail `
+-                '不影响构建与测试，但视频无画面、测试少 3 项（AvDecoder 6 → 3，全量 214 → 211）。需要视频就按 docs\env-setup.md 第 4 节安装。'
++                '不影响构建与测试，但视频无画面、测试少 4 项（AvDecoder 6→3、SrtReceiver 4→3；全量 232→228）。需要视频就按 docs\env-setup.md 第 4 节安装。'
+         }
+ 
+         # MAVLink：仓库自带，缺失 = checkout 不完整
+diff --git a/tools/common.ps1 b/tools/common.ps1
+index 1ab2612..0618b09 100644
+--- a/tools/common.ps1
++++ b/tools/common.ps1
+@@ -152,12 +152,18 @@ function Read-PlanMapDepReport {
+ 
+     $pattern = 'PLANMAP-DEP\|([A-Za-z0-9_]+)\|(OK|DEGRADED|ERROR)\|(.*?)\s*$'
+     $deps = New-Object System.Collections.Generic.List[object]
++    $seen = @{}
+     foreach ($line in $Lines) {
+         if ($null -eq $line) { continue }
+         $m = [regex]::Match([string]$line, $pattern)
+         if (-not $m.Success) { continue }
++        $name = $m.Groups[1].Value
++        # Windows 上 qmake 默认 debug_and_release，会把同一个工程评估两遍，
++        # 依赖行因此重复出现；按名字只保留第一条（结论相同，重复只会让汇总变吵）。
++        if ($seen.ContainsKey($name)) { continue }
++        $seen[$name] = $true
+         $deps.Add([pscustomobject]@{
+-            Name   = $m.Groups[1].Value
++            Name   = $name
+             Status = $m.Groups[2].Value
+             Detail = $m.Groups[3].Value
+         })
+@@ -192,7 +198,7 @@ function Write-PlanMapDepSummary {
+     $degraded = @($Deps | Where-Object { $_.Status -eq 'DEGRADED' })
+     if ($degraded.Count -gt 0) {
+         Write-Host ("  注意：{0} 项依赖降级，本次构建的功能集小于完整功能集；" -f $degraded.Count)
+-        Write-Host '        测试用例数会随之减少（FFmpeg 缺失时 AvDecoder 由 6 项降到 3 项，全量 -3）。'
++        Write-Host '        测试用例数会随之减少（FFmpeg 缺失时 AvDecoder 6→3、SrtReceiver 4→3，全量 232→228）。'
+     }
+ }
+ 
