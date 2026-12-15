@@ -1,0 +1,771 @@
+diff --git a/AGENTS.md b/AGENTS.md
+index 5f1d818..c35a86e 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -69,6 +69,7 @@ docs\            设计规格与可视化指南
+ - **单一真相**：设置类持久化唯一归 main.qml 的 appSettings（经 store 属性注入子页面）；图传预设 videoPresetsJson、每机视频记忆 fleetVideoJson 均以 JSON 字符串存 QSettings，损坏回默认。
+ - **构建配置单一真相**（B0，2026-12-15）：可选依赖探测唯一归 `PlanMap\planmap_deps.pri`（应用与 tests 工程共用，输出 `PLANMAP-DEP|名字|OK/DEGRADED/ERROR|细节` 行）；工具链路径解析唯一归 `tools\common.ps1`（`-QtRoot`/`-MingwRoot` > `PLANMAP_QT_ROOT`/`PLANMAP_MINGW_ROOT` > `QTDIR` > `D:\Qt` 默认）。**禁止再往 .pro 里写新的 exists() 备份探测、禁止在脚本里写死 Qt 路径**；构建结论落盘 `build-info.txt`，规则与验证方法见 [docs/build-baseline.md](docs/build-baseline.md)。
+ - **构建门禁单一入口**（B1，2026-12-15）：`tools\gate.ps1` = qmllint → 构建 → 全量测试（退出码 = 失败步数）；`tools\qmllint.ps1` 是 QML 检查的**唯一**入口（不要手敲 qmllint 后凭记忆说"过了"）；`tools\verify-b1.ps1` 断言本批构建改动的静态结论（守卫/硬编码/qrc/依赖矩阵）。改构建或改 QML 后跑前者，改门禁本身后跑后者。
++- **环境问题先跑预检**（2026-12-15）：`tools\check-env.ps1` 只读、不构建，逐项 PASS/WARN/FAIL 并给修复建议（工具链定位/kit 类型/OpenSSL 版本/依赖快照/qrc 一致性）。遇到"g++ 零输出""地图全白""qmake 找不到"先跑它，别先怀疑代码；安装清单与常见报错见 [docs/env-setup.md](docs/env-setup.md)。
+ - **契约测试模式**：tests\tst_mapqml.cpp 用"读 qrc 源码文本 + 断言关键行"锚定 UI 行为与动效预算。改 UI 结构时同步更新契约断言（含缩进敏感的断言）。
+ - **新增 QML 组件**必须同步登记 `qml\components\qmldir` 与 `qml.qrc`，然后**重跑 qmake**（Makefile 的 qrc 文件清单有缓存）。
+ - **qrc 内嵌 QML 改动后必须重建测试二进制**再跑测试，否则跑的是旧嵌入版本（假绿）。run-tests.ps1 默认全新构建即为此；全新构建会清掉手动拷入的 ffmpeg DLL，需从 `PlanMap\third_party\ffmpeg\bin` 重拷 7 个 DLL 到 `build-tests\release`。
+diff --git a/README.md b/README.md
+index 57cf308..5494b40 100644
+--- a/README.md
++++ b/README.md
+@@ -34,6 +34,9 @@ MAVLink 使用 ardupilotmega 方言（vendored 头文件，随仓库分发），
+ - **依赖可选性有明文规则**：FFmpeg / OpenSSL / MAVLink / QtSerialPort 缺失时不再"悄悄降级"，
+   构建会打印依赖状态表并落盘 `build-info.txt`；完整规则见
+   [docs/build-baseline.md](docs/build-baseline.md)（B0 基线 / B1 门禁）。
++- **新机器先跑环境预检**：`pwsh -NoProfile -File tools\check-env.ps1`（逐项 PASS/WARN/FAIL +
++  修复建议，退出码 0 才算可用）。安装清单、环境变量与常见报错见
++  [docs/env-setup.md](docs/env-setup.md)。
+ 
+ ## 2. OpenSSL 准备
+ 
+@@ -325,6 +328,7 @@ PlanMap/            应用源码（.pro 工程：QML 界面 + MAVLink 链路 + 
+ tools/
+   build.ps1         构建脚本（依赖状态表 + build-info.txt）
+   common.ps1        构建脚本共享工具（工具链解析 / 依赖报告解析）
++  check-env.ps1     开发环境预检（PASS/WARN/FAIL + 修复建议）
+   deploy.ps1        运行时部署 + 启动自检
+   run-tests.ps1     测试脚本
+   qmllint.ps1       QML 检查（B1 门禁第一环）
+@@ -338,4 +342,5 @@ tools/
+   build-gate.yml    CI 构建门禁（Windows runner + Qt 5.12.12）
+ docs/
+   build-baseline.md 构建基线（B0）与构建门禁（B1）基础：环境、步骤、已知限制、验证方法
++  env-setup.md      开发环境准备清单（版本/获取方式/环境变量/配置步骤/验证/常见报错）
+ ```
+diff --git a/docs/build-baseline.md b/docs/build-baseline.md
+index 4c38b60..46d38e6 100644
+--- a/docs/build-baseline.md
++++ b/docs/build-baseline.md
+@@ -260,19 +260,22 @@ CI 的已知边界（刻意写清楚，避免"CI 绿 = 什么都有"的误解）
+ 3. 补齐 FFmpeg 运行期 DLL 的部署（`deploy.ps1`）与检查，消除第 6 节第 4 条缺口。
+ 4. CI 首次跑通后，把 `windows-2019` 换成团队长期使用的镜像，并把构建耗时与缓存策略记录下来。
+ 
+-## 10. 交接信息（B0 + B1）
++## 10. 交接信息（B0 + B1 + 环境预检）
+ 
+ - 分支：`trae/agent-2a092007f9a4061d`
+-- 提交：
+-  - `ffbded5 feat: update workspace` —— 工作区整棵快照（**已含 B0 构建参数化改动**）；
+-  - 紧随其后的 `build(B1): 构建门禁 P0-4 ...` —— 本批 B1 改动（守卫 / qmllint / gate / CI / 清理硬编码）。
+-- 补丁：仓库根 `b1-build-gate.patch`（`git diff` 生成，在快照提交之上可用 `git apply` 应用；
+-  生成后已用 `git apply --check` 校验可应用）。
+-- 说明：B0 的改动因基线提交在当前仓库被压缩成快照提交而**没有独立的 patch**，
++- 提交（用 `git log --oneline` 看当前实际哈希，下列为写作时的结构）：
++  - `feat: update workspace` —— 工作区快照，**已含 B0 构建参数化与 B1 构建门禁的全部改动**；
++  - `feat(tools): 开发环境预检 check-env.ps1 + 环境准备文档 env-setup.md` —— 环境统一配置这一批。
++- 补丁（仓库根，`git apply` 可直接应用，均做过 `git apply --check`）：
++  - `b1-build-gate.patch` —— B1 构建门禁（平台守卫 / qmllint / gate / CI / 清理硬编码）；
++  - `env-check.patch` —— 环境预检脚本与 `docs/env-setup.md`。
++- 说明：B0 的改动因基线提交在当前仓库被压缩成快照提交而**没有独立 patch**，
+   其文件级"改前 / 改后"完整记录在第 2、3 节；接收方若分支上没有 B0，
+   以第 3 节为施工单落一遍，然后跑第 4 节命令即可。
+ - 接手后的第一条命令：
+   ```powershell
++  pwsh -NoProfile -File tools\check-env.ps1          # 环境预检：期望 FAIL=0、退出码 0
+   pwsh -NoProfile -File tools\verify-b1.ps1          # 期望 退出码 0
+   pwsh -NoProfile -File tools\gate.ps1               # 期望 B1 门禁通过
+   ```
++- 环境安装清单（版本、获取方式、环境变量、常见报错）见 [env-setup.md](env-setup.md)。
+diff --git a/docs/env-setup.md b/docs/env-setup.md
+new file mode 100644
+index 0000000..2ff41a4
+--- /dev/null
++++ b/docs/env-setup.md
+@@ -0,0 +1,198 @@
++# PlanMap 开发环境准备（Windows）
++
++> 目标：任何一位成员在一台干净的 Windows x64 机器上，照本文做完就能**复现同一份构建**，
++> 并且用一条命令自证"我这台机器是齐的"。
++> 构建流程与门禁规则见 [build-baseline.md](build-baseline.md)；本文只管"机器层面要装什么、怎么配、怎么验"。
++
++## 0. 30 秒上手
++
++```powershell
++# 1) 装 Qt 5.12.12（mingw73_64）+ MinGW 7.3（见第 2 节），把路径写进环境变量（见第 3 节）
++# 2) 自检：逐项 PASS/WARN/FAIL + 修复建议，退出码 0 才算可用
++pwsh -NoProfile -File tools\check-env.ps1
++
++# 3) 门禁：qmllint → 构建 → 全量测试
++pwsh -NoProfile -File tools\gate.ps1
++```
++
++`check-env.ps1` 是**只读**脚本：不装东西、不改配置、不构建，可以随时反复跑。
++
++## 1. 版本要求
++
++| 组件 | 版本（基线） | 是否必需 | 说明 |
++|---|---|---|---|
++| Windows | 10 / 11，x64 | 必需 | 工程只支持 Windows 目标（DWM 无边框、硬件解码路径） |
++| Qt | **5.12.12**，套件 `mingw73_64` | 必需 | MSVC 套件不可用：FFmpeg 用的是 MinGW 导入库（`.dll.a`）；`check-env` 用 `QMAKE_XSPEC=win32-g++` 判定 |
++| MinGW | **7.3.0 64-bit**（Qt 安装器 Tools 组件） | 必需 | 与 Qt 套件同源；`cc1plus` 依赖同目录运行库 DLL |
++| PowerShell | **pwsh 7+** | 必需 | 5.1 会按 GBK 解析 UTF-8 脚本，直接语法报错（不是脚本坏了） |
++| OpenSSL | **1.1.1h 及以上**，基线 **1.1.1w** | 必需（运行时） | 不参与编译，但缺了在线地图全白且无报错；见第 5 节 |
++| FFmpeg | 4.4 / 5.1 的 **win64-shared**（MinGW 版） | 可选 | 缺失 = 视频无画面、测试少 3 项（AvDecoder 6→3，全量 214→211）；`check-env` 标 WARN |
++| MAVLink 头 | ardupilotmega 方言 | 随仓库 | 在 `PlanMap\src\link\mavlink`，不需要单独安装 |
++| Git | 任意近期版本 | 必需 | 拉仓库、看 diff、打 patch |
++
++## 2. 获取方式
++
++### 2.1 Qt 5.12.12 + MinGW 7.3（推荐：官方在线安装器）
++
++1. 下载 Qt Online Installer，登录后选择 **Qt 5.12.12** → 勾选 **MinGW 7.3.0 64-bit**（套件名 `mingw73_64`）；
++2. 在 Tools 里勾选 **MinGW 7.3.0 64-bit**（与上面是同一个组件，安装器会一并装到 `<QtBase>\Tools\mingw730_64`）；
++3. 安装目录建议保持默认（`C:\Qt` 或 `D:\Qt`），非默认也可以用环境变量指过去（见第 3 节）。
++
++安装完成后应存在：
++
++```
++<QtBase>\5.12.12\mingw73_64\bin\qmake.exe
++<QtBase>\5.12.12\mingw73_64\bin\windeployqt.exe
++<QtBase>\5.12.12\mingw73_64\bin\qmllint.exe
++<QtBase>\Tools\mingw730_64\bin\g++.exe
++<QtBase>\Tools\mingw730_64\bin\mingw32-make.exe
++```
++
++### 2.2 命令行安装（可选，适合脚本化/CI）
++
++```powershell
++python -m pip install aqtinstall
++python -m aqt install-qt windows desktop 5.12.12 win64_mingw73 -O C:\Qt
++python -m aqt install-tool windows desktop tools_mingw qt.tools.win64_mingw730 -O C:\Qt
++```
++
++> CI 里已在 `.github/workflows/build-gate.yml` 用 `jurplel/install-qt-action` 做了同样的事。
++
++### 2.3 OpenSSL 1.1.1（运行时）
++
++- 需要两个 DLL：`libssl-1_1-x64.dll`、`libcrypto-1_1-x64.dll`，**必须同版本配对**；
++- **不要**用 1.0.2 的 `libeay32.dll` / `ssleay32.dll`（Qt 5.12.12 不认）；
++- **必须 ≥ 1.1.1h**：更早的补丁版缺 CVE-2022-0778 等修复，而本项目用 TLS 拉远程瓦片，正落在攻击面上；
++- 放到 `PlanMap\third_party\openssl\bin\`（推荐，随仓库分发），或自行指定目录（第 3 节）；
++- **对外发布前必须换成可信来源，并记录版本号 + SHA256**（`tools\deploy.ps1` 会打印 SHA256）。
++
++### 2.4 FFmpeg（可选，视频解码）
++
++必须是 **MinGW 版共享库（shared）**，不要 MSVC 的 `.lib`，也不要 static。
++
++```
++PlanMap\third_party\ffmpeg\
++├── include\libavcodec\avcodec.h 等   （libavcodec / libavformat / libavutil / libswscale）
++├── lib\libavcodec.dll.a 等            （导入库；MinGW）
++└── bin\avcodec-*.dll 等               （运行时 DLL，需拷到 PlanMap.exe 同级）
++```
++
++版本建议 4.4 或 5.1；源码里只用现代 API（`avcodec_send_packet` / `avcodec_receive_frame`），4.x–7.x 通用。
++二进制不入库（体积 + 许可），由每人自备。
++
++## 3. 环境变量
++
++所有变量都是**可选**的：不设时脚本按"参数 > 环境变量 > 约定目录 > 历史默认"回落。
++多人机器配置不一致时，推荐统一设前两个。
++
++| 变量 | 作用 | 不设时的回落 |
++|---|---|---|
++| `PLANMAP_QT_ROOT` | Qt 套件根目录（含 `bin\qmake.exe`） | `QTDIR` → `D:\Qt\5.12.12\mingw73_64` |
++| `PLANMAP_MINGW_ROOT` | MinGW 根目录（含 `bin\mingw32-make.exe`） | 由 QtRoot 推导 `<QtBase>\Tools\mingw730_64` → `D:\Qt\Tools\mingw730_64` |
++| `PLANMAP_OPENSSL_DIR` | 放两个 OpenSSL DLL 的目录 | 仓库内 `PlanMap\third_party\openssl\bin` |
++| `PLANMAP_FFMPEG_DIR` | FFmpeg 根目录 | `PlanMap\third_party\ffmpeg` |
++| `PLANMAP_MAVLINK_DIR` | MAVLink 头根目录 | `PlanMap\src\link\mavlink` |
++| `PLANMAP_REQUIRE_FFMPEG` | `=1` 时 FFmpeg 缺失即构建失败（门禁口径） | 未设（允许降级） |
++| `PLANMAP_ALLOW_MISSING_MAVLINK` | `=1` 时允许 MAVLink 缺失降级（只编骨架） | 未设（缺失即报错） |
++| `PLANMAP_MAVLINK_SOURCE` | `sync-mavlink-headers.ps1` 的头文件来源 | 探测本机 `Z:` 映射，否则报错 |
++
++设置示例（**当前窗口临时生效**）：
++
++```powershell
++$env:PLANMAP_QT_ROOT    = 'D:\Qt\5.12.12\mingw73_64'
++$env:PLANMAP_MINGW_ROOT = 'D:\Qt\Tools\mingw730_64'
++$env:PLANMAP_OPENSSL_DIR = 'D:\UAVControl\PlanMap\third_party\openssl\bin'
++```
++
++持久化（**新开窗口才生效**；`setx` 有 1024 字符长度限制，且不会清理旧值）：
++
++```powershell
++setx PLANMAP_QT_ROOT    'D:\Qt\5.12.12\mingw73_64'
++setx PLANMAP_MINGW_ROOT 'D:\Qt\Tools\mingw730_64'
++```
++
++> 不要把 MinGW/Qt 的 `bin` 手工塞进系统 PATH 当唯一手段——脚本自己会按上面的规则前置 PATH，
++> 手工改动反而容易造成"多个 Qt 混用"的隐性故障。系统 PATH 里若已有其他 Qt（Qt6/MSVC），
++> 请确认它不会抢在脚本前置的路径之前。
++
++## 4. 配置步骤（一次做完）
++
++1. **装 Qt + MinGW**（第 2.1 节），确认 `<QtBase>\5.12.12\mingw73_64\bin\qmake.exe` 存在；
++2. **装 pwsh 7**：`winget install Microsoft.PowerShell`（或 MSI 安装包），确认 `pwsh -v` 可用；
++3. **拉仓库**，进入仓库根目录；
++4. **设环境变量**（第 3 节，建议用 `setx` 持久化后重开终端）；
++5. **放 OpenSSL 两个 DLL** 到 `PlanMap\third_party\openssl\bin\`；
++6. **（可选）放 FFmpeg** 到 `PlanMap\third_party\ffmpeg\`（`include` + `lib` + `bin` 三件齐）；
++7. **自检**：
++   ```powershell
++   pwsh -NoProfile -File tools\check-env.ps1
++   ```
++   期望：`FAIL=0`，退出码 `0`；FFmpeg 未装时 `C2` 为 WARN（可接受）。
++8. **首次构建 + 部署 + 测试**：
++   ```powershell
++   pwsh -NoProfile -File tools\deploy.ps1 -OpenSslSource PlanMap\third_party\openssl\bin
++   pwsh -NoProfile -File tools\run-tests.ps1
++   ```
++   （`deploy.ps1` 会顺带用 windeployqt 补齐 Qt 运行时，并真的启动一次应用做自检。）
++
++## 5. 验证命令与预期
++
++| 命令 | 预期 | 判据 |
++|---|---|---|
++| `pwsh -NoProfile -File tools\check-env.ps1` | 逐项 `[PASS]/[WARN]/[FAIL]`，末尾 `结果：PASS=n WARN=m FAIL=0 SKIP=k` | **退出码 0**（FAIL 数）；加 `-Strict` 时 WARN 也算失败 |
++| `pwsh -NoProfile -File tools\check-env.ps1 -RequireFFmpeg` | 同上，但 FFmpeg 缺失为 FAIL | 发布口径自检 |
++| `pwsh -NoProfile -File tools\verify-b1.ps1 -SkipBuild -SkipTests` | `结果：PASS=12 FAIL=0` | 退出码 0 |
++| `pwsh -NoProfile -File tools\gate.ps1` | 三行 `PASS`（qmllint / build / tests），`B1 门禁通过` | 退出码 0 |
++| `pwsh -NoProfile -File tools\run-tests.ps1` | `Totals` 落盘、退出码 = 失败数 | 0；FFmpeg 就位 214 项、缺失 211 项 |
++
++`check-env.ps1` 的检查项编号速查：
++
++| 编号 | 检查 | FAIL 的后果 |
++|---|---|---|
++| A1–A3 | Windows x64 / 系统版本 / pwsh 7 | 无法构建或脚本无法解析 |
++| B1–B6 | 工具链定位、qmake 5.12.12、kit=MinGW、g++ 7.3、mingw32-make、windeployqt | 构建/部署失败 |
++| C1–C5 | 依赖快照（FFmpeg / MAVLink / QtSerialPort / 平台） | 功能集缺失或构建直接报错 |
++| D1–D2 | OpenSSL 两个 DLL + 版本 ≥ 1.1.1h | 在线地图全白、deploy 拒绝 |
++| E1–E2 | qml.qrc ↔ qml 目录一致性 | 运行时"找不到类型" |
++| F1 | 构建/门禁脚本与工程文件齐备 | 检出或分支不对 |
++
++加 `-JsonPath env.json` 可输出机器可读结果（贴给同事排查用）。
++`-SkipHostCheck` 只用于**非 Windows 环境自测脚本逻辑**，真实开发机不要加。
++
++## 6. 常见报错与处理
++
++| 症状 | 原因 | 处理 |
++|---|---|---|
++| `pwsh` 跑 .ps1 报"语法错误" | 用了 Windows PowerShell 5.1（按 GBK 解析 UTF-8） | 改用 pwsh 7（第 2.1/第 4 节） |
++| `找不到 qmake.exe：...` | 工具链路径不对 | `setx PLANMAP_QT_ROOT ...`，或用 `-QtRoot` 传参 |
++| `g++ 退出码 1 且零输出` | MinGW 的 `bin` 不在 PATH，`cc1plus` 起不来 | 用 `tools\build.ps1` / `gate.ps1` 构建（脚本会前置 PATH），不要手工绕过 |
++| `Cannot find -ldwmapi` / 链接一堆 undefined | 用错 Qt 套件（MSVC）或 FFmpeg 头库不匹配 | `check-env` 看 B3；装 `mingw73_64`，FFmpeg 用 MinGW 版 |
++| 双击 exe 退出码 `0xC0000135` | 缺 Qt 运行时 DLL（没部署） | `tools\deploy.ps1`（或 `build.ps1 -Deploy`） |
++| 地图全白、stderr 有 `TLS initialization failed` | OpenSSL 缺失/过老/只放了一个 | 按第 2.3 节放两个同版本 DLL，`deploy.ps1` 会校验版本 |
++| 启动日志 `[SSL] supportsSsl = false` | 同上（OpenSSL 未生效） | 同上；确认 DLL 与 exe 同级 |
++| `FFmpeg not found` / 视频无画面 | 未装 FFmpeg（可选） | 需要视频就按第 2.4 节装；不需要则忽略（check-env 标 WARN） |
++| `PLANMAP-DEP\|FFMPEG\|ERROR\|incomplete install` | 只放了 `include\`，缺 `lib\`（有头无库） | 三件齐；或把整个目录移走表示"明确不用视频" |
++| `PLANMAP-DEP\|MAVLINK\|ERROR` | MAVLink 头缺失（检出不全） | 重新拉取，或按 `PlanMap\src\link\mavlink\README.md` 同步 |
++| `qmllint：找不到 qmllint.exe` | Qt 安装缺 qtdeclarative | 重装/补装 Qt 的 QML 组件 |
++| 测试跑完控制台没输出 | QtTest stdout 被吞（本环境已知） | 看 `-o` 落盘文件；`run-tests.ps1` 已处理 |
++| `setx` 设置了变量但脚本读不到 | `setx` 只对新进程生效 | 关掉并重开终端 |
++
++## 7. 团队成员统一配置清单（交接用）
++
++- [ ] Qt 5.12.12 `mingw73_64` + MinGW 7.3.0 已装（`check-env` B1–B6 全 PASS）
++- [ ] pwsh 7 已装（A3 PASS）
++- [ ] `PLANMAP_QT_ROOT` / `PLANMAP_MINGW_ROOT` 已设（同一台机器的路径写进团队清单）
++- [ ] OpenSSL 两个 DLL 已放入 `PlanMap\third_party\openssl\bin`（D1 PASS、D2 PASS/WARN）
++- [ ] FFmpeg（可选）已装或**明确决定不装**（C2 为 PASS 或 WARN，不允许 ERROR）
++- [ ] `tools\check-env.ps1` 退出码 0
++- [ ] `tools\gate.ps1` 通过（本地 B1 门禁全绿）
++- [ ] 记录一条证据：`build-release\build-info.txt`（依赖快照）贴到交接记录
++
++## 8. 本文档与脚本的验证状态
++
++- `tools\check-env.ps1` 已在**沙箱桩环境**（伪 qmake/MinGW/OpenSSL/FFmpeg）下自测：
++  正常、FFmpeg 降级、FFmpeg 半装、OpenSSL 缺失、qrc 不一致等场景的判定与退出码均符合预期；
++  并通过 PowerShell 语法解析。
++- **未在真实 Windows 上验证**的部分：`VersionInfo.ProductVersion` 读取 OpenSSL 版本、
++  `PROCESSOR_ARCHITECTURE`/`OSVersion` 的真实取值、`windeployqt` 实际存在性、`QMAKE_XSPEC` 的真实返回值。
++  这些在目标机上首次运行 `check-env.ps1` 即可确认；若与文档不符，以脚本输出为准并更新本文件。
+diff --git a/tools/check-env.ps1 b/tools/check-env.ps1
+new file mode 100644
+index 0000000..9dc39d1
+--- /dev/null
++++ b/tools/check-env.ps1
+@@ -0,0 +1,427 @@
++<#
++.SYNOPSIS
++    PlanMap 开发环境预检（Windows）：逐项 PASS / WARN / FAIL，并给出修复建议。
++
++.DESCRIPTION
++    用途：新成员拿到仓库后，先跑这一条命令把"本机环境是不是齐的"讲清楚，
++    避免把环境问题误判成代码问题（本项目历史上最常见的两类假故障：
++    MinGW 没进 PATH 导致 g++ 退出码 1 且零输出；缺 OpenSSL 导致地图全白且无报错）。
++
++    它检查什么：
++      A 主机：Windows x64、系统版本、pwsh 7
++      B 工具链：按 tools\common.ps1 的解析规则定位（参数 > PLANMAP_QT_ROOT/PLANMAP_MINGW_ROOT
++        > QTDIR > 历史默认 D:\Qt\...），再核对 qmake 版本 5.12.12、kit 是否 MinGW（win32-g++）、
++        g++ 7.3、mingw32-make、windeployqt
++      C 依赖：用 `qmake -E` 复用 PlanMap\planmap_deps.pri 的结论（FFmpeg / MAVLink / QtSerialPort / 平台）
++      D OpenSSL：两个 DLL 是否就位、版本是否 >= 1.1.1h
++      E 资源一致性：qml.qrc 引用的文件是否存在、qml 目录下的文件是否都已登记
++      F 关键文件：构建/门禁脚本与 .pro 工程是否齐备
++
++    判定口径：
++      FAIL  修不好就别往下走（构建/运行必然出问题，或功能集不符合基线）
++      WARN  可以继续，但要知道后果（FFmpeg 未装 = 无视频解码；OpenSSL 版本读不出 = deploy 会拒绝）
++      PASS  符合基线
++    退出码 = FAIL 数（加 -Strict 时 = FAIL + WARN 数）；0 即可用。
++
++    ⚠ 边界：本脚本只做**只读探测**，不改环境、不装东西、不构建。
++
++.EXAMPLE
++    pwsh -NoProfile -File tools\check-env.ps1
++    pwsh -NoProfile -File tools\check-env.ps1 -RequireFFmpeg      # FFmpeg 缺失算 FAIL
++    pwsh -NoProfile -File tools\check-env.ps1 -Strict             # WARN 也算失败（CI 预检口径）
++    pwsh -NoProfile -File tools\check-env.ps1 -QtRoot 'E:\Qt\5.12.12\mingw73_64' -JsonPath env.json
++#>
++[CmdletBinding()]
++param(
++    [string]$QtRoot = '',
++    [string]$MingwRoot = '',
++    [string]$OpenSslDir = '',
++    [string]$RepoRoot = '',
++    [switch]$RequireFFmpeg,
++    [switch]$Strict,
++    # 仅供非 Windows 环境自测脚本逻辑（沙箱/CI），真实开发机不要加
++    [switch]$SkipHostCheck,
++    [string]$JsonPath = ''
++)
++
++$ErrorActionPreference = 'Stop'
++
++. (Join-Path $PSScriptRoot 'common.ps1')
++
++if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
++$RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
++
++$results = New-Object System.Collections.Generic.List[object]
++
++function Add-Result {
++    param(
++        [string]$Id,
++        [string]$Title,
++        [ValidateSet('PASS', 'WARN', 'FAIL', 'SKIP')][string]$Status,
++        [string]$Detail = '',
++        [string]$Fix = ''
++    )
++    $tag = switch ($Status) {
++        'PASS' { '[PASS]' }
++        'WARN' { '[WARN]' }
++        'FAIL' { '[FAIL]' }
++        'SKIP' { '[SKIP]' }
++    }
++    Write-Host ("{0} {1} {2}" -f $tag, $Id, $Title)
++    if ($Detail) { Write-Host "       现状：$Detail" }
++    if ($Fix -and $Status -ne 'PASS' -and $Status -ne 'SKIP') {
++        ($Fix -split "`r?`n") | ForEach-Object { Write-Host "       修复：$_" }
++    }
++    $script:results.Add([pscustomobject]@{
++        Id = $Id; Title = $Title; Status = $Status; Detail = $Detail; Fix = $Fix
++    })
++}
++
++function Invoke-Quiet {
++    # 跑外部命令并取回 stdout（用于 qmake -query / g++ -dumpversion 这类只读查询）。
++    # 失败不抛异常，交给调用方判定，避免"环境缺失"变成"脚本崩溃"。
++    param([string]$Exe, [string[]]$ExeArgs)
++    try {
++        $out = & $Exe @ExeArgs 2>&1 | Out-String
++        return [pscustomobject]@{ Exit = $LASTEXITCODE; Text = ($out -replace "`r", '').Trim() }
++    } catch {
++        return [pscustomobject]@{ Exit = -1; Text = "$_" }
++    }
++}
++
++Write-Host '=============================================================='
++Write-Host ' PlanMap 开发环境预检（只读，不修改任何配置）'
++Write-Host " 仓库根：$RepoRoot"
++Write-Host '=============================================================='
++Write-Host ''
++
++# ============ A 主机 ============
++Write-Host '── A 主机环境 ────────────────────────────────────────────'
++
++$isWin = $false
++if ($SkipHostCheck) {
++    Add-Result 'A1' '主机平台（Windows x64）' 'SKIP' '已用 -SkipHostCheck 跳过（仅用于非 Windows 自测）'
++} elseif ($IsWindows) {
++    $isWin = $true
++    $arch = $env:PROCESSOR_ARCHITECTURE
++    $is64 = [Environment]::Is64BitOperatingSystem
++    if ($is64 -and $arch -match '^(AMD64|x86_64|ARM64)$') {
++        Add-Result 'A1' '主机平台（Windows x64）' 'PASS' "架构=$arch，64 位系统=$is64"
++    } else {
++        Add-Result 'A1' '主机平台（Windows x64）' 'FAIL' "架构=$arch，64 位系统=$is64" `
++            '本工程的 Qt 套件是 64 位 mingw73_64，必须用 64 位 Windows。请换机器或换 64 位系统。'
++    }
++    $ver = [Environment]::OSVersion.Version
++    if ($ver.Major -ge 10) {
++        Add-Result 'A2' '系统版本（Windows 10/11）' 'PASS' "版本=$ver"
++    } else {
++        Add-Result 'A2' '系统版本（Windows 10/11）' 'WARN' "版本=$ver" `
++            'Qt 5.12 官方二进制按 Win7+ 构建，但本项目只在 Win10/11 上验证过（DWM 无边框、DPI 行为差异）。建议升级到 Win10/11。'
++    }
++} else {
++    Add-Result 'A1' '主机平台（Windows x64）' 'FAIL' "当前不是 Windows（$([System.Environment]::OSVersion.Platform)）" `
++        "本脚本面向 Windows 开发机。若只是自测脚本逻辑，可加 -SkipHostCheck。"
++}
++
++$psMajor = $PSVersionTable.PSVersion.Major
++if ($psMajor -ge 7) {
++    Add-Result 'A3' 'PowerShell 版本（pwsh 7+）' 'PASS' "版本=$($PSVersionTable.PSVersion)"
++} else {
++    Add-Result 'A3' 'PowerShell 版本（pwsh 7+）' 'FAIL' "版本=$($PSVersionTable.PSVersion)" `
++        '所有 .ps1 都是 UTF-8 无 BOM，PowerShell 5.1 会按 GBK 解析并报语法错误（不是脚本坏了）。请安装 pwsh 7 并用 pwsh 运行。'
++}
++
++# ============ B 工具链 ============
++Write-Host ''
++Write-Host '── B 工具链 ──────────────────────────────────────────────'
++
++$tc = $null
++try {
++    $tc = Resolve-PlanMapToolchain -QtRoot $QtRoot -MingwRoot $MingwRoot
++} catch {
++    Add-Result 'B1' 'Qt / MinGW 定位（按 common.ps1 规则）' 'FAIL' '解析失败' ("$_")
++}
++if ($tc) {
++    Use-PlanMapToolchain -Toolchain $tc
++    Add-Result 'B1' 'Qt / MinGW 定位（按 common.ps1 规则）' 'PASS' `
++        "Qt=$($tc.QtRoot)（$($tc.QtSource)）；MinGW=$($tc.MingwRoot)（$($tc.MingwSource)）"
++
++    # ---- B2 qmake 版本 ----
++    $qv = Invoke-Quiet $tc.Qmake @('-query', 'QT_VERSION')
++    $verText = ($qv.Text -split "`n")[0].Trim()
++    if ($qv.Exit -eq 0 -and $verText -eq '5.12.12') {
++        Add-Result 'B2' 'qmake 版本（5.12.12）' 'PASS' "QT_VERSION=$verText"
++    } elseif ($qv.Exit -eq 0 -and $verText -match '^5\.12\.') {
++        Add-Result 'B2' 'qmake 版本（5.12.12）' 'WARN' "QT_VERSION=$verText" `
++            '基线是 5.12.12。同系列补丁版通常可用，但 qml/Theme 与 qmllint 行为可能与基线不一致，请与团队确认后再用。'
++    } else {
++        Add-Result 'B2' 'qmake 版本（5.12.12）' 'FAIL' "QT_VERSION=$verText（退出码 $($qv.Exit)）" `
++            "请安装 Qt 5.12.12 的 mingw73_64 套件，并用 -QtRoot 或 PLANMAP_QT_ROOT 指向它（当前指向 $($tc.QtRoot)）。"
++    }
++
++    # ---- B3 kit 类型：必须是 MinGW 版（win32-g++），不能是 MSVC ----
++    $xs = Invoke-Quiet $tc.Qmake @('-query', 'QMAKE_XSPEC')
++    $xsText = ($xs.Text -split "`n")[0].Trim()
++    if ($xsText -eq 'win32-g++') {
++        Add-Result 'B3' 'Qt kit 类型（MinGW / win32-g++）' 'PASS' "QMAKE_XSPEC=$xsText"
++    } else {
++        Add-Result 'B3' 'Qt kit 类型（MinGW / win32-g++）' 'FAIL' "QMAKE_XSPEC=$xsText" `
++            "装错套件（例如选了 MSVC 版 Qt）。本项目依赖 MinGW 7.3 的 cc1plus 与 .dll.a 导入库，MSVC 版无法链接 FFmpeg 的 MinGW 库。请改装 5.12.12 mingw73_64。"
++    }
++
++    # ---- B4 g++ 版本 ----
++    $gxx = Join-Path $tc.MingwBin 'g++.exe'
++    if (-not (Test-Path -LiteralPath $gxx)) {
++        Add-Result 'B4' 'MinGW g++（7.3.0）' 'FAIL' "缺少 $gxx" `
++            'Qt 安装器的 Tools 组件里勾选 "MinGW 7.3.0 64-bit"，或用 -MingwRoot / PLANMAP_MINGW_ROOT 指向它。'
++    } else {
++        $gv = Invoke-Quiet $gxx @('-dumpversion')
++        $gvText = ($gv.Text -split "`n")[0].Trim()
++        if ($gv.Exit -eq 0 -and $gvText -match '^7\.3') {
++            Add-Result 'B4' 'MinGW g++（7.3.0）' 'PASS' "g++ -dumpversion=$gvText"
++        } elseif ($gv.Exit -eq 0 -and $gvText -match '^7\.') {
++            Add-Result 'B4' 'MinGW g++（7.3.0）' 'WARN' "g++ -dumpversion=$gvText" `
++                '基线是 7.3.0；7.x 其它小版本一般可用，但 ABI/运行库需与 Qt 包的 MinGW 一致，出问题优先换回 7.3.0。'
++        } else {
++            Add-Result 'B4' 'MinGW g++（7.3.0）' 'FAIL' "g++ -dumpversion=$gvText（退出码 $($gv.Exit)）" `
++                "请安装 Qt 安装器里的 MinGW 7.3.0 64-bit。若命令行里能看到 g++ 但这里失败，通常是 MinGW 的 bin 没进 PATH（cc1plus 依赖同目录运行库 DLL）。"
++        }
++    }
++
++    # ---- B5 mingw32-make ----
++    if (Test-Path -LiteralPath $tc.Make) {
++        Add-Result 'B5' 'mingw32-make' 'PASS' $tc.Make
++    } else {
++        Add-Result 'B5' 'mingw32-make' 'FAIL' "缺少 $($tc.Make)" `
++            '同 B4：装 Qt 安装器的 MinGW 7.3.0 64-bit 组件。'
++    }
++
++    # ---- B6 windeployqt ----
++    if (Test-Path -LiteralPath $tc.Windeployqt) {
++        Add-Result 'B6' 'windeployqt（部署用）' 'PASS' $tc.Windeployqt
++    } else {
++        Add-Result 'B6' 'windeployqt（部署用）' 'FAIL' "缺少 $($tc.Windeployqt)" `
++            'windeployqt 随 Qt 套件分发；缺失说明 Qt 安装不完整。没有它 tools\deploy.ps1 无法补齐 Qt 运行时（双击 exe 会以 0xC0000135 退出）。'
++    }
++}
++
++# ============ C 依赖（复用 planmap_deps.pri 的结论） ============
++Write-Host ''
++Write-Host '── C 依赖（qmake -E 复用 planmap_deps.pri） ──────────────'
++
++$depLines = @()
++if ($tc) {
++    $probe = Join-Path ([System.IO.Path]::GetTempPath()) ('planmap-env-' + [guid]::NewGuid().ToString('N'))
++    New-Item -ItemType Directory -Force -Path $probe | Out-Null
++    try {
++        $log = Join-Path $probe 'qmake.log'
++        Push-Location $probe
++        try {
++            & $tc.Qmake '-E' (Join-Path $RepoRoot 'PlanMap/PlanMap.pro') *> $log
++            $qmakeExit = $LASTEXITCODE
++        } finally {
++            Pop-Location
++        }
++        $depLines = @(Get-Content -LiteralPath $log -ErrorAction SilentlyContinue)
++        $deps = @(Read-PlanMapDepReport -Lines $depLines)
++        if ($deps.Count -eq 0) {
++            Add-Result 'C1' '依赖探测输出' 'FAIL' "qmake -E 退出码=$qmakeExit，但没有解析到 PLANMAP-DEP 行" `
++                ("PlanMap\planmap_deps.pri 可能缺失或 .pro 未 include 它。qmake 输出前几行：`n" +
++                 (($depLines | Select-Object -First 8) -join "`n"))
++        } else {
++            Add-Result 'C1' '依赖探测输出' 'PASS' ("qmake -E 退出码=$qmakeExit；" + (($deps | ForEach-Object { "$($_.Name)=$($_.Status)" }) -join ' '))
++        }
++
++        function Get-Dep([string]$Name) { return @($deps | Where-Object { $_.Name -eq $Name })[0] }
++
++        # FFmpeg：可选依赖 —— 缺失只 WARN（除非 -RequireFFmpeg）
++        $ff = Get-Dep 'FFMPEG'
++        if (-not $ff) {
++            Add-Result 'C2' 'FFmpeg（可选，视频解码）' 'WARN' '未得到 FFMPEG 探测结果' '见 C1。'
++        } elseif ($ff.Status -eq 'OK') {
++            Add-Result 'C2' 'FFmpeg（可选，视频解码）' 'PASS' $ff.Detail
++        } elseif ($ff.Status -eq 'ERROR') {
++            Add-Result 'C2' 'FFmpeg（可选，视频解码）' 'FAIL' $ff.Detail `
++                '这是『半装』状态（有头无库），构建会在链接期炸。按 docs\env-setup.md 第 4 节把 include/lib/bin 三件凑齐，或把整个目录移走（= 明确不使用视频解码）。'
++        } elseif ($RequireFFmpeg) {
++            Add-Result 'C2' 'FFmpeg（可选，视频解码）' 'FAIL' $ff.Detail `
++                '本次要求完整功能集（-RequireFFmpeg）：请安装 FFmpeg win64-shared 到 PlanMap\third_party\ffmpeg（见 docs\env-setup.md）。'
++        } else {
++            Add-Result 'C2' 'FFmpeg（可选，视频解码）' 'WARN' $ff.Detail `
++                '不影响构建与测试，但视频无画面、测试少 3 项（AvDecoder 6 → 3，全量 214 → 211）。需要视频就按 docs\env-setup.md 第 4 节安装。'
++        }
++
++        # MAVLink：仓库自带，缺失 = checkout 不完整
++        $mv = Get-Dep 'MAVLINK'
++        if ($mv -and $mv.Status -eq 'OK') {
++            Add-Result 'C3' 'MAVLink 头文件（仓库自带）' 'PASS' $mv.Detail
++        } else {
++            Add-Result 'C3' 'MAVLink 头文件（仓库自带）' 'FAIL' ($(if ($mv) { $mv.Detail } else { '未得到 MAVLINK 探测结果' })) `
++                '头文件随仓库分发，缺失说明检出不完整。请重新拉取，或按 PlanMap\src\link\mavlink\README.md 用 tools\sync-mavlink-headers.ps1 同步。'
++        }
++
++        # QtSerialPort：属 Qt 安装内容，缺失只影响串口链路
++        $sp = Get-Dep 'SERIALPORT'
++        if ($sp -and $sp.Status -eq 'OK') {
++            Add-Result 'C4' 'QtSerialPort（串口链路）' 'PASS' $sp.Detail
++        } else {
++            Add-Result 'C4' 'QtSerialPort（串口链路）' 'WARN' ($(if ($sp) { $sp.Detail } else { '未得到 SERIALPORT 探测结果' })) `
++                'UDP 是主链路，不用串口可以继续。需要串口就装 Qt 的 QtSerialPort 组件（Qt 5.12 官方包默认自带）。'
++        }
++
++        # 平台
++        $pf = Get-Dep 'PLATFORM'
++        if ($pf) {
++            Add-Result 'C5' '目标平台（win32）' 'WARN' $pf.Detail `
++                '本工程只支持 Windows 目标（DWM 无边框、硬件解码路径）。请在 Windows 上构建。'
++        } else {
++            Add-Result 'C5' '目标平台（win32）' 'PASS' 'win32 目标'
++        }
++    } finally {
++        Remove-Item -LiteralPath $probe -Recurse -Force -ErrorAction SilentlyContinue
++    }
++} else {
++    Add-Result 'C1' '依赖探测输出' 'SKIP' '工具链不可用，跳过依赖探测'
++}
++
++# ============ D OpenSSL ============
++Write-Host ''
++Write-Host '── D OpenSSL（运行时必需，构建不依赖） ────────────────────'
++
++$ossl = $OpenSslDir
++if (-not $ossl -and $env:PLANMAP_OPENSSL_DIR) { $ossl = $env:PLANMAP_OPENSSL_DIR }
++if (-not $ossl) {
++    $repoOssl = Join-Path $RepoRoot 'PlanMap/third_party/openssl/bin'
++    if (Test-Path -LiteralPath (Join-Path $repoOssl 'libssl-1_1-x64.dll')) { $ossl = $repoOssl }
++}
++$osslSource = if ($OpenSslDir) { '参数 -OpenSslDir' } elseif ($env:PLANMAP_OPENSSL_DIR) { '环境变量 PLANMAP_OPENSSL_DIR' } else { '仓库内 PlanMap\third_party\openssl\bin' }
++
++$pair = @('libssl-1_1-x64.dll', 'libcrypto-1_1-x64.dll')
++if (-not $ossl) {
++    Add-Result 'D1' 'OpenSSL 1.1.1 目录' 'FAIL' '没有找到 OpenSSL DLL（参数/环境变量/仓库内目录均未命中）' `
++        ("把 libssl-1_1-x64.dll 与 libcrypto-1_1-x64.dll 放到 PlanMap\third_party\openssl\bin\，或设置 `$env:PLANMAP_OPENSSL_DIR。" +
++         "`n缺它们时构建仍成功，但应用启动后在线地图全白且无报错（详见 docs\env-setup.md 第 5 节）。")
++} else {
++    $missing = @($pair | Where-Object { -not (Test-Path -LiteralPath (Join-Path $ossl $_)) })
++    if ($missing.Count -gt 0) {
++        Add-Result 'D1' 'OpenSSL 1.1.1 目录' 'FAIL' "目录=$ossl（$osslSource），缺少：$($missing -join ', ')" `
++            '两个 DLL 必须同版本配对（只用其中一个无效）。请从可信来源取 1.1.1h+ 的一对，不要用 1.0.2 的 libeay32/ssleay32。'
++    } else {
++        Add-Result 'D1' 'OpenSSL 1.1.1 目录' 'PASS' "目录=$ossl（$osslSource）"
++        $vers = @()
++        foreach ($n in $pair) {
++            $v = ''
++            try { $v = (Get-Item -LiteralPath (Join-Path $ossl $n)).VersionInfo.ProductVersion } catch { $v = '' }
++            $vers += [pscustomobject]@{ Name = $n; Ver = $v }
++        }
++        $bad = @($vers | Where-Object { $_.Ver -notmatch '^1\.1\.1([a-z]?)$' })
++        if ($bad.Count -gt 0) {
++            Add-Result 'D2' 'OpenSSL 版本（>= 1.1.1h）' 'WARN' `
++                (($vers | ForEach-Object { "$($_.Name)='$($_.Ver)'" }) -join '；') `
++                ("读不到 1.1.1 系列版本号：若这不是官方构建，tools\deploy.ps1 会拒绝部署（它按版本号强校验）。" +
++                 "`n请使用官方 OpenSSL 1.1.1w（1.1.1 系列最终版）并记录版本 + SHA256。")
++        } else {
++            $letters = @($vers | ForEach-Object { ([regex]::Match($_.Ver, '^1\.1\.1([a-z]?)$')).Groups[1].Value })
++            $tooOld = @($letters | Where-Object { [string]::IsNullOrEmpty($_) -or $_ -lt 'h' })
++            if ($tooOld.Count -gt 0) {
++                Add-Result 'D2' 'OpenSSL 版本（>= 1.1.1h）' 'FAIL' `
++                    (($vers | ForEach-Object { "$($_.Name)='$($_.Ver)'" }) -join '；') `
++                    '早于 1.1.1h 的补丁版缺 CVE-2022-0778 等修复，而本项目用 TLS 拉远程瓦片，正落在攻击面上。请换 1.1.1h 及以上（基线 1.1.1w）。'
++            } elseif (@($letters | Where-Object { $_ -ne 'w' }).Count -gt 0) {
++                Add-Result 'D2' 'OpenSSL 版本（>= 1.1.1h）' 'WARN' `
++                    (($vers | ForEach-Object { "$($_.Name)='$($_.Ver)'" }) -join '；') `
++                    '开发基线是 1.1.1w（1.1.1 最终版）。当前版本可用，但请与团队说明来源与版本。'
++            } else {
++                Add-Result 'D2' 'OpenSSL 版本（>= 1.1.1h）' 'PASS' `
++                    (($vers | ForEach-Object { "$($_.Name)='$($_.Ver)'" }) -join '；')
++            }
++        }
++    }
++}
++
++# ============ E 资源一致性 ============
++Write-Host ''
++Write-Host '── E 资源一致性（qml.qrc ↔ qml 目录） ────────────────────'
++
++$qrcPath = Join-Path $RepoRoot 'PlanMap/qml.qrc'
++if (-not (Test-Path -LiteralPath $qrcPath)) {
++    Add-Result 'E1' 'qml.qrc 存在' 'FAIL' "缺少 $qrcPath" '检出不完整，请重新拉取仓库。'
++} else {
++    $qrcText = Get-Content -LiteralPath $qrcPath -Raw
++    $qrcFiles = @([regex]::Matches($qrcText, '<file>([^<]+)</file>') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
++    $pkgRoot = Join-Path $RepoRoot 'PlanMap'
++    $fsFiles = @(Get-ChildItem -LiteralPath (Join-Path $pkgRoot 'qml') -Recurse -File |
++                 ForEach-Object { ($_.FullName.Substring($pkgRoot.Length).TrimStart('\', '/') -replace '\\', '/') } |
++                 Sort-Object -Unique)
++    $missingFiles = @($qrcFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path $pkgRoot $_)) })
++    $unregistered = @($fsFiles | Where-Object { $qrcFiles -notcontains $_ })
++
++    if ($missingFiles.Count -eq 0) {
++        Add-Result 'E1' 'qml.qrc 引用的文件都存在' 'PASS' "$($qrcFiles.Count) 项"
++    } else {
++        Add-Result 'E1' 'qml.qrc 引用的文件都存在' 'FAIL' "缺失：$($missingFiles -join ', ')" `
++            'qrc 里有、磁盘上没有：要么文件被删了，要么检出不完整。运行时表现为"目录导入找不到类型"。'
++    }
++    if ($unregistered.Count -eq 0) {
++        Add-Result 'E2' 'qml 目录下的文件都已登记到 qrc' 'PASS' "$($fsFiles.Count) 个文件"
++    } else {
++        Add-Result 'E2' 'qml 目录下的文件都已登记到 qrc' 'WARN' "未登记：$($unregistered -join ', ')" `
++            'AGENTS.md 约定：新增 QML 组件必须同时登记 qml\components\qmldir 与 qml.qrc，并重跑 qmake。未登记的文件不会被打包，运行时"找不到类型"。'
++    }
++}
++
++# ============ F 关键文件 ============
++Write-Host ''
++Write-Host '── F 关键文件 ────────────────────────────────────────────'
++
++$need = @(
++    'PlanMap/PlanMap.pro', 'PlanMap/tests/tests.pro', 'PlanMap/planmap_deps.pri', 'PlanMap/qml.qrc',
++    'tools/common.ps1', 'tools/build.ps1', 'tools/run-tests.ps1', 'tools/deploy.ps1',
++    'tools/qmllint.ps1', 'tools/gate.ps1', 'tools/verify-b1.ps1', 'tools/check-env.ps1',
++    'docs/build-baseline.md', 'docs/env-setup.md'
++)
++$absent = @($need | Where-Object { -not (Test-Path -LiteralPath (Join-Path $RepoRoot $_)) })
++if ($absent.Count -eq 0) {
++    Add-Result 'F1' '构建/门禁脚本与工程文件齐备' 'PASS' "$($need.Count) 项"
++} else {
++    Add-Result 'F1' '构建/门禁脚本与工程文件齐备' 'FAIL' "缺少：$($absent -join ', ')" `
++        '请确认在仓库根目录执行，且检出了全部文件（Git 大小写/换行设置不会导致缺文件，缺文件通常是检出中断）。'
++}
++
++# ============ 汇总 ============
++$fails = @($results | Where-Object { $_.Status -eq 'FAIL' })
++$warns = @($results | Where-Object { $_.Status -eq 'WARN' })
++$passes = @($results | Where-Object { $_.Status -eq 'PASS' })
++$skips = @($results | Where-Object { $_.Status -eq 'SKIP' })
++
++Write-Host ''
++Write-Host '=============================================================='
++Write-Host (" 结果：PASS={0} WARN={1} FAIL={2} SKIP={3}" -f $passes.Count, $warns.Count, $fails.Count, $skips.Count)
++if ($fails.Count -gt 0) {
++    Write-Host ' 必须先处理 FAIL 项，否则构建/运行会出问题：'
++    $fails | ForEach-Object { Write-Host "   · $($_.Id) $($_.Title)" }
++}
++if ($warns.Count -gt 0) {
++    Write-Host ' WARN 项不阻塞，但会改变能力集（视频/串口/部署），请知悉：'
++    $warns | ForEach-Object { Write-Host "   · $($_.Id) $($_.Title)" }
++}
++Write-Host (" 详细配置步骤：{0}" -f (Join-Path $RepoRoot 'docs/env-setup.md'))
++Write-Host '=============================================================='
++
++if ($JsonPath) {
++    $payload = [pscustomobject]@{
++        time        = (Get-Date -Format 'o')
++        repoRoot    = $RepoRoot
++        powershell  = $PSVersionTable.PSVersion.ToString()
++        qtRoot      = if ($tc) { $tc.QtRoot } else { '' }
++        mingwRoot   = if ($tc) { $tc.MingwRoot } else { '' }
++        results     = $results
++        summary     = [pscustomobject]@{ pass = $passes.Count; warn = $warns.Count; fail = $fails.Count; skip = $skips.Count }
++    }
++    $payload | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $JsonPath -Encoding utf8
++    Write-Host " 机器可读结果：$JsonPath"
++}
++
++$exit = $fails.Count
++if ($Strict) { $exit += $warns.Count }
++exit $exit
+diff --git a/tools/common.ps1 b/tools/common.ps1
+index 9da6e94..1ab2612 100644
+--- a/tools/common.ps1
++++ b/tools/common.ps1
+@@ -44,18 +44,23 @@ function Resolve-PlanMapToolchain {
+     )
+ 
+     $tried = New-Object System.Collections.Generic.List[string]
++    $qtSource = '参数 -QtRoot'
++    $mingwSource = '参数 -MingwRoot'
+ 
+     # ---- Qt kit 根目录 ----
+     if ($QtRoot) {
+         $tried.Add("参数 -QtRoot = $QtRoot")
+     } elseif ($env:PLANMAP_QT_ROOT) {
+         $QtRoot = $env:PLANMAP_QT_ROOT
++        $qtSource = '环境变量 PLANMAP_QT_ROOT'
+         $tried.Add("环境变量 PLANMAP_QT_ROOT = $QtRoot")
+     } elseif ($env:QTDIR) {
+         $QtRoot = $env:QTDIR
++        $qtSource = '环境变量 QTDIR'
+         $tried.Add("环境变量 QTDIR = $QtRoot")
+     } else {
+         $QtRoot = 'D:\Qt\5.12.12\mingw73_64'
++        $qtSource = '历史默认路径'
+         $tried.Add("历史默认 = $QtRoot")
+     }
+ 
+@@ -77,15 +82,18 @@ function Resolve-PlanMapToolchain {
+         $tried.Add("参数 -MingwRoot = $MingwRoot")
+     } elseif ($env:PLANMAP_MINGW_ROOT) {
+         $MingwRoot = $env:PLANMAP_MINGW_ROOT
++        $mingwSource = '环境变量 PLANMAP_MINGW_ROOT'
+         $tried.Add("环境变量 PLANMAP_MINGW_ROOT = $MingwRoot")
+     } else {
+         # Qt 安装器默认布局：<QtBase>\5.12.12\mingw73_64 与 <QtBase>\Tools\mingw730_64 同级
+         $derived = Join-Path (Join-Path (Split-Path -Parent (Split-Path -Parent $QtRoot)) 'Tools') 'mingw730_64'
+         if (Test-Path -LiteralPath (Join-Path (Join-Path $derived 'bin') 'mingw32-make.exe')) {
+             $MingwRoot = $derived
++            $mingwSource = '由 QtRoot 推导（<QtBase>\Tools\mingw730_64）'
+             $tried.Add("由 QtRoot 推导 = $MingwRoot")
+         } else {
+             $MingwRoot = 'D:\Qt\Tools\mingw730_64'
++            $mingwSource = '历史默认路径'
+             $tried.Add("历史默认 = $MingwRoot")
+         }
+     }
+@@ -105,10 +113,12 @@ function Resolve-PlanMapToolchain {
+     [pscustomobject]@{
+         QtRoot      = $QtRoot
+         QtBin       = $qtBin
++        QtSource    = $qtSource
+         Qmake       = $qmake
+         Windeployqt = (Join-Path $qtBin 'windeployqt.exe')
+         MingwRoot   = $MingwRoot
+         MingwBin    = $mingwBin
++        MingwSource = $mingwSource
+         Make        = $make
+     }
+ }
