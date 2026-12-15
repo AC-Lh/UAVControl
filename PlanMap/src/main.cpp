@@ -417,6 +417,13 @@ AppServices::AppServices(QGuiApplication &app)
     parameterControl.setAutoReadOnConnect(true);
     qInfo() << "[Control] command gate = always enabled";
 
+    // GCS-02：视觉任务期间，机上伴飞端与地面站引导会争抢同一 GUIDED
+    // setpoint。任务活动时把引导通道整体门禁掉，只保留视觉中止/返航入口。
+    QObject::connect(&visionLink, &VisionLink::changed,
+                     &guidedControl, [this]() {
+        guidedControl.setExternalControlActive(visionLink.taskActive());
+    });
+
     staleTimer.setInterval(1000);
     QObject::connect(&staleTimer, &QTimer::timeout,
                      &vehicleRegistry, [this]() {
@@ -576,5 +583,14 @@ int main(int argc, char *argv[])
     }
 
     applyFramelessWindow(services.framelessHelper, engine);
-    return app.exec();
+    const int rc = app.exec();
+    // 退出前先销毁 QML 组件树：QML 端的 Component.onDestruction 与退出期
+    // 绑定求值可能访问 context property（服务对象），必须在 AppServices
+    // 析构之前跑完，消除 teardown 期悬垂访问窗口。app.exec() 已返回，
+    // 事件循环停止，services 内的定时器此刻不会触发。
+    const QList<QObject *> roots = engine.rootObjects();
+    for (QObject *root : roots) {
+        delete root;
+    }
+    return rc;
 }

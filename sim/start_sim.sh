@@ -24,6 +24,16 @@ sleep 3
 export GZ_SIM_SYSTEM_PLUGIN_PATH=/usr/local/lib/ardupilot_gazebo
 export GZ_SIM_RESOURCE_PATH=/usr/local/share/ardupilot_gazebo/models:/usr/local/share/ardupilot_gazebo/worlds
 export DISPLAY=:0
+# 与真机 calib 对齐：树莓派实标 K640 fx≈693.6（deploy/pi/vision/calib.yaml，
+# 2304 基准 fx=1757.19 + FX_CORRECT=1.421），对应 640x360 方形像素
+# HFOV = 2*atan(320/693.6) ≈ 0.8643 rad。2 m 处大码约 260 px（72% 高度）。
+# 重装 ardupilot_gazebo 后该文件会恢复成 1.4，这里每次启动前统一打补丁。
+CAM_SDF=/usr/local/share/ardupilot_gazebo/models/iris_with_standoffs/model.sdf
+if [ -f "$CAM_SDF" ]; then
+  sed -E -i 's|<horizontal_fov>[^<]*</horizontal_fov>|<horizontal_fov>0.8643</horizontal_fov>|' "$CAM_SDF"
+  # 相机出图 50 Hz，配合 cam_screen --fps 50 与视觉检测 50 Hz
+  sed -i 's|<update_rate>30</update_rate>|<update_rate>50</update_rate>|' "$CAM_SDF"
+fi
 # 关键：WSLg 默认用 llvmpipe 软件渲染（CPU 跑 3D，非常卡）
 # 指定 d3d12 后走 Windows 的 D3D12 -> Radeon 核显硬件加速
 export GALLIUM_DRIVER=d3d12

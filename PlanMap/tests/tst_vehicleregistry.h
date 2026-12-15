@@ -14,6 +14,12 @@ private slots:
     void expiresDataForEveryVehicle();
     void vehiclesAreDestroyedWithRegistry();
     void silentVehicleIsRemovedAfterGracePeriod();
+    // 只发非心跳报文、从不发心跳的组件：旧实现 heartbeatSilenceMs() 恒 -1，
+    // 永不回收 → 7×24 无界泄漏；修复后按注册年龄（2× 宽限期）回退回收。
+    void neverHeartbeatVehicleIsReclaimedByRegistrationAge();
+    // 首包非心跳、但在回退窗口内补发心跳的飞控：必须存活，不得被注册
+    // 年龄回退误杀（误杀会让正常上线的飞机瞬断）。
+    void lateHeartbeatSavesVehicleFromAgeReclaim();
     void activeVehicleIsNeverRemoved();
     void currentIsClearedWhenCurrentVehicleRemoved();
     void vehicleRemovedSignalFiresBeforeDeletion();

@@ -7,8 +7,8 @@
 | 项 | `pi/vision_service.py`（本目录） | `sim/vision_service.py` |
 |---|---|---|
 | 相机 | picamera2（CSI 真实相机） | Gazebo 下视相机（gz topic） |
-| 图传 | 双路 UDP 组播：H.264 `225.0.0.22:7008` + 标注 MJPEG `225.0.0.23:7009` | ffmpeg 单路 MPEG-TS → `udp://<Windows网关>:5000` |
-| 地面站接口 | HTTP `:8000`（`/stream` `/status` `/mode` `/profile` `/watch` `/health`） | TCP `:8765` 文本行（START/RETURN/ABORT/PHASE/DONE） |
+| 图传 | **单路带框 H.264** UDP 组播 `239.255.42.22:57008`（B 路 7009 已退役） | ffmpeg 单路 MPEG-TS → `udp://<Windows网关>:5000` |
+| 地面站接口 | HTTP `:8000`（`/stream` `/status` `/mode` `/profile` `/health`） | TCP `:8765` 文本行（START/RETURN/ABORT/PHASE/DONE） |
 | 控制方式 | 不直连飞控；地面站切模式 + 图像制导在别处 | 自带 MAVLink 控制（`udp:127.0.0.1:14560`） |
 | 依赖 | picamera2 / libcamera（Pi OS 自带） | numpy / opencv / pymavlink + ffmpeg |
 
@@ -109,7 +109,7 @@ pwsh -NoProfile -File D:\UAVControl\tools\pi-deploy.ps1
 | `rtsp://<Pi>:8850/stream` | 能（tcp/udp 可选） | 可用 |
 | `srt://<Pi>:8890/stream` | 能（抗丢包） | 可用，无线优先 |
 | 单播 `udp://<地面站IP>:端口` | 能（需推流目标改成地面站 IP） | 可用，需改 vision_service 发送目标 |
-| 组播 `225.0.0.22:7008` | 能（地址填 `udp://@225.0.0.22:7008?localaddr=<地面站IP>`） | PlanMap 直收组播需显式绑定电台网卡，否则 Windows 可能选错网卡 |
+| 组播 `239.255.42.22:57008` | 能（地址填 `udp://@239.255.42.22:57008`；PlanMap 按设备 IP 自动选择同网段网卡，也可显式追加 `?localaddr=<地面站IP>`） | RFC 2365 本地作用域 + IANA 动态端口段；多网卡环境必须确保绑定电台网卡 |
 
 也就是说：只要最终要"在地面回放"，图传就不能停留在组播形态——这是选型的硬条件，不是偏好。
 
@@ -126,9 +126,8 @@ pwsh -NoProfile -File D:\UAVControl\tools\pi-deploy.ps1
 | `UAV_JPEG_FPS` | 15 | 标注/JPEG 上限帧率 |
 | `UAV_JPEG_QUALITY` | 70 | 标注 JPEG 质量（1–100，越低带宽越小） |
 | `UAV_OBSERVE_JPEG_FPS` | 5 | observe 档标注上限帧率 |
-| `UAV_B_ON_DEMAND` | 0 | 1=仅 `/watch` 2 s 内或 `/stream` 在连时发路B；0=保持现状 |
-| `UAV_A_BITRATE` / `UAV_A_FPS` | 1000000 / 25 | 路 A 码率与 SPS 标称帧率（iperiod=0.3×fps） |
-| `UAV_B_FPS` | 15 | 路 B 标注 MJPEG 发送帧率 |
+| `UAV_A_BITRATE` / `UAV_A_FPS` | 1000000 / 51 | 路 A 码率与输入帧率（必须与实际采集一致；iperiod=0.3×fps） |
+| `UAV_SEI_TS` | 1 | 每帧注入 SEI 采集时间戳（0=关闭）；地面站据此算端到端延迟 |
 | `UAV_TAG_SIZE` / `UAV_TAG_ID` | 0.18925 / -1 | 单码尺寸与 ID 白名单（-1=任意） |
 | `UAV_TAG_BIG_SIZE` / `UAV_TAG_SMALL_SIZE` | 未设 | 同时设置才启用双尺度 |
 | `UAV_MAV_CONN` | udp:127.0.0.1:14560 | mavlink-router 本机出口 |
@@ -154,17 +153,16 @@ sudo logrotate -d /etc/logrotate.d/vision   # dry-run
 |---|---|
 | `GET /mode?value=vision\|observe` | 旧接口，保留兼容（内部同步 `profile`） |
 | `GET\|POST /profile?value=task\|observe\|vision` | 资源档：`task`→识别模式（任务期），`observe`→待机，`vision`→识别。PlanMap 任务开始切 `task`、`DONE` 切 `observe` |
-| `GET /watch` | 观众心跳：地面选中 B 预设时周期上报（≤2 s 一次）；只更新时间戳，开销可忽略 |
-| `GET /status` | 新增 `profile` / `detect_hz_cfg` / `temp_c` / `b_on_demand` 字段 |
+| `GET /status` | 新增 `profile` / `detect_hz_cfg` / `temp_c` 字段 |
 
 全部新增环境变量都有默认值，**默认行为与改动前一致**（唯一变化是检测档默认 20/30 Hz，末端禁止降档）。
 
-### 8.2 路B 按需暂停（PERF-02）
+### 8.2 路B 按需暂停（已删除）
 
-`UAV_B_ON_DEMAND=1` 时，`stream_b_worker` 只在"最近 2 s 有 `/watch`"或"`/stream` 有客户端"时发包，否则暂停（日志打 `[streamB] 按需门控: 暂停发送`）。
-
-- 默认 `0`：与现状一致，无人观看也持续发路B。
-- `/watch` 只是 PlanMap 的心跳，**第三方 RTSP 观众不经过它**，因此默认不开启，避免误停导致黑屏。
+2026-12-07 起 B 路组播与 `/watch` 门禁已从 `vision_service.py` **物理删除**：
+`stream_b_worker` / `_stream_b_loop` / `watch_active` / `stream_b_needed` /
+`_stamp_jpeg` 及 `UAV_B_*` 环境变量均不存在。`/stream` 的标注 JPEG 只在有
+HTTP 客户端时编码，供调试与本机 SRT relay 使用。
 
 ### 8.3 动态检测档 + 温度自适应（PERF-03）
 
@@ -182,25 +180,47 @@ sudo logrotate -d /etc/logrotate.d/vision   # dry-run
 
 ### 8.5 发送线程重试（ARCH-04）
 
-`stream_a_worker` / `stream_b_worker` 外层 5 s 重试：`iface_ip` 失败或 `sendto` 抛 `OSError` 时重建 socket，线程不退出（网卡/IP 变化后自动恢复）。
+`stream_a_worker` 外层 5 s 重试：`iface_ip` 失败或 `sendto` 抛 `OSError` 时重建 socket，线程不退出（网卡/IP 变化后自动恢复）。
 
 ### 8.6 编码器重试与降级（ARCH-05）
 
-H264 编码器启动失败后每 30 s 重试；连续 3 次失败降级为"只发路B"并打日志；相机重建时重试计数清零，重新尝试路A。
+H264 编码器启动失败后每 30 s 重试；连续 3 次失败降级为仅保留 HTTP `/stream` 并打日志；相机重建时重试计数清零，重新尝试路A。
 
-### 8.7 控制通道鉴权（ARCH-06）
+### 8.7 H.264 采集时间戳（SEI，2026-12-07）
 
+路 A 每帧在首个 VCL NALU 前插入一条 `user_data_unregistered(5)` SEI：
+
+```text
+00 00 00 01 | 06 | 05 | <len> | "PLMAP-H264-TS-01" + ASCII 纳秒 | 80
+```
+
+- 时间戳取自 `pre_callback` 的 `SensorTimestamp`（取不到回退当前单调时钟），
+  入 `A_TS_Q`，发送线程组帧时按帧取出——与是否有检测目标无关，每帧都有。
+- UUID 与时间戳全为可打印 ASCII（无 `0x00`），不触发 H.264 防竞争字节插入，
+  地面站按 UUID 定位即可解析，无需去转义。
+- 开销：每帧约 35 字节（51fps ≈ 14 kbps），对 1 Mbps 主流可忽略。
+- 地面站 `SrtReceiver` 对 H.264 包解析 SEI，配合 UDP 8770 时钟同步计算
+  端到端延迟；`UAV_SEI_TS=0` 可关闭（地面站随即无精确延迟数据）。
+- 实测（2026-12-07，Windows 192.168.1.102 收 `239.255.42.22:57008`，5 s）：
+  51.5 包/s、258/258 帧带 SEI、时间戳单调递增（平均步进 19.49 ms）、
+  时钟 RTT 0.51 ms、**接收侧延迟 p50 63.5 / p95 69.1 / max 75.7 ms**；
+  ffmpeg 收流解码正常，SEI 经 demux 后仍随包保留。
+- 注意：`A_TS_Q` 与 `A_Q` 按帧 1:1 消费（发送线程每帧 `popleft`）。若 `A_Q`
+  溢出丢帧、`A_TS_Q` 未同步丢弃，时间戳会与帧错位（现以 `maxlen=240` 兜底；
+  正常工况 `drop=0`）。改 SEI 字节格式必须与 PlanMap 解析端同步。
+
+### 8.8 控制通道鉴权（ARCH-06）
 - `UAV_CTRL_ALLOW`：8765 与 8000 共用的来源白名单（IP 或 CIDR，逗号分隔）。空 = 不限制（默认，PlanMap 无需改动）；127.0.0.1 始终允许。
 - `UAV_CTRL_TOKEN`：设置后 8765 首行必须 `AUTH <token>`，8000 需带 `X-Auth-Token: <token>` 或 `Authorization: Bearer <token>`（`/health` 免 token）。
 - 两者都默认关闭，不破坏现有 PlanMap 连接；开启前先确认地面站已支持。
 
-### 8.8 任务中 RC 接管检测（ARCH-07）
+### 8.9 任务中 RC 接管检测（ARCH-07）
 
 `UAV_RC_TAKEOVER=1`（默认）时，Mission 以任务开始时的 `RC_CHANNELS` 为基线，任一杆量偏转 > 400 µs 持续 0.5 s 判定人工接管：广播 `RC_TAKEOVER ...`、阶段置 `HOLD`、发零速度兜底后结束制导（不切 LAND，飞机保持 GUIDED 悬停等人工）。手动接管时不再与视觉指令对抗；恢复任务需重新下发 `START/RETURN`。
 
-### 8.9 时间源与日志时基（ARCH-08）
+### 8.10 时间源与日志时基（ARCH-08）
 
-- 日志行格式：`[HH:MM:SS m=<monotonic>] msg`——墙钟用于跨端对时，`m=` 用于进程内事件顺序；图传延迟链路（ClockSync + JPEG `PLMAP_TS`）仍只用 monotonic，不受墙钟跳变影响。
+- 日志行格式：`[HH:MM:SS m=<monotonic>] msg`——墙钟用于跨端对时，`m=` 用于进程内事件顺序；图传延迟链路（ClockSync + H.264 SEI 时间戳）仍只用 monotonic，不受墙钟跳变影响。
 - 时间源：有网用 NTP，无网回退 GPS。脚本：
 
 ```bash
@@ -211,7 +231,7 @@ sudo bash tools/pi-time-sync.sh --apply-gps    # chrony + gpsd SHM 0（无网现
 
 两个模式只在 `/etc/chrony/conf.d/` 写独立 drop-in，不改系统 chrony.conf；后执行的模式会删掉另一个 drop-in。
 
-### 8.10 视觉位姿门禁（S-1）
+### 8.11 视觉位姿门禁（S-1）
 
 默认全部关闭，台架验证后逐项开启：
 
@@ -224,7 +244,7 @@ sudo bash tools/pi-time-sync.sh --apply-gps    # chrony + gpsd SHM 0（无网现
 
 `/status` 新增 `reproj_px`、`gate_rejects`、`tag_used`；`gate_rejects` 持续快速增长说明阈值过严或标定有偏，先查重投影与标定，不要直接关掉门禁。
 
-### 8.11 真机控制通道强制鉴权（S-2）
+### 8.12 真机控制通道强制鉴权（S-2）
 
 `UAV_REQUIRE_AUTH=1` 时，若 `UAV_CTRL_ALLOW` 与 `UAV_CTRL_TOKEN` 都为空，`vision_service` 不启动 8765 控制监听（图传/HTTP 仍工作），日志会打印拒绝原因。
 

@@ -8,6 +8,20 @@
         <file>qml/components/ValueFlash.qml</file>
         <file>qml/components/StatCard.qml</file>
         <file>qml/components/StatRow.qml</file>
+        <file>qml/components/MissionFileDialog.qml</file>
+        <file>qml/components/OfflinePackDialog.qml</file>
+        <file>qml/components/ExitConfirmDialog.qml</file>
+        <file>qml/components/MissionSummaryPopup.qml</file>
+        <file>qml/components/SessionRestorePopup.qml</file>
+        <file>qml/components/CommandPalettePopup.qml</file>
+        <file>qml/components/MapContextMenu.qml</file>
+        <file>qml/components/VideoFailurePopup.qml</file>
+        <file>qml/components/VideoPresetPopup.qml</file>
+        <file>qml/components/ControlPanel.qml</file>
+        <file>qml/components/RightTopArea.qml</file>
+        <file>qml/components/VideoStage.qml</file>
+        <file>qml/components/FullscreenSafetyBar.qml</file>
+        <file>qml/components/MapStage.qml</file>
         <file>qml/components/ActionButton.qml</file>
         <file>qml/components/DronePFD.qml</file>
         <file>qml/components/RingGauge.qml</file>
@@ -18,6 +32,7 @@
         <file>qml/components/TelemetryRow.qml</file>
         <file>qml/components/TelemetryCard.qml</file>
         <file>qml/components/TelemetryChart.qml</file>
+        <file>qml/components/TelemetryQuad.qml</file>
         <file>qml/components/CompassGauge.qml</file>
         <file>qml/components/MotorPanel.qml</file>
         <file>qml/components/LinkPanel.qml</file>

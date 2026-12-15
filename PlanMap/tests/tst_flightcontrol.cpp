@@ -262,9 +262,26 @@ void TestFlightControl::armSendsCommandLongToCurrentVehicle()
     QCOMPARE(command.param2, 0.0f);
 }
 
-void TestFlightControl::disarmIsRejectedWhileVehicleIsAirborne()
+void TestFlightControl::armAirborneUsesForceParam()
 {
     Harness harness;
+    harness.connectVehicle(false);
+    inject(harness.link, harness.peer,
+           landedState(MAV_LANDED_STATE_IN_AIR));
+
+    QVERIFY(harness.control.arm());
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    mavlink_command_long_t command{};
+    mavlink_msg_command_long_decode(&message, &command);
+    QCOMPARE(static_cast<int>(command.command),
+             static_cast<int>(MAV_CMD_COMPONENT_ARM_DISARM));
+    QCOMPARE(command.param1, 1.0f);
+    QCOMPARE(command.param2, 21196.0f);
+}
+
+void TestFlightControl::disarmIsRejectedWhileVehicleIsAirborne()
+{    Harness harness;
     harness.connectVehicle(true);
     inject(harness.link, harness.peer,
            landedState(MAV_LANDED_STATE_IN_AIR));
@@ -442,7 +459,8 @@ void TestFlightControl::availableModesAreRestrictedToApprovedCopterModes()
     Harness harness;
     // 2026-10-26 真机测试（风险评估 H2）：RTL(11) 加入白名单——
     // NAV_RETURN_TO_LAUNCH 路径被 homeValid 门禁拦，模式切换是紧急
-    // 返航的第二条路，不依赖 HOME_POSITION 到流
+    // 返航的第二条路，不依赖 HOME_POSITION 到流。
+    // GCS-03：LAND 作为应急手动模式加入白名单（COMMAND_LONG 可能被拒/丢包）。
     const QStringList expected = {
         QStringLiteral("STABILIZE"),
         QStringLiteral("ALT_HOLD"),
@@ -451,13 +469,13 @@ void TestFlightControl::availableModesAreRestrictedToApprovedCopterModes()
         QStringLiteral("AUTO"),
         QStringLiteral("RTL"),
         QStringLiteral("POSHOLD"),
-        QStringLiteral("BRAKE")
+        QStringLiteral("BRAKE"),
+        QStringLiteral("LAND")
     };
     QCOMPARE(harness.control.availableModes(), expected);
 
     harness.connectVehicle();
-    for (const QString &mode : {QStringLiteral("ACRO"),
-                                QStringLiteral("LAND")}) {
+    for (const QString &mode : {QStringLiteral("ACRO")}) {
         QVERIFY(!harness.control.setMode(mode));
         QVERIFY(harness.control.statusText().contains(QStringLiteral("不支持")));
         QVERIFY(noUnexpectedMessages(harness.peer));

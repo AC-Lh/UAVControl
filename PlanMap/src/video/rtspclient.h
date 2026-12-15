@@ -123,6 +123,9 @@ private:
     void sendTeardown();
     void sendRequest(const QByteArray &method, const QString &uri,
                      const QByteArray &extraHeaders = QByteArray());
+    // 请求行用的 URI：剥掉 URL 里的 user:pass（凭据只经 Authorization 头，
+    // 且不得进入日志；FullyEncoded 保持与旧 toEncoded 相同的转义）
+    QString requestUri() const;
     QByteArray authHeader(const QByteArray &method) const;
     // 解析 WWW-Authenticate: Digest ... → Authorization 头值；无认证信息时返回空
     QByteArray digestAuthValue(const QByteArray &challenge,

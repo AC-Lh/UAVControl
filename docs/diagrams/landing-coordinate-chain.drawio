@@ -1,0 +1,21 @@
+<mxfile host="app.diagrams.net" agent="drawio-diagrams" version="24.7.17">
+  <diagram id="coord-chain" name="坐标系与变换链">
+    <mxGraphModel dx="1400" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1169" pageHeight="826" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="lbl_title" value="&lt;b&gt;坐标系定义与变换链&lt;/b&gt;" style="text;html=1;align=left;verticalAlign=middle;fontSize=18;fontFamily=Microsoft YaHei;" vertex="1" parent="1"><mxGeometry x="40" y="30" width="520" height="30" as="geometry"/></mxCell>
+        <mxCell id="lbl_sub" value="NED → 平台 FRD → 相机系　两级旋转只在入参与出参处换算，中间环节不换轴" style="text;html=1;align=left;verticalAlign=middle;fontSize=11;fontFamily=Microsoft YaHei;fontColor=#4D4D4D;" vertex="1" parent="1"><mxGeometry x="40" y="70" width="900" height="20" as="geometry"/></mxCell>
+        <mxCell id="n_ned" value="&lt;b&gt;全局系 NED&lt;/b&gt;&lt;br&gt;&lt;font style=&#x27;font-size:11px&#x27;&gt;N：北　E：东　D：地&lt;br&gt;原点：RTK 基准站&lt;/font&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#333333;fontFamily=Microsoft YaHei;fontSize=12;" vertex="1" parent="1"><mxGeometry x="40" y="170" width="200" height="170" as="geometry"/></mxCell>
+        <mxCell id="n_frd" value="&lt;b&gt;平台系 FRD&lt;/b&gt;&lt;br&gt;&lt;font style=&#x27;font-size:11px&#x27;&gt;F：前　R：右　D：平台向下&lt;br&gt;原点：平台质心 · 倾斜 −20° 示意&lt;/font&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#333333;fontFamily=Microsoft YaHei;fontSize=12;" vertex="1" parent="1"><mxGeometry x="320" y="170" width="200" height="170" as="geometry"/></mxCell>
+        <mxCell id="n_cam" value="&lt;b&gt;相机系&lt;/b&gt;&lt;br&gt;&lt;font style=&#x27;font-size:11px&#x27;&gt;Z：光轴　X：右　Y：下&lt;br&gt;外参 R_cam 标定后固定&lt;/font&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#333333;fontFamily=Microsoft YaHei;fontSize=12;" vertex="1" parent="1"><mxGeometry x="600" y="170" width="200" height="170" as="geometry"/></mxCell>
+        <mxCell id="n_calib" value="&lt;b&gt;标定与验证&lt;/b&gt;&lt;br&gt;&lt;font style=&#x27;font-size:11px&#x27;&gt;内参 RMS 待补 · 手眼标定&lt;br&gt;已知点位反算误差 &amp;lt; 2 cm&lt;/font&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#F2F2F2;strokeColor=#333333;fontFamily=Microsoft YaHei;fontSize=12;" vertex="1" parent="1"><mxGeometry x="880" y="170" width="200" height="170" as="geometry"/></mxCell>
+        <mxCell id="nt_note" value="&lt;b&gt;关键约束&lt;/b&gt;　AprilTag 停机坪在平台系下固定，不做随机漂移补偿。&lt;br&gt;&lt;b&gt;统一输出&lt;/b&gt;　位姿一律为平台系相对量，L3 / L4 只在平台系相对量上闭环。&lt;br&gt;&lt;b&gt;回算&lt;/b&gt;　对外输出前再经 R_h 转回 NED，避免上游各自换算。" style="shape=note;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=12;spacingTop=8;fillColor=#FFFFFF;strokeColor=#999999;dashed=1;fontFamily=Microsoft YaHei;fontSize=11;" vertex="1" parent="1"><mxGeometry x="40" y="410" width="1090" height="90" as="geometry"/></mxCell>
+        <mxCell id="lbl_scale" value="误差口径：已知点位反算 &amp;lt; 2 cm；内参重投影 RMS 待补；倾斜角在部署后实测填入。" style="text;html=1;align=left;verticalAlign=middle;fontSize=11;fontFamily=Microsoft YaHei;fontColor=#4D4D4D;" vertex="1" parent="1"><mxGeometry x="40" y="570" width="900" height="20" as="geometry"/></mxCell>
+        <mxCell id="e_rh" value="R_h" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;fontFamily=Microsoft YaHei;fontSize=11;" edge="1" parent="1" source="n_ned" target="n_frd"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e_rcam" value="R_cam" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;fontFamily=Microsoft YaHei;fontSize=11;" edge="1" parent="1" source="n_frd" target="n_cam"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e_check" value="误差&lt;br&gt;2 cm" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;fontFamily=Microsoft YaHei;fontSize=11;" edge="1" parent="1" source="n_cam" target="n_calib"><mxGeometry relative="1" as="geometry"/></mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

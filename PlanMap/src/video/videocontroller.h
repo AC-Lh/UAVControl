@@ -97,6 +97,11 @@ public:
     QImage frame() const;
     // 当前 URL 是否为 SRT 模式（srt:// 前缀）
     bool isSrtMode() const { return m_srtMode; }
+    // UDP 组播接收地址规范化：缺少 localaddr 时，按 clockHost（设备 IP）
+    // 选择同网段本机网卡；已有显式 localaddr 原样保留。
+    QUrl normalizeMulticastUrl(const QUrl &url) const;
+    // 纯函数：在本机地址表中找与 device 同网段的 IPv4 网卡；找不到返回空。
+    static QString selectLocalForDevice(const QString &deviceHost);
     // 实现在 cpp：前置声明类向上转型需完整类型（AGENTS 第 6 节坑）
     QObject *recorder() const;
 

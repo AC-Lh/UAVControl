@@ -233,6 +233,9 @@ bool LinkManager::startSerialLink(const QString &portName, int baudRate)
 
 void LinkManager::restartAll()
 {
+    // 手动/自动重启都视为新一轮恢复周期的起点：清掉"10 次已耗尽"标记，
+    // 失败后仍可重新进入自动重连（否则手动重试一次就永久停摆）。
+    m_reconnectExhausted = false;
     for (const LinkEntry &entry : m_links) {
         entry.link->stop();
     }
@@ -278,15 +281,17 @@ void LinkManager::updateReconnectState()
     m_inReconnectUpdate = true;
     const int s = linkState();
     if (s == 2) {
-        if (m_reconnectAttempt > 0 || m_reconnectTimer.isActive()) {
+        if (m_reconnectAttempt > 0 || m_reconnectTimer.isActive()
+                || m_reconnectExhausted) {
             m_reconnectAttempt = 0;
             m_reconnectCountdown = 0;
             m_reconnectTimer.stop();
+            m_reconnectExhausted = false;   // 恢复成功：允许下一轮从零计数
             m_reconnectRecovered = true;
             m_recoveredTimer.start();
             emit linkStatesChanged();
         }
-    } else if (s == 3 && m_reconnectAttempt == 0) {
+    } else if (s == 3 && m_reconnectAttempt == 0 && !m_reconnectExhausted) {
         m_reconnectAttempt = 1;
         m_reconnectCountdown = 3;
         m_reconnectTimer.start();
@@ -302,9 +307,12 @@ void LinkManager::onReconnectTick()
         return;
     }
     if (m_reconnectAttempt >= 10) {
+        // 标记耗尽后再发通知：updateReconnectState 不能把本轮重新武装，
+        // 否则"最多 10 次"会退化成无限重连（2026-12-09 功能审查）。
         m_reconnectTimer.stop();
         m_reconnectAttempt = 0;
         m_reconnectCountdown = 0;
+        m_reconnectExhausted = true;
         emit linkStatesChanged();
         return;
     }

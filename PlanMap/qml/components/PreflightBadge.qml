@@ -43,7 +43,11 @@ Rectangle {
             if (!checks[i].required && !checks[i].ok) fails++
         return fails
     }
+    // 三态互斥：就绪 = 必需项与非必需项全过。旧实现 ready 只看必需项，
+    // 与 advisory 同时为真，导致下面的配色/边框按 ready 先命中 success，
+    // "仅建议项"的警示壳永远不可达（2026-12-09 逻辑审查）。
     readonly property bool ready: dataReady && requiredFailCount === 0
+                                  && optionalFailCount === 0
     readonly property bool blocked: dataReady && requiredFailCount > 0
     readonly property bool advisory: dataReady && requiredFailCount === 0
                                        && optionalFailCount > 0
@@ -79,8 +83,9 @@ Rectangle {
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
     Accessible.name: !dataReady ? "安全检测：等待飞控心跳"
-                   : ready ? "安全检测就绪，点击查看起飞前检查清单"
-                   : "安全检测未就绪 " + requiredFailCount + " 项，点击查看清单"
+                   : blocked ? "安全检测未就绪 " + requiredFailCount + " 项，点击查看清单"
+                   : advisory ? "安全检测必需项已就绪，建议 " + optionalFailCount + " 项，点击查看清单"
+                   : "安全检测就绪，点击查看起飞前检查清单"
     Accessible.onPressAction: root.togglePopup()
     Keys.onReturnPressed: root.togglePopup()
     Keys.onEnterPressed: root.togglePopup()

@@ -179,14 +179,26 @@ void VehicleState::setStaleTimeoutMs(int timeoutMs)
 
 void VehicleState::updateIdentity(const mavlink_message_t &msg)
 {
-    const int sysid = msg.sysid;
-    const int componentId = msg.compid;
-    if (m_sysid == sysid && m_componentId == componentId) {
-        return;
+    bool changed = false;
+    // sysid 仍跟随报文（注册表按 sysid 建对象，单测也从默认 0 学习首包）。
+    if (m_sysid != msg.sysid) {
+        m_sysid = msg.sysid;
+        changed = true;
     }
-    m_sysid = sysid;
-    m_componentId = componentId;
-    emit identityChanged();
+    // compid 只认"飞控心跳"：同一 sysid 下云台/相机/机载计算机各用自己的
+    // compid 发报文。若跟随任意报文更新，控制指令会发往错误组件，而飞控
+    // 的 COMMAND_ACK（compid=1）又被 fromTarget 过滤掉——表现为指令随机
+    // "发不出去/永远超时"（2026-12-09 功能审查）。
+    if (msg.msgid == MAVLINK_MSG_ID_HEARTBEAT) {
+        const uint8_t autopilot = mavlink_msg_heartbeat_get_autopilot(&msg);
+        if (autopilot != MAV_AUTOPILOT_INVALID && m_componentId != msg.compid) {
+            m_componentId = msg.compid;
+            changed = true;
+        }
+    }
+    if (changed) {
+        emit identityChanged();
+    }
 }
 
 void VehicleState::handleMessage(const mavlink_message_t &msg)

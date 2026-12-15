@@ -165,7 +165,14 @@ bool VideoRecorder::start()
         }
         m_filePath = candidate;
     } else {
-        m_filePath = recordingsDir() + QStringLiteral("/rec_%1.ts").arg(stamp);
+        // 手动录像：同秒内 stop→start 会生成相同文件名，追加序号避免
+        // truncate 覆盖上一段（保留既有产物，不静默覆盖用户数据）。
+        const QString base = recordingsDir()
+            + QStringLiteral("/rec_%1").arg(stamp);
+        m_filePath = base + QStringLiteral(".ts");
+        for (int suffix = 1; QFile::exists(m_filePath); ++suffix) {
+            m_filePath = base + QStringLiteral("_%1.ts").arg(suffix);
+        }
     }
     m_recording = true;
     m_directMode = false;   // 模式由首帧入口决定（onTsPacket/onFrame）

@@ -43,6 +43,26 @@ VisionLink::VisionLink(QObject *parent)
             emit changed();
         }
     });
+    // 保活：每 5 s 发 STATUS，服务端立即回 PHASE。TCP 半开时写入可能成功
+    // 但收不到回应，15 s 无任何行就主动 abort 重连——否则任务在断线期间
+    // 结束（DONE 丢失），UI 会永远停在"下降/对准"。
+    m_lastRx.start();
+    m_keepAlive.setInterval(5000);
+    connect(&m_keepAlive, &QTimer::timeout, this, [this]() {
+        if (!isConnected())
+            return;
+        if (m_lastRx.elapsed() > 15000) {
+            qInfo() << "[VISION] 15s 未收到阶段，主动重连";
+            m_socket.abort();
+            connectToService();
+            return;
+        }
+        sendLine(QByteArrayLiteral("STATUS"));
+    });
+    m_keepAlive.start();
+    // COM-02：伴飞端若启用 UAV_CTRL_TOKEN，连接后第一条必须是 AUTH <token>；
+    // 两侧取同一个环境变量，空值保持旧行为（首行 STATUS）。
+    m_token = qEnvironmentVariable("UAV_CTRL_TOKEN").trimmed();
     // 首次连接不阻塞启动：伴飞端可能晚于地面站起来
     QTimer::singleShot(0, this, &VisionLink::connectToService);
 }
@@ -56,6 +76,7 @@ VisionLink::~VisionLink()
 {
     m_retry.stop();
     m_tick.stop();
+    m_keepAlive.stop();
     m_socket.abort();
 }
 
@@ -92,6 +113,13 @@ void VisionLink::onConnected()
 {
     qInfo() << "[VISION] 伴飞服务已连接" << m_endpoint;
     m_phase = QStringLiteral("IDLE");
+    m_lastRx.restart();
+    // COM-02：鉴权必须排在所有业务行之前；未配置 token 时保持旧行为。
+    if (!m_token.isEmpty()) {
+        if (!sendLine(QStringLiteral("AUTH %1").arg(m_token).toUtf8())) {
+            qWarning() << "[VISION] AUTH 发送失败";
+        }
+    }
     // 断线期间积压的 ABORT 优先补发（逃生动作不能因为一次断线丢失）
     if (m_abortPending) {
         m_abortPending = false;
@@ -99,6 +127,9 @@ void VisionLink::onConnected()
             m_last = QStringLiteral("已补发：中止");
         }
     }
+    // 重连后主动同步一次当前阶段：任务可能在断线期间已 DONE，不主动问
+    // 会一直停在最后一次 PHASE（"对准"），看起来像卡在校准阶段。
+    sendLine(QByteArrayLiteral("STATUS"));
     emit changed();
 }
 
@@ -108,6 +139,14 @@ void VisionLink::onDisconnected()
     m_tick.stop();
     m_phase = QStringLiteral("OFFLINE");
     emit changed();
+    // 断线后立即重连，不等 3s 定时器：服务重启/网络抖动时，用户下一次
+    // 点返航入槽不应落在重建连接的窗口里。abort 先拉回 Unconnected，
+    // connectToService 才会真正发起连接（推迟到下一事件循环避免重入）。
+    QTimer::singleShot(0, this, [this]() {
+        if (m_socket.state() != QAbstractSocket::UnconnectedState)
+            m_socket.abort();
+        connectToService();
+    });
 }
 
 void VisionLink::onSocketError()
@@ -147,12 +186,12 @@ void VisionLink::startVisionLanding()
     emit changed();
 }
 
-void VisionLink::startReturnDocking()
+bool VisionLink::startReturnDocking()
 {
     if (!sendLine(QByteArrayLiteral("RETURN"))) {
         m_last = QStringLiteral("未连接：返航入槽指令未发送");
         emit changed();
-        return;
+        return false;
     }
     m_last = QStringLiteral("已下发：返航入槽");
     m_taskActive = true;
@@ -160,6 +199,7 @@ void VisionLink::startReturnDocking()
     m_taskClock.start();
     m_tick.start();
     emit changed();
+    return true;
 }
 
 void VisionLink::abortVision()
@@ -184,6 +224,8 @@ void VisionLink::onReadyRead()
 
 void VisionLink::handleLine(const QString &line)
 {
+    // 任何服务端下行都算链路存活（保活定时器据此判断半开连接）
+    m_lastRx.restart();
     // PHASE <阶段> ALT <m> ERR <m> RANGE <m>   或   DONE <说明>
     const QStringList tok = line.split(QLatin1Char(' '), QString::SkipEmptyParts);
     if (tok.isEmpty())

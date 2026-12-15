@@ -17,6 +17,7 @@ TopBarIconButton 1.0 TopBarIconButton.qml
 TelemetryRow 1.0 TelemetryRow.qml
 TelemetryCard 1.0 TelemetryCard.qml
 TelemetryChart 1.0 TelemetryChart.qml
+TelemetryQuad 1.0 TelemetryQuad.qml
 PieChart 1.0 PieChart.qml
 BarChart 1.0 BarChart.qml
 SettingsPage 1.0 SettingsPage.qml
@@ -42,3 +43,17 @@ OnboardingWizard 1.0 OnboardingWizard.qml
 ValueFlash 1.0 ValueFlash.qml
 StatCard 1.0 StatCard.qml
 StatRow 1.0 StatRow.qml
+MissionFileDialog 1.0 MissionFileDialog.qml
+OfflinePackDialog 1.0 OfflinePackDialog.qml
+ExitConfirmDialog 1.0 ExitConfirmDialog.qml
+MissionSummaryPopup 1.0 MissionSummaryPopup.qml
+SessionRestorePopup 1.0 SessionRestorePopup.qml
+CommandPalettePopup 1.0 CommandPalettePopup.qml
+MapContextMenu 1.0 MapContextMenu.qml
+VideoFailurePopup 1.0 VideoFailurePopup.qml
+VideoPresetPopup 1.0 VideoPresetPopup.qml
+ControlPanel 1.0 ControlPanel.qml
+RightTopArea 1.0 RightTopArea.qml
+VideoStage 1.0 VideoStage.qml
+FullscreenSafetyBar 1.0 FullscreenSafetyBar.qml
+MapStage 1.0 MapStage.qml

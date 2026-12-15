@@ -11,6 +11,7 @@ private slots:
     void rejectsCommandsWithoutConnectedVehicle();
     void sendFailureDoesNotLeaveCommandPending();
     void armSendsCommandLongToCurrentVehicle();
+    void armAirborneUsesForceParam();
     void disarmIsRejectedWhileVehicleIsAirborne();
     void disarmRequiresFreshOnGroundState();
     void takeoffRequiresGuidedArmedGpsAndValidPosition();

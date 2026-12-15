@@ -23,7 +23,12 @@ QString AppPaths::missionsDir()
 {
     const QString base =
         QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-    const QString dir = base + QStringLiteral("/PlanMap/missions");
+    // 与 chartsDir 同款兜底：Documents 缺失时回落 home，避免拼出根目录
+    // "/PlanMap/missions"（Windows 下通常不可写，任务保存会静默失败）。
+    const QString root = base.isEmpty()
+        ? QDir::homePath() + QStringLiteral("/PlanMap")
+        : base + QStringLiteral("/PlanMap");
+    const QString dir = root + QStringLiteral("/missions");
     QDir().mkpath(dir);
     return dir;
 }
@@ -32,7 +37,10 @@ QString AppPaths::paramsDir()
 {
     const QString base =
         QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-    const QString dir = base + QStringLiteral("/PlanMap/params");
+    const QString root = base.isEmpty()
+        ? QDir::homePath() + QStringLiteral("/PlanMap")
+        : base + QStringLiteral("/PlanMap");
+    const QString dir = root + QStringLiteral("/params");
     QDir().mkpath(dir);
     return dir;
 }
@@ -41,7 +49,10 @@ QString AppPaths::recordingsDir()
 {
     const QString base =
         QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
-    const QString dir = base + QStringLiteral("/PlanMap/recordings");
+    const QString root = base.isEmpty()
+        ? QDir::homePath() + QStringLiteral("/PlanMap")
+        : base + QStringLiteral("/PlanMap");
+    const QString dir = root + QStringLiteral("/recordings");
     QDir().mkpath(dir);
     return dir;
 }

@@ -3,6 +3,7 @@
 #include "../link/mavlinklink.h"
 #include "vehiclestate.h"
 
+#include <QDateTime>
 #include <QDebug>
 
 namespace {
@@ -72,10 +73,26 @@ void VehicleRegistry::expireStaleData()
 // 地面站对每个接入过的 sysid 无界积累。
 void VehicleRegistry::removeSilentVehicles()
 {
+    // 非心跳回退阈值：取心跳宽限期的 2 倍。一个首包非心跳、但很快会发
+    // 心跳的飞控在单倍宽限期内通常已发出心跳；2 倍给慢启动组件留足
+    // 余地，又能保证最终回收，杜绝无界积累。
+    const qint64 noHeartbeatTimeoutMs = 2LL * m_removalTimeoutMs;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
     QList<quint8> silent;
     for (auto it = m_vehicles.constBegin(); it != m_vehicles.constEnd(); ++it) {
         const qint64 silence = it.value()->heartbeatSilenceMs();
-        if (silence >= 0 && silence > m_removalTimeoutMs) {
+        bool stale = false;
+        if (silence >= 0) {
+            stale = (silence > m_removalTimeoutMs);
+        } else {
+            // 从未收到心跳：靠注册年龄判定（收到首帧心跳后此分支不再命中）
+            const qint64 registeredAt = m_registeredAtMs.value(it.key(), 0);
+            if (registeredAt > 0
+                    && now - registeredAt > noHeartbeatTimeoutMs) {
+                stale = true;
+            }
+        }
+        if (stale) {
             silent.append(it.key());
         }
     }
@@ -104,6 +121,7 @@ void VehicleRegistry::removeVehicle(quint8 sysid)
     }
     emit vehicleRemoved(sysid);
     m_vehicles.remove(sysid);
+    m_registeredAtMs.remove(sysid);
     delete state;   // parent 是 registry，QObject 自动从 children 摘除
     emit vehiclesChanged();
 }
@@ -192,6 +210,8 @@ void VehicleRegistry::handleMessage(const mavlink_message_t &msg,
     if (!state) {
         state = new VehicleState(msg.sysid, this);
         m_vehicles.insert(msg.sysid, state);
+        m_registeredAtMs.insert(msg.sysid,
+                                QDateTime::currentMSecsSinceEpoch());
         newlyRegistered = true;
         emit vehicleAdded(state);
         emit vehiclesChanged();
@@ -207,11 +227,14 @@ void VehicleRegistry::handleMessage(const mavlink_message_t &msg,
     }
 
     // 注册沿索取 AUTOPILOT_VERSION（仅新注册一次）：该消息飞控不自发，
-    // 须显式请求。目标用首个包的 sysid/compid（心跳通常来自飞控主组件），
-    // 与消息本身来源精确对上；发送链路 = 来源链路，缺省回退默认链路
+    // 须显式请求。目标优先用心跳来源的 compid；若首包来自云台/相机等
+    // 非飞控组件，退回标准 AUTOPILOT1，否则请求发给错误组件、固件信息
+    // 永远为空（与 updateIdentity 的 compid 漂移同族，2026-12-09 审查）。
     if (newlyRegistered) {
         requestVia = from ? from : (m_uplink ? m_uplink : m_link);
-        requestAutopilotVersion(requestVia, msg.sysid, msg.compid);
+        const quint8 targetCompid = (msg.msgid == MAVLINK_MSG_ID_HEARTBEAT)
+            ? msg.compid : static_cast<quint8>(MAV_COMP_ID_AUTOPILOT1);
+        requestAutopilotVersion(requestVia, msg.sysid, targetCompid);
     }
 
     state->handleMessage(msg);
