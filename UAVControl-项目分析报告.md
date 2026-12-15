@@ -1,6 +1,6 @@
 # UAVControl（PlanMap）项目整体分析报告
 
-> 分析对象：团队仓库 UAVControl，默认分支 `feature/draw-control-refactor`（本地快照 commit `b721c44`）。
+> 分析对象：团队仓库 UAVControl，默认分支 `feature/draw-control-refactor`（本地快照 commit `8eabb73`；代码内容与 `b721c44` 一致，仅提交历史被重整为单次导入）。
 > 分析方式：只读代码与配置，未做任何修改。所有结论均可按文中给出的文件与行号复核。
 > 结论口径：先给判断，再给证据；不确定处明确标注"假设/待验证"。
 
