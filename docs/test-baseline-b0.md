@@ -253,9 +253,9 @@ build-tests\release\planmap_tests.exe -o "build-tests\results\TestMapQml.txt,txt
 
 | 阶段 | 动作 | 动到的文件 | 绿判据 | 风险 |
 |---|---|---|---|---|
-| **M0.1** 用例粒度 | 21 个巨型用例按能力拆成约 45 个小用例（断言内容一字不改，只搬移 + 改名） | `tst_mapqml.cpp` / `tst_mapqml.h` | 624 条断言逐条仍在、全绿 | 极低；收益是失败定位从"1 条"变"全部" |
-| **M0.2** 扫描范围 | 新增 `qmlSources()`（`QDir(":/qml").entryList(..., QDir::Files|Recursive)` 汇总）替换负向守护的 `mainSrc` | `tst_mapqml.cpp`（新增 1 个 helper） | 52 条守护仍需通过；人为在组件里加 `spacing: 6` 必须变红（自测） | 低；`QDir` 对 qrc 目录可用 |
-| **M0.3** 计数参数化 | 46 条计数改为"按组件文件 + 期望计数表"（`kRingGauge.count = 5` 之类），或直接改为探针 `findChildren` | `tst_mapqml.cpp` | 与现状等价 | 中；需逐个确认"这个 5 是什么意思" |
+| **M0.1** 用例粒度 | 21 个巨型用例按能力拆成小用例（断言内容一字不改，只搬移 + 改名）——**已执行：拆成 88 个，见 [test-refactor-m0.md](test-refactor-m0.md)** | `tst_mapqml.cpp` / `tst_mapqml.h` | 624 条断言逐条仍在、全绿 | 极低；收益是失败定位从"1 条"变"全部" |
+| **M0.2** 扫描范围（**已执行**：27 条全库 + 5 条 main 系） | 新增 `qmlSources()`（`QDir(":/qml").entryList(..., QDir::Files|Recursive)` 汇总）替换负向守护的 `mainSrc` | `tst_mapqml.cpp`（新增 1 个 helper） | 52 条守护仍需通过；人为在组件里加 `spacing: 6` 必须变红（自测） | 低；`QDir` 对 qrc 目录可用 |
+| **M0.3** 计数参数化（**已执行**：28 行 `kLineageCounts`） | 46 条计数改为"按组件文件 + 期望计数表"（`kRingGauge.count = 5` 之类），或直接改为探针 `findChildren` | `tst_mapqml.cpp` | 与现状等价 | 中；需逐个确认"这个 5 是什么意思" |
 | **M1** 逻辑下沉 | ① 逐动作门禁下沉 `FlightControl`（`canArm/canDisarm/canTakeoff/canRtl/canLand/canMode` + `disabledReason(action)`）；② ETA/`rssiPercent`/`fmtDistance`/`fmtHms`/`modeCn` 集中到 `js/` 单例；③ 告警规则抽 `AlarmPolicy` | `src/control/flightcontrol.*`、`qml/js/*`、`qml/main.qml` 绑定化简 | 新增约 15 条 C++/JS 单测；`tst_mapqml` 对应 105 条 D 类断言删到 <40 条 | **中高**：动业务代码，需与构建/开发协同排期 |
 | **M2** 组件探针 | 每个组件落地一个"注入属性 → 断言输出"的探针（模板见 `settingsPageLoadsAndApplies`） | `tst_mapqml.cpp` 或新 `tst_components.cpp` | 替代 233 条组件 contains | 中；stub 名要与 `main.cpp` 的 context property 严格对齐 |
 | **M3** 布局策略纯函数 | `layoutColumns(width)`/`gaugeSize(width)`/`chartHeight(...)` 抽纯函数，测函数 + 一处绑定 | `js/LayoutPolicy.js`、`main.qml` | 替代 31 条 B 类 | 中；要防"纯函数与 QML 实现漂移"（可加一条 contains 兜底） |
