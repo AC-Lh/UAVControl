@@ -179,16 +179,17 @@ D:\Qt\5.12.12\mingw73_64\bin\qmake.exe -E <仓库>\PlanMap\tests\tests.pro
 ## 6. 已知限制
 
 1. **本次改动只在本 Linux 沙箱做过静态验证**（见第 7 节）：没有 Windows/MinGW 目标机，
-   未执行真实编译、未运行测试二进制、未做启动冒烟。**首次在目标机上必须按第 4、5 节完整跑一遍。**
+   未执行真实编译、未运行测试二进制、未做启动冒烟。**首次在目标机上必须跑 `tools\verify-b1.ps1` 与第 4 节命令。**
 2. OpenSSL 版本校验依赖 Windows 文件版本信息（`VersionInfo.ProductVersion`），
    在非 Windows 环境无法验证；Linux 上该字段为空会按"版本无法识别"拒绝。
-3. `PlanMap.pro` 的 `LIBS += -ldwmapi` 与 `win32:RC_FILE` 未加平台守卫，工程仍只能构建 Windows 目标
-   （与改造前一致，属已知边界，不在 B0 范围内）。
+3. `PlanMap.pro` 的 `-ldwmapi` 已加 `win32:` 守卫（B1），工程仍只支持 Windows 目标——
+   这是产品事实，非缺陷；非 win32 目标会在 qmake 阶段打出 `PLATFORM DEGRADED` 告警。
 4. FFmpeg 运行期 DLL（`third_party\ffmpeg\bin\*.dll`）仍**不**由 `deploy.ps1` 拷贝，
    需人工放到 `PlanMap.exe` 同级；`deploy.ps1` 会检查 `Qt5Core.dll`、`platforms\qwindows.dll`、
-   两个 OpenSSL DLL，但不检查 FFmpeg DLL。这是既有缺口，留待 B1 一并处理。
+   两个 OpenSSL DLL，但不检查 FFmpeg DLL。这是既有缺口，尚未处理。
 5. `build-tests\` 默认每次清空；README 所说"历次验收日志证据"需自行另存。
-6. 仍无 CI：`build-info.txt` + `-RequireFFmpeg` 已具备接入 CI 的最小条件（非 0 退出 + 可 diff 的档案）。
+6. CI 工作流已入库，但**尚未在 GitHub 上实跑过**（无法在本地验证 GitHub Actions 环境）；
+   Qt 安装动作的版本号/工具包命名若与 runner 不符，属 CI 配置问题，按第 8.3 节调整。
 
 ## 7. 本次改动的验证状态（如实标注）
 
@@ -196,18 +197,65 @@ D:\Qt\5.12.12\mingw73_64\bin\qmake.exe -E <仓库>\PlanMap\tests\tests.pro
 |---|---|---|
 | `planmap_deps.pri` 语法与依赖分支 | **已验证** | 用官方 Qt **5.12.12** 的 `qmake -E` 实跑 8 个场景全通过（含 OK/DEGRADED/ERROR/门禁/半装/缺 MAVLink/OpenSSL/全环境变量） |
 | `PlanMap.pro`、`tests.pro` 解析未破坏 | **已验证** | 改造前后用同一 qmake 评估，二者都在同一处（该环境的 Qt 为缺失模块的最小安装）报同一个环境错误，我们的改动没有引入新错误 |
+| `-ldwmapi` 的 `win32:` 守卫 | **已验证（静态）** | 真实 qmake 5.12.12 `-E` 通过；`verify-b1.ps1` B1 断言守卫存在且无裸写 |
 | `tools\common.ps1` 工具链解析 / 报告解析 / build-info | **已验证** | pwsh 7.4.6 下 16 项断言全通过（优先级、推导、PATH 前置、状态解析、落盘、`-RequireFFmpeg` 透传） |
 | `build.ps1` / `run-tests.ps1` / `deploy.ps1` 控制流 | **已验证（桩程序）** | 用桩 `qmake`/`mingw32-make`/`windeployqt` 跑通正常路径、`-RequireFFmpeg` 失败路径、工具链缺失报错、OpenSSL 来源缺失报错 |
+| `tools\qmllint.ps1` 逻辑（枚举/退出码/汇总） | **已验证（桩 qmllint）** | 29 个 QML 文件逐个执行；桩返回 3 时脚本退出码为 29，全绿时为 0 |
+| `tools\gate.ps1` 门禁编排 | **已验证（桩工具链）** | 全绿场景退出码 0 并生成 `gate-summary.txt`；qmllint 失败时其余步骤仍执行、退出码 1 |
+| `tools\verify-b1.ps1` 自身 | **已验证** | 在 Linux + 桩工具链上 A–F 共 15 项断言全 PASS（退出码 0） |
+| CI 工作流 YAML | **已验证（可解析）** | pyyaml 解析通过，7 个步骤；**未在 GitHub 上实跑** |
+| 真实 qmllint 5.12 二进制在本沙箱的运行 | **未验证** | Qt 官方 Linux 包依赖系统 ICU 56，沙箱无该库；Windows 上不受影响 |
 | 真实 Windows/MinGW 编译 | **未验证** | 沙箱为 Linux，缺 Windows 工具链 |
 | QtTest 全量与用例数（214 / 211） | **未验证** | 未构建测试二进制 |
 | `deploy.ps1` 启动自检、OpenSSL 版本校验 | **未验证** | 依赖 Windows 文件版本信息与真实 GUI 进程 |
 | FFmpeg 真实链接（`-lav*`） | **未验证** | 沙箱内用伪 FFmpeg 树验证的是判定逻辑，不是链接结果 |
 
-## 8. 下一步（B1 构建门禁建议）
+## 8. B1 构建门禁（P0-4）
+
+B0 解决的是"同一 commit 能不能复现同一份构建"；B1 解决的是"这份构建能不能被机器判定为通过"。
+本批新增三个入口，都不改业务代码：
+
+| 入口 | 作用 | 退出码 |
+|---|---|---|
+| `tools\qmllint.ps1` | 对 `PlanMap\qml\**\*.qml` 逐个跑 qmllint（AGENTS 要求的 QML 检查） | 失败文件数 |
+| `tools\gate.ps1` | 门禁一条命令：qmllint → build → tests，逐步独立执行并汇总 | 失败步数 |
+| `tools\verify-b1.ps1` | 本批改动的自证脚本：静态守卫 + qrc 一致性 + 依赖矩阵 + 构建/测试 | FAIL 数 |
+
+### 8.1 平台守卫
+
+`PlanMap.pro` 的 `LIBS += -ldwmapi` 已加 `win32:` 守卫（dwmapi 只在 Windows 存在，
+否则非 Windows 目标会在链接期报 `cannot find -ldwmapi`，看起来像依赖问题）。
+同时在非 win32 目标上输出一行 `PLANMAP-DEP|PLATFORM|DEGRADED|...`，
+把"本工程只支持 Windows"这件事在 qmake 阶段就说清楚，而不是留到链接期。
+
+### 8.2 qmllint 接入
+
+- 文件清单取自**文件系统**而不是 `qml.qrc`：qrc 漏登记的文件更要被检查到；
+  qrc 与目录集合的一致性由 `verify-b1.ps1` 的 C1 单独断言（当前 32 == 32）。
+- 能力边界：qmllint 只查语法/绑定写法，**查不出跨模块未知类型与运行时 TypeError**，
+  所以"qmllint 全绿 ≠ 能加载"，启动冒烟仍是最终裁决（AGENTS.md §3）。
+- 失败时逐文件打印 qmllint 原始输出，并汇总失败清单。
+
+### 8.3 CI
+
+新增 `.github/workflows/build-gate.yml`（Windows 2019 + `jurplel/install-qt-action@v4`
+装 Qt 5.12.12 win64_mingw73 与 MinGW 7.3），步骤为：
+导出工具链路径 → 环境自检 → `gate.ps1` → `verify-b1.ps1 -SkipBuild -SkipTests` → 归档证据
+（`gate-summary.txt`、`gate-*.log`、两份 `build-info.txt`、`qmake.log`）。
+
+CI 的已知边界（刻意写清楚，避免"CI 绿 = 什么都有"的误解）：
+
+- **不加 `-RequireFFmpeg`**：FFmpeg 二进制不入库，CI 上必然是 FFmpeg 降级口径，
+  测试比本地完整口径少 3 项（AvDecoder 6 → 3）。要 CI 也要求完整功能集，
+  需先把 FFmpeg 预置到 `third_party\ffmpeg`（或走缓存/私有包），再给 gate 加 `-RequireFFmpeg`。
+- **不跑 `deploy.ps1`**：它需要 OpenSSL DLL 与 GUI 会话，属目标机验收，不进 CI。
+
+## 9. 下一步
 
 1. 目标机上按第 4、5 节跑通一轮，把 `build-release\build-info.txt`、`build-tests\build-info.txt`
    与测试 `-o` 落盘文件一并作为 B1 基线证据归档。
-2. 门禁命令固化为两条：`build.ps1 -RequireFFmpeg` + `run-tests.ps1 -RequireFFmpeg`（非 0 即失败），
-   并 diff `build-info.txt` 的依赖段。
+2. 门禁命令固化为两档：
+   - 本地/CI 常规：`pwsh -NoProfile -File tools\gate.ps1`
+   - 发布口径：`pwsh -NoProfile -File tools\gate.ps1 -RequireFFmpeg`
 3. 补齐 FFmpeg 运行期 DLL 的部署（`deploy.ps1`）与检查，消除第 6 节第 4 条缺口。
-4. 有条件时上 CI（Windows runner + Qt 5.12.12 aqt 安装），直接复用上述两条命令。
+4. CI 首次跑通后，把 `windows-2019` 换成团队长期使用的镜像，并把构建耗时与缓存策略记录下来。

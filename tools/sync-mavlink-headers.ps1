@@ -21,7 +21,9 @@
     本目录下人工维护的文件（$preserve）不在清空范围内，会在同步结束时校验其存活。
 
 .PARAMETER Source
-    仿真机上的 v2.0 头文件目录（默认 Z: 盘映射）。
+    仿真机上的 v2.0 头文件目录。优先级：-Source 参数 > 环境变量 PLANMAP_MAVLINK_SOURCE >
+    本机既有的 Z: 盘映射（开发期默认）。都没有时直接报错并说明怎么给，不再把某台机器的
+    盘符写死在参数默认值里（B1：构建/工具脚本不得硬编码机器专属路径）。
 
 .PARAMETER Target
     目标目录。最后一级必须恰好是 mavlink，且必须位于仓库根之内。
@@ -36,12 +38,29 @@
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
-    [string]$Source = 'Z:\ardupilot\build\sitl\libraries\GCS_MAVLink\include\mavlink\v2.0',
+    [string]$Source = '',
     [string]$Target = (Join-Path (Split-Path -Parent $PSScriptRoot) 'PlanMap\src\link\mavlink'),
     [switch]$Full
 )
 
 $ErrorActionPreference = 'Stop'
+
+# 来源目录解析：参数 > 环境变量 > 本机开发期 Z: 映射 > 报错。
+# 写死默认值会让"换台机器"直接撞上一句与本机无关的提示，见 .PARAMETER Source。
+if (-not $Source) {
+    if ($env:PLANMAP_MAVLINK_SOURCE) {
+        $Source = $env:PLANMAP_MAVLINK_SOURCE
+    } elseif (Test-Path -LiteralPath 'Z:\ardupilot\build\sitl\libraries\GCS_MAVLink\include\mavlink\v2.0') {
+        $Source = 'Z:\ardupilot\build\sitl\libraries\GCS_MAVLink\include\mavlink\v2.0'
+    } else {
+        throw @"
+没有找到 MAVLink 头文件来源目录。请用以下任一方式指定仿真机上的 v2.0 目录：
+  · 参数：     -Source '\\<仿真机>\<共享>\...\mavlink\v2.0'
+  · 环境变量： PLANMAP_MAVLINK_SOURCE=<同一目录>
+该目录下应能直接看到 common\、ardupilotmega\ 等方言子目录（ArduPilot 构建 SITL 的产物）。
+"@
+    }
+}
 
 # 方言清单：唯一的权威来源
 $dialects = @('minimal', 'standard', 'common', 'ardupilotmega',
@@ -51,7 +70,7 @@ $dialects = @('minimal', 'standard', 'common', 'ardupilotmega',
 $preserve = @('README.md', 'COPYING')
 
 if (-not (Test-Path -LiteralPath $Source)) {
-    throw "找不到头文件来源：$Source`n请确认仿真机在运行且 Z: 盘已映射（net use Z: \\192.168.150.101\myshare）。"
+    throw "找不到头文件来源：$Source`n该路径应指向仿真机上 ArduPilot 构建产物 …\mavlink\v2.0（可用 -Source 或 PLANMAP_MAVLINK_SOURCE 指定）。"
 }
 
 # ---- 目标守卫：必须在任何删除之前通过 ----

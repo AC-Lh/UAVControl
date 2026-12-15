@@ -1,0 +1,80 @@
+# PlanMap 构建门禁（B1）
+#
+# 目的：让"同一 commit 必须同一功能集、同一结论"可以被机器判定，而不是靠人跑一遍再口头确认。
+# 门禁内容与本地完全一致（都走 tools\gate.ps1），避免 CI 与本地两套口径。
+#
+# 已知边界（与 docs/build-baseline.md 第 6 节一致）：
+#   · FFmpeg / OpenSSL 二进制不入库，CI 上必然处于"FFmpeg 降级"口径：
+#     因此这里**不加** -RequireFFmpeg，测试用例数会比本地完整口径少 3 项（AvDecoder 6 → 3）。
+#     想让 CI 也要求完整功能集，需要先把 FFmpeg 预置到 third_party\ffmpeg（或用缓存/私有包），
+#     然后给 gate.ps1 加 -RequireFFmpeg。
+#   · deploy.ps1（windeployqt + OpenSSL + 启动自检）不在 CI 范围内：它需要 GUI 会话与 OpenSSL DLL。
+name: build-gate
+
+on:
+  push:
+    branches:
+      - feature/draw-control-refactor
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    # 沿用 Qt 5.12 时代的 Windows 镜像；换 windows-latest 前先在本地过一遍 B1 门禁
+    runs-on: windows-2019
+    timeout-minutes: 40
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Qt 5.12.12（win64_mingw73）与 MinGW 7.3
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '5.12.12'
+          arch: win64_mingw73
+          tools: 'tools_mingw,7.3.0-1'
+          cache: true
+
+      - name: 导出工具链路径
+        shell: pwsh
+        run: |
+          # install-qt-action 会设置 QT_ROOT_DIR（= ...\5.12.12\mingw73_64）
+          "PLANMAP_QT_ROOT=$env:QT_ROOT_DIR" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          # Qt 安装器默认布局：<QtBase>\5.12.12\mingw73_64 与 <QtBase>\Tools\mingw730_64 同级
+          $mingw = Join-Path (Join-Path (Split-Path -Parent (Split-Path -Parent $env:QT_ROOT_DIR)) 'Tools') 'mingw730_64'
+          "PLANMAP_MINGW_ROOT=$mingw" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "PLANMAP_QT_ROOT=$env:QT_ROOT_DIR"
+          Write-Host "PLANMAP_MINGW_ROOT=$mingw"
+
+      - name: 环境自检（工具链可解析）
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -Command ". .\tools\common.ps1; `$tc = Resolve-PlanMapToolchain; Write-Host (`$tc | Out-String)"
+
+      - name: B1 门禁（qmllint → 构建 → 全量测试）
+        shell: pwsh
+        run: pwsh -NoProfile -File tools\gate.ps1 -Config release
+
+      - name: 静态守卫 + 依赖矩阵一致性
+        shell: pwsh
+        run: pwsh -NoProfile -File tools\verify-b1.ps1 -SkipBuild -SkipTests
+
+      - name: 归档证据
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-gate-evidence
+          if-no-files-found: warn
+          path: |
+            build-release/gate-summary.txt
+            build-release/gate-*.log
+            build-release/build-info.txt
+            build-release/qmake.log
+            build-tests/build-info.txt
+            build-tests/qmake.log
+            build-release/verify-b1/

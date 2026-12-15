@@ -278,7 +278,7 @@ for i in $(seq 0 $((N - 1))); do
     printf " %-5s %-5s %-9s %s\n" "$i" "$((i+1))" "$((BASE_TCP + 10*i))" "$udp"
 done
 echo
-echo " Windows 侧验证收包（在 D:\\UAVControl 下执行）："
+echo " Windows 侧验证收包（在仓库根目录下执行）："
 if [ "$TOPO" = "shared" ]; then
     echo "   python tools\\udp_probe.py --seconds 15 --port 14550"
     echo "   （探针输出 sysids 应为 1,2,3 —— 三架混流在同一端口）"

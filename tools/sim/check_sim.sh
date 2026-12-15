@@ -188,6 +188,6 @@ echo "  uptime: $(uptime -p 2>/dev/null || uptime)"
 echo
 echo "------------------------------------------------------------"
 echo "Windows 侧验证收包："
-echo "  cd D:\\UAVControl"
+echo "  cd <仓库根>"
 echo "  python tools\\udp_probe.py --seconds 20 --log tools\\sim\\logs\\verify.log"
 echo "------------------------------------------------------------"

@@ -91,9 +91,15 @@ SOURCES += \
 RESOURCES += qml.qrc
 
 # 无边框窗口（framelesshelper）：DWM 边框色/延伸控制
-LIBS += -ldwmapi
+# dwmapi 只在 Windows 上存在，必须加 win32: 守卫 —— 否则在非 Windows 目标上
+# qmake 通过、链接期报 "cannot find -ldwmapi"，属于平台判定缺失而非依赖问题。
+win32: LIBS += -ldwmapi
 
 win32:RC_FILE = PlanMap.rc
+
+# 非 Windows 目标（本工程未支持）：明确在 qmake 阶段就给出结论，
+# 而不是让它带着 Windows 专属实现走到链接期失败。
+!win32: warning("PLANMAP-DEP|PLATFORM|DEGRADED|non-Windows target -- PlanMap targets win32 only (frameless window/DWM/hardware decode paths are Windows specific)")
 
 # Default rules for deployment.
 qnx: target.path = /tmp/$${TARGET}/bin

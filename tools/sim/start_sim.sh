@@ -248,7 +248,7 @@ echo " 仿真已就绪"
 echo "   遥测 -> ${HOST_IP}:14550${MODE:+}"
 [ "$MODE" = "gazebo" ] && echo "   视频 -> ${HOST_IP}:5600"
 echo
-echo " Windows 侧验证收包（在 D:\\UAVControl 下执行）："
+echo " Windows 侧验证收包（在仓库根目录下执行）："
 echo "   python tools\\udp_probe.py --seconds 20 --log tools\\sim\\logs\\verify.log"
 echo
 echo " 日志（Z: 盘可直接打开）："

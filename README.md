@@ -240,6 +240,22 @@ pwsh -NoProfile -File tools\run-tests.ps1 -RequireFFmpeg
 - **用例总数随依赖变化**：FFmpeg 就位时 AvDecoder 6 项、全量 214；缺失时 3 项、全量 211。
   每次构建的依赖快照在 `build-tests\build-info.txt`，与 Totals 对不上就是功能集漂移。
 
+### 6.1 构建门禁（B1）
+
+```powershell
+# 一条命令跑完：qmllint → 构建 → 全量测试（三步各自独立，失败不互相跳过）
+pwsh -NoProfile -File tools\gate.ps1
+
+# 发布口径：功能集必须完整（缺 FFmpeg 直接失败）
+pwsh -NoProfile -File tools\gate.ps1 -RequireFFmpeg
+
+# 只验证"这一批构建改动"是否符合预期（静态守卫 + qrc 一致性 + 依赖矩阵 + 构建 + 测试）
+pwsh -NoProfile -File tools\verify-b1.ps1 -SkipBuild -SkipTests
+```
+
+产物：`build-release\gate-summary.txt` 与 `gate-1-qmllint.log` / `gate-2-build.log` / `gate-3-tests.log`。
+CI 见 `.github/workflows/build-gate.yml`（边界与限制见 [docs/build-baseline.md](docs/build-baseline.md) 第 8.3 节）。
+
 - **本环境下 QtTest 的 stdout 会被吞**，脚本统一用 `-o <file>,txt` 把结果落盘再读，
   不要直接盯着控制台等输出。
 - **exit code = 失败数**，0 = 全过。
@@ -311,10 +327,15 @@ tools/
   common.ps1        构建脚本共享工具（工具链解析 / 依赖报告解析）
   deploy.ps1        运行时部署 + 启动自检
   run-tests.ps1     测试脚本
+  qmllint.ps1       QML 检查（B1 门禁第一环）
+  gate.ps1          B1 门禁一条命令：qmllint → 构建 → 全量测试
+  verify-b1.ps1     B1 改动自证脚本（静态守卫 + 依赖矩阵 + 构建/测试）
   start-planmap-sitl.bat   带控制开关启动
   sync-mavlink-headers.ps1  MAVLink 头文件同步
   udp_probe.py      UDP/MAVLink 链路诊断
   sim/              VM 内 SITL 仿真脚本与验收证据
+.github/workflows/
+  build-gate.yml    CI 构建门禁（Windows runner + Qt 5.12.12）
 docs/
   build-baseline.md 构建基线（B0）与构建门禁（B1）基础：环境、步骤、已知限制、验证方法
 ```
