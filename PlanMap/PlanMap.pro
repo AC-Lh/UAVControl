@@ -72,6 +72,9 @@ HEADERS += \
     src/control/rcinput.h \
     src/core/chartexporter.h \
     src/core/apppaths.h \
+    src/core/flightrecorder.h \
+    src/core/replayengine.h \
+    src/player/sessionplayer.h \
     src/core/alertsound.h \
     src/core/framelesshelper.h \
     src/core/systemtheme.h \
@@ -105,6 +108,9 @@ SOURCES += \
     src/control/rcinput.cpp \
     src/core/chartexporter.cpp \
     src/core/apppaths.cpp \
+    src/core/flightrecorder.cpp \
+    src/core/replayengine.cpp \
+    src/player/sessionplayer.cpp \
     src/core/alertsound.cpp \
     src/core/framelesshelper.cpp \
     src/core/systemtheme.cpp \

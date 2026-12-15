@@ -178,6 +178,9 @@ public:
 
 signals:
     void messageReceived(const mavlink_message_t &msg);
+    // 下行报文已成功写出（记录器据此记录 GCS→飞控 方向，与 messageReceived
+    // 的入站方向合流成完整双向 tlog）。只在下行真正写到 socket/串口后发射。
+    void messageSent(const mavlink_message_t &msg);
     void linkStateChanged(LinkState state);
     void peerChanged();
     void statisticsChanged();

@@ -143,6 +143,10 @@ MavlinkLink *LinkManager::createLink(const QString &id)
             [this, link](const mavlink_message_t &msg) {
         emit messageReceived(msg, link);
     });
+    connect(link, &MavlinkLink::messageSent, this,
+            [this, link](const mavlink_message_t &msg) {
+        emit messageSent(msg, link);
+    });
     // 状态/统计变化统一收敛到一个 NOTIFY：QML 重读聚合属性与快照
     connect(link, &MavlinkLink::linkStateChanged,
             this, &LinkManager::linkStatesChanged);

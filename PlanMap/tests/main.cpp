@@ -28,6 +28,7 @@
 #include "tst_videocontroller.h"
 #include "tst_srtreceiver.h"
 #include "tst_videorecorder.h"
+#include "tst_replayengine.h"
 
 namespace {
 
@@ -83,6 +84,7 @@ int main(int argc, char *argv[])
     runClass<TestVideoController>("TestVideoController", argc, argv);
     runClass<TestSrtReceiver>("TestSrtReceiver", argc, argv);
     runClass<TestVideoRecorder>("TestVideoRecorder", argc, argv);
+    runClass<TestReplayEngine>("TestReplayEngine", argc, argv);
 
     if (!g_wantClass.isEmpty() && g_matched == 0) {
         std::fprintf(stderr,

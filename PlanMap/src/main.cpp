@@ -25,6 +25,9 @@
 #include "core/apppaths.h"
 #include "core/alertsound.h"
 #include "core/chartexporter.h"
+#include "core/flightrecorder.h"
+#include "core/replayengine.h"
+#include "player/sessionplayer.h"
 #include "core/framelesshelper.h"
 #include "core/systemtheme.h"
 #include "core/vehicleregistry.h"
@@ -36,6 +39,7 @@
 #include "mission/missionfile.h"
 #include "video/playbackcontroller.h"
 #include "video/videocontroller.h"
+#include "video/videorecorder.h"
 #include "video/videoimageprovider.h"
 
 namespace {
@@ -328,6 +332,11 @@ struct AppServices {
     ChartExporter chartExporter;
     TileDownloader tileDownloader;
     LinkManager linkManager;
+    FlightRecorder flightRecorder;
+    ReplayEngine replayEngine;
+    // 内嵌复盘播放器（2026-12-14）：设置页飞行回放直接使用，与独立
+    // PlanMapPlayer.exe 同一套 25 帧同步引擎，界面与行为完全一致。
+    SessionPlayer sessionPlayer;
     VehicleRegistry vehicleRegistry;
     FlightControl flightControl;
     GuidedControl guidedControl;
@@ -341,6 +350,9 @@ struct AppServices {
 AppServices::AppServices(QGuiApplication &app)
     : tileDownloader(sharedTileCache(), tileCacheDir(), &app)
     , linkManager(&app)
+    , flightRecorder(&app)
+    , replayEngine(&app)
+    , sessionPlayer(&app)
     , vehicleRegistry(&app)
     , flightControl(&linkManager, &vehicleRegistry, true, &app)
     , guidedControl(&linkManager, &vehicleRegistry, true, &app)
@@ -361,11 +373,44 @@ AppServices::AppServices(QGuiApplication &app)
     QObject::connect(&linkManager, &LinkManager::messageReceived,
                      &vehicleRegistry,
                      [this](const mavlink_message_t &msg, MavlinkLink *from) {
+        // 回放期间隔离实时链路：不把实时报文混进正在回放的状态
+        if (replayEngine.isOpen())
+            return;
         vehicleRegistry.handleMessage(msg, from);
     });
     // 注册沿索取 AUTOPILOT_VERSION（详情页固件识别数据源）：主链路。
     if (MavlinkLink *primary = linkManager.primaryLink())
         vehicleRegistry.setLink(primary);
+
+    // 飞行数据记录（阶段①）：连上即自动开录、断链停录；收/发双向报文都落盘。
+    // 记录器只关心"报文流 + 链路状态"，不参与解算——回放阶段再把落盘流原样
+    // 注入 VehicleState，保证与当时飞行完全一致。
+    QObject::connect(&linkManager, &LinkManager::messageReceived,
+                     &flightRecorder,
+                     [this](const mavlink_message_t &msg, MavlinkLink *) {
+        flightRecorder.recordMessage(msg);
+    });
+    QObject::connect(&linkManager, &LinkManager::messageSent,
+                     &flightRecorder,
+                     [this](const mavlink_message_t &msg, MavlinkLink *) {
+        flightRecorder.recordMessage(msg);
+    });
+    QObject::connect(&linkManager, &LinkManager::linkStatesChanged,
+                     &flightRecorder, [this]() {
+        flightRecorder.onLinkStateChanged(linkManager.linkState());
+    });
+
+    // 飞行数据回放（阶段②）：重放报文注入注册表走 VehicleState 解算路径；
+    // 跳转/首播前清空状态从零重建。回放激活（isOpen）期间已在上方隔离
+    // 实时入站，且下方 staleTimer 不按真实墙钟判 stale/回收。
+    QObject::connect(&replayEngine, &ReplayEngine::messageReplayed,
+                     &vehicleRegistry, [this](const mavlink_message_t &msg) {
+        vehicleRegistry.handleReplayMessage(msg);
+    });
+    QObject::connect(&replayEngine, &ReplayEngine::resetRequested,
+                     &vehicleRegistry, [this]() {
+        vehicleRegistry.reset();
+    });
 
     // 连接飞控后自动读取一次全部参数（2026-11-27 用户决策）：操作员不再
     // 进设置页手点"读取全部参数"；失败不循环重试，手动按钮保留兜底
@@ -375,6 +420,8 @@ AppServices::AppServices(QGuiApplication &app)
     staleTimer.setInterval(1000);
     QObject::connect(&staleTimer, &QTimer::timeout,
                      &vehicleRegistry, [this]() {
+        if (replayEngine.isOpen())
+            return;   // 回放期间不按真实墙钟判 stale/回收，保留重放数据
         vehicleRegistry.expireStaleData();
     });
     staleTimer.start();
@@ -433,6 +480,16 @@ void registerQmlContext(QQmlApplicationEngine &engine, VideoController &videoStr
     engine.rootContext()->setContextProperty("tileDownloader",
                                              &services.tileDownloader);
     engine.rootContext()->setContextProperty("linkManager", &services.linkManager);
+    engine.rootContext()->setContextProperty("flightRecorder",
+                                             &services.flightRecorder);
+    engine.rootContext()->setContextProperty("replayEngine",
+                                             &services.replayEngine);
+    // 内嵌复盘播放器：设置页飞行回放用它显示"视频 + 遥测 + 25 帧控制"，
+    // 与独立 PlanMapPlayer.exe 共用 SessionPlayer，界面一致。
+    engine.addImageProvider(QStringLiteral("session"),
+                            services.sessionPlayer.createImageProvider());
+    engine.rootContext()->setContextProperty("sessionPlayer",
+                                             &services.sessionPlayer);
     engine.rootContext()->setContextProperty("vehicleRegistry",
                                              &services.vehicleRegistry);
     engine.rootContext()->setContextProperty("flightControl",
@@ -487,6 +544,30 @@ int main(int argc, char *argv[])
     AppServices services(app);
     app.installNativeEventFilter(&services.framelessHelper);
     registerQmlContext(engine, videoStream, playback, services);
+
+    // 一次飞行一个文件夹（2026-12-14）：数据开录即让同批视频写进同一目录，
+    // 数据封口即收视频。视频晚于数据连上时，streaming 变true 再补一次启动。
+    if (VideoRecorder *vr = qobject_cast<VideoRecorder *>(videoStream.recorder())) {
+        QObject::connect(&services.flightRecorder, &FlightRecorder::sessionStarted,
+                         vr, [&videoStream, vr](const QString &dir) {
+            vr->setOutputDir(dir);
+            if (videoStream.streaming() && !vr->recording())
+                vr->start();
+        });
+        QObject::connect(&services.flightRecorder, &FlightRecorder::sessionFinished,
+                         vr, [vr](const QString &) {
+            if (vr->recording())
+                vr->stop();
+            vr->setOutputDir(QString());   // 回到手动录像的默认目录
+        });
+        QObject::connect(&videoStream, &VideoController::stateChanged,
+                         vr, [&videoStream, &services, vr]() {
+            if (videoStream.streaming() && services.flightRecorder.recording()
+                    && !vr->recording() && !vr->outputDir().isEmpty()) {
+                vr->start();
+            }
+        });
+    }
 
     engine.load(QUrl(QStringLiteral("qrc:/qml/main.qml")));
     if (engine.rootObjects().isEmpty()) {

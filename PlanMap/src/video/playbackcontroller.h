@@ -53,6 +53,9 @@ public:
     QImage frame() const;
 
     Q_INVOKABLE bool open(const QString &fileName);
+    // 打开绝对路径视频（2026-12-14 会话文件夹）：只接受 flights 与
+    // recordings 两个受控目录下的文件，避免任意路径读取。
+    Q_INVOKABLE bool openPath(const QString &absolutePath);
     Q_INVOKABLE void close();
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
@@ -69,6 +72,8 @@ signals:
 
 private:
     void setStatus(const QString &text);
+    // open/openPath 的共用主体：path 为绝对路径，displayName 仅用于状态文本
+    bool openInternal(const QString &path, const QString &displayName);
     void pumpFrame();               // 读一包并解码（tick 调用）
     void handleEof();
     void setPlaying(bool on);

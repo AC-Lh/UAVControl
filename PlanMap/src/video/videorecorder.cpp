@@ -2,11 +2,15 @@
 
 #include <cstring>
 
+#include <chrono>
+
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QVariantMap>
 
 #include "../core/apppaths.h"
@@ -55,6 +59,33 @@ QString trashDir()
 }
 
 constexpr qint64 kTrashRetentionMs = 7LL * 24 * 60 * 60 * 1000;
+
+// Unix 微秒墙钟：与 FlightRecorder/ReplayEngine 同一锚点源（系统时钟），
+// 供阶段③把录像内容时间轴与 tlog 时间轴对齐
+qint64 wallNowUs()
+{
+    return static_cast<qint64>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+}
+
+// 读取 sidecar 的墙钟区间（供 listRecordings 回填，旧录像无 sidecar → 0）
+struct WallSpan { qint64 start = 0; qint64 end = 0; };
+
+WallSpan readMetaSpan(const QString &videoPath)
+{
+    WallSpan span;
+    QFile f(videoPath + QStringLiteral(".meta"));
+    if (!f.open(QIODevice::ReadOnly)) {
+        return span;
+    }
+    const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+    span.start = static_cast<qint64>(
+        o.value(QStringLiteral("wallStartUs")).toDouble());
+    span.end = static_cast<qint64>(
+        o.value(QStringLiteral("wallEndUs")).toDouble());
+    return span;
+}
 
 void pruneTrash()
 {
@@ -117,16 +148,32 @@ bool VideoRecorder::start()
     // 长航时录制不能把现场磁盘吃满：每次起录先按预算（设置页可配，
     // 默认 2GB）清理最旧录像。清理动作在状态行可见（删了几个文件），
     // 不是静默删除。
+    // 会话模式（输出到飞行文件夹）由 FlightRecorder 的会话预算统一管理，
+    // 这里不再清理 recordings 目录——否则录一次会话会误删历史手动录像。
     const qint64 budget = static_cast<qint64>(m_budgetMb) * 1024 * 1024;
-    const int pruned = pruneRecordings(budget);
+    const int pruned = m_outputDir.isEmpty() ? pruneRecordings(budget) : 0;
     const QString stamp = QDateTime::currentDateTime()
                               .toString(QStringLiteral("yyyyMMdd_hhmmss"));
-    m_filePath = recordingsDir() + QStringLiteral("/rec_%1.ts").arg(stamp);
+    if (!m_outputDir.isEmpty()) {
+        // 会话模式：与 data.tlog 同目录。图传断流重连会再次 start，
+        // 不能覆盖前段——video.ts 已存在就顺延 video_2.ts、video_3.ts…
+        QDir().mkpath(m_outputDir);
+        QString candidate = m_outputDir + QStringLiteral("/video.ts");
+        int n = 2;
+        while (QFile::exists(candidate)) {
+            candidate = m_outputDir + QStringLiteral("/video_%1.ts").arg(n++);
+        }
+        m_filePath = candidate;
+    } else {
+        m_filePath = recordingsDir() + QStringLiteral("/rec_%1.ts").arg(stamp);
+    }
     m_recording = true;
     m_directMode = false;   // 模式由首帧入口决定（onTsPacket/onFrame）
     m_waitingKey = false;
     m_baseTimestamp = -1;
     m_bytesWritten = 0;
+    m_wallStartUs = 0;
+    m_wallEndUs = 0;
     m_elapsedValid = true;
     m_elapsed.restart();
     setStatus(pruned > 0
@@ -146,6 +193,7 @@ void VideoRecorder::stop()
     }
     m_recording = false;
     m_waitingKey = false;
+    m_wallEndUs = wallNowUs();
 #ifdef HAVE_FFMPEG
     if (m_fmt) {
         av_write_frame(m_fmt, nullptr);   // 冲刷包队列
@@ -169,12 +217,27 @@ void VideoRecorder::stop()
         m_filePath.clear();
         setStatus(QStringLiteral("已停止（未录制到数据）"));
     } else {
+        writeMetaFile();   // 阶段③：落 wallStartUs/wallEndUs 供回放对齐
         setStatus(QStringLiteral("已录制 %1 秒 → %2")
                       .arg(elapsedSec()).arg(QFileInfo(m_filePath).fileName()));
     }
     m_elapsedValid = false;
     m_bytesWritten = 0;
     emit stateChanged();
+}
+
+void VideoRecorder::writeMetaFile()
+{
+    if (m_filePath.isEmpty() || m_wallStartUs <= 0) {
+        return;
+    }
+    QJsonObject o;
+    o.insert(QStringLiteral("wallStartUs"), static_cast<double>(m_wallStartUs));
+    o.insert(QStringLiteral("wallEndUs"), static_cast<double>(m_wallEndUs));
+    QFile f(m_filePath + QStringLiteral(".meta"));
+    if (f.open(QIODevice::WriteOnly)) {
+        f.write(QJsonDocument(o).toJson(QJsonDocument::Compact));
+    }
 }
 
 void VideoRecorder::onTsPacket(const QByteArray &packet)
@@ -193,6 +256,7 @@ void VideoRecorder::onTsPacket(const QByteArray &packet)
         }
         m_directMode = true;
         m_waitingKey = false;
+        m_wallStartUs = wallNowUs();   // 首个视频数据 = 录像内容时间零
         setStatus(QStringLiteral("录制中"));
         emit stateChanged();
     }
@@ -332,6 +396,7 @@ void VideoRecorder::onFrame(StreamCodec codec, const QByteArray &annexb,
             return;
         }
         m_baseTimestamp = timestamp;
+        m_wallStartUs = wallNowUs();   // 首个关键帧 = 录像内容时间零
         setStatus(QStringLiteral("录制中"));
         emit stateChanged();
     }
@@ -388,6 +453,10 @@ QVariantList VideoRecorder::listRecordings() const
         // UX-EF-08：本次飞行分段筛选需要 epoch 毫秒（展示串不可比较）
         m.insert(QStringLiteral("modifiedMs"),
                  QVariant::fromValue(fi.lastModified().toMSecsSinceEpoch()));
+        // 阶段③：回填墙钟区间（sidecar 缺失的旧录像为 0，由 QML 判"无锚点"）
+        const WallSpan span = readMetaSpan(fi.absoluteFilePath());
+        m.insert(QStringLiteral("wallStartUs"), QVariant::fromValue(span.start));
+        m.insert(QStringLiteral("wallEndUs"), QVariant::fromValue(span.end));
         list.append(m);
     }
     return list;
@@ -409,6 +478,10 @@ bool VideoRecorder::removeRecording(const QString &fileName)
         + QLatin1Char('_') + fileName;
     if (!QFile::rename(src, dst)) {
         return false;
+    }
+    // sidecar 随录像一起进回收站（阶段③墙钟锚点）
+    if (QFile::exists(src + QStringLiteral(".meta"))) {
+        QFile::rename(src + QStringLiteral(".meta"), dst + QStringLiteral(".meta"));
     }
     pruneTrash();
     return true;
@@ -434,7 +507,12 @@ bool VideoRecorder::restoreRecording(const QString &fileName)
         if (QFile::exists(dst)) {
             return false;   // 不覆盖同名现有录像
         }
-        return QFile::rename(fi.absoluteFilePath(), dst);
+        const bool ok = QFile::rename(fi.absoluteFilePath(), dst);
+        if (ok && QFile::exists(fi.absoluteFilePath() + QStringLiteral(".meta"))) {
+            QFile::rename(fi.absoluteFilePath() + QStringLiteral(".meta"),
+                          dst + QStringLiteral(".meta"));
+        }
+        return ok;
     }
     return false;
 }

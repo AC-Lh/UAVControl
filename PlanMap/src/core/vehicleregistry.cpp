@@ -142,6 +142,44 @@ void VehicleRegistry::handleMessage(const mavlink_message_t &msg)
     handleMessage(msg, nullptr);
 }
 
+void VehicleRegistry::handleReplayMessage(const mavlink_message_t &msg)
+{
+    if (!accepts(msg.sysid)) {
+        return;
+    }
+
+    VehicleState *state = vehicle(msg.sysid);
+    if (!state) {
+        state = new VehicleState(msg.sysid, this);
+        m_vehicles.insert(msg.sysid, state);
+        emit vehicleAdded(state);
+        emit vehiclesChanged();
+    }
+
+    // 回放路径：只驱动解算与状态，不更新单上行、不索取 AUTOPILOT_VERSION
+    //（避免回放时经实时链路向飞控发指令）。
+    state->handleMessage(msg);
+
+    if (!m_current && heartbeatLooksLikeAutopilot(msg)) {
+        m_current = state;
+        qInfo() << "[Registry] current vehicle (replay) -> sysid" << state->sysid();
+        emit currentChanged();
+    }
+}
+
+void VehicleRegistry::reset()
+{
+    // 回放跳转/首播前调用：raw 流无增量快照，必须从零重建状态。
+    const bool hadCurrent = (m_current != nullptr);
+    m_current = nullptr;
+    qDeleteAll(m_vehicles);
+    m_vehicles.clear();
+    if (hadCurrent) {
+        emit currentChanged();
+    }
+    emit vehiclesChanged();
+}
+
 void VehicleRegistry::handleMessage(const mavlink_message_t &msg,
                                     MavlinkLink *from)
 {

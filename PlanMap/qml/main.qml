@@ -8259,6 +8259,11 @@ ApplicationWindow {
     // root 层无同名属性/id，此处 unqualified 解析到 context property，
     // 注入行改引中转属性即断环。
     readonly property var playbackController: playback
+    // 飞行数据回放（2026-12-11）同理走中转：SettingsPage 自有同名属性会
+    // 遮蔽 context property，直接写 `flightRecorder: flightRecorder` /
+    // `replayEngine: replayEngine` 是自引用绑定环。
+    readonly property var flightRecorderRef: flightRecorder
+    readonly property var replayEngineRef: replayEngine
     // ChartExporter 同理走中转：SettingsPage 自有同名属性会遮蔽 context
     // property "chartExporter"，直接写 `chartExporter: chartExporter` 是
     // 自引用绑定环（2026-11-13 曲线配置迁设置页时按 playback 的坑预防）
@@ -8307,6 +8312,9 @@ ApplicationWindow {
         // 视频回放（2026-10-27）：录制器在 videoStream 组合内，回放独立装配
         recorder: videoStream.recorder
         playback: root.playbackController
+        // 飞行数据回放（2026-12-11）：tlog 记录器与重放引擎（context property 中转）
+        flightRecorder: root.flightRecorderRef
+        replayEngine: root.replayEngineRef
         // 运行态归 main.qml：设置页只发请求（回显经上两行绑定回流）
         onSetMapSourceRequested: root.switchMapSource(source)
         onScenePresetRequested: root.applyScenePreset(key)

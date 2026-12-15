@@ -20,4 +20,6 @@ public:
     static QString paramsDir();
     // 录像：<Movies>/PlanMap/recordings（确保存在）
     static QString recordingsDir();
+    // 飞行数据记录（tlog）：<Documents>/PlanMap/flights（确保存在）
+    static QString flightsDir();
 };

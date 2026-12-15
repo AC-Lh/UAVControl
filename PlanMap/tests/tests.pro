@@ -59,6 +59,7 @@ HEADERS += \
     tst_videocontroller.h \
     tst_srtreceiver.h \
     tst_videorecorder.h \
+    tst_replayengine.h \
     rtspservermock.h \
     ../src/link/mavlinkchannel.h \
     ../src/link/mavlinklink.h \
@@ -67,6 +68,8 @@ HEADERS += \
     ../src/core/vehicleregistry.h \
     ../src/core/chartexporter.h \
     ../src/core/apppaths.h \
+    ../src/core/replayengine.h \
+    ../src/core/flightrecorder.h \
     ../src/control/flightcontrol.h \
     ../src/control/guidedcontrol.h \
     ../src/control/rcinput.h \
@@ -85,6 +88,7 @@ HEADERS += \
     ../src/video/videofailure.h \
     ../src/video/clocksync.h \
     ../src/video/videorecorder.h \
+    ../src/player/sessionplayer.h \
     ../src/video/playbackcontroller.h
 
 SOURCES += \
@@ -112,12 +116,15 @@ SOURCES += \
     tst_videocontroller.cpp \
     tst_srtreceiver.cpp \
     tst_videorecorder.cpp \
+    tst_replayengine.cpp \
     ../src/link/mavlinklink.cpp \
     ../src/link/linkmanager.cpp \
     ../src/core/vehiclestate.cpp \
     ../src/core/vehicleregistry.cpp \
     ../src/core/chartexporter.cpp \
     ../src/core/apppaths.cpp \
+    ../src/core/replayengine.cpp \
+    ../src/core/flightrecorder.cpp \
     ../src/control/flightcontrol.cpp \
     ../src/control/guidedcontrol.cpp \
     ../src/control/rcinput.cpp \
@@ -136,6 +143,7 @@ SOURCES += \
     ../src/video/videofailure.cpp \
     ../src/video/clocksync.cpp \
     ../src/video/videorecorder.cpp \
+    ../src/player/sessionplayer.cpp \
     ../src/video/playbackcontroller.cpp
 
 RESOURCES += ../qml.qrc

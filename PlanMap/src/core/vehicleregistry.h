@@ -30,6 +30,13 @@ public:
     void handleMessage(const mavlink_message_t &msg);
     // 装配形态：报文带来源链路——单上行随最新来包刷新
     void handleMessage(const mavlink_message_t &msg, MavlinkLink *from);
+    // 回放路径：与 handleMessage 同解算，但不更新单上行、不索取
+    // AUTOPILOT_VERSION、不触碰实时链路语义（回放期间不能向正在连的
+    // 飞控发指令）。
+    void handleReplayMessage(const mavlink_message_t &msg);
+    // 清空全部车辆对象与 current：raw 流回放跳转/首播前由装配层调用，
+    // 从零重建状态，避免实时残留数据与重放数据混合。
+    void reset();
     void expireStaleData();
 
     // 注入默认链路（可选）：单参 handleMessage 的注册沿索取链路回退。

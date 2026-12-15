@@ -253,6 +253,7 @@ bool MavlinkLink::sendMessage(const mavlink_message_t &message)
                        << m_serial->errorString();
             return false;
         }
+        emit messageSent(message);
         return true;
     }
 #endif
@@ -268,6 +269,7 @@ bool MavlinkLink::sendMessage(const mavlink_message_t &message)
         qWarning() << "[MAVLink] send failed:" << m_socket->errorString();
         return false;
     }
+    emit messageSent(message);
     return true;
 }
 

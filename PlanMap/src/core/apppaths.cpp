@@ -45,3 +45,12 @@ QString AppPaths::recordingsDir()
     QDir().mkpath(dir);
     return dir;
 }
+
+QString AppPaths::flightsDir()
+{
+    const QString base =
+        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    const QString dir = base + QStringLiteral("/PlanMap/flights");
+    QDir().mkpath(dir);
+    return dir;
+}

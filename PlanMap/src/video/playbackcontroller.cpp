@@ -3,6 +3,8 @@
 #include "avdecoder.h"
 #include "../core/apppaths.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QQuickImageProvider>
 
 #ifdef HAVE_FFMPEG
@@ -104,15 +106,33 @@ void PlaybackController::setPlaying(bool on)
 
 bool PlaybackController::open(const QString &fileName)
 {
-#ifdef HAVE_FFMPEG
-    if (m_open) close();
     // 文件名防穿越：只允许纯文件名（与 VideoRecorder::removeRecording 同一白名单思路）
     if (fileName.contains(QLatin1Char('/')) || fileName.contains(QLatin1Char('\\'))
             || fileName.contains(QStringLiteral(".."))) {
         setStatus(QStringLiteral("非法文件名"));
         return false;
     }
-    const QString path = recordingsDir() + QLatin1Char('/') + fileName;
+    return openInternal(recordingsDir() + QLatin1Char('/') + fileName, fileName);
+}
+
+bool PlaybackController::openPath(const QString &absolutePath)
+{
+    // 会话视频在 flights 目录，手动录像在 recordings 目录；两者之外一律拒绝
+    const QString f = QDir::cleanPath(absolutePath);
+    const QString flightsRoot = QDir::cleanPath(AppPaths::flightsDir());
+    const QString recRoot = QDir::cleanPath(recordingsDir());
+    if (!f.startsWith(flightsRoot + QLatin1Char('/'))
+            && !f.startsWith(recRoot + QLatin1Char('/'))) {
+        setStatus(QStringLiteral("非法视频路径"));
+        return false;
+    }
+    return openInternal(f, QFileInfo(f).fileName());
+}
+
+bool PlaybackController::openInternal(const QString &path, const QString &displayName)
+{
+#ifdef HAVE_FFMPEG
+    if (m_open) close();
     // 显式 mpegts demuxer：录像都是本应用产的 TS（小文件走自动探测会
     // 被低分误判成 mpeg 格式，读出 0 流——实测）
     const AVInputFormat *tsFmt = av_find_input_format("mpegts");
@@ -155,7 +175,7 @@ bool PlaybackController::open(const QString &fileName)
     m_fmt = fmt;
     m_videoStream = videoStream;
     m_open = true;
-    m_fileName = fileName;
+    m_fileName = displayName;
     // duration（time_base → ms；TS 的 duration 可能为估算值，够进度条用）
     m_durationMs = fmt->duration > 0
         ? int(fmt->duration * 1000 / AV_TIME_BASE) : 0;
@@ -168,10 +188,11 @@ bool PlaybackController::open(const QString &fileName)
     emit positionChanged();
     // 打开即预读首帧（暂停态显示首帧画面，而不是黑窗）
     pumpFrame();
-    setStatus(QStringLiteral("已打开 %1").arg(fileName));
+    setStatus(QStringLiteral("已打开 %1").arg(displayName));
     return true;
 #else
-    Q_UNUSED(fileName)
+    Q_UNUSED(path)
+    Q_UNUSED(displayName)
     setStatus(QStringLiteral("解码库未启用，无法回放"));
     return false;
 #endif

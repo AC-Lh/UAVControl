@@ -43,6 +43,11 @@ class VideoRecorder : public QObject
     // 录像容量预算（MB，2026-11-06 设置页可配）：每次起录前按它清理最旧
     // 录像，避免长航时录制把现场磁盘吃满。默认 2048（沿用原硬编码）。
     Q_PROPERTY(int budgetMb READ budgetMb WRITE setBudgetMb NOTIFY budgetChanged)
+    // 录像内容墙钟锚点（Unix 微秒，阶段③）：wallStartUs = 首个视频数据写入
+    // 时刻、wallEndUs = 停录时刻。用于与 tlog 时间轴做亚秒级对齐匹配。
+    // 0 = 尚未写数据/未知（旧录像无 sidecar 时为 0）。
+    Q_PROPERTY(qint64 wallStartUs READ wallStartUs NOTIFY stateChanged)
+    Q_PROPERTY(qint64 wallEndUs READ wallEndUs NOTIFY stateChanged)
 
 public:
     // 码流类型（onFrame 的 codec 参数；决定 mux 模式是否等待关键帧）
@@ -57,10 +62,18 @@ public:
     QString filePath() const { return m_filePath; }
     QString statusText() const { return m_statusText; }
     int elapsedSec() const;
+    qint64 wallStartUs() const { return m_wallStartUs; }
+    qint64 wallEndUs() const { return m_wallEndUs; }
     int budgetMb() const { return m_budgetMb; }
     // 夹紧到现场可用范围（64 MB ~ 32 GB）：0/负值/超大值一律归位，
     // 不让一个坏设置变成"每次起录清空全部录像"或"永不清理"。
     void setBudgetMb(int mb);
+
+    // 会话输出目录（2026-12-14 一次飞行一个文件夹）：设置后录像写进
+    // <dir>/video.ts，与 data.tlog 同目录。空 = 沿用 recordings 目录 +
+    // rec_ 时间戳命名（原手动录制行为不变）。
+    void setOutputDir(const QString &dir) { m_outputDir = dir; }
+    QString outputDir() const { return m_outputDir; }
 
     // 开始录制（无参：编码类型由首帧携带）。重复 start 幂等返回 true。
     Q_INVOKABLE bool start();
@@ -96,6 +109,9 @@ signals:
 private:
     void setStatus(const QString &text);
     void finishSilently();
+    // 把 wallStartUs/wallEndUs 落 sidecar（<录像>.meta），供回放阶段与
+    // tlog 时间轴做亚秒对齐
+    void writeMetaFile();
     // Annex-B 里是否有关键帧 NAL（H264 type 5；H265 type 19/20）
     static bool annexbHasKeyFrame(const QByteArray &data, bool h265);
 
@@ -117,4 +133,7 @@ private:
     qint64 m_baseTimestamp = -1;       // mux 模式首帧基准（pts 归零）
     qint64 m_bytesWritten = 0;
     int m_budgetMb = 2048;             // 录像容量预算（设置页可配）
+    QString m_outputDir;               // 会话输出目录（空 = recordings 目录）
+    qint64 m_wallStartUs = 0;          // 首个视频数据写入的墙钟（Unix 微秒）
+    qint64 m_wallEndUs = 0;            // 停录墙钟（Unix 微秒）
 };

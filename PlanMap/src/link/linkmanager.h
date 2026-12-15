@@ -103,6 +103,8 @@ public:
 signals:
     // 聚合报文流：VehicleRegistry 与各控制类 ACK 接收的统一入口
     void messageReceived(const mavlink_message_t &msg, MavlinkLink *from);
+    // 聚合下行流：飞行记录器据此把 GCS→飞控 报文与入站合流为双向 tlog
+    void messageSent(const mavlink_message_t &msg, MavlinkLink *from);
     // 任何链路状态/统计变化（QML 重读聚合属性与快照）
     void linkStatesChanged();
     void autoConnectEnabledChanged();
