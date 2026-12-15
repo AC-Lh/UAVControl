@@ -259,3 +259,20 @@ CI 的已知边界（刻意写清楚，避免"CI 绿 = 什么都有"的误解）
    - 发布口径：`pwsh -NoProfile -File tools\gate.ps1 -RequireFFmpeg`
 3. 补齐 FFmpeg 运行期 DLL 的部署（`deploy.ps1`）与检查，消除第 6 节第 4 条缺口。
 4. CI 首次跑通后，把 `windows-2019` 换成团队长期使用的镜像，并把构建耗时与缓存策略记录下来。
+
+## 10. 交接信息（B0 + B1）
+
+- 分支：`trae/agent-2a092007f9a4061d`
+- 提交：
+  - `ffbded5 feat: update workspace` —— 工作区整棵快照（**已含 B0 构建参数化改动**）；
+  - 紧随其后的 `build(B1): 构建门禁 P0-4 ...` —— 本批 B1 改动（守卫 / qmllint / gate / CI / 清理硬编码）。
+- 补丁：仓库根 `b1-build-gate.patch`（`git diff` 生成，在快照提交之上可用 `git apply` 应用；
+  生成后已用 `git apply --check` 校验可应用）。
+- 说明：B0 的改动因基线提交在当前仓库被压缩成快照提交而**没有独立的 patch**，
+  其文件级"改前 / 改后"完整记录在第 2、3 节；接收方若分支上没有 B0，
+  以第 3 节为施工单落一遍，然后跑第 4 节命令即可。
+- 接手后的第一条命令：
+  ```powershell
+  pwsh -NoProfile -File tools\verify-b1.ps1          # 期望 退出码 0
+  pwsh -NoProfile -File tools\gate.ps1               # 期望 B1 门禁通过
+  ```
