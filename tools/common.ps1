@@ -152,12 +152,18 @@ function Read-PlanMapDepReport {
 
     $pattern = 'PLANMAP-DEP\|([A-Za-z0-9_]+)\|(OK|DEGRADED|ERROR)\|(.*?)\s*$'
     $deps = New-Object System.Collections.Generic.List[object]
+    $seen = @{}
     foreach ($line in $Lines) {
         if ($null -eq $line) { continue }
         $m = [regex]::Match([string]$line, $pattern)
         if (-not $m.Success) { continue }
+        $name = $m.Groups[1].Value
+        # Windows 上 qmake 默认 debug_and_release，会把同一个工程评估两遍，
+        # 依赖行因此重复出现；按名字只保留第一条（结论相同，重复只会让汇总变吵）。
+        if ($seen.ContainsKey($name)) { continue }
+        $seen[$name] = $true
         $deps.Add([pscustomobject]@{
-            Name   = $m.Groups[1].Value
+            Name   = $name
             Status = $m.Groups[2].Value
             Detail = $m.Groups[3].Value
         })
@@ -192,7 +198,7 @@ function Write-PlanMapDepSummary {
     $degraded = @($Deps | Where-Object { $_.Status -eq 'DEGRADED' })
     if ($degraded.Count -gt 0) {
         Write-Host ("  注意：{0} 项依赖降级，本次构建的功能集小于完整功能集；" -f $degraded.Count)
-        Write-Host '        测试用例数会随之减少（FFmpeg 缺失时 AvDecoder 由 6 项降到 3 项，全量 -3）。'
+        Write-Host '        测试用例数会随之减少（FFmpeg 缺失时 AvDecoder 6→3、SrtReceiver 4→3，全量 232→228）。'
     }
 }
 

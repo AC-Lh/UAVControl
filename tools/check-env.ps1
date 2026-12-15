@@ -248,7 +248,7 @@ if ($tc) {
                 '本次要求完整功能集（-RequireFFmpeg）：请安装 FFmpeg win64-shared 到 PlanMap\third_party\ffmpeg（见 docs\env-setup.md）。'
         } else {
             Add-Result 'C2' 'FFmpeg（可选，视频解码）' 'WARN' $ff.Detail `
-                '不影响构建与测试，但视频无画面、测试少 3 项（AvDecoder 6 → 3，全量 214 → 211）。需要视频就按 docs\env-setup.md 第 4 节安装。'
+                '不影响构建与测试，但视频无画面、测试少 4 项（AvDecoder 6→3、SrtReceiver 4→3；全量 232→228）。需要视频就按 docs\env-setup.md 第 4 节安装。'
         }
 
         # MAVLink：仓库自带，缺失 = checkout 不完整

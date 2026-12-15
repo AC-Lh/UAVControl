@@ -240,8 +240,11 @@ pwsh -NoProfile -File tools\run-tests.ps1 -Incremental -Class TestVehicleState
 pwsh -NoProfile -File tools\run-tests.ps1 -RequireFFmpeg
 ```
 
-- **用例总数随依赖变化**：FFmpeg 就位时 AvDecoder 6 项、全量 214；缺失时 3 项、全量 211。
+- **用例总数随依赖变化**：FFmpeg 就位时全量 **232** 项（AvDecoder 6、SrtReceiver 4）；
+  缺失时 **228** 项（AvDecoder 3、SrtReceiver 3）——差 4 项。
   每次构建的依赖快照在 `build-tests\build-info.txt`，与 Totals 对不上就是功能集漂移。
+  （本组数字为 2026-12-15 在 Wine + 官方 Windows Qt 5.12.12/MinGW 7.3 下实测，见
+  [docs/validation-report.md](docs/validation-report.md)。）
 
 ### 6.1 构建门禁（B1）
 
@@ -263,13 +266,15 @@ CI 见 `.github/workflows/build-gate.yml`（边界与限制见 [docs/build-basel
   不要直接盯着控制台等输出。
 - **exit code = 失败数**，0 = 全过。
 - `build-tests\` 里是历次验收留下的测试日志证据，**不要清理**。
-- 截至 2026-10-11 全量 15 类全绿，逐类 Totals 合计 214 项（含各类自动的
+- 截至 2026-10-11 的历史基线：全量 15 类、Totals 合计 214 项（含各类自动的
   initTestCase/cleanupTestCase 各 2 项，实际用例 194）：Smoke 4 / MavlinkLink 16 /
   VehicleState 36 / VehicleRegistry 11 / MapQml 13 / FlightControl 24 /
   MissionControl 30 / ParameterControl 23 / TileDownloader 6 / ChartExporter 8 /
   RtspClient 9 / RtpSession 11 / RtpDepacketizer 11 / AvDecoder 6 / VideoController 6。
-  （AvDecoder 按 FFmpeg 就位口径 6 项；二进制缺失时桩口径 3 项，全量相应 -3。）
-  逐类数字以 `-o` 落盘文件的 Totals 行为准（exit code = 失败数）。
+- **2026-12-15 实测（当前口径）**：全量 16 类、**232** 项全绿（新增 TestSrtReceiver；
+  VehicleState 37 / VehicleRegistry 13 / MapQml 23 / RtpDepacketizer 12 / SrtReceiver 4）。
+  缺 FFmpeg 时 228 项（AvDecoder 3、SrtReceiver 3）。逐类数字以 `-o` 落盘文件的 Totals 行为准
+  （exit code = 失败数）；明细见 [docs/validation-report.md](docs/validation-report.md)。
 
 ## 7. 分发给不用编译的人
 

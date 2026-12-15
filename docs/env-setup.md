@@ -26,7 +26,7 @@ pwsh -NoProfile -File tools\gate.ps1
 | MinGW | **7.3.0 64-bit**（Qt 安装器 Tools 组件） | 必需 | 与 Qt 套件同源；`cc1plus` 依赖同目录运行库 DLL |
 | PowerShell | **pwsh 7+** | 必需 | 5.1 会按 GBK 解析 UTF-8 脚本，直接语法报错（不是脚本坏了） |
 | OpenSSL | **1.1.1h 及以上**，基线 **1.1.1w** | 必需（运行时） | 不参与编译，但缺了在线地图全白且无报错；见第 5 节 |
-| FFmpeg | 4.4 / 5.1 的 **win64-shared**（MinGW 版） | 可选 | 缺失 = 视频无画面、测试少 3 项（AvDecoder 6→3，全量 214→211）；`check-env` 标 WARN |
+| FFmpeg | 4.4 / 5.1 的 **win64-shared**（MinGW 版） | 可选 | 缺失 = 视频无画面、测试少 4 项（AvDecoder 6→3、SrtReceiver 4→3；全量 232→228）；`check-env` 标 WARN |
 | MAVLink 头 | ardupilotmega 方言 | 随仓库 | 在 `PlanMap\src\link\mavlink`，不需要单独安装 |
 | Git | 任意近期版本 | 必需 | 拉仓库、看 diff、打 patch |
 
@@ -143,7 +143,7 @@ setx PLANMAP_MINGW_ROOT 'D:\Qt\Tools\mingw730_64'
 | `pwsh -NoProfile -File tools\check-env.ps1 -RequireFFmpeg` | 同上，但 FFmpeg 缺失为 FAIL | 发布口径自检 |
 | `pwsh -NoProfile -File tools\verify-b1.ps1 -SkipBuild -SkipTests` | `结果：PASS=12 FAIL=0` | 退出码 0 |
 | `pwsh -NoProfile -File tools\gate.ps1` | 三行 `PASS`（qmllint / build / tests），`B1 门禁通过` | 退出码 0 |
-| `pwsh -NoProfile -File tools\run-tests.ps1` | `Totals` 落盘、退出码 = 失败数 | 0；FFmpeg 就位 214 项、缺失 211 项 |
+| `pwsh -NoProfile -File tools\run-tests.ps1` | `Totals` 落盘、退出码 = 失败数 | 0；FFmpeg 就位 232 项、缺失 228 项（2026-12-15 实测） |
 
 `check-env.ps1` 的检查项编号速查：
 

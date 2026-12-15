@@ -42,7 +42,7 @@
 
 | 依赖 | 判定位置 | 缺失时行为 | 后果 |
 |---|---|---|---|
-| FFmpeg | `PlanMap.pro` / `tests.pro` 的 `exists(include/libavcodec/avcodec.h)` | 只打印一行 `message`，`HAVE_FFMPEG` 不定义 | 视频只有协议栈没有画面；**测试少 3 项**（AvDecoder 6 → 3，全量 214 → 211）。两个工程判定口径还不一致 |
+| FFmpeg | `PlanMap.pro` / `tests.pro` 的 `exists(include/libavcodec/avcodec.h)` | 只打印一行 `message`，`HAVE_FFMPEG` 不定义 | 视频只有协议栈没有画面；**测试少 4 项**（AvDecoder 6 → 3、SrtReceiver 4 → 3，全量 232 → 228）。两个工程判定口径还不一致 |
 | FFmpeg 半装（有头无库） | 同上 | 判定"有"，照常编译 | 头文件检查通过、链接期才炸（undefined reference），错误信息与依赖无关 |
 | MAVLink 头 | 两个 `.pro` 各自 `exists()` | 主工程降级为"无遥测"，测试工程直接编译失败 | 可能产出一个"能启动但收不到任何车"的地面站 |
 | OpenSSL | **没有构建期判定**，只在 `deploy.ps1` 里校验运行时 | 构建成功，部署可能失败/跳过 | 应用能启动但在线地图全白，且无报错（只有 main.cpp 的 `[SSL]` 日志能看出来） |
@@ -145,9 +145,10 @@ pwsh -NoProfile -File tools\run-tests.ps1
 #    期望：退出码 0（= 失败数）；档案 build-tests\build-info.txt
 ```
 
-基线参考值（FFmpeg 就位口径，来自 README 第 6 节）：全量 15 类、逐类 Totals 合计 **214** 项；
-缺 FFmpeg 时 AvDecoder 3 项，合计 **211** 项。数字落在 `build-tests\build-info.txt` 对应的依赖快照上，
-两者必须自洽。
+实测基线（2026-12-15，Wine + 官方 Windows Qt 5.12.12 / MinGW 7.3，见
+[validation-report.md](validation-report.md)）：全量 **16 类**；FFmpeg 就位时 Totals 合计 **232** 项，
+缺失时 **228** 项（AvDecoder 6 → 3、SrtReceiver 4 → 3）。数字落在 `build-tests\build-info.txt`
+对应的依赖快照上，两者必须自洽。
 
 ## 5. 验证方法（含负向验证）
 
@@ -167,7 +168,7 @@ D:\Qt\5.12.12\mingw73_64\bin\qmake.exe -E <仓库>\PlanMap\tests\tests.pro
 
 | 场景 | 操作 | 期望 |
 |---|---|---|
-| FFmpeg 未安装（降级） | 临时把 `PlanMap\third_party\ffmpeg` 改名 | `warning` 出现 `PLANMAP-DEP\|FFMPEG\|DEGRADED`；构建继续；测试 AvDecoder 3 项、全量 211 |
+| FFmpeg 未安装（降级） | 临时把 `PlanMap\third_party\ffmpeg` 改名 | `warning` 出现 `PLANMAP-DEP\|FFMPEG\|DEGRADED`；构建继续；测试 AvDecoder 3 项、全量 228 |
 | FFmpeg 缺失但要求必备 | 同上，加 `-RequireFFmpeg` | qmake `error()` 退出非 0；`build.ps1` 打印 qmake 日志并以非 0 退出 |
 | FFmpeg 半装 | 只留 `include\`、删掉 `lib\*.dll.a` | `PLANMAP-DEP\|FFMPEG\|ERROR\|incomplete install`，构建立即失败（不再等到链接期） |
 | MAVLink 头缺失 | 临时改名 `src\link\mavlink` | 默认 `ERROR`；加 `PLANMAP_ALLOW_MISSING_MAVLINK=1` 才降级为 `DEGRADED` |
@@ -205,10 +206,10 @@ D:\Qt\5.12.12\mingw73_64\bin\qmake.exe -E <仓库>\PlanMap\tests\tests.pro
 | `tools\verify-b1.ps1` 自身 | **已验证** | 在 Linux + 桩工具链上 A–F 共 15 项断言全 PASS（退出码 0） |
 | CI 工作流 YAML | **已验证（可解析）** | pyyaml 解析通过，7 个步骤；**未在 GitHub 上实跑** |
 | 真实 qmllint 5.12 二进制在本沙箱的运行 | **未验证** | Qt 官方 Linux 包依赖系统 ICU 56，沙箱无该库；Windows 上不受影响 |
-| 真实 Windows/MinGW 编译 | **未验证** | 沙箱为 Linux，缺 Windows 工具链 |
-| QtTest 全量与用例数（214 / 211） | **未验证** | 未构建测试二进制 |
+| 真实 Windows/MinGW 编译 | **已验证（Wine）** | 官方 Windows Qt 5.12.12 mingw73_64 + MinGW 7.3 在 Wine 下 qmake/mingw32-make 成功：应用 39 个编译单元、测试 63 个，产物 PlanMap.exe / planmap_tests.exe；原生 Windows 复跑仍建议（见 validation-report.md） |
+| QtTest 全量与用例数（232 / 228） | **已验证** | Wine + 官方 Windows Qt 5.12.12/MinGW 7.3 真实构建并运行：16 类、232 全绿（FFmpeg 就位）/ 228 全绿（缺失） |
 | `deploy.ps1` 启动自检、OpenSSL 版本校验 | **未验证** | 依赖 Windows 文件版本信息与真实 GUI 进程 |
-| FFmpeg 真实链接（`-lav*`） | **未验证** | 沙箱内用伪 FFmpeg 树验证的是判定逻辑，不是链接结果 |
+| FFmpeg 真实链接（`-lav*`） | **已验证（Wine）** | gyan.dev win64-shared（FFmpeg 9.1）经 dlltool 生成 .dll.a 后链接成功，AvDecoder 6 项全过 |
 
 ## 8. B1 构建门禁（P0-4）
 
@@ -246,7 +247,7 @@ B0 解决的是"同一 commit 能不能复现同一份构建"；B1 解决的是"
 CI 的已知边界（刻意写清楚，避免"CI 绿 = 什么都有"的误解）：
 
 - **不加 `-RequireFFmpeg`**：FFmpeg 二进制不入库，CI 上必然是 FFmpeg 降级口径，
-  测试比本地完整口径少 3 项（AvDecoder 6 → 3）。要 CI 也要求完整功能集，
+  测试比本地完整口径少 4 项（AvDecoder 6 → 3、SrtReceiver 4 → 3）。要 CI 也要求完整功能集，
   需先把 FFmpeg 预置到 `third_party\ffmpeg`（或走缓存/私有包），再给 gate 加 `-RequireFFmpeg`。
 - **不跑 `deploy.ps1`**：它需要 OpenSSL DLL 与 GUI 会话，属目标机验收，不进 CI。
 
