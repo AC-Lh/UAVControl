@@ -1,7 +1,17 @@
 # 第三方依赖放置说明
 
-FFmpeg 与 MAVLink 由 `PlanMap.pro` 自动探测，**缺失时只打印一条 message 并降级编译**，
-不中断构建。OpenSSL 不参与编译，但**运行时必需**，见下。
+FFmpeg 与 MAVLink 由 `PlanMap/planmap_deps.pri` 自动探测（**应用与测试共用同一份规则**）。
+缺失时的行为是**显式**的，不再"只打一行 message 然后静默降级"：
+
+- FFmpeg 未安装 → `PLANMAP-DEP|FFMPEG|DEGRADED` 告警，视频解码关闭，构建继续；
+  加 `PLANMAP_REQUIRE_FFMPEG=1`（或脚本 `-RequireFFmpeg`）则直接失败。
+- FFmpeg 半装（有头无库）→ 直接 `error()`，不再拖到链接期才炸。
+- MAVLink 头缺失 → 默认 `error()`（仓库自带，缺失说明 checkout 不完整）；
+  只编骨架时才用 `PLANMAP_ALLOW_MISSING_MAVLINK=1` 允许降级。
+- 路径可用环境变量覆盖：`PLANMAP_FFMPEG_DIR` / `PLANMAP_MAVLINK_DIR` / `PLANMAP_OPENSSL_DIR`。
+
+每次构建的结论会落盘到 `build-release/build-info.txt` 或 `build-tests/build-info.txt`。
+OpenSSL 不参与编译，但**运行时必需**，见下。
 
 ---
 
@@ -55,8 +65,10 @@ cd D:\UAVControl\tools
 .\build.ps1 -Deploy      # 构建完顺带部署
 ```
 
-- 默认来源（**开发期**）：`D:\BaiduNetdisk\module\ImageViewer`，版本 **1.1.1w**
-  （`libssl-1_1-x64.dll` 708320 B、`libcrypto-1_1-x64.dll` 3491552 B）。
+- 来源优先级：`-OpenSslSource` 参数 > `PLANMAP_OPENSSL_DIR` 环境变量 >
+  仓库内 `third_party/openssl/bin` > 开发期本机副本 `D:\BaiduNetdisk\module\ImageViewer`
+  （版本 **1.1.1w**：`libssl-1_1-x64.dll` 708320 B、`libcrypto-1_1-x64.dll` 3491552 B）。
+  回落到最后一项时会**告警**：它仅供开发解封，不能进发布包。
 - 版本**低于 1.1.1h 会被拒绝**并按 CVE-2022-0778 说明原因；不是 1.1.1w 会告警。
   两个 DLL **先整体校验再统一拷贝**，所以被拒时不会留下"只换了一个"的半成品部署。
 - 脚本会打印两个 DLL 的 **SHA256**，便于纳入发布清单。

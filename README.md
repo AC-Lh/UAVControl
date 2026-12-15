@@ -8,25 +8,32 @@ MAVLink 使用 ardupilotmega 方言（vendored 头文件，随仓库分发），
 
 ## 1. 环境要求
 
-| 依赖 | 版本 | 硬编码路径 | 说明 |
+| 依赖 | 版本 | 默认路径 | 说明 |
 |---|---|---|---|
-| Qt | 5.12.12 mingw73_64 | `D:\Qt\5.12.12\mingw73_64` | 装其他路径必须改脚本（见下） |
+| Qt | 5.12.12 mingw73_64 | `D:\Qt\5.12.12\mingw73_64` | 装在其他位置用 `PLANMAP_QT_ROOT` 或 `-QtRoot` 覆盖（见下） |
 | MinGW | 7.3.0 64-bit | `D:\Qt\Tools\mingw730_64` | Qt 安装器 Tools 组件里勾选 |
 | PowerShell | pwsh 7+ | — | 命令行 `pwsh` 可用即可 |
-| OpenSSL | 1.1.1h 及以上 | 自备 DLL | 见第 2 节 |
+| OpenSSL | 1.1.1h 及以上 | `PlanMap\third_party\openssl\bin` | 见第 2 节 |
 
 注意事项：
 
 - **必须用 pwsh（PowerShell 7）运行所有 .ps1**。脚本是 UTF-8 无 BOM 编码，
   Windows 自带的 PowerShell 5.1 会按 GBK 解析，直接报"语法错误"——这不是脚本坏了。
-- **重装 Qt 必须回到上述两个路径**，build.ps1 / deploy.ps1 / run-tests.ps1 三处脚本
-  硬编码了它们；路径不符时脚本第一道检查就会抛 `缺少工具链目录`。
-  若确需改动路径，三个脚本同步修改。
+- **工具链路径可配置**（不再需要改脚本）：优先级为 `-QtRoot`/`-MingwRoot` 参数 >
+  `PLANMAP_QT_ROOT`/`PLANMAP_MINGW_ROOT` 环境变量 > `QTDIR` > 上表的默认路径。
+  路径不符时脚本会报错并列出所有尝试过的来源（实现在 `tools\common.ps1`）。
+  ```powershell
+  $env:PLANMAP_QT_ROOT    = 'E:\Qt\5.12.12\mingw73_64'
+  $env:PLANMAP_MINGW_ROOT = 'E:\Qt\Tools\mingw730_64'
+  ```
 - **MinGW 的 bin 必须在 PATH 最前**（脚本已自动处理，无需手动）。历史上缺失时的症状是：
   g++ 以"退出码 1 + 零输出"静默失败——cc1plus.exe 依赖同目录运行库 DLL，
   看起来像代码写错，实际是环境问题。
 - `build-*` 目录（build-release、build-tests 等）被 .gitignore 排除，**仓库里没有现成 exe**，
   所有人拉取代码后必须自己构建（见第 3 节）。
+- **依赖可选性有明文规则**：FFmpeg / OpenSSL / MAVLink / QtSerialPort 缺失时不再"悄悄降级"，
+  构建会打印依赖状态表并落盘 `build-info.txt`；完整规则见
+  [docs/build-baseline.md](docs/build-baseline.md)（B0 基线 / B1 门禁）。
 
 ## 2. OpenSSL 准备
 
@@ -39,10 +46,12 @@ MAVLink 使用 ardupilotmega 方言（vendored 头文件，随仓库分发），
 - **两个 DLL 必须同版本配对**，混用属未定义行为；脚本会先整体校验再统一拷贝，
   避免留下"只换了一个"的半成品。
 - 建议把可信来源的 DLL 放入 `PlanMap\third_party\openssl\bin\`（该目录有占位说明），
-  部署时显式指定来源：
+  `deploy.ps1` 会自动优先从这里取；也可显式指定来源：
   ```powershell
   pwsh -NoProfile -File tools\deploy.ps1 -OpenSslSource PlanMap\third_party\openssl\bin
   ```
+  来源优先级：`-OpenSslSource` > `PLANMAP_OPENSSL_DIR` > 仓库内 `third_party\openssl\bin`
+  > 开发期本机副本（会告警）。都没有时直接报错，不会静默跳过。
 - **对外发布前必须换成可信来源的 DLL，并记录版本号 + SHA256**。
   开发期若从本机第三方应用里临时取用，仅限解封自用。
 
@@ -60,6 +69,9 @@ pwsh -NoProfile -File tools\build.ps1 -Deploy
 结束时窗口短暂闪出属正常，那是自检，不是程序自己启动了。
 
 产物：`build-release\release\PlanMap.exe`。
+构建结束会打印"依赖状态"表（FFmpeg / MAVLink / OpenSSL / QtSerialPort 各一行），
+并落盘 `build-release\build-info.txt` —— 同一 commit 重建时比对这份文件即可确认功能集没有漂移。
+细节与门禁口径（`-RequireFFmpeg`）见 [docs/build-baseline.md](docs/build-baseline.md)。
 
 ### 3.2 build.ps1 参数与陷阱
 
@@ -71,6 +83,8 @@ pwsh -NoProfile -File tools\build.ps1 -Deploy
 | `-Clean` | 只删构建产物（*.o / moc / exe / Makefile） | **保留已部署运行时**，可放心用 |
 | `-Purge` | 整目录删除 `build-release\` | **会连部署一起删掉**，必须显式加 `-Force` 才执行；删后必须重新 deploy.ps1，否则程序无法启动 |
 | `-Jobs N` | 并行编译数 | 默认取 CPU 核数 |
+| `-QtRoot` / `-MingwRoot` | 覆盖工具链位置 | 也可用 `PLANMAP_QT_ROOT` / `PLANMAP_MINGW_ROOT` 环境变量 |
+| `-RequireFFmpeg` | 门禁口径：FFmpeg 缺失即失败 | 用于 B1 门禁，避免"降级构建也算通过" |
 
 关键教训（脚本注释里也写了）：`build-release\<config>\` 同时是 windeployqt 的部署目录，
 里面是 Qt 运行时 DLL、QML 插件目录（platforms\、QtQuick\ …）、opengl32sw.dll 和 OpenSSL。
@@ -218,7 +232,13 @@ pwsh -NoProfile -File tools\run-tests.ps1 -Incremental
 
 # 单个测试类
 pwsh -NoProfile -File tools\run-tests.ps1 -Incremental -Class TestVehicleState
+
+# 门禁口径：功能集必须完整（缺 FFmpeg 直接失败，而不是少跑 3 项还算全绿）
+pwsh -NoProfile -File tools\run-tests.ps1 -RequireFFmpeg
 ```
+
+- **用例总数随依赖变化**：FFmpeg 就位时 AvDecoder 6 项、全量 214；缺失时 3 项、全量 211。
+  每次构建的依赖快照在 `build-tests\build-info.txt`，与 Totals 对不上就是功能集漂移。
 
 - **本环境下 QtTest 的 stdout 会被吞**，脚本统一用 `-o <file>,txt` 把结果落盘再读，
   不要直接盯着控制台等输出。
@@ -287,11 +307,14 @@ PlanMap/            应用源码（.pro 工程：QML 界面 + MAVLink 链路 + �
   tests/            QtTest 单元测试
   third_party/      vendored 依赖（含 OpenSSL DLL 占位说明）
 tools/
-  build.ps1         构建脚本
+  build.ps1         构建脚本（依赖状态表 + build-info.txt）
+  common.ps1        构建脚本共享工具（工具链解析 / 依赖报告解析）
   deploy.ps1        运行时部署 + 启动自检
   run-tests.ps1     测试脚本
   start-planmap-sitl.bat   带控制开关启动
   sync-mavlink-headers.ps1  MAVLink 头文件同步
   udp_probe.py      UDP/MAVLink 链路诊断
   sim/              VM 内 SITL 仿真脚本与验收证据
+docs/
+  build-baseline.md 构建基线（B0）与构建门禁（B1）基础：环境、步骤、已知限制、验证方法
 ```

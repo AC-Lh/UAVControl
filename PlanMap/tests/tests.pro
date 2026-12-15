@@ -17,16 +17,13 @@ INCLUDEPATH += $$PWD/../src/map
 INCLUDEPATH += $$PWD/../src/link/mavlink
 INCLUDEPATH += $$PWD/../src/video
 
-# FFmpeg —— 与 PlanMap.pro 同款探测；缺失时 AvDecoder 走桩分支，
-# 解码用例自动 QSKIP，协议栈用例照常执行。
-FFMPEG_DIR = $$PWD/../third_party/ffmpeg
-exists($$FFMPEG_DIR/include/libavcodec/avcodec.h) {
-    DEFINES     += HAVE_FFMPEG
-    INCLUDEPATH += $$FFMPEG_DIR/include
-    LIBS        += -L$$FFMPEG_DIR/lib -lavformat -lavcodec -lavutil -lswscale
-} else {
-    message("FFmpeg not found in tests -- decoder cases will skip")
-}
+# FFmpeg / MAVLink / OpenSSL —— 与 PlanMap.pro 共用同一份探测（planmap_deps.pri）。
+# 改造前这里各抄一份规则，已经漂移过一次：应用链 5 个 FFmpeg 库、测试链 4 个，
+# 且 MAVLink 头缺失时测试只是"编译不过"，没有任何一处说明是缺依赖。
+# 测试链路沿用历史口径（不链 swresample：测试代码没有用到）。
+PLANMAP_ROOT = $$clean_path($$PWD/..)
+PLANMAP_FFMPEG_LIBS = avformat avcodec avutil swscale
+include($$PWD/../planmap_deps.pri)
 
 HEADERS += \
     tst_smoke.h \

@@ -67,6 +67,7 @@ docs\            设计规格与可视化指南
 ## 5. 工程约定
 
 - **单一真相**：设置类持久化唯一归 main.qml 的 appSettings（经 store 属性注入子页面）；图传预设 videoPresetsJson、每机视频记忆 fleetVideoJson 均以 JSON 字符串存 QSettings，损坏回默认。
+- **构建配置单一真相**（B0，2026-12-15）：可选依赖探测唯一归 `PlanMap\planmap_deps.pri`（应用与 tests 工程共用，输出 `PLANMAP-DEP|名字|OK/DEGRADED/ERROR|细节` 行）；工具链路径解析唯一归 `tools\common.ps1`（`-QtRoot`/`-MingwRoot` > `PLANMAP_QT_ROOT`/`PLANMAP_MINGW_ROOT` > `QTDIR` > `D:\Qt` 默认）。**禁止再往 .pro 里写新的 exists() 备份探测、禁止在脚本里写死 Qt 路径**；构建结论落盘 `build-info.txt`，规则与验证方法见 [docs/build-baseline.md](docs/build-baseline.md)。
 - **契约测试模式**：tests\tst_mapqml.cpp 用"读 qrc 源码文本 + 断言关键行"锚定 UI 行为与动效预算。改 UI 结构时同步更新契约断言（含缩进敏感的断言）。
 - **新增 QML 组件**必须同步登记 `qml\components\qmldir` 与 `qml.qrc`，然后**重跑 qmake**（Makefile 的 qrc 文件清单有缓存）。
 - **qrc 内嵌 QML 改动后必须重建测试二进制**再跑测试，否则跑的是旧嵌入版本（假绿）。run-tests.ps1 默认全新构建即为此；全新构建会清掉手动拷入的 ffmpeg DLL，需从 `PlanMap\third_party\ffmpeg\bin` 重拷 7 个 DLL 到 `build-tests\release`。

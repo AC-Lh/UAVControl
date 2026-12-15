@@ -15,7 +15,13 @@
 
     OpenSSL 版本要求：**>= 1.1.1h**。更早的补丁版缺 CVE-2022-0778 等修复，
     而我们是拿 TLS 拉远程瓦片的，正落在攻击面上；1.1.1w 是 1.1.1 的最终版。
-    默认来源是本机已知可用的开发期副本；**发布版本必须换成可信来源并记录版本与 SHA256**。
+    来源按以下优先级确定（-OpenSslSource 显式指定最优先）：
+      1) -OpenSslSource 参数
+      2) 环境变量 PLANMAP_OPENSSL_DIR
+      3) 仓库内 PlanMap\third_party\openssl\bin（推荐：版本可控、随仓库分发）
+      4) 开发期本机副本 D:\BaiduNetdisk\module\ImageViewer（**仅开发解封**，会告警）
+    前三个都没有时直接报错，并说明该放哪两个 DLL —— 不猜、不静默跳过。
+    **发布版本必须用可信来源并记录版本与 SHA256**。
 
 .EXAMPLE
     .\deploy.ps1
@@ -26,18 +32,21 @@
 [CmdletBinding()]
 param(
     [ValidateSet('release', 'debug')][string]$Config = 'release',
-    [string]$OpenSslSource = 'D:\BaiduNetdisk\module\ImageViewer',
-    [switch]$SkipLaunchCheck
+    [string]$OpenSslSource = '',
+    [switch]$SkipLaunchCheck,
+    [string]$QtRoot = '',
+    [string]$MingwRoot = ''
 )
 
 $ErrorActionPreference = 'Stop'
 
-$QtBin    = 'D:\Qt\5.12.12\mingw73_64\bin'
-$MingwBin = 'D:\Qt\Tools\mingw730_64\bin'
-foreach ($p in @($MingwBin, $QtBin)) {
-    if (-not (Test-Path -LiteralPath $p)) { throw "缺少工具链目录：$p" }
-}
-$env:PATH = "$MingwBin;$QtBin;$env:PATH"
+. (Join-Path $PSScriptRoot 'common.ps1')
+
+$toolchain = Resolve-PlanMapToolchain -QtRoot $QtRoot -MingwRoot $MingwRoot
+Use-PlanMapToolchain -Toolchain $toolchain
+$QtBin    = $toolchain.QtBin
+Write-Host "工具链：Qt=$($toolchain.QtRoot)"
+Write-Host "        MinGW=$($toolchain.MingwRoot)"
 
 $root   = Split-Path -Parent $PSScriptRoot
 $sub    = if ($Config -eq 'debug') { 'debug' } else { 'release' }
@@ -54,6 +63,31 @@ Write-Host "[1/3] windeployqt（$Config）"
 if ($LASTEXITCODE -ne 0) { throw "windeployqt 失败（退出码 $LASTEXITCODE）" }
 
 # ---- 2/3 OpenSSL（windeployqt 不负责拷贝）----
+# 来源解析：显式参数 > 环境变量 > 仓库内 third_party\openssl\bin > 开发期本机副本。
+# 前三个都没有时才回落到开发期副本，并且**明确告警**：那是解封自用，不能进发布包。
+if (-not $OpenSslSource) {
+    if ($env:PLANMAP_OPENSSL_DIR) {
+        $OpenSslSource = $env:PLANMAP_OPENSSL_DIR
+    } else {
+        $repoOpenSsl = Join-Path $root 'PlanMap\third_party\openssl\bin'
+        if (Test-Path -LiteralPath (Join-Path $repoOpenSsl 'libssl-1_1-x64.dll')) {
+            $OpenSslSource = $repoOpenSsl
+        } elseif (Test-Path -LiteralPath 'D:\BaiduNetdisk\module\ImageViewer') {
+            $OpenSslSource = 'D:\BaiduNetdisk\module\ImageViewer'
+            Write-Warning ("OpenSSL 来源回落到开发期本机副本 $OpenSslSource：" +
+                           "仅供开发解封，发布前必须换成可信来源并把版本 + SHA256 记入发布清单。")
+        } else {
+            throw @"
+没有找到 OpenSSL 1.1.1 的 libssl-1_1-x64.dll / libcrypto-1_1-x64.dll。
+把它们放进 PlanMap\third_party\openssl\bin\（推荐，随仓库分发），或用以下任一方式指定目录：
+  · 参数：     -OpenSslSource <目录>
+  · 环境变量： PLANMAP_OPENSSL_DIR=<目录>
+缺这两个 DLL 时构建仍然成功，但应用一启动在线地图就全白（TLS 不可用）。
+"@
+        }
+    }
+}
+
 Write-Host "[2/3] 拷贝 OpenSSL 1.1.1（来源：$OpenSslSource）"
 $pair = @('libssl-1_1-x64.dll', 'libcrypto-1_1-x64.dll')
 

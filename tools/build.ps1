@@ -7,6 +7,15 @@
     MinGW 的 cc1plus.exe 依赖同目录下的运行库 DLL，缺了它 g++ 会以
     "退出码 1 + 零输出" 的方式静默失败，看起来像代码有错，实际是环境问题。
 
+    工具链路径不再硬编码：优先取 -QtRoot / -MingwRoot 参数，其次
+    PLANMAP_QT_ROOT / PLANMAP_MINGW_ROOT / QTDIR 环境变量，最后才回落到
+    历史默认 D:\Qt\...（详见 tools/common.ps1 的注释）。
+
+    依赖（FFmpeg / MAVLink / OpenSSL / QtSerialPort）的探测结论由
+    PlanMap/planmap_deps.pri 统一给出，构建时打印成"依赖状态"表，
+    并落盘到 build-release\build-info.txt —— 这是 B0 基线证据：
+    同一 commit 换机器重建，比对这一份文件即可发现功能集是否漂移。
+
     ⚠ -Clean 只删除**构建产物**，绝不动已部署的运行时。
     build-release\<config>\ 同时是 windeployqt 的部署目录：里面有 Qt 运行时 DLL、
     QML 插件目录（platforms\、QtQuick\ …）、opengl32sw.dll 与两个手工拷入的 OpenSSL DLL。
@@ -20,6 +29,8 @@
     .\build.ps1 -Deploy            # 构建后顺带部署（windeployqt + OpenSSL）
     .\build.ps1 -Config debug
     .\build.ps1 -Purge -Force      # 连部署一起清空（之后必须重新 deploy.ps1）
+    .\build.ps1 -QtRoot 'E:\Qt\5.12.12\mingw73_64' -MingwRoot 'E:\Qt\Tools\mingw730_64'
+    .\build.ps1 -RequireFFmpeg     # 门禁口径：FFmpeg 缺失即失败，而不是降级
 #>
 [CmdletBinding()]
 param(
@@ -28,17 +39,20 @@ param(
     [switch]$Purge,
     [switch]$Force,
     [switch]$Deploy,
-    [int]$Jobs = 0
+    [int]$Jobs = 0,
+    [string]$QtRoot = '',
+    [string]$MingwRoot = '',
+    [switch]$RequireFFmpeg
 )
 
 $ErrorActionPreference = 'Stop'
 
-$QtBin    = 'D:\Qt\5.12.12\mingw73_64\bin'
-$MingwBin = 'D:\Qt\Tools\mingw730_64\bin'
-foreach ($p in @($MingwBin, $QtBin)) {
-    if (-not (Test-Path -LiteralPath $p)) { throw "缺少工具链目录：$p" }
-}
-$env:PATH = "$MingwBin;$QtBin;$env:PATH"
+. (Join-Path $PSScriptRoot 'common.ps1')
+
+$toolchain = Resolve-PlanMapToolchain -QtRoot $QtRoot -MingwRoot $MingwRoot
+Use-PlanMapToolchain -Toolchain $toolchain
+Write-Host "工具链：Qt=$($toolchain.QtRoot)"
+Write-Host "        MinGW=$($toolchain.MingwRoot)"
 
 $root    = Split-Path -Parent $PSScriptRoot
 $projDir = Join-Path $root 'PlanMap'
@@ -66,7 +80,8 @@ if ($Purge) {
 # ---- -Clean：只删构建产物，保留已部署运行时 ----
 if ($Clean -and (Test-Path -LiteralPath $build)) {
     $patterns = @('*.o', 'moc_*.cpp', 'moc_*.o', 'qrc_*.cpp', 'qrc_*.o', '*_res.o',
-                  '*.exe', 'Makefile', 'Makefile.Debug', 'Makefile.Release', '.qmake.stash')
+                  '*.exe', 'Makefile', 'Makefile.Debug', 'Makefile.Release', '.qmake.stash',
+                  'qmake.log', 'build-info.txt')
     $removed = 0
     foreach ($pat in $patterns) {
         Get-ChildItem -LiteralPath $build -Recurse -Force -File -Filter $pat -ErrorAction SilentlyContinue |
@@ -87,15 +102,32 @@ if ($Jobs -le 0) { $Jobs = [Environment]::ProcessorCount }
 Push-Location $build
 try {
     Write-Host "[1/2] qmake（$Config）"
-    & qmake.exe (Join-Path $projDir 'PlanMap.pro') "CONFIG+=$Config"
-    if ($LASTEXITCODE -ne 0) { throw "qmake 失败（退出码 $LASTEXITCODE）" }
+    $qmake = Invoke-PlanMapQmake -Toolchain $toolchain `
+                                 -ProFile (Join-Path $projDir 'PlanMap.pro') `
+                                 -WorkDir $build `
+                                 -ExtraArgs @("CONFIG+=$Config") `
+                                 -RequireFFmpeg:$RequireFFmpeg
+    if ($qmake.ExitCode -ne 0) {
+        # qmake 失败时把完整输出打出来：依赖 ERROR 行（PLANMAP-DEP|...）就在这里，
+        # 藏起来的话用户只看到一个退出码。
+        $qmake.Output | ForEach-Object { Write-Host "      $_" }
+        throw "qmake 失败（退出码 $($qmake.ExitCode)），完整日志：$($qmake.LogPath)"
+    }
+
+    $infoPath = Join-Path $build 'build-info.txt'
+    Write-PlanMapBuildInfo -Path $infoPath -Toolchain $toolchain `
+                           -ProFile 'PlanMap/PlanMap.pro' -Config $Config -Deps $qmake.Deps
 
     Write-Host "[2/2] mingw32-make -j$Jobs"
-    & mingw32-make.exe "-j$Jobs"
+    & $toolchain.Make "-j$Jobs"
     if ($LASTEXITCODE -ne 0) { throw "构建失败（退出码 $LASTEXITCODE）" }
 } finally {
     Pop-Location
 }
+
+Write-Host ""
+Write-PlanMapDepSummary -Deps $qmake.Deps
+Write-Host "依赖快照：$infoPath（本次构建的功能集以此为准）"
 
 # 产物目录随配置变化：CONFIG+=debug 时 qmake 把 OBJECTS_DIR 与 DESTDIR 设为 debug\
 $exe = Join-Path $build "$sub\PlanMap.exe"
@@ -104,7 +136,10 @@ Write-Host ""
 Write-Host "构建成功：$exe"
 
 if ($Deploy) {
-    & (Join-Path $PSScriptRoot 'deploy.ps1') -Config $Config
+    # 把已解析出的工具链显式传下去：否则 deploy.ps1 会各自再解析一次，
+    # 用户用 -QtRoot 指定了非默认 Qt 时两边会指向不同的 Qt。
+    & (Join-Path $PSScriptRoot 'deploy.ps1') -Config $Config `
+        -QtRoot $toolchain.QtRoot -MingwRoot $toolchain.MingwRoot
     if ($LASTEXITCODE -ne 0) { throw "deploy.ps1 失败（退出码 $LASTEXITCODE）" }
 } elseif (-not (Test-Path -LiteralPath (Join-Path $build "$sub\Qt5Core.dll"))) {
     Write-Host ""

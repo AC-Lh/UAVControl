@@ -12,6 +12,13 @@
     （已实测）。本项目全新构建仅约 11 秒，不值得为省几秒冒这个风险。
     需要复用目标文件时用 -Incremental。
 
+    工具链路径不再硬编码（见 tools/common.ps1）：-QtRoot / -MingwRoot 参数 >
+    PLANMAP_QT_ROOT / PLANMAP_MINGW_ROOT / QTDIR > 历史默认 D:\Qt\...。
+
+    用例总数随依赖变化（缺 FFmpeg 时 AvDecoder 6 → 3，全量 -3）。build-tests\build-info.txt
+    记录本次的依赖快照；要断言"测的必须是完整功能集"，加 -RequireFFmpeg ——
+    缺 FFmpeg 时 qmake 直接报错，而不是悄悄少跑 3 项。
+
     不要用 QtTest 的位置参数挑类：多类可执行文件里，第一个不拥有该函数名的类会
     直接终止进程。请用 -Class / -Function。
 
@@ -20,12 +27,16 @@
     .\run-tests.ps1 -Class TestSmoke
     .\run-tests.ps1 -Class TestSmoke -Function heartbeatRoundTrips
     .\run-tests.ps1 -Incremental
+    .\run-tests.ps1 -RequireFFmpeg      # 门禁口径：功能集必须完整
 #>
 [CmdletBinding()]
 param(
     [string]$Class = '',
     [string]$Function = '',
-    [switch]$Incremental
+    [switch]$Incremental,
+    [string]$QtRoot = '',
+    [string]$MingwRoot = '',
+    [switch]$RequireFFmpeg
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,12 +45,12 @@ if ($Function -and -not $Class) {
     throw "-Function 必须与 -Class 同时使用：QtTest 的位置过滤在多类可执行文件里会终止进程。"
 }
 
-$QtBin    = 'D:\Qt\5.12.12\mingw73_64\bin'
-$MingwBin = 'D:\Qt\Tools\mingw730_64\bin'
-foreach ($p in @($MingwBin, $QtBin)) {
-    if (-not (Test-Path -LiteralPath $p)) { throw "缺少工具链目录：$p" }
-}
-$env:PATH = "$MingwBin;$QtBin;$env:PATH"
+. (Join-Path $PSScriptRoot 'common.ps1')
+
+$toolchain = Resolve-PlanMapToolchain -QtRoot $QtRoot -MingwRoot $MingwRoot
+Use-PlanMapToolchain -Toolchain $toolchain
+Write-Host "工具链：Qt=$($toolchain.QtRoot)"
+Write-Host "        MinGW=$($toolchain.MingwRoot)"
 
 $root  = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $root 'build-tests'
@@ -53,14 +64,28 @@ New-Item -ItemType Directory -Force -Path $build | Out-Null
 
 Push-Location $build
 try {
-    & qmake.exe (Join-Path $root 'PlanMap\tests\tests.pro')
-    if ($LASTEXITCODE -ne 0) { throw "qmake 失败（退出码 $LASTEXITCODE）" }
+    $qmake = Invoke-PlanMapQmake -Toolchain $toolchain `
+                                 -ProFile (Join-Path $root 'PlanMap\tests\tests.pro') `
+                                 -WorkDir $build `
+                                 -RequireFFmpeg:$RequireFFmpeg
+    if ($qmake.ExitCode -ne 0) {
+        $qmake.Output | ForEach-Object { Write-Host "      $_" }
+        throw "qmake 失败（退出码 $($qmake.ExitCode)），完整日志：$($qmake.LogPath)"
+    }
 
-    & mingw32-make.exe "-j$([Environment]::ProcessorCount)"
+    $infoPath = Join-Path $build 'build-info.txt'
+    Write-PlanMapBuildInfo -Path $infoPath -Toolchain $toolchain `
+                           -ProFile 'PlanMap/tests/tests.pro' -Config 'tests' -Deps $qmake.Deps
+
+    & $toolchain.Make "-j$([Environment]::ProcessorCount)"
     if ($LASTEXITCODE -ne 0) { throw "测试构建失败（退出码 $LASTEXITCODE）" }
 } finally {
     Pop-Location
 }
+
+Write-Host ""
+Write-PlanMapDepSummary -Deps $qmake.Deps
+Write-Host "依赖快照：$infoPath"
 
 $exe = Join-Path $build 'release\planmap_tests.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw "找不到测试可执行文件：$exe" }

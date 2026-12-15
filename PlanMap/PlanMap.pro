@@ -15,11 +15,14 @@ QT += positioning      # QGeoCoordinate 大圆距离/方位角
 # 注：Qt 5.12 官方二进制包里 serialport 属于基础包（QtPositioning 的 serialnmea 插件依赖它），
 # 因此不会出现在 "Additional Libraries" 列表里 —— 装了基础的 MinGW 64-bit 包就应该有了。
 # 这里用 qtHaveModule 探测，装完由编译器给出结论，不必事先猜。
+# 这是 Qt 安装内容而非项目依赖，故不用 error()：换了 Qt 精简安装也能出包，
+# 但必须在报告里留下痕迹（否则"串口支持"这种能力无从比对）。
 qtHaveModule(serialport) {
     QT += serialport
     DEFINES += HAVE_SERIALPORT
+    message("PLANMAP-DEP|SERIALPORT|OK|qt-module-present")
 } else {
-    message("QtSerialPort unavailable -- serial MAVLink link disabled; UDP link unaffected")
+    warning("PLANMAP-DEP|SERIALPORT|DEGRADED|QtSerialPort missing in this Qt install -- serial MAVLink link OFF, UDP link unaffected")
 }
 
 TARGET   = PlanMap
@@ -28,33 +31,16 @@ CONFIG  += c++14
 DEFINES += QT_DEPRECATED_WARNINGS
 
 #-------------------------------------------------
-# 第三方依赖：缺失时自动降级，保证骨架始终可编译
+# 第三方依赖探测：单一真相在 planmap_deps.pri（tests/tests.pro 共用）
+# 缺失时的规则（OK / DEGRADED / ERROR）见该文件头注释：
+#   · FFmpeg 未安装         → DEGRADED（视频解码关闭），PLANMAP_REQUIRE_FFMPEG=1 可转致命
+#   · FFmpeg 半装（有头无库）→ ERROR（否则要到链接期才炸）
+#   · MAVLink 头缺失        → ERROR（仓库自带，缺失=checkout 不完整）
+#   · OpenSSL DLL 未备      → DEGRADED（只影响运行时在线地图）
+# 每行结论都会以 `PLANMAP-DEP|名字|状态|细节` 打印，由脚本落盘成 build-info.txt。
 #-------------------------------------------------
-THIRD_PARTY = $$PWD/third_party
-
-# FFmpeg —— M5 视频解码需要。
-# 放置 MinGW 版共享库（ffmpeg-*-win64-shared）到：
-#   third_party/ffmpeg/include/  (libavcodec/avcodec.h 等)
-#   third_party/ffmpeg/lib/      (libavcodec.dll.a 等)
-#   third_party/ffmpeg/bin/      (avcodec-*.dll 等，运行时需拷到 exe 旁)
-FFMPEG_DIR = $$THIRD_PARTY/ffmpeg
-exists($$FFMPEG_DIR/include/libavcodec/avcodec.h) {
-    DEFINES     += HAVE_FFMPEG
-    INCLUDEPATH += $$FFMPEG_DIR/include
-    LIBS        += -L$$FFMPEG_DIR/lib -lavcodec -lavformat -lavutil -lswscale -lswresample
-} else {
-    message("FFmpeg not found at $$FFMPEG_DIR -- video decoding disabled (M5)")
-}
-
-# MAVLink —— header-only C，用 mavgen 从官方 common.xml 生成后放入
-#   src/link/mavlink/common/mavlink.h
-MAVLINK_DIR = $$PWD/src/link/mavlink
-exists($$MAVLINK_DIR/common/mavlink.h) {
-    DEFINES     += HAVE_MAVLINK
-    INCLUDEPATH += $$MAVLINK_DIR
-} else {
-    message("MAVLink headers not found in $$MAVLINK_DIR -- telemetry disabled (M3)")
-}
+PLANMAP_ROOT = $$PWD
+include($$PWD/planmap_deps.pri)
 
 INCLUDEPATH += $$PWD/src
 
