@@ -1,0 +1,903 @@
+diff --git a/.github/workflows/build-gate.yml b/.github/workflows/build-gate.yml
+new file mode 100644
+index 0000000..54629ae
+--- /dev/null
++++ b/.github/workflows/build-gate.yml
+@@ -0,0 +1,80 @@
++# PlanMap 构建门禁（B1）
++#
++# 目的：让"同一 commit 必须同一功能集、同一结论"可以被机器判定，而不是靠人跑一遍再口头确认。
++# 门禁内容与本地完全一致（都走 tools\gate.ps1），避免 CI 与本地两套口径。
++#
++# 已知边界（与 docs/build-baseline.md 第 6 节一致）：
++#   · FFmpeg / OpenSSL 二进制不入库，CI 上必然处于"FFmpeg 降级"口径：
++#     因此这里**不加** -RequireFFmpeg，测试用例数会比本地完整口径少 3 项（AvDecoder 6 → 3）。
++#     想让 CI 也要求完整功能集，需要先把 FFmpeg 预置到 third_party\ffmpeg（或用缓存/私有包），
++#     然后给 gate.ps1 加 -RequireFFmpeg。
++#   · deploy.ps1（windeployqt + OpenSSL + 启动自检）不在 CI 范围内：它需要 GUI 会话与 OpenSSL DLL。
++name: build-gate
++
++on:
++  push:
++    branches:
++      - feature/draw-control-refactor
++  pull_request:
++  workflow_dispatch:
++
++concurrency:
++  group: build-gate-${{ github.ref }}
++  cancel-in-progress: true
++
++jobs:
++  gate:
++    # 沿用 Qt 5.12 时代的 Windows 镜像；换 windows-latest 前先在本地过一遍 B1 门禁
++    runs-on: windows-2019
++    timeout-minutes: 40
++
++    steps:
++      - name: 检出代码
++        uses: actions/checkout@v4
++
++      - name: 安装 Qt 5.12.12（win64_mingw73）与 MinGW 7.3
++        uses: jurplel/install-qt-action@v4
++        with:
++          version: '5.12.12'
++          arch: win64_mingw73
++          tools: 'tools_mingw,7.3.0-1'
++          cache: true
++
++      - name: 导出工具链路径
++        shell: pwsh
++        run: |
++          # install-qt-action 会设置 QT_ROOT_DIR（= ...\5.12.12\mingw73_64）
++          "PLANMAP_QT_ROOT=$env:QT_ROOT_DIR" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
++          # Qt 安装器默认布局：<QtBase>\5.12.12\mingw73_64 与 <QtBase>\Tools\mingw730_64 同级
++          $mingw = Join-Path (Join-Path (Split-Path -Parent (Split-Path -Parent $env:QT_ROOT_DIR)) 'Tools') 'mingw730_64'
++          "PLANMAP_MINGW_ROOT=$mingw" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
++          Write-Host "PLANMAP_QT_ROOT=$env:QT_ROOT_DIR"
++          Write-Host "PLANMAP_MINGW_ROOT=$mingw"
++
++      - name: 环境自检（工具链可解析）
++        shell: pwsh
++        run: |
++          pwsh -NoProfile -Command ". .\tools\common.ps1; `$tc = Resolve-PlanMapToolchain; Write-Host (`$tc | Out-String)"
++
++      - name: B1 门禁（qmllint → 构建 → 全量测试）
++        shell: pwsh
++        run: pwsh -NoProfile -File tools\gate.ps1 -Config release
++
++      - name: 静态守卫 + 依赖矩阵一致性
++        shell: pwsh
++        run: pwsh -NoProfile -File tools\verify-b1.ps1 -SkipBuild -SkipTests
++
++      - name: 归档证据
++        if: always()
++        uses: actions/upload-artifact@v4
++        with:
++          name: build-gate-evidence
++          if-no-files-found: warn
++          path: |
++            build-release/gate-summary.txt
++            build-release/gate-*.log
++            build-release/build-info.txt
++            build-release/qmake.log
++            build-tests/build-info.txt
++            build-tests/qmake.log
++            build-release/verify-b1/
+diff --git a/AGENTS.md b/AGENTS.md
+index 9f46c30..5f1d818 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -68,6 +68,7 @@ docs\            设计规格与可视化指南
+ 
+ - **单一真相**：设置类持久化唯一归 main.qml 的 appSettings（经 store 属性注入子页面）；图传预设 videoPresetsJson、每机视频记忆 fleetVideoJson 均以 JSON 字符串存 QSettings，损坏回默认。
+ - **构建配置单一真相**（B0，2026-12-15）：可选依赖探测唯一归 `PlanMap\planmap_deps.pri`（应用与 tests 工程共用，输出 `PLANMAP-DEP|名字|OK/DEGRADED/ERROR|细节` 行）；工具链路径解析唯一归 `tools\common.ps1`（`-QtRoot`/`-MingwRoot` > `PLANMAP_QT_ROOT`/`PLANMAP_MINGW_ROOT` > `QTDIR` > `D:\Qt` 默认）。**禁止再往 .pro 里写新的 exists() 备份探测、禁止在脚本里写死 Qt 路径**；构建结论落盘 `build-info.txt`，规则与验证方法见 [docs/build-baseline.md](docs/build-baseline.md)。
++- **构建门禁单一入口**（B1，2026-12-15）：`tools\gate.ps1` = qmllint → 构建 → 全量测试（退出码 = 失败步数）；`tools\qmllint.ps1` 是 QML 检查的**唯一**入口（不要手敲 qmllint 后凭记忆说"过了"）；`tools\verify-b1.ps1` 断言本批构建改动的静态结论（守卫/硬编码/qrc/依赖矩阵）。改构建或改 QML 后跑前者，改门禁本身后跑后者。
+ - **契约测试模式**：tests\tst_mapqml.cpp 用"读 qrc 源码文本 + 断言关键行"锚定 UI 行为与动效预算。改 UI 结构时同步更新契约断言（含缩进敏感的断言）。
+ - **新增 QML 组件**必须同步登记 `qml\components\qmldir` 与 `qml.qrc`，然后**重跑 qmake**（Makefile 的 qrc 文件清单有缓存）。
+ - **qrc 内嵌 QML 改动后必须重建测试二进制**再跑测试，否则跑的是旧嵌入版本（假绿）。run-tests.ps1 默认全新构建即为此；全新构建会清掉手动拷入的 ffmpeg DLL，需从 `PlanMap\third_party\ffmpeg\bin` 重拷 7 个 DLL 到 `build-tests\release`。
+diff --git a/PlanMap/PlanMap.pro b/PlanMap/PlanMap.pro
+index 45096eb..984cdb1 100644
+--- a/PlanMap/PlanMap.pro
++++ b/PlanMap/PlanMap.pro
+@@ -91,10 +91,16 @@ SOURCES += \
+ RESOURCES += qml.qrc
+ 
+ # 无边框窗口（framelesshelper）：DWM 边框色/延伸控制
+-LIBS += -ldwmapi
++# dwmapi 只在 Windows 上存在，必须加 win32: 守卫 —— 否则在非 Windows 目标上
++# qmake 通过、链接期报 "cannot find -ldwmapi"，属于平台判定缺失而非依赖问题。
++win32: LIBS += -ldwmapi
+ 
+ win32:RC_FILE = PlanMap.rc
+ 
++# 非 Windows 目标（本工程未支持）：明确在 qmake 阶段就给出结论，
++# 而不是让它带着 Windows 专属实现走到链接期失败。
++!win32: warning("PLANMAP-DEP|PLATFORM|DEGRADED|non-Windows target -- PlanMap targets win32 only (frameless window/DWM/hardware decode paths are Windows specific)")
++
+ # Default rules for deployment.
+ qnx: target.path = /tmp/$${TARGET}/bin
+ else: unix:!android: target.path = /opt/$${TARGET}/bin
+diff --git a/README.md b/README.md
+index 3f0825e..57cf308 100644
+--- a/README.md
++++ b/README.md
+@@ -240,6 +240,22 @@ pwsh -NoProfile -File tools\run-tests.ps1 -RequireFFmpeg
+ - **用例总数随依赖变化**：FFmpeg 就位时 AvDecoder 6 项、全量 214；缺失时 3 项、全量 211。
+   每次构建的依赖快照在 `build-tests\build-info.txt`，与 Totals 对不上就是功能集漂移。
+ 
++### 6.1 构建门禁（B1）
++
++```powershell
++# 一条命令跑完：qmllint → 构建 → 全量测试（三步各自独立，失败不互相跳过）
++pwsh -NoProfile -File tools\gate.ps1
++
++# 发布口径：功能集必须完整（缺 FFmpeg 直接失败）
++pwsh -NoProfile -File tools\gate.ps1 -RequireFFmpeg
++
++# 只验证"这一批构建改动"是否符合预期（静态守卫 + qrc 一致性 + 依赖矩阵 + 构建 + 测试）
++pwsh -NoProfile -File tools\verify-b1.ps1 -SkipBuild -SkipTests
++```
++
++产物：`build-release\gate-summary.txt` 与 `gate-1-qmllint.log` / `gate-2-build.log` / `gate-3-tests.log`。
++CI 见 `.github/workflows/build-gate.yml`（边界与限制见 [docs/build-baseline.md](docs/build-baseline.md) 第 8.3 节）。
++
+ - **本环境下 QtTest 的 stdout 会被吞**，脚本统一用 `-o <file>,txt` 把结果落盘再读，
+   不要直接盯着控制台等输出。
+ - **exit code = 失败数**，0 = 全过。
+@@ -311,10 +327,15 @@ tools/
+   common.ps1        构建脚本共享工具（工具链解析 / 依赖报告解析）
+   deploy.ps1        运行时部署 + 启动自检
+   run-tests.ps1     测试脚本
++  qmllint.ps1       QML 检查（B1 门禁第一环）
++  gate.ps1          B1 门禁一条命令：qmllint → 构建 → 全量测试
++  verify-b1.ps1     B1 改动自证脚本（静态守卫 + 依赖矩阵 + 构建/测试）
+   start-planmap-sitl.bat   带控制开关启动
+   sync-mavlink-headers.ps1  MAVLink 头文件同步
+   udp_probe.py      UDP/MAVLink 链路诊断
+   sim/              VM 内 SITL 仿真脚本与验收证据
++.github/workflows/
++  build-gate.yml    CI 构建门禁（Windows runner + Qt 5.12.12）
+ docs/
+   build-baseline.md 构建基线（B0）与构建门禁（B1）基础：环境、步骤、已知限制、验证方法
+ ```
+diff --git a/docs/build-baseline.md b/docs/build-baseline.md
+index 85f1e9d..4c38b60 100644
+--- a/docs/build-baseline.md
++++ b/docs/build-baseline.md
+@@ -179,16 +179,17 @@ D:\Qt\5.12.12\mingw73_64\bin\qmake.exe -E <仓库>\PlanMap\tests\tests.pro
+ ## 6. 已知限制
+ 
+ 1. **本次改动只在本 Linux 沙箱做过静态验证**（见第 7 节）：没有 Windows/MinGW 目标机，
+-   未执行真实编译、未运行测试二进制、未做启动冒烟。**首次在目标机上必须按第 4、5 节完整跑一遍。**
++   未执行真实编译、未运行测试二进制、未做启动冒烟。**首次在目标机上必须跑 `tools\verify-b1.ps1` 与第 4 节命令。**
+ 2. OpenSSL 版本校验依赖 Windows 文件版本信息（`VersionInfo.ProductVersion`），
+    在非 Windows 环境无法验证；Linux 上该字段为空会按"版本无法识别"拒绝。
+-3. `PlanMap.pro` 的 `LIBS += -ldwmapi` 与 `win32:RC_FILE` 未加平台守卫，工程仍只能构建 Windows 目标
+-   （与改造前一致，属已知边界，不在 B0 范围内）。
++3. `PlanMap.pro` 的 `-ldwmapi` 已加 `win32:` 守卫（B1），工程仍只支持 Windows 目标——
++   这是产品事实，非缺陷；非 win32 目标会在 qmake 阶段打出 `PLATFORM DEGRADED` 告警。
+ 4. FFmpeg 运行期 DLL（`third_party\ffmpeg\bin\*.dll`）仍**不**由 `deploy.ps1` 拷贝，
+    需人工放到 `PlanMap.exe` 同级；`deploy.ps1` 会检查 `Qt5Core.dll`、`platforms\qwindows.dll`、
+-   两个 OpenSSL DLL，但不检查 FFmpeg DLL。这是既有缺口，留待 B1 一并处理。
++   两个 OpenSSL DLL，但不检查 FFmpeg DLL。这是既有缺口，尚未处理。
+ 5. `build-tests\` 默认每次清空；README 所说"历次验收日志证据"需自行另存。
+-6. 仍无 CI：`build-info.txt` + `-RequireFFmpeg` 已具备接入 CI 的最小条件（非 0 退出 + 可 diff 的档案）。
++6. CI 工作流已入库，但**尚未在 GitHub 上实跑过**（无法在本地验证 GitHub Actions 环境）；
++   Qt 安装动作的版本号/工具包命名若与 runner 不符，属 CI 配置问题，按第 8.3 节调整。
+ 
+ ## 7. 本次改动的验证状态（如实标注）
+ 
+@@ -196,18 +197,82 @@ D:\Qt\5.12.12\mingw73_64\bin\qmake.exe -E <仓库>\PlanMap\tests\tests.pro
+ |---|---|---|
+ | `planmap_deps.pri` 语法与依赖分支 | **已验证** | 用官方 Qt **5.12.12** 的 `qmake -E` 实跑 8 个场景全通过（含 OK/DEGRADED/ERROR/门禁/半装/缺 MAVLink/OpenSSL/全环境变量） |
+ | `PlanMap.pro`、`tests.pro` 解析未破坏 | **已验证** | 改造前后用同一 qmake 评估，二者都在同一处（该环境的 Qt 为缺失模块的最小安装）报同一个环境错误，我们的改动没有引入新错误 |
++| `-ldwmapi` 的 `win32:` 守卫 | **已验证（静态）** | 真实 qmake 5.12.12 `-E` 通过；`verify-b1.ps1` B1 断言守卫存在且无裸写 |
+ | `tools\common.ps1` 工具链解析 / 报告解析 / build-info | **已验证** | pwsh 7.4.6 下 16 项断言全通过（优先级、推导、PATH 前置、状态解析、落盘、`-RequireFFmpeg` 透传） |
+ | `build.ps1` / `run-tests.ps1` / `deploy.ps1` 控制流 | **已验证（桩程序）** | 用桩 `qmake`/`mingw32-make`/`windeployqt` 跑通正常路径、`-RequireFFmpeg` 失败路径、工具链缺失报错、OpenSSL 来源缺失报错 |
++| `tools\qmllint.ps1` 逻辑（枚举/退出码/汇总） | **已验证（桩 qmllint）** | 29 个 QML 文件逐个执行；桩返回 3 时脚本退出码为 29，全绿时为 0 |
++| `tools\gate.ps1` 门禁编排 | **已验证（桩工具链）** | 全绿场景退出码 0 并生成 `gate-summary.txt`；qmllint 失败时其余步骤仍执行、退出码 1 |
++| `tools\verify-b1.ps1` 自身 | **已验证** | 在 Linux + 桩工具链上 A–F 共 15 项断言全 PASS（退出码 0） |
++| CI 工作流 YAML | **已验证（可解析）** | pyyaml 解析通过，7 个步骤；**未在 GitHub 上实跑** |
++| 真实 qmllint 5.12 二进制在本沙箱的运行 | **未验证** | Qt 官方 Linux 包依赖系统 ICU 56，沙箱无该库；Windows 上不受影响 |
+ | 真实 Windows/MinGW 编译 | **未验证** | 沙箱为 Linux，缺 Windows 工具链 |
+ | QtTest 全量与用例数（214 / 211） | **未验证** | 未构建测试二进制 |
+ | `deploy.ps1` 启动自检、OpenSSL 版本校验 | **未验证** | 依赖 Windows 文件版本信息与真实 GUI 进程 |
+ | FFmpeg 真实链接（`-lav*`） | **未验证** | 沙箱内用伪 FFmpeg 树验证的是判定逻辑，不是链接结果 |
+ 
+-## 8. 下一步（B1 构建门禁建议）
++## 8. B1 构建门禁（P0-4）
++
++B0 解决的是"同一 commit 能不能复现同一份构建"；B1 解决的是"这份构建能不能被机器判定为通过"。
++本批新增三个入口，都不改业务代码：
++
++| 入口 | 作用 | 退出码 |
++|---|---|---|
++| `tools\qmllint.ps1` | 对 `PlanMap\qml\**\*.qml` 逐个跑 qmllint（AGENTS 要求的 QML 检查） | 失败文件数 |
++| `tools\gate.ps1` | 门禁一条命令：qmllint → build → tests，逐步独立执行并汇总 | 失败步数 |
++| `tools\verify-b1.ps1` | 本批改动的自证脚本：静态守卫 + qrc 一致性 + 依赖矩阵 + 构建/测试 | FAIL 数 |
++
++### 8.1 平台守卫
++
++`PlanMap.pro` 的 `LIBS += -ldwmapi` 已加 `win32:` 守卫（dwmapi 只在 Windows 存在，
++否则非 Windows 目标会在链接期报 `cannot find -ldwmapi`，看起来像依赖问题）。
++同时在非 win32 目标上输出一行 `PLANMAP-DEP|PLATFORM|DEGRADED|...`，
++把"本工程只支持 Windows"这件事在 qmake 阶段就说清楚，而不是留到链接期。
++
++### 8.2 qmllint 接入
++
++- 文件清单取自**文件系统**而不是 `qml.qrc`：qrc 漏登记的文件更要被检查到；
++  qrc 与目录集合的一致性由 `verify-b1.ps1` 的 C1 单独断言（当前 32 == 32）。
++- 能力边界：qmllint 只查语法/绑定写法，**查不出跨模块未知类型与运行时 TypeError**，
++  所以"qmllint 全绿 ≠ 能加载"，启动冒烟仍是最终裁决（AGENTS.md §3）。
++- 失败时逐文件打印 qmllint 原始输出，并汇总失败清单。
++
++### 8.3 CI
++
++新增 `.github/workflows/build-gate.yml`（Windows 2019 + `jurplel/install-qt-action@v4`
++装 Qt 5.12.12 win64_mingw73 与 MinGW 7.3），步骤为：
++导出工具链路径 → 环境自检 → `gate.ps1` → `verify-b1.ps1 -SkipBuild -SkipTests` → 归档证据
++（`gate-summary.txt`、`gate-*.log`、两份 `build-info.txt`、`qmake.log`）。
++
++CI 的已知边界（刻意写清楚，避免"CI 绿 = 什么都有"的误解）：
++
++- **不加 `-RequireFFmpeg`**：FFmpeg 二进制不入库，CI 上必然是 FFmpeg 降级口径，
++  测试比本地完整口径少 3 项（AvDecoder 6 → 3）。要 CI 也要求完整功能集，
++  需先把 FFmpeg 预置到 `third_party\ffmpeg`（或走缓存/私有包），再给 gate 加 `-RequireFFmpeg`。
++- **不跑 `deploy.ps1`**：它需要 OpenSSL DLL 与 GUI 会话，属目标机验收，不进 CI。
++
++## 9. 下一步
+ 
+ 1. 目标机上按第 4、5 节跑通一轮，把 `build-release\build-info.txt`、`build-tests\build-info.txt`
+    与测试 `-o` 落盘文件一并作为 B1 基线证据归档。
+-2. 门禁命令固化为两条：`build.ps1 -RequireFFmpeg` + `run-tests.ps1 -RequireFFmpeg`（非 0 即失败），
+-   并 diff `build-info.txt` 的依赖段。
++2. 门禁命令固化为两档：
++   - 本地/CI 常规：`pwsh -NoProfile -File tools\gate.ps1`
++   - 发布口径：`pwsh -NoProfile -File tools\gate.ps1 -RequireFFmpeg`
+ 3. 补齐 FFmpeg 运行期 DLL 的部署（`deploy.ps1`）与检查，消除第 6 节第 4 条缺口。
+-4. 有条件时上 CI（Windows runner + Qt 5.12.12 aqt 安装），直接复用上述两条命令。
++4. CI 首次跑通后，把 `windows-2019` 换成团队长期使用的镜像，并把构建耗时与缓存策略记录下来。
++
++## 10. 交接信息（B0 + B1）
++
++- 分支：`trae/agent-2a092007f9a4061d`
++- 提交：
++  - `ffbded5 feat: update workspace` —— 工作区整棵快照（**已含 B0 构建参数化改动**）；
++  - 紧随其后的 `build(B1): 构建门禁 P0-4 ...` —— 本批 B1 改动（守卫 / qmllint / gate / CI / 清理硬编码）。
++- 补丁：仓库根 `b1-build-gate.patch`（`git diff` 生成，在快照提交之上可用 `git apply` 应用；
++  生成后已用 `git apply --check` 校验可应用）。
++- 说明：B0 的改动因基线提交在当前仓库被压缩成快照提交而**没有独立的 patch**，
++  其文件级"改前 / 改后"完整记录在第 2、3 节；接收方若分支上没有 B0，
++  以第 3 节为施工单落一遍，然后跑第 4 节命令即可。
++- 接手后的第一条命令：
++  ```powershell
++  pwsh -NoProfile -File tools\verify-b1.ps1          # 期望 退出码 0
++  pwsh -NoProfile -File tools\gate.ps1               # 期望 B1 门禁通过
++  ```
+diff --git a/tools/gate.ps1 b/tools/gate.ps1
+new file mode 100644
+index 0000000..95ec0ad
+--- /dev/null
++++ b/tools/gate.ps1
+@@ -0,0 +1,143 @@
++<#
++.SYNOPSIS
++    B1 构建门禁：qmllint → 构建 → 全量测试，一条命令跑完并给出可判定的结论。
++
++.DESCRIPTION
++    门禁的意义是"失败可判定"，所以这里只做三件事，且每件事都以**子进程退出码**为准：
++
++      1. tools\qmllint.ps1       QML 语法/绑定检查（退出码 = 失败文件数）
++      2. tools\build.ps1         构建（qmake + mingw32-make；含依赖状态表 + build-info.txt）
++      3. tools\run-tests.ps1     全新构建测试并运行（退出码 = 失败用例数）
++
++    三步各自独立执行：前一步失败**不会**跳过后面两步 —— 一次跑完拿到完整画像，
++    比"红了一条就停"更适合交接与 CI。
++
++    依赖口径：默认允许降级（与本地开发一致）；加 -RequireFFmpeg 即变成
++    "功能集必须完整"的发布口径（FFmpeg 缺失时 build 与 tests 都会失败）。
++
++    产物（供归档/CI artifact）：
++      build-release\gate-summary.txt   三步的退出码汇总
++      build-release\gate-1-qmllint.log / gate-2-build.log / gate-3-tests.log
++      build-release\build-info.txt     本次构建的依赖快照（B0 基线对照）
++      build-tests\build-info.txt       测试工程（两个工程的依赖行必须一致）
++
++.EXAMPLE
++    pwsh -NoProfile -File tools\gate.ps1
++    pwsh -NoProfile -File tools\gate.ps1 -RequireFFmpeg
++    pwsh -NoProfile -File tools\gate.ps1 -SkipTests
++    pwsh -NoProfile -File tools\gate.ps1 -QtRoot 'E:\Qt\5.12.12\mingw73_64'
++#>
++[CmdletBinding()]
++param(
++    [ValidateSet('release', 'debug')][string]$Config = 'release',
++    [switch]$SkipLint,
++    [switch]$SkipBuild,
++    [switch]$SkipTests,
++    [switch]$RequireFFmpeg,
++    [string]$QtRoot = '',
++    [string]$MingwRoot = ''
++)
++
++$ErrorActionPreference = 'Stop'
++
++. (Join-Path $PSScriptRoot 'common.ps1')
++
++$root = Split-Path -Parent $PSScriptRoot
++
++# 先解析一次工具链：路径错了要立刻说清楚，而不是让三个子步骤各报一遍同样的错。
++$toolchain = Resolve-PlanMapToolchain -QtRoot $QtRoot -MingwRoot $MingwRoot
++Use-PlanMapToolchain -Toolchain $toolchain
++Write-Host "B1 门禁：Qt=$($toolchain.QtRoot)  MinGW=$($toolchain.MingwRoot)  Config=$Config"
++Write-Host ""
++
++# 子进程用同一个 pwsh（Windows 上是 pwsh.exe）。用子进程而不是脚本内调用，
++# 是为了让每步的退出码与输出互不污染，且与 CI 的行为完全一致。
++$pwshExe = Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })
++if (-not (Test-Path -LiteralPath $pwshExe)) { $pwshExe = 'pwsh' }
++
++$outDir = Join-Path $root 'build-release'
++New-Item -ItemType Directory -Force -Path $outDir | Out-Null
++
++$tcArgs = @('-QtRoot', $toolchain.QtRoot, '-MingwRoot', $toolchain.MingwRoot)
++$steps = New-Object System.Collections.Generic.List[object]
++
++function Invoke-GateStep {
++    param(
++        [string]$Name,
++        [string]$Script,
++        [string[]]$ScriptArgs,
++        [string]$LogPath
++    )
++
++    Write-Host "── $Name ────────────────────────────────────────"
++    & $pwshExe -NoProfile -File (Join-Path $PSScriptRoot $Script) @ScriptArgs *> $LogPath
++    $code = $LASTEXITCODE
++    $text = if (Test-Path -LiteralPath $LogPath) { Get-Content -LiteralPath $LogPath -Raw } else { '' }
++    if ($text) { Write-Host ($text.TrimEnd()) }
++    Write-Host ""
++    $script:steps.Add([pscustomobject]@{
++        Step    = $Name
++        Exit    = $code
++        Verdict = if ($code -eq 0) { 'PASS' } else { 'FAIL' }
++        Log     = $LogPath
++    })
++}
++
++if ($SkipLint) {
++    Write-Host "── qmllint 已跳过（-SkipLint） ──"
++    $steps.Add([pscustomobject]@{ Step = 'qmllint'; Exit = $null; Verdict = 'SKIP'; Log = '' })
++} else {
++    Invoke-GateStep -Name 'qmllint（QML 语法/绑定）' -Script 'qmllint.ps1' `
++                    -ScriptArgs $tcArgs -LogPath (Join-Path $outDir 'gate-1-qmllint.log')
++}
++
++if ($SkipBuild) {
++    Write-Host "── 构建已跳过（-SkipBuild） ──"
++    $steps.Add([pscustomobject]@{ Step = 'build'; Exit = $null; Verdict = 'SKIP'; Log = '' })
++} else {
++    $buildArgs = @('-Config', $Config) + $tcArgs
++    if ($RequireFFmpeg) { $buildArgs += '-RequireFFmpeg' }
++    Invoke-GateStep -Name 'build（qmake + mingw32-make）' -Script 'build.ps1' `
++                    -ScriptArgs $buildArgs -LogPath (Join-Path $outDir 'gate-2-build.log')
++}
++
++if ($SkipTests) {
++    Write-Host "── 测试已跳过（-SkipTests） ──"
++    $steps.Add([pscustomobject]@{ Step = 'tests'; Exit = $null; Verdict = 'SKIP'; Log = '' })
++} else {
++    $testArgs = @() + $tcArgs
++    if ($RequireFFmpeg) { $testArgs += '-RequireFFmpeg' }
++    Invoke-GateStep -Name 'tests（全新构建 + 运行）' -Script 'run-tests.ps1' `
++                    -ScriptArgs $testArgs -LogPath (Join-Path $outDir 'gate-3-tests.log')
++}
++
++# ---- 汇总 ----
++$failed = @($steps | Where-Object { $_.Verdict -eq 'FAIL' })
++
++$summary = New-Object System.Collections.Generic.List[string]
++$summary.Add('# PlanMap B1 门禁汇总（自动生成）')
++$summary.Add("time   = $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')")
++$summary.Add("config = $Config")
++$summary.Add("requireFFmpeg = $([bool]$RequireFFmpeg)")
++$summary.Add("qt     = $($toolchain.QtRoot)")
++$summary.Add("mingw  = $($toolchain.MingwRoot)")
++$summary.Add('')
++foreach ($s in $steps) {
++    $summary.Add(("{0,-8} {1,-12} exit={2}  log={3}" -f $s.Verdict, $s.Step.Substring(0, [Math]::Min(12, $s.Step.Length)), $s.Exit, $s.Log))
++}
++
++$summaryPath = Join-Path $outDir 'gate-summary.txt'
++Set-Content -LiteralPath $summaryPath -Value $summary -Encoding utf8
++
++foreach ($s in $steps) {
++    Write-Host ("{0,-8} {1}（exit={2}）" -f $s.Verdict, $s.Step, $s.Exit)
++}
++Write-Host ""
++Write-Host "门禁汇总：$summaryPath"
++
++if ($failed.Count -gt 0) {
++    Write-Host "B1 门禁未通过：$($failed.Count) 步失败"
++    exit $failed.Count
++}
++Write-Host "B1 门禁通过"
++exit 0
+diff --git a/tools/qmllint.ps1 b/tools/qmllint.ps1
+new file mode 100644
+index 0000000..43c8123
+--- /dev/null
++++ b/tools/qmllint.ps1
+@@ -0,0 +1,87 @@
++<#
++.SYNOPSIS
++    对 PlanMap 的全部 QML 文件跑 qmllint（Qt 5.12 的语法 / 绑定检查），作为 B1 门禁的一环。
++
++.DESCRIPTION
++    为什么要有这一步：AGENTS.md 要求"改 QML 后 qmllint 退出码 0"，但这条规矩原先只写在文档里，
++    没有可执行入口 —— 靠人记得手动敲，等于没有门禁。这里把它变成一条命令。
++
++    qmllint 的能力边界（务必理解，别把它当编译器）：
++      · 能查：QML 语法错误、括号/字符串不平衡、明显的绑定表达式写法错误；
++      · 查不出：跨模块的未知类型（import 缺失 / qmldir 没登记 / qrc 漏登记）、
++        运行时才报的 TypeError（例如 Qt 5.12 没有 implicitSourceSize）。
++    所以"qmllint 全绿 ≠ 能加载"，启动冒烟仍然是最终裁决（AGENTS.md 第 3 节第 4 条）。
++
++    文件清单来源是**文件系统**（PlanMap\qml\**\*.qml），不是 qml.qrc：
++    qrc 漏登记的文件更要被 lint 到，否则"没登记"这件事永远不会被发现
++    （qrc 一致性由 tools\verify-b1.ps1 单独断言）。
++
++.EXAMPLE
++    pwsh -NoProfile -File tools\qmllint.ps1
++    pwsh -NoProfile -File tools\qmllint.ps1 -QmlDir PlanMap\qml
++    pwsh -NoProfile -File tools\qmllint.ps1 -QtRoot 'E:\Qt\5.12.12\mingw73_64'
++#>
++[CmdletBinding()]
++param(
++    [string]$QmlDir = '',
++    [string]$QtRoot = '',
++    [string]$MingwRoot = ''
++)
++
++$ErrorActionPreference = 'Stop'
++
++. (Join-Path $PSScriptRoot 'common.ps1')
++
++$root = Split-Path -Parent $PSScriptRoot
++if (-not $QmlDir) { $QmlDir = Join-Path $root 'PlanMap\qml' }
++
++$toolchain = Resolve-PlanMapToolchain -QtRoot $QtRoot -MingwRoot $MingwRoot
++$lint = Join-Path $toolchain.QtBin 'qmllint.exe'
++if (-not (Test-Path -LiteralPath $lint)) {
++    throw @"
++找不到 qmllint.exe：$lint
++qmllint 随 Qt 的 qtdeclarative 模块分发，正常情况下 <QtKit>\bin\ 里就有。
++若确实没有，说明该 Qt 安装不完整（缺 qtdeclarative）—— 此时 QML 应用本身也编译不出来。
++"@
++}
++if (-not (Test-Path -LiteralPath $QmlDir)) {
++    throw "找不到 QML 目录：$QmlDir"
++}
++
++$files = @(Get-ChildItem -LiteralPath $QmlDir -Recurse -File -Filter '*.qml' | Sort-Object FullName)
++if ($files.Count -eq 0) {
++    throw "QML 目录下没有 .qml 文件：$QmlDir"
++}
++
++Write-Host "工具链：Qt=$($toolchain.QtRoot)"
++Write-Host "qmllint：$($files.Count) 个文件（$QmlDir）"
++
++$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('planmap-qmllint-' + [guid]::NewGuid().ToString('N') + '.log')
++$failed = New-Object System.Collections.Generic.List[object]
++
++foreach ($f in $files) {
++    $rel = $f.FullName.Substring($root.Length).TrimStart('\', '/')
++    # 用文件重定向而不是 2>&1：$ErrorActionPreference='Stop' 下把原生程序 stderr
++    # 合并进管线在部分 PowerShell 版本会抛 NativeCommandError，把"lint 报错"
++    # 变成"脚本崩溃"，两者要区分开。
++    & $lint $f.FullName *> $tmp
++    $code = $LASTEXITCODE
++    if ($code -ne 0) {
++        $text = if (Test-Path -LiteralPath $tmp) { Get-Content -LiteralPath $tmp -Raw } else { '' }
++        Write-Host "  [FAIL] $rel"
++        ($text -split "`r?`n") | Where-Object { $_.Trim() } | ForEach-Object { Write-Host "         $_" }
++        $failed.Add([pscustomobject]@{ File = $rel; ExitCode = $code })
++    } else {
++        Write-Host "  [ OK ] $rel"
++    }
++}
++Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
++
++Write-Host ""
++if ($failed.Count -eq 0) {
++    Write-Host "qmllint 通过：$($files.Count)/$($files.Count) 个文件"
++    exit 0
++}
++Write-Host "qmllint 失败：$($failed.Count)/$($files.Count) 个文件"
++foreach ($x in $failed) { Write-Host "  · $($x.File)（退出码 $($x.ExitCode)）" }
++exit $failed.Count
+diff --git a/tools/sim/check_sim.sh b/tools/sim/check_sim.sh
+index 5ec6f6c..f626e1b 100644
+--- a/tools/sim/check_sim.sh
++++ b/tools/sim/check_sim.sh
+@@ -188,6 +188,6 @@ echo "  uptime: $(uptime -p 2>/dev/null || uptime)"
+ echo
+ echo "------------------------------------------------------------"
+ echo "Windows 侧验证收包："
+-echo "  cd D:\\UAVControl"
++echo "  cd <仓库根>"
+ echo "  python tools\\udp_probe.py --seconds 20 --log tools\\sim\\logs\\verify.log"
+ echo "------------------------------------------------------------"
+diff --git a/tools/sim/start_multi_sim.sh b/tools/sim/start_multi_sim.sh
+index 0b34ae6..f8893b7 100644
+--- a/tools/sim/start_multi_sim.sh
++++ b/tools/sim/start_multi_sim.sh
+@@ -278,7 +278,7 @@ for i in $(seq 0 $((N - 1))); do
+     printf " %-5s %-5s %-9s %s\n" "$i" "$((i+1))" "$((BASE_TCP + 10*i))" "$udp"
+ done
+ echo
+-echo " Windows 侧验证收包（在 D:\\UAVControl 下执行）："
++echo " Windows 侧验证收包（在仓库根目录下执行）："
+ if [ "$TOPO" = "shared" ]; then
+     echo "   python tools\\udp_probe.py --seconds 15 --port 14550"
+     echo "   （探针输出 sysids 应为 1,2,3 —— 三架混流在同一端口）"
+diff --git a/tools/sim/start_sim.sh b/tools/sim/start_sim.sh
+index f68a95f..2a22a6f 100644
+--- a/tools/sim/start_sim.sh
++++ b/tools/sim/start_sim.sh
+@@ -248,7 +248,7 @@ echo " 仿真已就绪"
+ echo "   遥测 -> ${HOST_IP}:14550${MODE:+}"
+ [ "$MODE" = "gazebo" ] && echo "   视频 -> ${HOST_IP}:5600"
+ echo
+-echo " Windows 侧验证收包（在 D:\\UAVControl 下执行）："
++echo " Windows 侧验证收包（在仓库根目录下执行）："
+ echo "   python tools\\udp_probe.py --seconds 20 --log tools\\sim\\logs\\verify.log"
+ echo
+ echo " 日志（Z: 盘可直接打开）："
+diff --git a/tools/sync-mavlink-headers.ps1 b/tools/sync-mavlink-headers.ps1
+index d17fdc3..b3b0733 100644
+--- a/tools/sync-mavlink-headers.ps1
++++ b/tools/sync-mavlink-headers.ps1
+@@ -21,7 +21,9 @@
+     本目录下人工维护的文件（$preserve）不在清空范围内，会在同步结束时校验其存活。
+ 
+ .PARAMETER Source
+-    仿真机上的 v2.0 头文件目录（默认 Z: 盘映射）。
++    仿真机上的 v2.0 头文件目录。优先级：-Source 参数 > 环境变量 PLANMAP_MAVLINK_SOURCE >
++    本机既有的 Z: 盘映射（开发期默认）。都没有时直接报错并说明怎么给，不再把某台机器的
++    盘符写死在参数默认值里（B1：构建/工具脚本不得硬编码机器专属路径）。
+ 
+ .PARAMETER Target
+     目标目录。最后一级必须恰好是 mavlink，且必须位于仓库根之内。
+@@ -36,13 +38,30 @@
+ #>
+ [CmdletBinding(SupportsShouldProcess = $true)]
+ param(
+-    [string]$Source = 'Z:\ardupilot\build\sitl\libraries\GCS_MAVLink\include\mavlink\v2.0',
++    [string]$Source = '',
+     [string]$Target = (Join-Path (Split-Path -Parent $PSScriptRoot) 'PlanMap\src\link\mavlink'),
+     [switch]$Full
+ )
+ 
+ $ErrorActionPreference = 'Stop'
+ 
++# 来源目录解析：参数 > 环境变量 > 本机开发期 Z: 映射 > 报错。
++# 写死默认值会让"换台机器"直接撞上一句与本机无关的提示，见 .PARAMETER Source。
++if (-not $Source) {
++    if ($env:PLANMAP_MAVLINK_SOURCE) {
++        $Source = $env:PLANMAP_MAVLINK_SOURCE
++    } elseif (Test-Path -LiteralPath 'Z:\ardupilot\build\sitl\libraries\GCS_MAVLink\include\mavlink\v2.0') {
++        $Source = 'Z:\ardupilot\build\sitl\libraries\GCS_MAVLink\include\mavlink\v2.0'
++    } else {
++        throw @"
++没有找到 MAVLink 头文件来源目录。请用以下任一方式指定仿真机上的 v2.0 目录：
++  · 参数：     -Source '\\<仿真机>\<共享>\...\mavlink\v2.0'
++  · 环境变量： PLANMAP_MAVLINK_SOURCE=<同一目录>
++该目录下应能直接看到 common\、ardupilotmega\ 等方言子目录（ArduPilot 构建 SITL 的产物）。
++"@
++    }
++}
++
+ # 方言清单：唯一的权威来源
+ $dialects = @('minimal', 'standard', 'common', 'ardupilotmega',
+               'uAvionix', 'csAirLink', 'cubepilot', 'icarous', 'loweheiser')
+@@ -51,7 +70,7 @@ $dialects = @('minimal', 'standard', 'common', 'ardupilotmega',
+ $preserve = @('README.md', 'COPYING')
+ 
+ if (-not (Test-Path -LiteralPath $Source)) {
+-    throw "找不到头文件来源：$Source`n请确认仿真机在运行且 Z: 盘已映射（net use Z: \\192.168.150.101\myshare）。"
++    throw "找不到头文件来源：$Source`n该路径应指向仿真机上 ArduPilot 构建产物 …\mavlink\v2.0（可用 -Source 或 PLANMAP_MAVLINK_SOURCE 指定）。"
+ }
+ 
+ # ---- 目标守卫：必须在任何删除之前通过 ----
+diff --git a/tools/verify-b1.ps1 b/tools/verify-b1.ps1
+new file mode 100644
+index 0000000..8c20ffe
+--- /dev/null
++++ b/tools/verify-b1.ps1
+@@ -0,0 +1,284 @@
++<#
++.SYNOPSIS
++    B1 改动的一键验证脚本：把这一批改动里"可以自动判定"的结论逐条断言，给出 PASS/FAIL 与退出码。
++
++.DESCRIPTION
++    **运行前提**
++      1. Windows x64 + **pwsh 7**（PowerShell 5.1 会按 GBK 解析 UTF-8 脚本，必失败）；
++      2. 已装 Qt 5.12.12 mingw73_64 与 MinGW 7.3.0，且能被以下任一方式找到：
++         `-QtRoot/-MingwRoot` > `PLANMAP_QT_ROOT`/`PLANMAP_MINGW_ROOT` > `QTDIR` > 默认 `D:\Qt\...`；
++      3. 不带 -SkipBuild/-SkipTests 时需要能正常构建：`third_party\ffmpeg` 建议就位
++         （缺失也能跑，只是降级口径；要断言"功能集必须完整"就加 -RequireFFmpeg）；
++      4. 在仓库根执行（脚本按自身位置推导仓库根）。
++
++    **检查项**（每条打印 `[PASS]/[FAIL]`，FAIL 附原始输出片段）
++      A 环境：pwsh 版本、仓库结构、工具链可解析
++      B 静态：`-ldwmapi` 带 `win32:` 守卫；各脚本无硬编码 Qt 路径；OpenSSL 开发期兜底唯一且带告警
++      C 资源：`PlanMap\qml.qrc` 登记集合 == `PlanMap\qml` 实际文件集合
++      D 依赖矩阵：`qmake -E` 下应用与测试的依赖状态一致（SERIALPORT 除外）；`-RequireFFmpeg` 行为与状态相符
++      E QML：`tools\qmllint.ps1` 全绿
++      F 构建：`build-release\build-info.txt` 存在，依赖结论与 D 一致（-SkipBuild 可跳过）
++      G 测试：`tools\run-tests.ps1` 退出码 0（-SkipTests 可跳过）
++
++    **预期输出**：逐行 `[PASS]/[FAIL]`，末尾 `结果：PASS=n FAIL=m`；
++    **通过判据**：退出码 0（= FAIL 数为 0）。
++
++.EXAMPLE
++    pwsh -NoProfile -File tools\verify-b1.ps1
++    pwsh -NoProfile -File tools\verify-b1.ps1 -RequireFFmpeg
++    pwsh -NoProfile -File tools\verify-b1.ps1 -SkipBuild -SkipTests
++    pwsh -NoProfile -File tools\verify-b1.ps1 -QtRoot 'E:\Qt\5.12.12\mingw73_64'
++#>
++[CmdletBinding()]
++param(
++    [string]$QtRoot = '',
++    [string]$MingwRoot = '',
++    [switch]$SkipBuild,
++    [switch]$SkipTests,
++    [switch]$RequireFFmpeg
++)
++
++$ErrorActionPreference = 'Stop'
++
++. (Join-Path $PSScriptRoot 'common.ps1')
++
++$root = Split-Path -Parent $PSScriptRoot
++$probeDir = Join-Path $root 'build-release/verify-b1'
++New-Item -ItemType Directory -Force -Path $probeDir | Out-Null
++
++$pass = 0
++$fail = 0
++
++function Check {
++    param([string]$Title, [bool]$Ok, [string]$Detail = '')
++    if ($Ok) {
++        $script:pass++
++        Write-Host "[PASS] $Title"
++    } else {
++        $script:fail++
++        Write-Host "[FAIL] $Title"
++        if ($Detail) {
++            ($Detail -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 12 |
++                ForEach-Object { Write-Host "       $_" }
++        }
++    }
++}
++
++function Read-Text([string]$Path) {
++    if (Test-Path -LiteralPath $Path) { return (Get-Content -LiteralPath $Path -Raw) }
++    return ''
++}
++
++function Get-DepStatusList([string[]]$Lines) {
++    # 只取 "名字=状态"：两个工程的可执行文件与链接库个数本就不同，
++    # 需要对齐的是"功能开没开"这件事。
++    $pattern = 'PLANMAP-DEP\|([A-Za-z0-9_]+)\|(OK|DEGRADED|ERROR)\|'
++    $out = New-Object System.Collections.Generic.List[string]
++    foreach ($l in $Lines) {
++        $m = [regex]::Match([string]$l, $pattern)
++        if ($m.Success) { $out.Add("$($m.Groups[1].Value)=$($m.Groups[2].Value)") }
++    }
++    return @($out | Sort-Object -Unique)
++}
++
++# 子脚本一律用子进程跑：退出码与输出互不污染，`exit` 也不会把本脚本带走。
++$pwshExe = Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })
++if (-not (Test-Path -LiteralPath $pwshExe)) { $pwshExe = 'pwsh' }
++
++function Invoke-ChildScript {
++    param([string]$Script, [string[]]$ScriptArgs, [string]$LogName)
++    $log = Join-Path $probeDir $LogName
++    & $pwshExe -NoProfile -File (Join-Path $PSScriptRoot $Script) @ScriptArgs *> $log
++    return [pscustomobject]@{
++        Exit = $LASTEXITCODE
++        Log  = $log
++        Text = (Read-Text $log)
++    }
++}
++
++# ============ A 环境 ============
++Write-Host '== A 环境 =='
++Check 'A1 pwsh 主版本 >= 7' ($PSVersionTable.PSVersion.Major -ge 7) `
++    "当前版本：$($PSVersionTable.PSVersion)；请用 pwsh 7 运行"
++
++$required = @('PlanMap\PlanMap.pro', 'PlanMap\tests\tests.pro', 'PlanMap\planmap_deps.pri',
++              'tools\common.ps1', 'tools\qmllint.ps1', 'tools\gate.ps1', 'tools\verify-b1.ps1',
++              'PlanMap\qml.qrc', '.github\workflows\build-gate.yml')
++$missing = @($required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $root $_)) })
++Check 'A2 仓库结构与新增文件齐备' ($missing.Count -eq 0) ("缺少：`n" + ($missing -join "`n"))
++
++$toolchain = $null
++$tcErr = ''
++try {
++    $toolchain = Resolve-PlanMapToolchain -QtRoot $QtRoot -MingwRoot $MingwRoot
++} catch {
++    $tcErr = "$_"
++}
++Check 'A3 工具链可解析（qmake / mingw32-make）' ($null -ne $toolchain) $tcErr
++if ($null -eq $toolchain) {
++    Write-Host ''
++    Write-Host "结果：PASS=$pass FAIL=$fail（工具链不可用，后续检查无法继续）"
++    exit 1
++}
++Use-PlanMapToolchain -Toolchain $toolchain
++Write-Host "       Qt=$($toolchain.QtRoot)"
++Write-Host "       MinGW=$($toolchain.MingwRoot)"
++
++# ============ B 静态守卫 ============
++Write-Host ''
++Write-Host '== B 静态守卫 =='
++
++$proText = Read-Text (Join-Path $root 'PlanMap/PlanMap.pro')
++$guarded = [regex]::IsMatch($proText, '(?m)^\s*win32:\s*LIBS\s*\+=\s*-ldwmapi\s*$')
++$bare = [regex]::IsMatch($proText, '(?m)^\s*LIBS\s*\+=\s*-ldwmapi\s*$')
++Check 'B1 PlanMap.pro 的 -ldwmapi 带 win32: 守卫' ($guarded -and -not $bare) `
++    '期望出现 "win32: LIBS += -ldwmapi"，且不存在裸 "LIBS += -ldwmapi"'
++
++# 硬编码判据：形如  $Var = 'D:\Qt...'  的**赋值语句**（PowerShell 不处理反斜杠转义，
++# 所以正则里写两个反斜杠表示"一个字面反斜杠"；文档注释里的示例路径不会被命中）
++$hardPattern = "(?m)^\s*(?<var>\`$[A-Za-z]+)\s*=\s*'D:\\Qt[^']*'"
++$strictScripts = @('tools\build.ps1', 'tools\run-tests.ps1', 'tools\deploy.ps1',
++                   'tools\qmllint.ps1', 'tools\gate.ps1', 'tools\verify-b1.ps1')
++$hard = @()
++foreach ($s in $strictScripts) {
++    foreach ($m in [regex]::Matches((Read-Text (Join-Path $root $s)), $hardPattern)) {
++        $hard += "$s -> $($m.Groups['var'].Value) = 'D:\Qt...'"
++    }
++}
++Check 'B2 各脚本无硬编码 Qt 路径（只允许 common.ps1 的兜底）' ($hard.Count -eq 0) ($hard -join "`n")
++
++$commonHard = @([regex]::Matches((Read-Text (Join-Path $root 'tools/common.ps1')), $hardPattern))
++Check 'B3 common.ps1 的 Qt/MinGW 兜底恰为 2 处（QtRoot + MingwRoot）' ($commonHard.Count -eq 2) `
++    "实际 $($commonHard.Count) 处；兜底只应有 QtRoot 与 MingwRoot 两条"
++
++$devFallback = Read-Text (Join-Path $root 'tools/deploy.ps1')
++$onlyDeploy = $true
++# 注意：本脚本自身当然会提到这个路径（它就是判据），所以扫描列表里要排除自己。
++foreach ($s in @('tools/build.ps1', 'tools/run-tests.ps1', 'tools/common.ps1', 'tools/qmllint.ps1', 'tools/gate.ps1')) {
++    if ((Read-Text (Join-Path $root $s)) -match 'BaiduNetdisk') { $onlyDeploy = $false }
++}
++Check 'B4 OpenSSL 开发期兜底仅在 deploy.ps1 且带 Write-Warning' `
++    ($onlyDeploy -and ($devFallback -match 'BaiduNetdisk') -and ($devFallback -match 'Write-Warning')) `
++    '该兜底必须只出现在 deploy.ps1，且回落到它之前要 Write-Warning'
++
++# ============ C 资源一致性 ============
++Write-Host ''
++Write-Host '== C 资源一致性 =='
++$qrcText = Read-Text (Join-Path $root 'PlanMap/qml.qrc')
++$qrcFiles = @([regex]::Matches($qrcText, '<file>([^<]+)</file>') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
++$qmlRoot = Join-Path $root 'PlanMap'
++$fsFiles = @(Get-ChildItem -LiteralPath (Join-Path $qmlRoot 'qml') -Recurse -File |
++             ForEach-Object { ($_.FullName.Substring($qmlRoot.Length).TrimStart('\', '/') -replace '\\', '/') } |
++             Sort-Object -Unique)
++$onlyQrc = @($qrcFiles | Where-Object { $fsFiles -notcontains $_ })
++$onlyFs = @($fsFiles | Where-Object { $qrcFiles -notcontains $_ })
++Check "C1 qml.qrc 与 qml 目录一致（$($qrcFiles.Count) 项）" ($onlyQrc.Count -eq 0 -and $onlyFs.Count -eq 0) `
++    ("qrc 有但文件不存在：" + ($onlyQrc -join ', ') + "`n文件存在但 qrc 未登记：" + ($onlyFs -join ', '))
++
++# ============ D 依赖矩阵 ============
++Write-Host ''
++Write-Host '== D 依赖矩阵（qmake -E，不编译） =='
++$appLog = Join-Path $probeDir 'qmake-app.log'
++$testLog = Join-Path $probeDir 'qmake-tests.log'
++Push-Location $probeDir
++try {
++    & $toolchain.Qmake '-E' (Join-Path $root 'PlanMap/PlanMap.pro') *> $appLog
++    $appExit = $LASTEXITCODE
++    & $toolchain.Qmake '-E' (Join-Path $root 'PlanMap/tests/tests.pro') *> $testLog
++    $testExit = $LASTEXITCODE
++} finally {
++    Pop-Location
++}
++$appLines = @(Get-Content -LiteralPath $appLog -ErrorAction SilentlyContinue)
++$testLines = @(Get-Content -LiteralPath $testLog -ErrorAction SilentlyContinue)
++$appDeps = @(Get-DepStatusList $appLines)
++$testDeps = @(Get-DepStatusList $testLines)
++
++Check 'D1 PlanMap.pro 输出了依赖行' ($appDeps.Count -ge 3) `
++    ("qmake 退出码=$appExit`n" + ($appLines | Select-Object -First 15 | Out-String))
++Check 'D2 tests.pro 输出了依赖行' ($testDeps.Count -ge 3) `
++    ("qmake 退出码=$testExit`n" + ($testLines | Select-Object -First 15 | Out-String))
++
++# 比较时剔除两类"工程间本就应该不同"的条目：
++#   SERIALPORT —— 只有应用工程带串口链路，测试工程不链 serialport；
++#   PLATFORM   —— 平台判定只写在应用工程（非 win32 目标告警）。
++function Test-SameProjectDeps([string[]]$A, [string[]]$B) {
++    $filter = { $_ -notlike 'SERIALPORT=*' -and $_ -notlike 'PLATFORM=*' }
++    $ja = (@($A | Where-Object $filter) -join ',')
++    $jb = (@($B | Where-Object $filter) -join ',')
++    return ($ja -eq $jb)
++}
++
++$appOnly = @($appDeps | Where-Object { ($_ -notlike 'SERIALPORT=*') -and ($_ -notlike 'PLATFORM=*') -and ($testDeps -notcontains $_) })
++$testOnly = @($testDeps | Where-Object { ($_ -notlike 'PLATFORM=*') -and ($appDeps -notcontains $_) })
++Check 'D3 应用与测试的依赖状态一致（SERIALPORT/PLATFORM 除外）' ($appOnly.Count -eq 0 -and $testOnly.Count -eq 0) `
++    ("仅应用有：" + ($appOnly -join ', ') + "；仅测试有：" + ($testOnly -join ', '))
++Write-Host ("       应用： " + ($appDeps -join ' '))
++Write-Host ("       测试： " + ($testDeps -join ' '))
++
++$ffState = @($appDeps | Where-Object { $_ -like 'FFMPEG=*' })[0]
++if ($RequireFFmpeg) {
++    $requireLog = Join-Path $probeDir 'qmake-app-require.log'
++    $env:PLANMAP_REQUIRE_FFMPEG = '1'
++    Push-Location $probeDir
++    try { & $toolchain.Qmake '-E' (Join-Path $root 'PlanMap/PlanMap.pro') *> $requireLog; $requireExit = $LASTEXITCODE }
++    finally { Pop-Location }
++    Remove-Item Env:\PLANMAP_REQUIRE_FFMPEG -ErrorAction SilentlyContinue
++    $expectOk = ($ffState -eq 'FFMPEG=OK')
++    $ok = if ($expectOk) { $requireExit -eq 0 } else { $requireExit -ne 0 }
++    Check 'D4 -RequireFFmpeg 的 qmake 结论与 FFmpeg 实际状态相符' $ok `
++        ("FFmpeg 状态=$ffState，PLANMAP_REQUIRE_FFMPEG=1 时 qmake 退出码=$requireExit`n" +
++         (Get-Content -LiteralPath $requireLog -ErrorAction SilentlyContinue | Select-Object -First 12 | Out-String))
++} else {
++    Write-Host '       （未加 -RequireFFmpeg，跳过 D4）'
++}
++
++# ============ E qmllint ============
++Write-Host ''
++Write-Host '== E QML 检查 =='
++$lint = Invoke-ChildScript -Script 'qmllint.ps1' `
++    -ScriptArgs @('-QtRoot', $toolchain.QtRoot, '-MingwRoot', $toolchain.MingwRoot) `
++    -LogName 'qmllint.log'
++$lintSummary = @($lint.Text -split "`r?`n" | Where-Object { $_ -match 'qmllint：|qmllint 通过|qmllint 失败' })
++Check 'E1 qmllint 全绿（退出码 0）' ($lint.Exit -eq 0) `
++    (@($lint.Text -split "`r?`n" | Where-Object { $_ -match '\[FAIL\]|qmllint 失败|找不到|Exception' }) -join "`n")
++if ($lintSummary.Count -gt 0) { Write-Host ("       " + ($lintSummary -join ' ')) }
++
++# ============ F 构建产物 ============
++Write-Host ''
++Write-Host '== F 构建产物 =='
++if ($SkipBuild) {
++    Write-Host '       （-SkipBuild，跳过）'
++} else {
++    $buildArgs = @('-Config', 'release', '-QtRoot', $toolchain.QtRoot, '-MingwRoot', $toolchain.MingwRoot)
++    if ($RequireFFmpeg) { $buildArgs += '-RequireFFmpeg' }
++    $b = Invoke-ChildScript -Script 'build.ps1' -ScriptArgs $buildArgs -LogName 'build.log'
++    Check 'F1 构建成功（退出码 0）' ($b.Exit -eq 0) `
++        (($b.Text -split "`r?`n") | Select-Object -Last 15 | Out-String)
++
++    $infoPath = Join-Path $root 'build-release/build-info.txt'
++    $infoText = Read-Text $infoPath
++    Check 'F2 build-info.txt 已生成' (Test-Path -LiteralPath $infoPath) "期望路径：$infoPath"
++
++    $infoDeps = @(Get-DepStatusList ($infoText -split "`r?`n"))
++    Check 'F3 build-info 的依赖结论与 qmake -E 一致（功能集未漂移）' (Test-SameProjectDeps $infoDeps $appDeps) `
++        ("build-info：" + ($infoDeps -join ' ') + "`nqmake -E ：" + ($appDeps -join ' '))
++}
++
++# ============ G 测试 ============
++Write-Host ''
++Write-Host '== G 测试 =='
++if ($SkipTests) {
++    Write-Host '       （-SkipTests，跳过）'
++} else {
++    $runArgs = @('-QtRoot', $toolchain.QtRoot, '-MingwRoot', $toolchain.MingwRoot)
++    if ($RequireFFmpeg) { $runArgs += '-RequireFFmpeg' }
++    $t = Invoke-ChildScript -Script 'run-tests.ps1' -ScriptArgs $runArgs -LogName 'tests-run.log'
++    Check 'G1 全量测试通过（退出码 0 = 失败用例数）' ($t.Exit -eq 0) `
++        (($t.Text -split "`r?`n") | Select-Object -Last 15 | Out-String)
++}
++
++Write-Host ''
++Write-Host "结果：PASS=$pass FAIL=$fail"
++if ($fail -gt 0) { exit $fail }
++exit 0
