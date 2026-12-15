@@ -34,6 +34,9 @@ MAVLink 使用 ardupilotmega 方言（vendored 头文件，随仓库分发），
 - **依赖可选性有明文规则**：FFmpeg / OpenSSL / MAVLink / QtSerialPort 缺失时不再"悄悄降级"，
   构建会打印依赖状态表并落盘 `build-info.txt`；完整规则见
   [docs/build-baseline.md](docs/build-baseline.md)（B0 基线 / B1 门禁）。
+- **新机器先跑环境预检**：`pwsh -NoProfile -File tools\check-env.ps1`（逐项 PASS/WARN/FAIL +
+  修复建议，退出码 0 才算可用）。安装清单、环境变量与常见报错见
+  [docs/env-setup.md](docs/env-setup.md)。
 
 ## 2. OpenSSL 准备
 
@@ -325,6 +328,7 @@ PlanMap/            应用源码（.pro 工程：QML 界面 + MAVLink 链路 + �
 tools/
   build.ps1         构建脚本（依赖状态表 + build-info.txt）
   common.ps1        构建脚本共享工具（工具链解析 / 依赖报告解析）
+  check-env.ps1     开发环境预检（PASS/WARN/FAIL + 修复建议）
   deploy.ps1        运行时部署 + 启动自检
   run-tests.ps1     测试脚本
   qmllint.ps1       QML 检查（B1 门禁第一环）
@@ -338,4 +342,5 @@ tools/
   build-gate.yml    CI 构建门禁（Windows runner + Qt 5.12.12）
 docs/
   build-baseline.md 构建基线（B0）与构建门禁（B1）基础：环境、步骤、已知限制、验证方法
+  env-setup.md      开发环境准备清单（版本/获取方式/环境变量/配置步骤/验证/常见报错）
 ```

@@ -44,18 +44,23 @@ function Resolve-PlanMapToolchain {
     )
 
     $tried = New-Object System.Collections.Generic.List[string]
+    $qtSource = '参数 -QtRoot'
+    $mingwSource = '参数 -MingwRoot'
 
     # ---- Qt kit 根目录 ----
     if ($QtRoot) {
         $tried.Add("参数 -QtRoot = $QtRoot")
     } elseif ($env:PLANMAP_QT_ROOT) {
         $QtRoot = $env:PLANMAP_QT_ROOT
+        $qtSource = '环境变量 PLANMAP_QT_ROOT'
         $tried.Add("环境变量 PLANMAP_QT_ROOT = $QtRoot")
     } elseif ($env:QTDIR) {
         $QtRoot = $env:QTDIR
+        $qtSource = '环境变量 QTDIR'
         $tried.Add("环境变量 QTDIR = $QtRoot")
     } else {
         $QtRoot = 'D:\Qt\5.12.12\mingw73_64'
+        $qtSource = '历史默认路径'
         $tried.Add("历史默认 = $QtRoot")
     }
 
@@ -77,15 +82,18 @@ function Resolve-PlanMapToolchain {
         $tried.Add("参数 -MingwRoot = $MingwRoot")
     } elseif ($env:PLANMAP_MINGW_ROOT) {
         $MingwRoot = $env:PLANMAP_MINGW_ROOT
+        $mingwSource = '环境变量 PLANMAP_MINGW_ROOT'
         $tried.Add("环境变量 PLANMAP_MINGW_ROOT = $MingwRoot")
     } else {
         # Qt 安装器默认布局：<QtBase>\5.12.12\mingw73_64 与 <QtBase>\Tools\mingw730_64 同级
         $derived = Join-Path (Join-Path (Split-Path -Parent (Split-Path -Parent $QtRoot)) 'Tools') 'mingw730_64'
         if (Test-Path -LiteralPath (Join-Path (Join-Path $derived 'bin') 'mingw32-make.exe')) {
             $MingwRoot = $derived
+            $mingwSource = '由 QtRoot 推导（<QtBase>\Tools\mingw730_64）'
             $tried.Add("由 QtRoot 推导 = $MingwRoot")
         } else {
             $MingwRoot = 'D:\Qt\Tools\mingw730_64'
+            $mingwSource = '历史默认路径'
             $tried.Add("历史默认 = $MingwRoot")
         }
     }
@@ -105,10 +113,12 @@ function Resolve-PlanMapToolchain {
     [pscustomobject]@{
         QtRoot      = $QtRoot
         QtBin       = $qtBin
+        QtSource    = $qtSource
         Qmake       = $qmake
         Windeployqt = (Join-Path $qtBin 'windeployqt.exe')
         MingwRoot   = $MingwRoot
         MingwBin    = $mingwBin
+        MingwSource = $mingwSource
         Make        = $make
     }
 }

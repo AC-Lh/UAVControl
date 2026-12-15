@@ -273,6 +273,8 @@ CI 的已知边界（刻意写清楚，避免"CI 绿 = 什么都有"的误解）
   以第 3 节为施工单落一遍，然后跑第 4 节命令即可。
 - 接手后的第一条命令：
   ```powershell
+  pwsh -NoProfile -File tools\check-env.ps1          # 环境预检：期望 FAIL=0、退出码 0
   pwsh -NoProfile -File tools\verify-b1.ps1          # 期望 退出码 0
   pwsh -NoProfile -File tools\gate.ps1               # 期望 B1 门禁通过
   ```
+- 环境安装清单（版本、获取方式、环境变量、常见报错）见 [env-setup.md](env-setup.md)。
