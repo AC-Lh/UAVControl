@@ -59,7 +59,6 @@ MAVLink 使用 ardupilotmega 方言（vendored 头文件，随仓库分发），
   开发期若从本机第三方应用里临时取用，仅限解封自用。
 
 ## 3. 构建与部署
-
 ### 3.1 一条命令（推荐）
 
 ```powershell
@@ -75,6 +74,14 @@ pwsh -NoProfile -File tools\build.ps1 -Deploy
 构建结束会打印"依赖状态"表（FFmpeg / MAVLink / OpenSSL / QtSerialPort 各一行），
 并落盘 `build-release\build-info.txt` —— 同一 commit 重建时比对这份文件即可确认功能集没有漂移。
 细节与门禁口径（`-RequireFFmpeg`）见 [docs/build-baseline.md](docs/build-baseline.md)。
+
+**查版本 / 发布前校验**（版本号唯一来源是 `PlanMap\planmap_version.h`，编译期嵌进 exe 的 VERSIONINFO）：
+
+```powershell
+pwsh -NoProfile -File tools\version.ps1            # 比对文件头与 exe 版本，并打印 SHA256
+pwsh -NoProfile -File tools\version.ps1 -SourceOnly
+# 也可以直接在资源管理器看 PlanMap.exe 属性 → 详细信息 → 文件版本
+```
 
 ### 3.2 build.ps1 参数与陷阱
 
@@ -222,10 +229,11 @@ setx PLANMAP_VIDEO_URL "rtsp://192.168.150.101:8554/stream"
   ```
 - **FFmpeg 解码库部署**（H.264/H.265/AAC 解码必需，缺失时协议栈与
   监控照常工作但无画面，`decoderAvailable=false` 会在空态提示）：
-  放 MinGW 版共享库到 `PlanMap/third_party/ffmpeg/`
-  （`include/` + `lib/` + `bin/`，推荐 BtbN win64-gpl-shared 构建），
-  `.pro` 自动探测后定义 `HAVE_FFMPEG`。运行时需把 `bin/*.dll`
-  拷到 PlanMap.exe 旁（同 OpenSSL 的手动部署模式，二进制不入库）。
+  放 **FFmpeg 5.1 及以上** 的 MinGW 版共享库到 `PlanMap/third_party/ffmpeg/`
+  （`include/` + `lib/` + `bin/`，基线 5.1，实测 9.1 可用），
+  `.pro` 自动探测后定义 `HAVE_FFMPEG`；版本低于 5.1 会在 qmake 阶段直接报错
+  （`avdecoder.cpp` 用了 5.1 才有的 `AVFrame::ch_layout`）。
+  运行时需把 `bin/*.dll` 拷到 PlanMap.exe 旁（同 OpenSSL 的手动部署模式，二进制不入库）。
 
 ## 6. 测试
 
@@ -339,6 +347,7 @@ tools/
   qmllint.ps1       QML 检查（B1 门禁第一环）
   gate.ps1          B1 门禁一条命令：qmllint → 构建 → 全量测试
   verify-b1.ps1     B1 改动自证脚本（静态守卫 + 依赖矩阵 + 构建/测试）
+  version.ps1       版本查询/校验（版本头 ↔ exe VERSIONINFO，打印 SHA256）
   start-planmap-sitl.bat   带控制开关启动
   sync-mavlink-headers.ps1  MAVLink 头文件同步
   udp_probe.py      UDP/MAVLink 链路诊断

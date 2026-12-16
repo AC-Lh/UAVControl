@@ -19,8 +19,8 @@
       1) -OpenSslSource 参数
       2) 环境变量 PLANMAP_OPENSSL_DIR
       3) 仓库内 PlanMap\third_party\openssl\bin（推荐：版本可控、随仓库分发）
-      4) 开发期本机副本 D:\BaiduNetdisk\module\ImageViewer（**仅开发解封**，会告警）
-    前三个都没有时直接报错，并说明该放哪两个 DLL —— 不猜、不静默跳过。
+    三者都没有时**直接报错**，并说明该放哪两个 DLL —— 不猜、不静默跳过，
+    也不再回落到任何"某台机器上的网盘目录"：发布产物必须能由仓库内容复现。
     **发布版本必须用可信来源并记录版本与 SHA256**。
 
 .EXAMPLE
@@ -63,8 +63,8 @@ Write-Host "[1/3] windeployqt（$Config）"
 if ($LASTEXITCODE -ne 0) { throw "windeployqt 失败（退出码 $LASTEXITCODE）" }
 
 # ---- 2/3 OpenSSL（windeployqt 不负责拷贝）----
-# 来源解析：显式参数 > 环境变量 > 仓库内 third_party\openssl\bin > 开发期本机副本。
-# 前三个都没有时才回落到开发期副本，并且**明确告警**：那是解封自用，不能进发布包。
+# 来源解析：显式参数 > 环境变量 > 仓库内 third_party\openssl\bin。
+# 不提供任何"本机某个网盘目录"的兜底：那会让同一份代码在两台机器上部署出不同产物。
 if (-not $OpenSslSource) {
     if ($env:PLANMAP_OPENSSL_DIR) {
         $OpenSslSource = $env:PLANMAP_OPENSSL_DIR
@@ -72,14 +72,10 @@ if (-not $OpenSslSource) {
         $repoOpenSsl = Join-Path $root 'PlanMap\third_party\openssl\bin'
         if (Test-Path -LiteralPath (Join-Path $repoOpenSsl 'libssl-1_1-x64.dll')) {
             $OpenSslSource = $repoOpenSsl
-        } elseif (Test-Path -LiteralPath 'D:\BaiduNetdisk\module\ImageViewer') {
-            $OpenSslSource = 'D:\BaiduNetdisk\module\ImageViewer'
-            Write-Warning ("OpenSSL 来源回落到开发期本机副本 $OpenSslSource：" +
-                           "仅供开发解封，发布前必须换成可信来源并把版本 + SHA256 记入发布清单。")
         } else {
             throw @"
 没有找到 OpenSSL 1.1.1 的 libssl-1_1-x64.dll / libcrypto-1_1-x64.dll。
-把它们放进 PlanMap\third_party\openssl\bin\（推荐，随仓库分发），或用以下任一方式指定目录：
+把它们放进 PlanMap\third_party\openssl\bin\（推荐，随仓库分发，发布可复现），或用以下任一方式指定目录：
   · 参数：     -OpenSslSource <目录>
   · 环境变量： PLANMAP_OPENSSL_DIR=<目录>
 缺这两个 DLL 时构建仍然成功，但应用一启动在线地图就全白（TLS 不可用）。

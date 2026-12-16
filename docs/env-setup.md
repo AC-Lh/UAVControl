@@ -26,7 +26,7 @@ pwsh -NoProfile -File tools\gate.ps1
 | MinGW | **7.3.0 64-bit**（Qt 安装器 Tools 组件） | 必需 | 与 Qt 套件同源；`cc1plus` 依赖同目录运行库 DLL |
 | PowerShell | **pwsh 7+** | 必需 | 5.1 会按 GBK 解析 UTF-8 脚本，直接语法报错（不是脚本坏了） |
 | OpenSSL | **1.1.1h 及以上**，基线 **1.1.1w** | 必需（运行时） | 不参与编译，但缺了在线地图全白且无报错；见第 5 节 |
-| FFmpeg | 4.4 / 5.1 的 **win64-shared**（MinGW 版） | 可选 | 缺失 = 视频无画面、测试少 4 项（AvDecoder 6→3、SrtReceiver 4→3；全量 232→228）；`check-env` 标 WARN |
+| FFmpeg | **5.1 及以上** 的 **win64-shared**（MinGW 版；基线 5.1，实测到 9.1） | 可选 | 缺失 = 视频无画面、测试少 4 项（AvDecoder 6→3、SrtReceiver 4→3；全量 232→228）；`check-env` 标 WARN。**4.4 及更早会被 `.pri` 直接拒绝**（`ch_layout`） |
 | MAVLink 头 | ardupilotmega 方言 | 随仓库 | 在 `PlanMap\src\link\mavlink`，不需要单独安装 |
 | Git | 任意近期版本 | 必需 | 拉仓库、看 diff、打 patch |
 
@@ -77,7 +77,9 @@ PlanMap\third_party\ffmpeg\
 └── bin\avcodec-*.dll 等               （运行时 DLL，需拷到 PlanMap.exe 同级）
 ```
 
-版本建议 4.4 或 5.1；源码里只用现代 API（`avcodec_send_packet` / `avcodec_receive_frame`），4.x–7.x 通用。
+**版本要求：5.1 及以上**（基线 5.1；实测 9.1 亦可）。原因是 `src/video/avdecoder.cpp` 用了
+`AVFrame::ch_layout`（FFmpeg 5.1 起才有），4.x 会在编译期报 "no member"。`planmap_deps.pri`
+读 `include/libavcodec/version.h` 与 `libavutil/version.h` 的主版本号，低于 59 / 57 直接 `error()`。
 二进制不入库（体积 + 许可），由每人自备。
 
 ## 3. 环境变量
@@ -144,6 +146,7 @@ setx PLANMAP_MINGW_ROOT 'D:\Qt\Tools\mingw730_64'
 | `pwsh -NoProfile -File tools\verify-b1.ps1 -SkipBuild -SkipTests` | `结果：PASS=12 FAIL=0` | 退出码 0 |
 | `pwsh -NoProfile -File tools\gate.ps1` | 三行 `PASS`（qmllint / build / tests），`B1 门禁通过` | 退出码 0 |
 | `pwsh -NoProfile -File tools\run-tests.ps1` | `Totals` 落盘、退出码 = 失败数 | 0；FFmpeg 就位 232 项、缺失 228 项（2026-12-15 实测） |
+| `pwsh -NoProfile -File tools\version.ps1` | 版本头 ↔ exe 版本一致，打印 SHA256 | 退出码 0（`-SourceOnly` 只读版本头） |
 
 `check-env.ps1` 的检查项编号速查：
 
@@ -163,6 +166,8 @@ setx PLANMAP_MINGW_ROOT 'D:\Qt\Tools\mingw730_64'
 
 | 症状 | 原因 | 处理 |
 |---|---|---|
+| `PLANMAP-DEP\|FFMPEG\|ERROR\|version too old` | 装的 FFmpeg < 5.1（头里没有 `ch_layout`） | 换 5.1+ 的 win64-shared；或移除 `third_party\ffmpeg` 表示不使用视频解码 |
+| `deploy.ps1` 报 "没有找到 OpenSSL ..." | 三个来源都没有（参数/环境变量/仓库内目录） | 把两个 DLL 放进 `PlanMap\third_party\openssl\bin`，或用 `-OpenSslSource` 指定；**不再有网盘兜底** |
 | `pwsh` 跑 .ps1 报"语法错误" | 用了 Windows PowerShell 5.1（按 GBK 解析 UTF-8） | 改用 pwsh 7（第 2.1/第 4 节） |
 | `找不到 qmake.exe：...` | 工具链路径不对 | `setx PLANMAP_QT_ROOT ...`，或用 `-QtRoot` 传参 |
 | `g++ 退出码 1 且零输出` | MinGW 的 `bin` 不在 PATH，`cc1plus` 起不来 | 用 `tools\build.ps1` / `gate.ps1` 构建（脚本会前置 PATH），不要手工绕过 |

@@ -56,9 +56,16 @@ jobs:
         run: |
           pwsh -NoProfile -Command ". .\tools\common.ps1; `$tc = Resolve-PlanMapToolchain; Write-Host (`$tc | Out-String)"
 
-      - name: B1 门禁（qmllint → 构建 → 全量测试）
+      - name: B1 门禁（qmllint → release 构建 → 全量测试）
         shell: pwsh
         run: pwsh -NoProfile -File tools\gate.ps1 -Config release
+
+      - name: 版本信息（发布产物可查询 + 落盘归档）
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools\version.ps1 -Path build-release\release\PlanMap.exe -JsonPath build-release\version-info.json
+          Write-Host "---- build-info.txt ----"
+          Get-Content build-release\build-info.txt
 
       - name: 静态守卫 + 依赖矩阵一致性
         shell: pwsh
@@ -75,6 +82,9 @@ jobs:
             build-release/gate-*.log
             build-release/build-info.txt
             build-release/qmake.log
+            build-release/version-info.json
+            build-release/release/PlanMap.exe
             build-tests/build-info.txt
             build-tests/qmake.log
             build-release/verify-b1/
+            build-release/verify-qmake/

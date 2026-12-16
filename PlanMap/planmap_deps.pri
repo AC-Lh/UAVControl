@@ -54,7 +54,7 @@ isEmpty(PLANMAP_FFMPEG_DIR_P): PLANMAP_FFMPEG_DIR_P = $$PLANMAP_ROOT/third_party
 # 链接库清单由 includer 决定（应用多链一个 swresample，测试沿用历史口径）。
 isEmpty(PLANMAP_FFMPEG_LIBS): PLANMAP_FFMPEG_LIBS = avformat avcodec avutil swscale swresample
 
-PLANMAP_FFMPEG_HEADERS = libavcodec/avcodec.h libavformat/avformat.h libavutil/avutil.h libswscale/swscale.h
+PLANMAP_FFMPEG_HEADERS = libavcodec/avcodec.h libavformat/avformat.h libavutil/avutil.h libavutil/frame.h libswscale/swscale.h
 
 PLANMAP_FFMPEG_MISSING_HEADERS =
 PLANMAP_FFMPEG_FOUND_HEADERS =
@@ -82,6 +82,21 @@ count(PLANMAP_FFMPEG_MISSING_HEADERS, 0):count(PLANMAP_FFMPEG_MISSING_LIBS, 0): 
 count(PLANMAP_FFMPEG_FOUND_HEADERS, 0): PLANMAP_FFMPEG_STATUS = ABSENT
 isEmpty(PLANMAP_FFMPEG_STATUS): PLANMAP_FFMPEG_STATUS = PARTIAL
 
+#-------------------------------------------------
+# FFmpeg 最低版本：5.1 —— 判据取自代码真正用到的东西，而不是版本号字符串
+# src/video/avdecoder.cpp 用 AVFrame::ch_layout（FFmpeg 5.1 起取代 channels/channel_layout）。
+# 4.x 的 libavutil/frame.h 里没有这个成员，编到那一行才报 "no member"，
+# 报错位置与真实原因（版本太老）相隔很远 —— 所以在 qmake 阶段就判掉。
+# 为什么不用读 version.h 的数字：qmake 的 cat()/replace() 以行为单位处理，
+# 行首 '#' 会被当成注释截断（已实测），数字解析不可靠；而"有没有 ch_layout"是直判。
+#-------------------------------------------------
+equals(PLANMAP_FFMPEG_STATUS, OK) {
+    PLANMAP_FFMPEG_FRAME_H = $$cat($$PLANMAP_FFMPEG_DIR_P/include/libavutil/frame.h)
+    !contains(PLANMAP_FFMPEG_FRAME_H, ".*ch_layout.*") {
+        error("PLANMAP-DEP|FFMPEG|ERROR|too old at $$PLANMAP_FFMPEG_DIR_P -- include/libavutil/frame.h has no AVFrame::ch_layout, which src/video/avdecoder.cpp requires. FFmpeg 5.1 or newer is REQUIRED. See docs/env-setup.md section 2.4.")
+    }
+}
+
 PLANMAP_HAVE_FFMPEG = 0
 
 equals(PLANMAP_FFMPEG_STATUS, OK) {
@@ -93,7 +108,7 @@ equals(PLANMAP_FFMPEG_STATUS, OK) {
         PLANMAP_FFMPEG_LINK += -l$$planmap_n
     }
     LIBS += $$PLANMAP_FFMPEG_LINK
-    PLANMAP_FFMPEG_REPORT = "PLANMAP-DEP|FFMPEG|OK|dir=$$PLANMAP_FFMPEG_DIR_P,libs=$$PLANMAP_FFMPEG_LIBS"
+    PLANMAP_FFMPEG_REPORT = "PLANMAP-DEP|FFMPEG|OK|dir=$$PLANMAP_FFMPEG_DIR_P,libs=$$PLANMAP_FFMPEG_LIBS,min_version_satisfied=5.1"
     message($$PLANMAP_FFMPEG_REPORT)
     PLANMAP_DEP_LINES += $$PLANMAP_FFMPEG_REPORT
 }

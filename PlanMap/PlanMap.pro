@@ -95,6 +95,8 @@ RESOURCES += qml.qrc
 # qmake 通过、链接期报 "cannot find -ldwmapi"，属于平台判定缺失而非依赖问题。
 win32: LIBS += -ldwmapi
 
+# Windows 资源：清单 + VERSIONINFO（版本号唯一来源是 planmap_version.h，
+# .rc 里只引用宏、不写数字；tools/version.ps1 会比对文件与 exe 的版本）。
 win32:RC_FILE = PlanMap.rc
 
 # 非 Windows 目标（本工程未支持）：明确在 qmake 阶段就给出结论，

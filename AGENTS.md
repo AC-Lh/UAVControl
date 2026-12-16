@@ -70,6 +70,7 @@ docs\            设计规格与可视化指南
 - **构建配置单一真相**（B0，2026-12-15）：可选依赖探测唯一归 `PlanMap\planmap_deps.pri`（应用与 tests 工程共用，输出 `PLANMAP-DEP|名字|OK/DEGRADED/ERROR|细节` 行）；工具链路径解析唯一归 `tools\common.ps1`（`-QtRoot`/`-MingwRoot` > `PLANMAP_QT_ROOT`/`PLANMAP_MINGW_ROOT` > `QTDIR` > `D:\Qt` 默认）。**禁止再往 .pro 里写新的 exists() 备份探测、禁止在脚本里写死 Qt 路径**；构建结论落盘 `build-info.txt`，规则与验证方法见 [docs/build-baseline.md](docs/build-baseline.md)。
 - **构建门禁单一入口**（B1，2026-12-15）：`tools\gate.ps1` = qmllint → 构建 → 全量测试（退出码 = 失败步数）；`tools\qmllint.ps1` 是 QML 检查的**唯一**入口（不要手敲 qmllint 后凭记忆说"过了"）；`tools\verify-b1.ps1` 断言本批构建改动的静态结论（守卫/硬编码/qrc/依赖矩阵）。改构建或改 QML 后跑前者，改门禁本身后跑后者。
 - **环境问题先跑预检**（2026-12-15）：`tools\check-env.ps1` 只读、不构建，逐项 PASS/WARN/FAIL 并给修复建议（工具链定位/kit 类型/OpenSSL 版本/依赖快照/qrc 一致性）。遇到"g++ 零输出""地图全白""qmake 找不到"先跑它，别先怀疑代码；安装清单与常见报错见 [docs/env-setup.md](docs/env-setup.md)。
+- **版本号单一来源**（2026-12-16）：版本只在 `PlanMap\planmap_version.h` 改；`PlanMap.rc` 的 VERSIONINFO 只引用宏，**禁止在 .rc / 脚本 / 文档里另写版本字面量**；发布前跑 `tools\version.ps1` 比对文件头与 exe 内嵌版本。`tools\deploy.ps1` 不接受任何"本机网盘目录"兜底（OpenSSL 只允许 参数 > `PLANMAP_OPENSSL_DIR` > 仓库内 `third_party\openssl\bin`），FFmpeg 最低 5.1（`avdecoder.cpp` 用 `AVFrame::ch_layout`）。
 - **契约测试模式**：tests\tst_mapqml.cpp 用"读 qrc 源码文本 + 断言关键行"锚定 UI 行为与动效预算。改 UI 结构时同步更新契约断言（含缩进敏感的断言）。
 - **新增 QML 组件**必须同步登记 `qml\components\qmldir` 与 `qml.qrc`，然后**重跑 qmake**（Makefile 的 qrc 文件清单有缓存）。
 - **qrc 内嵌 QML 改动后必须重建测试二进制**再跑测试，否则跑的是旧嵌入版本（假绿）。run-tests.ps1 默认全新构建即为此；全新构建会清掉手动拷入的 ffmpeg DLL，需从 `PlanMap\third_party\ffmpeg\bin` 重拷 7 个 DLL 到 `build-tests\release`。

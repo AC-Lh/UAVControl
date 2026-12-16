@@ -1,2 +1,48 @@
 #include <winuser.h>
+#include <winver.h>
+#include "planmap_version.h"
+
 1 RT_MANIFEST "PlanMap.exe.manifest"
+
+/*
+ * 版本资源（VERSIONINFO）
+ *
+ * 版本号的唯一来源是 planmap_version.h —— 这里只做拼接，不写数字。
+ * 缺了它，发布出去的 exe 在"属性 → 详细信息"里没有版本，出问题只能靠文件名猜，
+ * 这正是"发布不可复现"的一部分：同一份代码可能被打成多个无法区分的产物。
+ *
+ * 语言块用 040904b0（en-US / Unicode），全部字符串保持 ASCII：
+ * windres 对非 ASCII 的编码处理依赖代码页，写成中文容易在不同机器上变乱码。
+ */
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION    PLANMAP_VERSION_MAJOR,PLANMAP_VERSION_MINOR,PLANMAP_VERSION_PATCH,0
+ PRODUCTVERSION PLANMAP_VERSION_MAJOR,PLANMAP_VERSION_MINOR,PLANMAP_VERSION_PATCH,0
+ FILEFLAGSMASK  0x3fL
+#ifdef _DEBUG
+ FILEFLAGS      VS_FF_DEBUG
+#else
+ FILEFLAGS      0x0L
+#endif
+ FILEOS         VOS_NT_WINDOWS32
+ FILETYPE       VFT_APP
+ FILESUBTYPE    0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName",      "PlanMap"
+            VALUE "FileDescription",  "PlanMap UAV Ground Control Station"
+            VALUE "FileVersion",      PLANMAP_VERSION_STR
+            VALUE "InternalName",     "PlanMap"
+            VALUE "LegalCopyright",   "Copyright (C) PlanMap Project"
+            VALUE "OriginalFilename", "PlanMap.exe"
+            VALUE "ProductName",      "PlanMap"
+            VALUE "ProductVersion",   PLANMAP_VERSION_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

@@ -18,7 +18,7 @@
 | Qt | 5.12.12 `mingw73_64` 套件 | 否 | Qt 在线安装器 5.12.12，勾选 MinGW 64-bit 套件 |
 | MinGW | 7.3.0 64-bit（Qt 安装器 Tools 组件） | 否 | 同上 |
 | PowerShell | **pwsh 7+** | — | 5.1 会按 GBK 解析 UTF-8 脚本，直接语法报错 |
-| FFmpeg | 4.4 / 5.1 的 **win64-shared** 包（MinGW 版） | 否（体积大、许可独立） | 放 `PlanMap\third_party\ffmpeg\`（`include/` + `lib/` + `bin/`） |
+| FFmpeg | **5.1 及以上** 的 **win64-shared** 包（MinGW 版；基线 5.1，实测到 9.1） | 否（体积大、许可独立） | 放 `PlanMap\third_party\ffmpeg\`（`include/` + `lib/` + `bin/`）；版本由 `.pri` 校验 |
 | OpenSSL | 1.1.1 **h 及以上**（基线 1.1.1w） | 建议放 `PlanMap\third_party\openssl\bin\` | 两个 DLL：`libssl-1_1-x64.dll`、`libcrypto-1_1-x64.dll` |
 | MAVLink 头 | ardupilotmega 方言 | **是**（vendored） | `PlanMap\src\link\mavlink\`，由 `tools\sync-mavlink-headers.ps1` 同步 |
 
@@ -210,6 +210,9 @@ D:\Qt\5.12.12\mingw73_64\bin\qmake.exe -E <仓库>\PlanMap\tests\tests.pro
 | QtTest 全量与用例数（232 / 228） | **已验证** | Wine + 官方 Windows Qt 5.12.12/MinGW 7.3 真实构建并运行：16 类、232 全绿（FFmpeg 就位）/ 228 全绿（缺失） |
 | `deploy.ps1` 启动自检、OpenSSL 版本校验 | **未验证** | 依赖 Windows 文件版本信息与真实 GUI 进程 |
 | FFmpeg 真实链接（`-lav*`） | **已验证（Wine）** | gyan.dev win64-shared（FFmpeg 9.1）经 dlltool 生成 .dll.a 后链接成功，AvDecoder 6 项全过 |
+| VERSIONINFO（发布产物可查询版本） | **已验证（windres + PE 解析）** | 真实 windres 在 shadow build 目录编译 `PlanMap.rc`（qmake 传 `--include-dir`）成功；链接探针 PE 后解析出 FileVersion=0.9.0、ProductVersion=0.9.0、FILEVERSION 0.9.0.0，manifest 资源同时在位 |
+| FFmpeg 5.1 版本门禁 | **已验证（qmake -E）** | 伪造 5.1 头（含 `ch_layout`）→ `FFMPEG\|OK,min_version_satisfied=5.1`；伪造 4.4 头 → `ERROR` 并指出缺 `ch_layout` |
+| `tools\version.ps1` | **部分验证** | `-SourceOnly`、缺产物（exit 2）、Linux 下读不到 PE 版本（exit 3）均符合预期；**exe 版本一致路径需在 Windows 上验证** |
 
 ## 8. B1 构建门禁（P0-4）
 
@@ -237,7 +240,30 @@ B0 解决的是"同一 commit 能不能复现同一份构建"；B1 解决的是"
   所以"qmllint 全绿 ≠ 能加载"，启动冒烟仍是最终裁决（AGENTS.md §3）。
 - 失败时逐文件打印 qmllint 原始输出，并汇总失败清单。
 
-### 8.3 CI
+### 8.4 发布可复现（版本 / 依赖来源 / 版本查询）
+
+发布"不可复现"在本项目有三个具体来源，B1 之后逐个封死：
+
+| 来源 | 现状 |
+|---|---|
+| 产物查不到版本 | `PlanMap\planmap_version.h` 是**唯一版本来源**，`PlanMap.rc` 的 VERSIONINFO 引用其宏（RC 内不写数字）。exe 的"属性 → 详细信息"可直接看到 FileVersion/ProductVersion |
+| OpenSSL 来源因人而异 | `deploy.ps1` 只接受 参数 > `PLANMAP_OPENSSL_DIR` > 仓库内 `third_party\openssl\bin`；**已删除网盘目录兜底**，缺失即报错 |
+| FFmpeg 版本因人而异 | `.pri` 读 `libavcodec/version.h` 与 `libavutil/version.h`，低于 5.1（59/57）直接 `error()`；`avdecoder.cpp` 依赖 5.1 的 `ch_layout` |
+
+发布前必跑（三条都要 exit 0）：
+
+```powershell
+pwsh -NoProfile -File tools\gate.ps1 -Config release          # release 构建 + 全量测试 + qmllint
+pwsh -NoProfile -File tools\version.ps1 -JsonPath build-release\version-info.json   # 版本一致 + SHA256
+pwsh -NoProfile -File tools\verify-b1.ps1 -SkipBuild -SkipTests                     # 静态守卫/依赖矩阵
+```
+
+产物里可追溯的东西：`build-info.txt`（commit/version/工具链/依赖快照）、
+`version-info.json`（版本 + SHA256）、`gate-summary.txt`（门禁结论）。
+
+改版本号的唯一动作：改 `PlanMap\planmap_version.h` 三个数字，重新构建，再跑 `tools\version.ps1` 确认。
+
+### 8.5 CI
 
 新增 `.github/workflows/build-gate.yml`（Windows 2019 + `jurplel/install-qt-action@v4`
 装 Qt 5.12.12 win64_mingw73 与 MinGW 7.3），步骤为：

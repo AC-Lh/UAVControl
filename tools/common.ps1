@@ -202,6 +202,34 @@ function Write-PlanMapDepSummary {
     }
 }
 
+function Get-PlanMapVersion {
+    <#
+    .SYNOPSIS
+        读取 PlanMap 的版本号（唯一来源：PlanMap\planmap_version.h）。
+    .DESCRIPTION
+        只读三行 #define，不引入任何构建命令；解析失败返回空串，由调用方决定是否报错
+        （build-info 里缺版本只是信息不全，不应让构建失败；tools\version.ps1 才做严格校验）。
+    #>
+    [CmdletBinding()]
+    param([string]$RepoRoot = '')
+
+    if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
+    $header = Join-Path $RepoRoot 'PlanMap/planmap_version.h'
+    if (-not (Test-Path -LiteralPath $header)) { return '' }
+    $text = Get-Content -LiteralPath $header -Raw
+    $get = {
+        param($name)
+        $m = [regex]::Match($text, "(?m)^\s*#define\s+$name\s+(\d+)\s*$")
+        if ($m.Success) { return $m.Groups[1].Value }
+        return $null
+    }
+    $ma = & $get 'PLANMAP_VERSION_MAJOR'
+    $mi = & $get 'PLANMAP_VERSION_MINOR'
+    $pa = & $get 'PLANMAP_VERSION_PATCH'
+    if ($null -eq $ma -or $null -eq $mi -or $null -eq $pa) { return '' }
+    return "$ma.$mi.$pa"
+}
+
 function Write-PlanMapBuildInfo {
     <#
     .SYNOPSIS
@@ -245,6 +273,7 @@ function Write-PlanMapBuildInfo {
     $lines.Add('# 用途：同一 commit 重建时比对这些行，确认功能集没有漂移。')
     $lines.Add("time        = $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')")
     $lines.Add("commit      = $commit")
+    $lines.Add("version     = $(Get-PlanMapVersion -RepoRoot $repoRoot)")
     $lines.Add("project     = $ProFile")
     $lines.Add("config      = $Config")
     $lines.Add("qmake       = $QmakeVersion")

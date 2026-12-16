@@ -151,15 +151,23 @@ $commonHard = @([regex]::Matches((Read-Text (Join-Path $root 'tools/common.ps1')
 Check 'B3 common.ps1 的 Qt/MinGW 兜底恰为 2 处（QtRoot + MingwRoot）' ($commonHard.Count -eq 2) `
     "实际 $($commonHard.Count) 处；兜底只应有 QtRoot 与 MingwRoot 两条"
 
-$devFallback = Read-Text (Join-Path $root 'tools/deploy.ps1')
 $onlyDeploy = $true
 # 注意：本脚本自身当然会提到这个路径（它就是判据），所以扫描列表里要排除自己。
-foreach ($s in @('tools/build.ps1', 'tools/run-tests.ps1', 'tools/common.ps1', 'tools/qmllint.ps1', 'tools/gate.ps1')) {
+foreach ($s in @('tools/build.ps1', 'tools/run-tests.ps1', 'tools/common.ps1', 'tools/qmllint.ps1', 'tools/gate.ps1', 'tools/deploy.ps1')) {
     if ((Read-Text (Join-Path $root $s)) -match 'BaiduNetdisk') { $onlyDeploy = $false }
 }
-Check 'B4 OpenSSL 开发期兜底仅在 deploy.ps1 且带 Write-Warning' `
-    ($onlyDeploy -and ($devFallback -match 'BaiduNetdisk') -and ($devFallback -match 'Write-Warning')) `
-    '该兜底必须只出现在 deploy.ps1，且回落到它之前要 Write-Warning'
+Check 'B4 任何脚本都不得回落到网盘目录（OpenSSL 来源必须可复现）' $onlyDeploy `
+    '发布产物必须能由仓库内容 + 显式参数复现；deploy.ps1 只允许 参数 > PLANMAP_OPENSSL_DIR > 仓库内 third_party\openssl\bin'
+
+# 版本号单一来源：planmap_version.h 定义数字，PlanMap.rc 只引用宏
+$verHeader = Join-Path $root 'PlanMap/planmap_version.h'
+$rcText = Read-Text (Join-Path $root 'PlanMap/PlanMap.rc')
+$verText = Get-PlanMapVersion -RepoRoot $root
+$rcHasNumbers = [regex]::IsMatch($rcText, 'FILEVERSION\s+\d+\s*,\s*\d+')
+Check 'B5 版本号单一来源（planmap_version.h + RC 引用宏，RC 内无数字）' `
+    ((Test-Path -LiteralPath $verHeader) -and $verText -and ($rcText -match 'planmap_version\.h') -and (-not $rcHasNumbers)) `
+    "版本头：$verHeader（解析值='$verText'）；RC 是否 include：$($rcText -match 'planmap_version\.h')；RC 是否写死数字：$rcHasNumbers"
+Write-Host "       版本：$verText"
 
 # ============ C 资源一致性 ============
 Write-Host ''

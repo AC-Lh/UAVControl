@@ -66,9 +66,8 @@ cd D:\UAVControl\tools
 ```
 
 - 来源优先级：`-OpenSslSource` 参数 > `PLANMAP_OPENSSL_DIR` 环境变量 >
-  仓库内 `third_party/openssl/bin` > 开发期本机副本 `D:\BaiduNetdisk\module\ImageViewer`
-  （版本 **1.1.1w**：`libssl-1_1-x64.dll` 708320 B、`libcrypto-1_1-x64.dll` 3491552 B）。
-  回落到最后一项时会**告警**：它仅供开发解封，不能进发布包。
+  仓库内 `third_party/openssl/bin`。三者都没有时 `deploy.ps1` **直接报错**，
+  不再回落到任何本机目录（发布产物必须能由仓库内容复现）。
 - 版本**低于 1.1.1h 会被拒绝**并按 CVE-2022-0778 说明原因；不是 1.1.1w 会告警。
   两个 DLL **先整体校验再统一拷贝**，所以被拒时不会留下"只换了一个"的半成品部署。
 - 脚本会打印两个 DLL 的 **SHA256**，便于纳入发布清单。
@@ -81,7 +80,16 @@ cd D:\UAVControl\tools
 
 ---
 
-## 1. FFmpeg —— M5 视频解码需要
+## 1. FFmpeg —— **5.1 及以上**（M5 视频解码需要）
+
+⚠️ **最低版本 5.1，不是建议而是硬要求**：`src/video/avdecoder.cpp` 用了
+`AVFrame::ch_layout`（FFmpeg 5.1 起取代 `channels`/`channel_layout`）。
+4.x 的头文件里没有这个成员，编到那一行才报 "no member"，离真正原因很远。
+`planmap_deps.pri` 会读 `include/libavcodec/version.h` 与 `libavutil/version.h`，
+主版本低于 59 / 57 时**直接 `error()`** 并指出原因。
+
+已验证可用的版本：**5.1**（文档基线）与 **9.1**（实测编译+链接+AvDecoder 6 项全过）。
+**4.4 及更早不再支持**。
 
 必须用 **MinGW 版共享库（shared）**，不要用 MSVC 版（`.lib`），也不要 static 版
 （static 版需自行链接 `-lws2_32 -lsecur32` 等一堆系统库）。
@@ -104,7 +112,7 @@ third_party/ffmpeg/
 
 ### 版本建议
 
-选 **FFmpeg 4.4 或 5.1** 的 `win64-shared` 包。不要在代码里用
+选 **FFmpeg 5.1 及以上** 的 `win64-shared` 包（基线 5.1，实测到 9.1）。不要在代码里用
 `avcodec_decode_video2` / `av_register_all` / `avcodec_register_all` —— 这些老 API
 在 FFmpeg 4.0~6.0 期间陆续被移除。统一用现代 API
 （`avcodec_send_packet` / `avcodec_receive_frame`），即可在 4.x / 5.x / 6.x / 7.x
