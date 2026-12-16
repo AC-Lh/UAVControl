@@ -12,9 +12,13 @@ class VehicleState;
 
 // 任务上传/下载控制（MAVLink Mission Protocol 双向）。
 //
-// 与 FlightControl 同构：同一 SITL 门禁（enabled）、同一发送方约定（sysid=255,
-// compid=190）、同一 finishSuccess/finishFailure 文案风格。上传是主动控制指令，
-// 不应绕开安全开关。
+// 上传与下载的门禁不同源：
+//   · 上传是主动控制指令（写飞控任务），受 SITL 开关（enabled）约束；
+//   · 下载/读取是只读操作，不受 SITL 开关限制，但仍要求链路已连接、
+//     当前飞机心跳有效且为 ArduPilot —— 没有这些条件协议根本无法收发。
+// 同一发送方约定（sysid=255, compid=190）、同一 finishSuccess/finishFailure
+// 文案风格。blockReason() 特指"上传门禁"，QML 上传按钮消费它显示置灰原因；
+// canDownload() 走 transferBlockReason()，不包含 SITL 开关。
 //
 // 上传协议流程（ArduPilot / Mission Planner / QGC 惯例）：
 //   GCS 发 MISSION_COUNT(N+1) → 飞控逐条回 MISSION_REQUEST_INT(seq)（旧版回
@@ -86,6 +90,7 @@ public:
     bool busy() const { return m_busy; }
     bool canUpload() const;
     bool canDownload() const;
+    // 上传门禁原因（含 SITL 开关）；空串 = 可上传。
     QString blockReason() const;
     int uploadState() const { return static_cast<int>(m_uploadState); }
     int progressSent() const { return m_progressSent; }
@@ -160,6 +165,9 @@ private:
     // 每次入口调用都刷新 —— 换机后目标必须跟着换，否则应答会被
     // handleMessage 的 sysid/compid 过滤挡掉，命令必然超时。
     bool selectTargetVehicle();
+    // 传输层公共门禁（链路/当前机/心跳/机型/busy），不含 SITL 开关。
+    // 上传 = transferBlockReason + enabled；下载 = 仅 transferBlockReason。
+    QString transferBlockReason() const;
     void handleDownloadMessage(const mavlink_message_t &message);
     void onDownloadTimeout();
     void finishCommandSuccess();

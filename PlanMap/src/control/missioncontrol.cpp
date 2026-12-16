@@ -41,7 +41,9 @@ bool MissionControl::canUpload() const
 
 bool MissionControl::canDownload() const
 {
-    return blockReason().isEmpty();
+    // 下载/读取是只读操作：SITL 开关关闭时仍允许（现场排障常需要
+    // 先把飞控里的任务读出来核对，不该被控制门禁挡）。
+    return transferBlockReason().isEmpty();
 }
 
 QString MissionControl::blockReason() const
@@ -49,6 +51,11 @@ QString MissionControl::blockReason() const
     if (!m_enabled) {
         return QStringLiteral("控制功能未启用，仅限 SITL");
     }
+    return transferBlockReason();
+}
+
+QString MissionControl::transferBlockReason() const
+{
     if (m_busy) {
         return QStringLiteral("任务传输仍在进行中");
     }
@@ -139,7 +146,8 @@ bool MissionControl::uploadMission(const QVariantList &waypoints)
 
 bool MissionControl::downloadMission()
 {
-    const QString reason = blockReason();
+    // 只读路径：不查 m_enabled（SITL 开关只管写飞控的主动控制指令）。
+    const QString reason = transferBlockReason();
     if (!reason.isEmpty()) {
         m_timeoutTimer.stop();
         m_downloadState = DownloadFailed;

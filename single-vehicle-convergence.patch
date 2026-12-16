@@ -364,7 +364,7 @@ index e2241da..0b2b30f 100644
  PopupEnterTransition 1.0 PopupEnterTransition.qml
  PopupExitTransition 1.0 PopupExitTransition.qml
 diff --git a/PlanMap/qml/main.qml b/PlanMap/qml/main.qml
-index 2db09ab..23142c1 100644
+index 2db09ab..3c5263f 100644
 --- a/PlanMap/qml/main.qml
 +++ b/PlanMap/qml/main.qml
 @@ -51,8 +51,8 @@ ApplicationWindow {
@@ -470,7 +470,27 @@ index 2db09ab..23142c1 100644
          alarmModel.clear()
          // level 分级（P1 评审修复）：fatal = 后果最严重、飞行中必须立即处置的
          // 三类（链路丢失/低电/姿态超时），告警条对其脉冲提醒（见 fatalAlarmPulse）；
-@@ -512,24 +493,6 @@ ApplicationWindow {
+@@ -492,6 +473,19 @@ ApplicationWindow {
+             if (alarmModel.get(fi).level === "fatal")
+                 root.fatalAlarmKeys.push(alarmModel.get(fi).text)
+         }
++
++        // 已恢复的致命告警从"已知悉"集合剔除：否则二次断链/低电复现时
++        // 键仍在 ackedFatalKeys 里，脉冲不会重新触发（操作员以为一直
++        // 没恢复过）。只保留当前仍活跃的键，长度不变则不重赋值以避免
++        // 每次遥测刷新都抖动 fatalAlarmPulse 的依赖。
++        var stillActive = []
++        for (var ak2 = 0; ak2 < root.ackedFatalKeys.length; ++ak2) {
++            var ackedKey = root.ackedFatalKeys[ak2]
++            if (root.fatalAlarmKeys.indexOf(ackedKey) >= 0)
++                stillActive.push(ackedKey)
++        }
++        if (stillActive.length !== root.ackedFatalKeys.length)
++            root.ackedFatalKeys = stillActive
+     }
+ 
+     // Connections 用 Qt 5.12 的隐式 onXxx 属性语法。
+@@ -512,24 +506,6 @@ ApplicationWindow {
              root._lastFlightStatusCode = flightControl.statusCode
          }
      }
@@ -495,7 +515,7 @@ index 2db09ab..23142c1 100644
      Connections {
          target: root.vehicle
          onHeartbeatChanged: root.refreshTelemetryModels()
-@@ -720,15 +683,13 @@ ApplicationWindow {
+@@ -720,15 +696,13 @@ ApplicationWindow {
  
      // 图传连接/断开唯一逻辑入口（2026-10-19 标题行快捷按钮与视频区按钮
      // 共用——两处入口一套行为，不复制代码）。已连接断开；未连接时有
@@ -512,7 +532,7 @@ index 2db09ab..23142c1 100644
          } else {
              videoUrlDialog.open()
          }
-@@ -871,10 +832,6 @@ ApplicationWindow {
+@@ -871,10 +845,6 @@ ApplicationWindow {
          // "" = 首次未改过（用内置默认）；"[]" = 用户删光（尊重选择，
          // 不再复活默认）；JSON 损坏 = 回默认（不让坏数据卡启动）
          property string videoPresetsJson: ""
@@ -523,7 +543,7 @@ index 2db09ab..23142c1 100644
          // 主题偏好持久化（P2 双主题 + 柔雾第三主题）：-1 从未手动选过
          //（跟随系统）/ 0 深色 / 1 浅色 / 2 柔雾（Catppuccin Frappé）。
          // 读写走显式赋值（与 chartWindowSec 同一套惯例）
-@@ -900,8 +857,6 @@ ApplicationWindow {
+@@ -900,8 +870,6 @@ ApplicationWindow {
          // 详情页模块显示偏好（P-distill 后迁移模块的可见性开关）：
          // 关闭 = 该模块不渲染（非仅隐藏——省 Canvas/图表开销）。
          // 电池对比条另有 ≥2 电池门控，两条件 AND。
@@ -532,7 +552,7 @@ index 2db09ab..23142c1 100644
          property bool showBatteryBars: true
          property bool showEkfMatrix: true
          // 窗口分辨率档（2026-10-16 设置页）：0 自适应（默认 1920×1080，
-@@ -1081,7 +1036,7 @@ ApplicationWindow {
+@@ -1081,7 +1049,7 @@ ApplicationWindow {
          return "未知(" + c + ")"
      }
      // 命令靠"形状"区分而不是颜色：颜色在本项目里已被状态色（绿/黄/红）
@@ -541,7 +561,7 @@ index 2db09ab..23142c1 100644
      // 普通航点用圆形，其余命令用方角 —— 一眼能分出"这里不是普通航点"。
      function isNavWaypoint(c) { return c === 16 }
      function markerRadius(c) { return isNavWaypoint(c) ? 8 : 3 }
-@@ -1200,7 +1155,7 @@ ApplicationWindow {
+@@ -1200,7 +1168,7 @@ ApplicationWindow {
          var fallback = !homeValid
          var hLat = homeValid ? homeLat : Number(missionModel.get(0).lat)
          var hLon = homeValid ? homeLon : Number(missionModel.get(0).lon)
@@ -550,7 +570,7 @@ index 2db09ab..23142c1 100644
      }
  
      function doSaveMission() {
-@@ -1210,7 +1165,7 @@ ApplicationWindow {
+@@ -1210,7 +1178,7 @@ ApplicationWindow {
  
      function doLoadMission(name) {
          if (!name) return
@@ -559,7 +579,7 @@ index 2db09ab..23142c1 100644
          if (list.length > 0) {
              replaceMission(list)
              missionNameField.text = name
-@@ -1220,26 +1175,24 @@ ApplicationWindow {
+@@ -1220,26 +1188,24 @@ ApplicationWindow {
      // 文件列表来自 Q_INVOKABLE，不是属性，不会自动刷新，需显式重载。
      function reloadMissionList() {
          missionListModel.clear()
@@ -593,7 +613,7 @@ index 2db09ab..23142c1 100644
          if (list.length > 0)
              replaceMission(list)
      }
-@@ -1289,6 +1242,10 @@ ApplicationWindow {
+@@ -1289,6 +1255,10 @@ ApplicationWindow {
  
      // 根级唯一 Component.onCompleted（同一对象重复声明会致命，合并入口）
      Component.onCompleted: {
@@ -604,7 +624,7 @@ index 2db09ab..23142c1 100644
          // 主题初始化（P2 双主题 + 柔雾第三主题）：手动选过 → 用偏好
          //（0 深色 / 1 浅色 / 2 柔雾，>=0 分支天然覆盖持久化恢复柔雾）；
          // 否则跟随系统深浅色（systemTheme 探测注册表，探测失败回退
-@@ -1407,9 +1364,9 @@ ApplicationWindow {
+@@ -1407,9 +1377,9 @@ ApplicationWindow {
          spacing: 0
  
          // ============ 顶部状态栏 ============
@@ -616,7 +636,7 @@ index 2db09ab..23142c1 100644
          // G-chrome 分层（对照 QGC / Auterion / DJI Pilot 2 的全局工具栏
          // 惯例）：顶栏属"chrome 层"，用 bgDeep 比工作区深一档，一眼分清
          // 全局状态条与业务面板；分隔线同步加强一档保证深底上分界可读。
-@@ -1436,8 +1393,7 @@ ApplicationWindow {
+@@ -1436,8 +1406,7 @@ ApplicationWindow {
                  // 顶栏聚焦飞行上下文（当前飞机 / GPS / 电池）。
  
                  // 当前飞机：色块 + 呼号 + 链路状态
@@ -626,7 +646,7 @@ index 2db09ab..23142c1 100644
                  RowLayout {
                      spacing: Theme.spacePill
  
-@@ -1552,10 +1508,6 @@ ApplicationWindow {
+@@ -1552,10 +1521,6 @@ ApplicationWindow {
                      function onImplicitWidthChanged() { root.syncAlarmBarCaptionExclude() }
                  }
  
@@ -637,7 +657,7 @@ index 2db09ab..23142c1 100644
                  // ================= 状态 / 告警条（常驻，顶栏）=================
                  // 2026-10-20 用户要求迁入顶栏（与设置/退出同一条），右栏让出
                  // 一整行给仪表/详情。由「有告警才显示」改为「常驻」，三个理由：
-@@ -1847,9 +1799,9 @@ ApplicationWindow {
+@@ -1847,9 +1812,9 @@ ApplicationWindow {
              // 用 root.width 而非 mainLayout.width：后者是 RowLayout 自身宽度，
              // 依赖子项的 preferredWidth，会形成绑定循环（Binding loop）。
              // root.width 由窗口决定，不依赖布局子项，比例照旧。
@@ -649,7 +669,7 @@ index 2db09ab..23142c1 100644
              Layout.preferredWidth: (mapFullscreen || videoFullscreen) ? root.width : root.width * 0.5
          }
  
-@@ -1861,10 +1813,8 @@ ApplicationWindow {
+@@ -1861,10 +1826,8 @@ ApplicationWindow {
              Layout.fillHeight: true
              // 视频/状态列的下限，窄屏时优先保地图
              Layout.minimumWidth: 340
@@ -662,7 +682,7 @@ index 2db09ab..23142c1 100644
              spacing: 0
  
              // 右上：视频 —— 占右侧栏高度的 1/3
-@@ -2105,7 +2055,7 @@ ApplicationWindow {
+@@ -2105,7 +2068,7 @@ ApplicationWindow {
                      // 内容宽居中——宽右栏下不再堆行尾空白，且与上方视频区/
                      // 窗口同轴。
                      // 断点 600：五格行宽 44×4+198+54+4×12=476，600 起绰绰
@@ -671,7 +691,7 @@ index 2db09ab..23142c1 100644
                      // 2026-10-21 纯图形行（用户定稿）：ATT/WIND 文本卡退役
                      //（WIND 六行全 "—" 占位零信息；姿态数字与姿态仪/读数窗
                      // 同屏冗余）——宽栏六格 [THR][ASPD][GND带] (姿态仪)
-@@ -2350,8 +2300,8 @@ ApplicationWindow {
+@@ -2350,8 +2313,8 @@ ApplicationWindow {
                          }
                      }
  
@@ -682,7 +702,7 @@ index 2db09ab..23142c1 100644
                      // 分段式页签（segmented control）：选中页签用整块药丸高亮，
                      // 不再用底部下划线 —— 药丸的命中区域感更强，页签间的边界
                      // 由容器凹槽表达，是现代桌面/移动端通用控件形态。
-@@ -2369,8 +2319,6 @@ ApplicationWindow {
+@@ -2369,8 +2332,6 @@ ApplicationWindow {
  
                          DetailTabButton { label: "详情"; compact: controlPanel.width < 560 }
                          DetailTabButton { label: "曲线"; compact: controlPanel.width < 560 }
@@ -691,7 +711,7 @@ index 2db09ab..23142c1 100644
                          // 航线页：任务航点表 + 属性编辑。
                          // 选航线表而不是右键菜单，是因为任务常有上百个航点：
                          // 列表能通览、能交叉核对（地图上找不到的航点在列表里能找到），
-@@ -2835,9 +2783,6 @@ ApplicationWindow {
+@@ -2835,9 +2796,6 @@ ApplicationWindow {
                                          hideEmpty: true
                                      }
                                      }
@@ -701,7 +721,7 @@ index 2db09ab..23142c1 100644
                                  }
                              }
  
-@@ -3012,10 +2957,6 @@ ApplicationWindow {
+@@ -3012,10 +2970,6 @@ ApplicationWindow {
                                  }
                              }
  
@@ -712,7 +732,7 @@ index 2db09ab..23142c1 100644
                              // ---- 航线页：航点表 + 属性编辑 ----
                              ColumnLayout {
                                  Layout.fillWidth: true
-@@ -3026,8 +2967,8 @@ ApplicationWindow {
+@@ -3026,8 +2980,8 @@ ApplicationWindow {
                                  // 右栏最小宽 340——改为文本行 + 按钮网格（随宽 4/2 列
                                  // 回流，与控制页同款策略），归属文本独立整行可完整读。
                                  Text {
@@ -723,7 +743,45 @@ index 2db09ab..23142c1 100644
                                      text: root.currentDroneLabel + " · " + missionModel.count + " 航点"
                                            + (missionModel.count > 1
                                               ? " · " + root.fmtDistance(root.missionDistanceM) : "")
-@@ -3917,21 +3858,6 @@ exit: PopupExitTransition { }
+@@ -3088,7 +3042,7 @@ ApplicationWindow {
+                                         // 且字号随 uiScale 放大后宽度需再乘档（1.4 档需 109px）
+                                         Layout.fillWidth: true; Layout.minimumWidth: 86
+                                         baseColor: Theme.border
+-                                        enabled: missionControl.canDownload && !missionControl.busy
++                                        enabled: missionControl.blockReason === ""
+                                         // 清除飞控侧任务是不可逆操作：误触一次按钮就把
+                                         // 飞控里整条任务抹掉（本地草稿不受影响但需要
+                                         // 重新上传）。弹确认框，与控制页危险操作一致。
+@@ -3173,6 +3127,19 @@ exit: PopupExitTransition { }
+                                     }
+                                 }
+ 
++                                // 上传门禁原因（blockReason 含 SITL 开关）：按钮变灰
++                                // 时必须说明"为什么不能点"——否则操作员分不清是没连机
++                                // 还是没开 PLANMAP_SITL_CONTROLS。下载是只读路径，不受
++                                // SITL 开关限制，因此不在本提示范围。
++                                Text {
++                                    Layout.fillWidth: true
++                                    visible: missionControl.blockReason !== ""
++                                    text: "上传受限：" + missionControl.blockReason
++                                    font.pixelSize: Theme.fontCaption
++                                    color: Theme.alarmText
++                                    wrapMode: Text.WordWrap
++                                }
++
+                                 // M2 任务执行视图：当前航点 + 段进度 + 到达 ETA
+                                 // （roadmap M2：任务态势从"列表"升级为"进度"）。
+                                 // 数据链：MISSION_CURRENT(当前航点) +
+@@ -3457,7 +3424,7 @@ exit: PopupExitTransition { }
+                                         // 字号随档放大后宽度再乘 uiScale（1.4 档 6 字需 109px）
+                                         Layout.preferredWidth: root.touchMode ? Math.round(96 * uiScale) : 88
+                                         baseColor: Theme.border
+-                                        enabled: missionControl.canDownload && !missionControl.busy
++                                        enabled: missionControl.blockReason === ""
+                                         onClicked: setCurrentItemConfirmDialog.open()
+                                     }
+                                     Text {
+@@ -3917,21 +3884,6 @@ exit: PopupExitTransition { }
                  }
              }
          }
@@ -745,7 +803,7 @@ index 2db09ab..23142c1 100644
      }
      }
  
-@@ -4326,7 +4252,7 @@ exit: PopupExitTransition { }
+@@ -4326,7 +4278,7 @@ exit: PopupExitTransition { }
              // 机标方向剪影（2026-10-21 去 Canvas）：矩形机身+双翼+尾杆拼装，
              // 默认朝正北，旋转后与飞控航向一致。白描边用底层白块外扩 1px
              // 叠加实现（压任意影像可辨）；识别色是 Rectangle color 绑定——
@@ -754,7 +812,7 @@ index 2db09ab..23142c1 100644
              Item {
                  anchors.centerIn: parent
                  width: 30; height: 38
-@@ -5152,16 +5078,6 @@ exit: PopupExitTransition { }
+@@ -5152,16 +5104,6 @@ exit: PopupExitTransition { }
          onBackRequested: settingsPage.visible = false
      }
  
@@ -771,7 +829,61 @@ index 2db09ab..23142c1 100644
      // ============ 数据与功能 ============
      // 任务航线 —— 全应用唯一的航点数据源。
      // 字段按 MAVLink 任务项（WPL110）组织：seq 连续从 1 起，cmd 为 MAV_CMD_*，
-@@ -5210,7 +5126,6 @@ exit: PopupExitTransition { }
+@@ -5170,15 +5112,48 @@ exit: PopupExitTransition { }
+     // 做交叉验证 —— 用自定义格式存会在这里埋一个必然要还的债。
+     ListModel { id: missionModel }
+ 
++    // 全局 Delete/Backspace 的前置判定（2026-12-16）：
++    //  QML Shortcut 默认 WindowShortcut，会在焦点项之前拦截按键——只排除
++    //  "航线文件对话框"不够，设置页端口框、图传地址框、方案存档名框等任何
++    //  文本输入点按退格都会误删航点。
++    //  textInputHasFocus：沿 parent 链找 cursorPosition/echoMode。TextField
++    //  的真实焦点在内嵌 TextInput 上，只判顶层类型会漏（Coverage 实测）。
++    function textInputHasFocus() {
++        var item = root.activeFocusItem
++        while (item) {
++            if (typeof item.cursorPosition !== "undefined"
++                    || typeof item.echoMode !== "undefined")
++                return true
++            item = item.parent
++        }
++        return false
++    }
++    // anyOverlayOpen：任一弹层/全屏设置页打开时都不删——弹层里的输入框
++    // 可能没有拿到 activeFocusItem（如刚打开未聚焦），仍必须挡住快捷键。
++    function anyOverlayOpen() {
++        return settingsPage.visible
++            || alarmListPopup.visible
++            || fullscreenAlarmPopup.visible
++            || clearMissionConfirmDialog.visible
++            || setCurrentItemConfirmDialog.visible
++            || controlConfirmDialog.visible
++            || missionFileDialog.visible
++            || videoUrlDialog.visible
++            || offlinePackDialog.visible
++            || exitConfirmDialog.visible
++            || chartFieldConfigPopup.visible
++            || chartProfilePopup.visible
++    }
++
+     // 删除选中航点。规范要求交互控件有键盘等价操作；
+     // 航点编辑是高频动作，每次删除都去右键菜单会非常低效。
+     Shortcut {
+         sequences: [StandardKey.Delete, "Backspace"]
+-        // 必须排除"对话框打开"的情况。QML 的 Shortcut 默认是 Qt.WindowShortcut：
+-        // 只要窗口有焦点就生效，而且会在焦点项之前拦截按键 ——
+-        // 结果是在"航线文件"对话框里输入文件名时按退格，会删掉选中的航点而不是删字符。
+-        // 这类冲突只有真正往文本框里打字才会暴露，静态检查与"能启动"都发现不了。
+-        enabled: root.selectedWaypoint > 0 && !missionFileDialog.visible
++        // _qmlReady 必须放在最前：anyOverlayOpen() 引用的对话框在后面才创建，
++        // 创建期求值会碰到未注册的 id（绑定永久死亡的既有坑）。onCompleted
++        // 置位后整条绑定重算，此时所有弹层对象都已存在。
++        enabled: root.selectedWaypoint > 0 && root._qmlReady
++                 && !root.textInputHasFocus() && !root.anyOverlayOpen()
+         onActivated: root.deleteSelectedWaypoint()
+     }
+ 
+@@ -5210,7 +5185,6 @@ exit: PopupExitTransition { }
      property int _lastFlightStatusCode: 0
      // 顶栏链路一键重启用：stop 后 listenPort 归零，记忆最后实际绑定端口
      property int _lastListenPort: 14550
@@ -779,7 +891,7 @@ index 2db09ab..23142c1 100644
  
      // 记录一条告警历史。resolved=true 表示该告警已恢复。
      function pushAlarmHistory(text, resolved) {
-@@ -5249,9 +5164,6 @@ exit: PopupExitTransition { }
+@@ -5249,9 +5223,6 @@ exit: PopupExitTransition { }
          root.ackedFatalKeys = root.fatalAlarmKeys.slice()
      }
  
@@ -789,7 +901,7 @@ index 2db09ab..23142c1 100644
      // 原 placePoint() 已删除。它只能生成"固定偏移的假航点链"
      // （每个点在上一个点基础上前移 lon+0.0011 / lat-0.0009），不是真实航点。
      // 现在航点由 addWaypointAt() 按地图点击位置生成，数据在 missionModel 里。
-@@ -5284,8 +5196,7 @@ exit: PopupExitTransition { }
+@@ -5284,8 +5255,7 @@ exit: PopupExitTransition { }
              Text { text: "航线文件"; font.pixelSize: Theme.fontHeading; font.bold: true; color: Theme.textPrimary
                     Layout.fillWidth: true }
  
@@ -799,7 +911,7 @@ index 2db09ab..23142c1 100644
              RowLayout {
                  Layout.fillWidth: true
                  spacing: Theme.spacePill
-@@ -5296,7 +5207,6 @@ exit: PopupExitTransition { }
+@@ -5296,7 +5266,6 @@ exit: PopupExitTransition { }
                  }
                  Text {
                      text: "当前飞机 " + root.currentDroneLabel
@@ -807,7 +919,7 @@ index 2db09ab..23142c1 100644
                      font.pixelSize: Theme.fontBody; color: Theme.textPrimary
                      Layout.fillWidth: true; elide: Text.ElideRight
                  }
-@@ -5399,7 +5309,7 @@ exit: PopupExitTransition { }
+@@ -5399,7 +5368,7 @@ exit: PopupExitTransition { }
  
              Text {
                  Layout.fillWidth: true
@@ -816,7 +928,7 @@ index 2db09ab..23142c1 100644
                  font.pixelSize: Theme.fontCaption
                  color: Theme.textSecondary
                  wrapMode: Text.WrapAnywhere
-@@ -5443,48 +5353,6 @@ exit: PopupExitTransition { }
+@@ -5443,48 +5412,6 @@ exit: PopupExitTransition { }
          return names
      }
  
@@ -865,7 +977,7 @@ index 2db09ab..23142c1 100644
      // ============ 视频连接对话框（M5 图传） ============
      // 树莓派/机载相机输出 RTSP 流（rtsp://[user:pass@]host[:554]/path），
      // 此处填地址与传输模式。也支持环境变量 PLANMAP_VIDEO_URL 预配置。
-@@ -5620,12 +5488,10 @@ exit: PopupExitTransition { }
+@@ -5620,12 +5547,10 @@ exit: PopupExitTransition { }
                          if (lower.indexOf("rtsp://") === 0)
                              videoStream.transport = videoTransportBox.currentText
                          // 保存本次配置：下次点「连接图传」一键直连。
@@ -878,6 +990,82 @@ index 2db09ab..23142c1 100644
                          videoUrlDialog.close()
                          videoStream.start(url)
                      }
+diff --git a/PlanMap/src/control/missioncontrol.cpp b/PlanMap/src/control/missioncontrol.cpp
+index 7963d72..0302753 100644
+--- a/PlanMap/src/control/missioncontrol.cpp
++++ b/PlanMap/src/control/missioncontrol.cpp
+@@ -41,7 +41,9 @@ bool MissionControl::canUpload() const
+ 
+ bool MissionControl::canDownload() const
+ {
+-    return blockReason().isEmpty();
++    // 下载/读取是只读操作：SITL 开关关闭时仍允许（现场排障常需要
++    // 先把飞控里的任务读出来核对，不该被控制门禁挡）。
++    return transferBlockReason().isEmpty();
+ }
+ 
+ QString MissionControl::blockReason() const
+@@ -49,6 +51,11 @@ QString MissionControl::blockReason() const
+     if (!m_enabled) {
+         return QStringLiteral("控制功能未启用，仅限 SITL");
+     }
++    return transferBlockReason();
++}
++
++QString MissionControl::transferBlockReason() const
++{
+     if (m_busy) {
+         return QStringLiteral("任务传输仍在进行中");
+     }
+@@ -139,7 +146,8 @@ bool MissionControl::uploadMission(const QVariantList &waypoints)
+ 
+ bool MissionControl::downloadMission()
+ {
+-    const QString reason = blockReason();
++    // 只读路径：不查 m_enabled（SITL 开关只管写飞控的主动控制指令）。
++    const QString reason = transferBlockReason();
+     if (!reason.isEmpty()) {
+         m_timeoutTimer.stop();
+         m_downloadState = DownloadFailed;
+diff --git a/PlanMap/src/control/missioncontrol.h b/PlanMap/src/control/missioncontrol.h
+index d0e26c2..3030c01 100644
+--- a/PlanMap/src/control/missioncontrol.h
++++ b/PlanMap/src/control/missioncontrol.h
+@@ -12,9 +12,13 @@ class VehicleState;
+ 
+ // 任务上传/下载控制（MAVLink Mission Protocol 双向）。
+ //
+-// 与 FlightControl 同构：同一 SITL 门禁（enabled）、同一发送方约定（sysid=255,
+-// compid=190）、同一 finishSuccess/finishFailure 文案风格。上传是主动控制指令，
+-// 不应绕开安全开关。
++// 上传与下载的门禁不同源：
++//   · 上传是主动控制指令（写飞控任务），受 SITL 开关（enabled）约束；
++//   · 下载/读取是只读操作，不受 SITL 开关限制，但仍要求链路已连接、
++//     当前飞机心跳有效且为 ArduPilot —— 没有这些条件协议根本无法收发。
++// 同一发送方约定（sysid=255, compid=190）、同一 finishSuccess/finishFailure
++// 文案风格。blockReason() 特指"上传门禁"，QML 上传按钮消费它显示置灰原因；
++// canDownload() 走 transferBlockReason()，不包含 SITL 开关。
+ //
+ // 上传协议流程（ArduPilot / Mission Planner / QGC 惯例）：
+ //   GCS 发 MISSION_COUNT(N+1) → 飞控逐条回 MISSION_REQUEST_INT(seq)（旧版回
+@@ -86,6 +90,7 @@ public:
+     bool busy() const { return m_busy; }
+     bool canUpload() const;
+     bool canDownload() const;
++    // 上传门禁原因（含 SITL 开关）；空串 = 可上传。
+     QString blockReason() const;
+     int uploadState() const { return static_cast<int>(m_uploadState); }
+     int progressSent() const { return m_progressSent; }
+@@ -160,6 +165,9 @@ private:
+     // 每次入口调用都刷新 —— 换机后目标必须跟着换，否则应答会被
+     // handleMessage 的 sysid/compid 过滤挡掉，命令必然超时。
+     bool selectTargetVehicle();
++    // 传输层公共门禁（链路/当前机/心跳/机型/busy），不含 SITL 开关。
++    // 上传 = transferBlockReason + enabled；下载 = 仅 transferBlockReason。
++    QString transferBlockReason() const;
+     void handleDownloadMessage(const mavlink_message_t &message);
+     void onDownloadTimeout();
+     void finishCommandSuccess();
 diff --git a/PlanMap/src/core/vehicleregistry.cpp b/PlanMap/src/core/vehicleregistry.cpp
 index 7ce8090..d31fabc 100644
 --- a/PlanMap/src/core/vehicleregistry.cpp
@@ -1169,6 +1357,131 @@ index 8a7e7ef..8ba5172 100644
      engine.rootContext()->setContextProperty("flightControl", &flightControl);
      engine.rootContext()->setContextProperty("missionControl", &missionControl);
      engine.rootContext()->setContextProperty("parameterControl",
+diff --git a/PlanMap/src/map/tiledownloader.cpp b/PlanMap/src/map/tiledownloader.cpp
+index 7848904..1c247e8 100644
+--- a/PlanMap/src/map/tiledownloader.cpp
++++ b/PlanMap/src/map/tiledownloader.cpp
+@@ -127,6 +127,13 @@ void TileDownloader::start(double centerLat, double centerLon,
+         return;
+     }
+ 
++    // 新会话先切断旧会话残留（cancel 后立即 restart 的竞态）：
++    // 代次先递增，旧 reply 的 finished 回调即使已在队列里也会被判为过期。
++    ++m_generation;
++    abortActiveReply();
++    m_paceTimer.stop();
++    m_retryTimer.stop();
++
+     m_queue.clear();
+     m_index = 0;
+     m_failed = 0;
+@@ -169,6 +176,13 @@ void TileDownloader::start(double centerLat, double centerLon,
+ 
+ void TileDownloader::cancel()
+ {
++    // 先递增代次并中止在途请求：只置 m_downloading=false 不够——
++    // 旧 reply 仍会 finished，且下一次 start() 后 m_downloading 又为 true，
++    // 旧回调会把新队列的 m_index 推进/越界。abort 前必须断开 finished
++    // 连接（abort 本身也会发 finished）。
++    ++m_generation;
++    abortActiveReply();
++
+     if (!m_downloading) {
+         return;
+     }
+@@ -181,6 +195,18 @@ void TileDownloader::cancel()
+     qInfo() << "[Tiles] offline pack cancelled at" << m_index << "/" << m_total;
+ }
+ 
++void TileDownloader::abortActiveReply()
++{
++    if (!m_reply) {
++        return;
++    }
++    QNetworkReply *reply = m_reply;
++    m_reply = nullptr;
++    disconnect(reply, nullptr, this, nullptr);
++    reply->abort();
++    reply->deleteLater();
++}
++
+ bool TileDownloader::isTileContentOk(const QString &contentType, qint64 bytes)
+ {
+     if (bytes <= 0) {
+@@ -240,6 +266,8 @@ void TileDownloader::downloadNext()
+         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                              QNetworkRequest::NoLessSafeRedirectPolicy);
+         QNetworkReply *reply = m_nam.get(request);
++        m_reply = reply;
++        const quint64 generation = m_generation;
+         // Qt 5.12 无 QNetworkRequest::setTransferTimeout（5.15 才引入）：
+         // 自挂单发 QTimer 兜底，慢节点/半开连接 15s 后中止，走既有失败
+         // 重试路径。timer 挂 reply 上，reply 析构时一并销毁
+@@ -247,8 +275,19 @@ void TileDownloader::downloadNext()
+         timeout->setSingleShot(true);
+         connect(timeout, &QTimer::timeout, reply, &QNetworkReply::abort);
+         timeout->start(15000);
+-        connect(reply, &QNetworkReply::finished, this, [this, reply, url]() {
++        // job 按值捕获：失败日志不再回头 m_queue.at(m_index)——即使代次
++        // 守卫失效也不会读越界。
++        connect(reply, &QNetworkReply::finished, this,
++                [this, reply, url, job, generation]() {
+             reply->deleteLater();
++            // 旧会话（cancel/restart 之前发起）的回调一律丢弃：
++            // 它既不属于当前队列，也不能推进当前 m_index。
++            if (generation != m_generation) {
++                return;
++            }
++            if (m_reply == reply) {
++                m_reply = nullptr;
++            }
+             if (!m_downloading) {
+                 return;   // 已取消：后续瓦片不再继续
+             }
+@@ -282,8 +321,7 @@ void TileDownloader::downloadNext()
+             m_retrying = false;
+             ++m_failed;
+             qWarning("[Tiles] tile failed z=%d x=%d y=%d err=%d ct=%s",
+-                     m_queue.at(m_index).z, m_queue.at(m_index).x,
+-                     m_queue.at(m_index).y, static_cast<int>(reply->error()),
++                     job.z, job.x, job.y, static_cast<int>(reply->error()),
+                      qPrintable(reply->header(QNetworkRequest::ContentTypeHeader)
+                                     .toString()));
+             ++m_index;
+diff --git a/PlanMap/src/map/tiledownloader.h b/PlanMap/src/map/tiledownloader.h
+index 8b69bab..a3058b4 100644
+--- a/PlanMap/src/map/tiledownloader.h
++++ b/PlanMap/src/map/tiledownloader.h
+@@ -7,6 +7,8 @@
+ #include <QUrl>
+ #include <QVector>
+ 
++class QNetworkReply;
++
+ // 瓦片离线包预下载器。
+ //
+ // 背景：地图缓存是"浏览即落盘"（TileCacheAccessManager 强制 PreferCache），
+@@ -94,6 +96,9 @@ private slots:
+ 
+ private:
+     QUrl tileUrl(int zoom, int x, int y, bool satellite) const;
++    // 断开并中止当前在途 reply（取消/重启共用）。断开 finished 连接是
++    // 关键：abort() 也会触发 finished，旧回调不能落到新会话的队列上。
++    void abortActiveReply();
+ 
+     QNetworkAccessManager m_nam;
+     QTimer m_paceTimer;
+@@ -113,5 +118,10 @@ private:
+     int m_failed = 0;
+     bool m_downloading = false;
+     bool m_retrying = false;   // 当前 job 已重试过一次（每瓦片最多重试 1 次）
++    // 下载会话代次：cancel/start 递增。finished 回调先比对代次，旧会话
++    // 的回调直接丢弃——否则 cancel→start 时旧 reply 会在新队列上推进
++    // m_index（错位）甚至 at() 越界。
++    quint64 m_generation = 0;
++    QNetworkReply *m_reply = nullptr;   // 当前在途请求（非拥有；deleteLater 释放）
+     QString m_cacheDir;        // 共享缓存目录（构造时从 sharedCache 记录）
+ };
 diff --git a/PlanMap/src/mission/missionfile.cpp b/PlanMap/src/mission/missionfile.cpp
 index d1d6333..a31b9f9 100644
 --- a/PlanMap/src/mission/missionfile.cpp
@@ -1367,8 +1680,53 @@ index bf52ce3..6657a8c 100644
      void setMessage(bool ok, const QString &msg);
  
      QString m_lastMessage;
+diff --git a/PlanMap/src/video/rtpdepacketizer.cpp b/PlanMap/src/video/rtpdepacketizer.cpp
+index d58ffbd..dce548b 100644
+--- a/PlanMap/src/video/rtpdepacketizer.cpp
++++ b/PlanMap/src/video/rtpdepacketizer.cpp
+@@ -250,7 +250,18 @@ void RtpDepacketizer::feedAac(const QByteArray &p, quint32 ts)
+         emit malformed(QStringLiteral("AAC AU header 长度异常"));
+         return;
+     }
+-    int pos = 2 + auCount * 2; // 跳过 AU-headers 区
++    // AU-headers-length 是攻击面：0xFFFF 声称 4095 个 AU header（8190 字节），
++    // 而 RTP payload 可能只有几字节。不先验证头区完整就逐头读 p.at()，
++    // 会越界读（QByteArray::at 在 release 下不保证边界检查）。整包丢弃。
++    const int auHeaderBytes = auCount * 2;
++    if (2 + auHeaderBytes > p.size()) {
++        ++m_aacTruncatedPackets;
++        qWarning("[RTP] AAC AU-header 区越界，整包丢弃: headerBits=%d auCount=%d payload=%d",
++                 headerBits, auCount, p.size());
++        emit malformed(QStringLiteral("AAC AU-header 区越界"));
++        return;
++    }
++    int pos = 2 + auHeaderBytes; // 跳过 AU-headers 区
+     for (int i = 0; i < auCount; ++i) {
+         const int hdrPos = 2 + i * 2;
+         // 每个 AU header 16 bit：size 高 13 bit + index 低 3 bit
+diff --git a/PlanMap/src/video/rtpdepacketizer.h b/PlanMap/src/video/rtpdepacketizer.h
+index a2746dc..066914c 100644
+--- a/PlanMap/src/video/rtpdepacketizer.h
++++ b/PlanMap/src/video/rtpdepacketizer.h
+@@ -33,6 +33,8 @@ public:
+     // 只在 SDP 里携带 SPS/PPS，缺了它解码器无法起解）。
+     void setFmtp(const QString &fmtp);
+     const QString &aacConfigHex() const { return m_aacConfigHex; }
++    // AAC AU-header 区越界的丢包计数（诊断/单测用；不改变解码状态）。
++    int aacTruncatedPackets() const { return m_aacTruncatedPackets; }
+     void reset();
+ 
+     void feed(const QByteArray &rtpPayload, bool marker, quint32 timestamp);
+@@ -53,6 +55,7 @@ private:
+     QByteArray m_annexbPrelude;  // SDP 参数集（00 00 00 01 + NALU...）
+     QString m_aacConfigHex;
+     bool m_preludeUsed = false;
++    int m_aacTruncatedPackets = 0;   // AAC 头区越界整包丢弃计数
+ 
+     // FU 分片重组状态
+     QByteArray m_frag;           // 重组中的 NALU（含重拼的头，无起始码）
 diff --git a/PlanMap/tests/tst_mapqml.cpp b/PlanMap/tests/tst_mapqml.cpp
-index a6bf59d..1aab5c4 100644
+index a6bf59d..b332150 100644
 --- a/PlanMap/tests/tst_mapqml.cpp
 +++ b/PlanMap/tests/tst_mapqml.cpp
 @@ -250,8 +250,7 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
@@ -1431,7 +1789,19 @@ index a6bf59d..1aab5c4 100644
  }
  
  // P4 系统设置页：stub 依赖真实例化。
-@@ -1370,64 +1358,51 @@ void TestMapQml::typesetTokenContractIsPresent()
+@@ -1150,6 +1138,11 @@ void TestMapQml::p1SafetyPresentationContractIsPresent()
+     QVERIFY(source.contains(QStringLiteral("readonly property bool fatalAlarmPulse")));
+     QVERIFY(source.contains(QStringLiteral("function ackFatalAlarms()")));
+     QVERIFY(source.contains(QStringLiteral("root.fatalAlarmKeys = []")));
++    // 告警恢复后从"已知悉"集合剔除：二次断链/低电必须重新脉冲
++    QVERIFY(source.contains(QStringLiteral("var stillActive = []")));
++    QVERIFY(source.contains(
++        QStringLiteral("root.fatalAlarmKeys.indexOf(ackedKey) >= 0")));
++    QVERIFY(source.contains(QStringLiteral("root.ackedFatalKeys = stillActive")));
+     // 脉冲动画：350ms×2 往复、infinite、收尾不卡半透明
+     QVERIFY(source.contains(QStringLiteral("SequentialAnimation on opacity")));
+     QVERIFY(source.contains(QStringLiteral("running: root.fatalAlarmPulse")));
+@@ -1370,64 +1363,108 @@ void TestMapQml::typesetTokenContractIsPresent()
      QVERIFY(source.contains(QStringLiteral("cells: root.ekfCellDefs")));
  }
  
@@ -1531,10 +1901,67 @@ index a6bf59d..1aab5c4 100644
      QVERIFY(source.contains(
 -        QStringLiteral("Math.max(340, Math.min(root.width * 0.5, 1100) - fleetPanel.width)")));
 +        QStringLiteral("Math.max(340, Math.min(root.width * 0.5, 1100))")));
++}
++
++// 航线下载门禁（2026-12-16）：
++//   missionControl.cpp 的 SITL 开关只约束上传（写飞控）；下载/读取是
++//   只读路径。QML 侧上传按钮显示 blockReason（置灰原因），下载按钮只受
++//   transferBlockReason 约束；清除任务/设当前航点仍是写操作，继续用
++//   blockReason（含 SITL），不能误用放宽后的 canDownload。
++void TestMapQml::missionDownloadGateContractIsPresent()
++{
++    const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
++    QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
++
++    QString missionSrc = source;
++    // 上传按钮：canUpload + 非空航线；置灰原因文本消费 blockReason
++    QVERIFY(missionSrc.contains(
++        QStringLiteral("enabled: missionControl.canUpload && missionModel.count > 0")));
++    QVERIFY(missionSrc.contains(
++        QStringLiteral("visible: missionControl.blockReason !== \"\"")));
++    QVERIFY(missionSrc.contains(
++        QStringLiteral("text: \"上传受限：\" + missionControl.blockReason")));
++    // 下载按钮：只消费 canDownload（不再被 SITL 开关挡住）
++    QVERIFY(missionSrc.contains(
++        QStringLiteral("enabled: missionControl.canDownload")));
++    // 清除 / 设当前航点：写操作，仍走含 SITL 的 blockReason
++    QVERIFY(missionSrc.count(
++        QStringLiteral("enabled: missionControl.blockReason === \"\"")) == 2);
++    // 不得回退到"用 canDownload 控制写操作"的混用
++    QVERIFY(!missionSrc.contains(
++        QStringLiteral("enabled: missionControl.canDownload && !missionControl.busy")));
++}
++
++// 全局 Delete/Backspace 守卫（2026-12-16）：
++//   旧实现只排除 missionFileDialog，设置页端口框/图传地址框/方案存档名框
++//   等输入点按退格会误删航点。现在必须同时满足"无文本输入焦点 + 无弹层"。
++void TestMapQml::deleteShortcutGuardContractIsPresent()
++{
++    const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
++    QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
++
++    QVERIFY(source.contains(QStringLiteral("function textInputHasFocus()")));
++    QVERIFY(source.contains(QStringLiteral("function anyOverlayOpen()")));
++    // 输入判定沿 parent 链（TextField 的真实焦点在内嵌 TextInput 上）
++    QVERIFY(source.contains(QStringLiteral("typeof item.cursorPosition")));
++    QVERIFY(source.contains(QStringLiteral("typeof item.echoMode")));
++    QVERIFY(source.contains(
++        QStringLiteral("root.selectedWaypoint > 0 && root._qmlReady")));
++    QVERIFY(source.contains(
++        QStringLiteral("!root.textInputHasFocus() && !root.anyOverlayOpen()")));
++    // 旧的门禁（只排除航线文件对话框）不得回潮
++    QVERIFY(!source.contains(
++        QStringLiteral("enabled: root.selectedWaypoint > 0 && !missionFileDialog.visible")));
++    // 弹层清单必须覆盖输入框所在入口 + 设置页
++    QVERIFY(source.contains(QStringLiteral("settingsPage.visible")));
++    QVERIFY(source.contains(QStringLiteral("missionFileDialog.visible")));
++    QVERIFY(source.contains(QStringLiteral("videoUrlDialog.visible")));
++    QVERIFY(source.contains(QStringLiteral("offlinePackDialog.visible")));
++    QVERIFY(source.contains(QStringLiteral("chartProfilePopup.visible")));
  }
  
  // 动效契约（impeccable animate，2026-10-15）：动效只传达状态、全部
-@@ -1436,7 +1411,7 @@ void TestMapQml::fleetDrawerContractIsPresent()
+@@ -1436,7 +1473,7 @@ void TestMapQml::fleetDrawerContractIsPresent()
  //      退场瞬时（visible=false 语义不被拦截，测试探针依赖）；
  //   2. 页签/分类切换 = 内容淡入 150ms（主界面 + 设置页两处）；
  //   3. 模态层（9 Dialog + 1 Popup）= 入场淡入+2% 缩放 180ms、退场 130ms；
@@ -1543,7 +1970,7 @@ index a6bf59d..1aab5c4 100644
  //   5. 告警徽章边框 = 150ms 色变（GPS/电池，状态引导不延迟感知）；
  //   6. 设置页反馈层（impeccable animate 2026-10-20）= 错误提示淡入 120ms
  //      （图传/数传两处）、状态点色变 150ms（图传/链路两处）、缓存占用条
-@@ -1477,8 +1452,9 @@ void TestMapQml::motionContractIsPresent()
+@@ -1477,8 +1514,9 @@ void TestMapQml::motionContractIsPresent()
      // 间距令牌化（impeccable layout 2026-10-20）：设置页行距收编 spaceTight
      QVERIFY(settings.contains(QStringLiteral("spacing: Theme.spaceTight")));
  
@@ -1555,7 +1982,7 @@ index a6bf59d..1aab5c4 100644
  
      const QString batt = qmlSource(QStringLiteral(":/qml/components/BatteryBadge.qml"));
      QVERIFY(batt.contains(QStringLiteral("Behavior on border.color { ColorAnimation { duration: 150 } }")));
-@@ -1487,7 +1463,7 @@ void TestMapQml::motionContractIsPresent()
+@@ -1487,7 +1525,7 @@ void TestMapQml::motionContractIsPresent()
  }
  
  // 令牌漂移契约（impeccable polish 2026-10-20）：本轮把散落的色值字面量、
@@ -1564,7 +1991,7 @@ index a6bf59d..1aab5c4 100644
  // 是回归守护——任何一项回退到字面量/裸控件即失败。
  // 分类根因：裸 CheckBox = one-off（表单词汇缺员，补 ThemeCheckBox 第三员）；
  // 色值/间距/字号 = missing token（新令牌 markerWhite/overlayBtnPressed/
-@@ -1539,11 +1515,6 @@ void TestMapQml::tokenDriftContractIsPresent()
+@@ -1539,11 +1577,6 @@ void TestMapQml::tokenDriftContractIsPresent()
      QVERIFY(!health.contains(QStringLiteral("#2494A3B8")));
      QVERIFY(health.contains(QStringLiteral("Theme.healthOk")));
      QVERIFY(!health.contains(QStringLiteral("spacing: 6")));
@@ -1576,17 +2003,17 @@ index a6bf59d..1aab5c4 100644
      const QString settings = qmlSource(QStringLiteral(":/qml/components/SettingsPage.qml"));
      QVERIFY(!settings.contains(QStringLiteral("spacing: 6")));
      const QString telemetryRow = qmlSource(QStringLiteral(":/qml/components/TelemetryRow.qml"));
-@@ -1570,5 +1541,4 @@ void TestMapQml::tokenDriftContractIsPresent()
+@@ -1570,5 +1603,4 @@ void TestMapQml::tokenDriftContractIsPresent()
      // 组件侧行距/边距令牌化
      const QString tcard = qmlSource(QStringLiteral(":/qml/components/TelemetryCard.qml"));
      QVERIFY(tcard.contains(QStringLiteral("spacing: Theme.spaceTight")));
 -    QVERIFY(!fleet.contains(QStringLiteral("leftMargin: 10")));
  }
 diff --git a/PlanMap/tests/tst_mapqml.h b/PlanMap/tests/tst_mapqml.h
-index a62e3f0..c3fc8c8 100644
+index a62e3f0..0cad83f 100644
 --- a/PlanMap/tests/tst_mapqml.h
 +++ b/PlanMap/tests/tst_mapqml.h
-@@ -45,10 +45,10 @@ private slots:
+@@ -45,10 +45,15 @@ private slots:
      // P-typeset 排版令牌契约：Theme 语义字号五档 + 双输入缩放接线 +
      // 数据字号设置档 + 数据面板组件全面消费令牌——字号体系不回退到魔数。
      void typesetTokenContractIsPresent();
@@ -1598,9 +2025,136 @@ index a62e3f0..c3fc8c8 100644
 +    // 每机视频记忆、按机任务目录）不得回潮；当前飞机走单一 currentVehicle，
 +    // 航线任务在 missions/ 单目录。
 +    void singleVehicleContractIsPresent();
++    // 航线下载门禁（2026-12-16）：下载走只读路径不受 SITL 开关限制，
++    // 上传按钮消费 blockReason 显示置灰原因；清除/设当前航点仍走上传门禁。
++    void missionDownloadGateContractIsPresent();
++    // 全局 Delete/Backspace 守卫：无输入焦点、无弹层才允许删航点。
++    void deleteShortcutGuardContractIsPresent();
      // 动效契约（impeccable animate，product 语域）：动效只传达状态
      // （层切换淡入 / 模态开合 / 选中反馈 / 告警色变），全部 ≤240ms
      // OutCubic，无装饰动画（PRODUCT.md 反参照）。
+diff --git a/PlanMap/tests/tst_missioncontrol.cpp b/PlanMap/tests/tst_missioncontrol.cpp
+index 02c09ee..a169893 100644
+--- a/PlanMap/tests/tst_missioncontrol.cpp
++++ b/PlanMap/tests/tst_missioncontrol.cpp
+@@ -457,6 +457,34 @@ void TestMissionControl::downloadRejectsWithoutConnectedVehicle()
+     QVERIFY(!harness.peer.hasPendingDatagrams());
+ }
+ 
++void TestMissionControl::downloadAllowedWithoutSitlGate()
++{
++    // 上传是写飞控的主动控制指令，仍受 SITL 开关约束；
++    // 下载/读取是只读操作，门禁关闭时也必须可用（现场排障要读飞控任务）。
++    Harness harness(false);   // PLANMAP_SITL_CONTROLS 未开启
++    harness.connectVehicle();
++
++    QVERIFY(!harness.mission.canUpload());
++    QVERIFY(harness.mission.blockReason().contains(QStringLiteral("SITL")));
++    QVERIFY(harness.mission.canDownload());
++
++    // 上传被拒，且不发出任何报文
++    QVERIFY(!harness.mission.uploadMission(sampleWaypoints()));
++    QVERIFY(harness.mission.statusText().contains(QStringLiteral("SITL")));
++    QVERIFY(!harness.peer.hasPendingDatagrams());
++
++    // 下载放行：进入 Downloading 并发出 REQUEST_LIST
++    QVERIFY(harness.mission.downloadMission());
++    QVERIFY(harness.mission.busy());
++    QCOMPARE(harness.mission.downloadState(),
++             static_cast<int>(MissionControl::Downloading));
++
++    mavlink_message_t message{};
++    QVERIFY(receiveMessage(harness.peer, &message));
++    QCOMPARE(static_cast<int>(message.msgid),
++             static_cast<int>(MAVLINK_MSG_ID_MISSION_REQUEST_LIST));
++}
++
+ void TestMissionControl::downloadRequestsListThenItemsAndEmitsWaypoints()
+ {
+     Harness harness;
+diff --git a/PlanMap/tests/tst_missioncontrol.h b/PlanMap/tests/tst_missioncontrol.h
+index 79fed2d..0b105ee 100644
+--- a/PlanMap/tests/tst_missioncontrol.h
++++ b/PlanMap/tests/tst_missioncontrol.h
+@@ -25,6 +25,8 @@ private slots:
+ 
+     // 步骤 5：任务下载（飞控 → GCS）
+     void downloadRejectsWithoutConnectedVehicle();
++    // 只读路径不受 SITL 开关限制：enabled=false 时下载仍可用、上传仍被拒
++    void downloadAllowedWithoutSitlGate();
+     void downloadRequestsListThenItemsAndEmitsWaypoints();
+     void downloadAcceptsLegacyMissionItem();
+     void downloadCountZeroSucceedsWithEmptyList();
+diff --git a/PlanMap/tests/tst_rtpdepacketizer.cpp b/PlanMap/tests/tst_rtpdepacketizer.cpp
+index 610208a..5d4d524 100644
+--- a/PlanMap/tests/tst_rtpdepacketizer.cpp
++++ b/PlanMap/tests/tst_rtpdepacketizer.cpp
+@@ -161,6 +161,52 @@ void TestRtpDepacketizer::aacAuUnpacking()
+     QCOMPARE(spy.at(2).at(0).toByteArray(), au2);
+ }
+ 
++void TestRtpDepacketizer::aacHeaderOverflowDropped()
++{
++    RtpDepacketizer d;
++    d.setCodec(RtpDepacketizer::AAC);
++    QSignalSpy frameSpy(&d, &RtpDepacketizer::frameReady);
++    QSignalSpy badSpy(&d, &RtpDepacketizer::malformed);
++
++    // headerBits=0xFFFF → auCount=4095 → AU-header 区 8190 字节，
++    // 而 payload 只有 4 字节。旧实现直接 2 + auCount*2 跳到 8192 后
++    // 逐头 p.at() → 越界读。必须整包丢弃、计数并报 malformed。
++    QByteArray overflow;
++    overflow.append(char(0xFF));
++    overflow.append(char(0xFF));
++    overflow.append(char(0x00));
++    overflow.append(char(0x00));
++    d.feed(overflow, true, 600);
++    QCOMPARE(frameSpy.count(), 0);
++    QCOMPARE(badSpy.count(), 1);
++    QCOMPARE(d.aacTruncatedPackets(), 1);
++
++    // 头区 32 bit（2 个 AU header = 4 字节）但 payload 只有 5 字节，
++    // 总需求 6 字节：同属"头区不足"，不能只靠后续 AU size 校验兜底。
++    QByteArray shortHeaders;
++    shortHeaders.append(char(0));
++    shortHeaders.append(char(32));
++    shortHeaders.append(char(0));
++    shortHeaders.append(char(0));
++    shortHeaders.append(char(0x01));
++    d.feed(shortHeaders, true, 601);
++    QCOMPARE(frameSpy.count(), 0);
++    QCOMPARE(badSpy.count(), 2);
++    QCOMPARE(d.aacTruncatedPackets(), 2);
++
++    // 合法包不受丢弃计数影响：1 个 AU、size=3、数据 3 字节
++    QByteArray valid;
++    valid.append(char(0));
++    valid.append(char(16));
++    valid.append(char(0));
++    valid.append(char((3 & 0x1F) << 3));
++    valid.append("\xAA\xBB\xCC");
++    d.feed(valid, true, 602);
++    QCOMPARE(frameSpy.count(), 1);
++    QCOMPARE(frameSpy.first().at(0).toByteArray(), QByteArray("\xAA\xBB\xCC", 3));
++    QCOMPARE(d.aacTruncatedPackets(), 2);
++}
++
+ void TestRtpDepacketizer::frameBoundaryRules()
+ {
+     RtpDepacketizer d;
+diff --git a/PlanMap/tests/tst_rtpdepacketizer.h b/PlanMap/tests/tst_rtpdepacketizer.h
+index c07701d..aac56b7 100644
+--- a/PlanMap/tests/tst_rtpdepacketizer.h
++++ b/PlanMap/tests/tst_rtpdepacketizer.h
+@@ -18,6 +18,8 @@ private slots:
+     void h265ApUnpacked();
+     // AAC AU 头解析与多 AU 拆帧
+     void aacAuUnpacking();
++    // AAC AU-headers-length 声称的头区超过 payload：整包丢弃不越界
++    void aacHeaderOverflowDropped();
+     // 帧边界：marker 位为主，timestamp 变化兜底
+     void frameBoundaryRules();
+     // SDP sprop 参数集前置到首帧
 diff --git a/PlanMap/tests/tst_vehicleregistry.cpp b/PlanMap/tests/tst_vehicleregistry.cpp
 index ba61407..cb4ac6b 100644
 --- a/PlanMap/tests/tst_vehicleregistry.cpp

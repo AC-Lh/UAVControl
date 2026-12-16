@@ -127,6 +127,13 @@ void TileDownloader::start(double centerLat, double centerLon,
         return;
     }
 
+    // 新会话先切断旧会话残留（cancel 后立即 restart 的竞态）：
+    // 代次先递增，旧 reply 的 finished 回调即使已在队列里也会被判为过期。
+    ++m_generation;
+    abortActiveReply();
+    m_paceTimer.stop();
+    m_retryTimer.stop();
+
     m_queue.clear();
     m_index = 0;
     m_failed = 0;
@@ -169,6 +176,13 @@ void TileDownloader::start(double centerLat, double centerLon,
 
 void TileDownloader::cancel()
 {
+    // 先递增代次并中止在途请求：只置 m_downloading=false 不够——
+    // 旧 reply 仍会 finished，且下一次 start() 后 m_downloading 又为 true，
+    // 旧回调会把新队列的 m_index 推进/越界。abort 前必须断开 finished
+    // 连接（abort 本身也会发 finished）。
+    ++m_generation;
+    abortActiveReply();
+
     if (!m_downloading) {
         return;
     }
@@ -179,6 +193,18 @@ void TileDownloader::cancel()
     emit progressChanged();
     emit finished(true);
     qInfo() << "[Tiles] offline pack cancelled at" << m_index << "/" << m_total;
+}
+
+void TileDownloader::abortActiveReply()
+{
+    if (!m_reply) {
+        return;
+    }
+    QNetworkReply *reply = m_reply;
+    m_reply = nullptr;
+    disconnect(reply, nullptr, this, nullptr);
+    reply->abort();
+    reply->deleteLater();
 }
 
 bool TileDownloader::isTileContentOk(const QString &contentType, qint64 bytes)
@@ -240,6 +266,8 @@ void TileDownloader::downloadNext()
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                              QNetworkRequest::NoLessSafeRedirectPolicy);
         QNetworkReply *reply = m_nam.get(request);
+        m_reply = reply;
+        const quint64 generation = m_generation;
         // Qt 5.12 无 QNetworkRequest::setTransferTimeout（5.15 才引入）：
         // 自挂单发 QTimer 兜底，慢节点/半开连接 15s 后中止，走既有失败
         // 重试路径。timer 挂 reply 上，reply 析构时一并销毁
@@ -247,8 +275,19 @@ void TileDownloader::downloadNext()
         timeout->setSingleShot(true);
         connect(timeout, &QTimer::timeout, reply, &QNetworkReply::abort);
         timeout->start(15000);
-        connect(reply, &QNetworkReply::finished, this, [this, reply, url]() {
+        // job 按值捕获：失败日志不再回头 m_queue.at(m_index)——即使代次
+        // 守卫失效也不会读越界。
+        connect(reply, &QNetworkReply::finished, this,
+                [this, reply, url, job, generation]() {
             reply->deleteLater();
+            // 旧会话（cancel/restart 之前发起）的回调一律丢弃：
+            // 它既不属于当前队列，也不能推进当前 m_index。
+            if (generation != m_generation) {
+                return;
+            }
+            if (m_reply == reply) {
+                m_reply = nullptr;
+            }
             if (!m_downloading) {
                 return;   // 已取消：后续瓦片不再继续
             }
@@ -282,8 +321,7 @@ void TileDownloader::downloadNext()
             m_retrying = false;
             ++m_failed;
             qWarning("[Tiles] tile failed z=%d x=%d y=%d err=%d ct=%s",
-                     m_queue.at(m_index).z, m_queue.at(m_index).x,
-                     m_queue.at(m_index).y, static_cast<int>(reply->error()),
+                     job.z, job.x, job.y, static_cast<int>(reply->error()),
                      qPrintable(reply->header(QNetworkRequest::ContentTypeHeader)
                                     .toString()));
             ++m_index;

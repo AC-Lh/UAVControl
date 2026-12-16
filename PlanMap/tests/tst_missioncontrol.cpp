@@ -457,6 +457,34 @@ void TestMissionControl::downloadRejectsWithoutConnectedVehicle()
     QVERIFY(!harness.peer.hasPendingDatagrams());
 }
 
+void TestMissionControl::downloadAllowedWithoutSitlGate()
+{
+    // 上传是写飞控的主动控制指令，仍受 SITL 开关约束；
+    // 下载/读取是只读操作，门禁关闭时也必须可用（现场排障要读飞控任务）。
+    Harness harness(false);   // PLANMAP_SITL_CONTROLS 未开启
+    harness.connectVehicle();
+
+    QVERIFY(!harness.mission.canUpload());
+    QVERIFY(harness.mission.blockReason().contains(QStringLiteral("SITL")));
+    QVERIFY(harness.mission.canDownload());
+
+    // 上传被拒，且不发出任何报文
+    QVERIFY(!harness.mission.uploadMission(sampleWaypoints()));
+    QVERIFY(harness.mission.statusText().contains(QStringLiteral("SITL")));
+    QVERIFY(!harness.peer.hasPendingDatagrams());
+
+    // 下载放行：进入 Downloading 并发出 REQUEST_LIST
+    QVERIFY(harness.mission.downloadMission());
+    QVERIFY(harness.mission.busy());
+    QCOMPARE(harness.mission.downloadState(),
+             static_cast<int>(MissionControl::Downloading));
+
+    mavlink_message_t message{};
+    QVERIFY(receiveMessage(harness.peer, &message));
+    QCOMPARE(static_cast<int>(message.msgid),
+             static_cast<int>(MAVLINK_MSG_ID_MISSION_REQUEST_LIST));
+}
+
 void TestMissionControl::downloadRequestsListThenItemsAndEmitsWaypoints()
 {
     Harness harness;

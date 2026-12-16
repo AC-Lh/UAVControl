@@ -25,6 +25,8 @@ private slots:
 
     // 步骤 5：任务下载（飞控 → GCS）
     void downloadRejectsWithoutConnectedVehicle();
+    // 只读路径不受 SITL 开关限制：enabled=false 时下载仍可用、上传仍被拒
+    void downloadAllowedWithoutSitlGate();
     void downloadRequestsListThenItemsAndEmitsWaypoints();
     void downloadAcceptsLegacyMissionItem();
     void downloadCountZeroSucceedsWithEmptyList();

@@ -33,6 +33,8 @@ public:
     // 只在 SDP 里携带 SPS/PPS，缺了它解码器无法起解）。
     void setFmtp(const QString &fmtp);
     const QString &aacConfigHex() const { return m_aacConfigHex; }
+    // AAC AU-header 区越界的丢包计数（诊断/单测用；不改变解码状态）。
+    int aacTruncatedPackets() const { return m_aacTruncatedPackets; }
     void reset();
 
     void feed(const QByteArray &rtpPayload, bool marker, quint32 timestamp);
@@ -53,6 +55,7 @@ private:
     QByteArray m_annexbPrelude;  // SDP 参数集（00 00 00 01 + NALU...）
     QString m_aacConfigHex;
     bool m_preludeUsed = false;
+    int m_aacTruncatedPackets = 0;   // AAC 头区越界整包丢弃计数
 
     // FU 分片重组状态
     QByteArray m_frag;           // 重组中的 NALU（含重拼的头，无起始码）

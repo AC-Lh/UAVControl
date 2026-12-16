@@ -161,6 +161,52 @@ void TestRtpDepacketizer::aacAuUnpacking()
     QCOMPARE(spy.at(2).at(0).toByteArray(), au2);
 }
 
+void TestRtpDepacketizer::aacHeaderOverflowDropped()
+{
+    RtpDepacketizer d;
+    d.setCodec(RtpDepacketizer::AAC);
+    QSignalSpy frameSpy(&d, &RtpDepacketizer::frameReady);
+    QSignalSpy badSpy(&d, &RtpDepacketizer::malformed);
+
+    // headerBits=0xFFFF → auCount=4095 → AU-header 区 8190 字节，
+    // 而 payload 只有 4 字节。旧实现直接 2 + auCount*2 跳到 8192 后
+    // 逐头 p.at() → 越界读。必须整包丢弃、计数并报 malformed。
+    QByteArray overflow;
+    overflow.append(char(0xFF));
+    overflow.append(char(0xFF));
+    overflow.append(char(0x00));
+    overflow.append(char(0x00));
+    d.feed(overflow, true, 600);
+    QCOMPARE(frameSpy.count(), 0);
+    QCOMPARE(badSpy.count(), 1);
+    QCOMPARE(d.aacTruncatedPackets(), 1);
+
+    // 头区 32 bit（2 个 AU header = 4 字节）但 payload 只有 5 字节，
+    // 总需求 6 字节：同属"头区不足"，不能只靠后续 AU size 校验兜底。
+    QByteArray shortHeaders;
+    shortHeaders.append(char(0));
+    shortHeaders.append(char(32));
+    shortHeaders.append(char(0));
+    shortHeaders.append(char(0));
+    shortHeaders.append(char(0x01));
+    d.feed(shortHeaders, true, 601);
+    QCOMPARE(frameSpy.count(), 0);
+    QCOMPARE(badSpy.count(), 2);
+    QCOMPARE(d.aacTruncatedPackets(), 2);
+
+    // 合法包不受丢弃计数影响：1 个 AU、size=3、数据 3 字节
+    QByteArray valid;
+    valid.append(char(0));
+    valid.append(char(16));
+    valid.append(char(0));
+    valid.append(char((3 & 0x1F) << 3));
+    valid.append("\xAA\xBB\xCC");
+    d.feed(valid, true, 602);
+    QCOMPARE(frameSpy.count(), 1);
+    QCOMPARE(frameSpy.first().at(0).toByteArray(), QByteArray("\xAA\xBB\xCC", 3));
+    QCOMPARE(d.aacTruncatedPackets(), 2);
+}
+
 void TestRtpDepacketizer::frameBoundaryRules()
 {
     RtpDepacketizer d;

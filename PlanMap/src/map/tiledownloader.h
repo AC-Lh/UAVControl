@@ -7,6 +7,8 @@
 #include <QUrl>
 #include <QVector>
 
+class QNetworkReply;
+
 // 瓦片离线包预下载器。
 //
 // 背景：地图缓存是"浏览即落盘"（TileCacheAccessManager 强制 PreferCache），
@@ -94,6 +96,9 @@ private slots:
 
 private:
     QUrl tileUrl(int zoom, int x, int y, bool satellite) const;
+    // 断开并中止当前在途 reply（取消/重启共用）。断开 finished 连接是
+    // 关键：abort() 也会触发 finished，旧回调不能落到新会话的队列上。
+    void abortActiveReply();
 
     QNetworkAccessManager m_nam;
     QTimer m_paceTimer;
@@ -113,5 +118,10 @@ private:
     int m_failed = 0;
     bool m_downloading = false;
     bool m_retrying = false;   // 当前 job 已重试过一次（每瓦片最多重试 1 次）
+    // 下载会话代次：cancel/start 递增。finished 回调先比对代次，旧会话
+    // 的回调直接丢弃——否则 cancel→start 时旧 reply 会在新队列上推进
+    // m_index（错位）甚至 at() 越界。
+    quint64 m_generation = 0;
+    QNetworkReply *m_reply = nullptr;   // 当前在途请求（非拥有；deleteLater 释放）
     QString m_cacheDir;        // 共享缓存目录（构造时从 sharedCache 记录）
 };

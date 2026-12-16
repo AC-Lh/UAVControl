@@ -18,6 +18,8 @@ private slots:
     void h265ApUnpacked();
     // AAC AU 头解析与多 AU 拆帧
     void aacAuUnpacking();
+    // AAC AU-headers-length 声称的头区超过 payload：整包丢弃不越界
+    void aacHeaderOverflowDropped();
     // 帧边界：marker 位为主，timestamp 变化兜底
     void frameBoundaryRules();
     // SDP sprop 参数集前置到首帧

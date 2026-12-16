@@ -473,6 +473,19 @@ ApplicationWindow {
             if (alarmModel.get(fi).level === "fatal")
                 root.fatalAlarmKeys.push(alarmModel.get(fi).text)
         }
+
+        // 已恢复的致命告警从"已知悉"集合剔除：否则二次断链/低电复现时
+        // 键仍在 ackedFatalKeys 里，脉冲不会重新触发（操作员以为一直
+        // 没恢复过）。只保留当前仍活跃的键，长度不变则不重赋值以避免
+        // 每次遥测刷新都抖动 fatalAlarmPulse 的依赖。
+        var stillActive = []
+        for (var ak2 = 0; ak2 < root.ackedFatalKeys.length; ++ak2) {
+            var ackedKey = root.ackedFatalKeys[ak2]
+            if (root.fatalAlarmKeys.indexOf(ackedKey) >= 0)
+                stillActive.push(ackedKey)
+        }
+        if (stillActive.length !== root.ackedFatalKeys.length)
+            root.ackedFatalKeys = stillActive
     }
 
     // Connections 用 Qt 5.12 的隐式 onXxx 属性语法。
@@ -3029,7 +3042,7 @@ ApplicationWindow {
                                         // 且字号随 uiScale 放大后宽度需再乘档（1.4 档需 109px）
                                         Layout.fillWidth: true; Layout.minimumWidth: 86
                                         baseColor: Theme.border
-                                        enabled: missionControl.canDownload && !missionControl.busy
+                                        enabled: missionControl.blockReason === ""
                                         // 清除飞控侧任务是不可逆操作：误触一次按钮就把
                                         // 飞控里整条任务抹掉（本地草稿不受影响但需要
                                         // 重新上传）。弹确认框，与控制页危险操作一致。
@@ -3112,6 +3125,19 @@ exit: PopupExitTransition { }
                                             missionFileDialog.open()
                                         }
                                     }
+                                }
+
+                                // 上传门禁原因（blockReason 含 SITL 开关）：按钮变灰
+                                // 时必须说明"为什么不能点"——否则操作员分不清是没连机
+                                // 还是没开 PLANMAP_SITL_CONTROLS。下载是只读路径，不受
+                                // SITL 开关限制，因此不在本提示范围。
+                                Text {
+                                    Layout.fillWidth: true
+                                    visible: missionControl.blockReason !== ""
+                                    text: "上传受限：" + missionControl.blockReason
+                                    font.pixelSize: Theme.fontCaption
+                                    color: Theme.alarmText
+                                    wrapMode: Text.WordWrap
                                 }
 
                                 // M2 任务执行视图：当前航点 + 段进度 + 到达 ETA
@@ -3398,7 +3424,7 @@ exit: PopupExitTransition { }
                                         // 字号随档放大后宽度再乘 uiScale（1.4 档 6 字需 109px）
                                         Layout.preferredWidth: root.touchMode ? Math.round(96 * uiScale) : 88
                                         baseColor: Theme.border
-                                        enabled: missionControl.canDownload && !missionControl.busy
+                                        enabled: missionControl.blockReason === ""
                                         onClicked: setCurrentItemConfirmDialog.open()
                                     }
                                     Text {
@@ -5086,15 +5112,48 @@ exit: PopupExitTransition { }
     // 做交叉验证 —— 用自定义格式存会在这里埋一个必然要还的债。
     ListModel { id: missionModel }
 
+    // 全局 Delete/Backspace 的前置判定（2026-12-16）：
+    //  QML Shortcut 默认 WindowShortcut，会在焦点项之前拦截按键——只排除
+    //  "航线文件对话框"不够，设置页端口框、图传地址框、方案存档名框等任何
+    //  文本输入点按退格都会误删航点。
+    //  textInputHasFocus：沿 parent 链找 cursorPosition/echoMode。TextField
+    //  的真实焦点在内嵌 TextInput 上，只判顶层类型会漏（Coverage 实测）。
+    function textInputHasFocus() {
+        var item = root.activeFocusItem
+        while (item) {
+            if (typeof item.cursorPosition !== "undefined"
+                    || typeof item.echoMode !== "undefined")
+                return true
+            item = item.parent
+        }
+        return false
+    }
+    // anyOverlayOpen：任一弹层/全屏设置页打开时都不删——弹层里的输入框
+    // 可能没有拿到 activeFocusItem（如刚打开未聚焦），仍必须挡住快捷键。
+    function anyOverlayOpen() {
+        return settingsPage.visible
+            || alarmListPopup.visible
+            || fullscreenAlarmPopup.visible
+            || clearMissionConfirmDialog.visible
+            || setCurrentItemConfirmDialog.visible
+            || controlConfirmDialog.visible
+            || missionFileDialog.visible
+            || videoUrlDialog.visible
+            || offlinePackDialog.visible
+            || exitConfirmDialog.visible
+            || chartFieldConfigPopup.visible
+            || chartProfilePopup.visible
+    }
+
     // 删除选中航点。规范要求交互控件有键盘等价操作；
     // 航点编辑是高频动作，每次删除都去右键菜单会非常低效。
     Shortcut {
         sequences: [StandardKey.Delete, "Backspace"]
-        // 必须排除"对话框打开"的情况。QML 的 Shortcut 默认是 Qt.WindowShortcut：
-        // 只要窗口有焦点就生效，而且会在焦点项之前拦截按键 ——
-        // 结果是在"航线文件"对话框里输入文件名时按退格，会删掉选中的航点而不是删字符。
-        // 这类冲突只有真正往文本框里打字才会暴露，静态检查与"能启动"都发现不了。
-        enabled: root.selectedWaypoint > 0 && !missionFileDialog.visible
+        // _qmlReady 必须放在最前：anyOverlayOpen() 引用的对话框在后面才创建，
+        // 创建期求值会碰到未注册的 id（绑定永久死亡的既有坑）。onCompleted
+        // 置位后整条绑定重算，此时所有弹层对象都已存在。
+        enabled: root.selectedWaypoint > 0 && root._qmlReady
+                 && !root.textInputHasFocus() && !root.anyOverlayOpen()
         onActivated: root.deleteSelectedWaypoint()
     }
 

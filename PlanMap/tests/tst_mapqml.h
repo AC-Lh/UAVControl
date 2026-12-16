@@ -49,6 +49,11 @@ private slots:
     // 每机视频记忆、按机任务目录）不得回潮；当前飞机走单一 currentVehicle，
     // 航线任务在 missions/ 单目录。
     void singleVehicleContractIsPresent();
+    // 航线下载门禁（2026-12-16）：下载走只读路径不受 SITL 开关限制，
+    // 上传按钮消费 blockReason 显示置灰原因；清除/设当前航点仍走上传门禁。
+    void missionDownloadGateContractIsPresent();
+    // 全局 Delete/Backspace 守卫：无输入焦点、无弹层才允许删航点。
+    void deleteShortcutGuardContractIsPresent();
     // 动效契约（impeccable animate，product 语域）：动效只传达状态
     // （层切换淡入 / 模态开合 / 选中反馈 / 告警色变），全部 ≤240ms
     // OutCubic，无装饰动画（PRODUCT.md 反参照）。

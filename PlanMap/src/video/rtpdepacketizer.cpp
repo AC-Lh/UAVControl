@@ -250,7 +250,18 @@ void RtpDepacketizer::feedAac(const QByteArray &p, quint32 ts)
         emit malformed(QStringLiteral("AAC AU header 长度异常"));
         return;
     }
-    int pos = 2 + auCount * 2; // 跳过 AU-headers 区
+    // AU-headers-length 是攻击面：0xFFFF 声称 4095 个 AU header（8190 字节），
+    // 而 RTP payload 可能只有几字节。不先验证头区完整就逐头读 p.at()，
+    // 会越界读（QByteArray::at 在 release 下不保证边界检查）。整包丢弃。
+    const int auHeaderBytes = auCount * 2;
+    if (2 + auHeaderBytes > p.size()) {
+        ++m_aacTruncatedPackets;
+        qWarning("[RTP] AAC AU-header 区越界，整包丢弃: headerBits=%d auCount=%d payload=%d",
+                 headerBits, auCount, p.size());
+        emit malformed(QStringLiteral("AAC AU-header 区越界"));
+        return;
+    }
+    int pos = 2 + auHeaderBytes; // 跳过 AU-headers 区
     for (int i = 0; i < auCount; ++i) {
         const int hdrPos = 2 + i * 2;
         // 每个 AU header 16 bit：size 高 13 bit + index 低 3 bit

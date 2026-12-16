@@ -1138,6 +1138,11 @@ void TestMapQml::p1SafetyPresentationContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("readonly property bool fatalAlarmPulse")));
     QVERIFY(source.contains(QStringLiteral("function ackFatalAlarms()")));
     QVERIFY(source.contains(QStringLiteral("root.fatalAlarmKeys = []")));
+    // 告警恢复后从"已知悉"集合剔除：二次断链/低电必须重新脉冲
+    QVERIFY(source.contains(QStringLiteral("var stillActive = []")));
+    QVERIFY(source.contains(
+        QStringLiteral("root.fatalAlarmKeys.indexOf(ackedKey) >= 0")));
+    QVERIFY(source.contains(QStringLiteral("root.ackedFatalKeys = stillActive")));
     // 脉冲动画：350ms×2 往复、infinite、收尾不卡半透明
     QVERIFY(source.contains(QStringLiteral("SequentialAnimation on opacity")));
     QVERIFY(source.contains(QStringLiteral("running: root.fatalAlarmPulse")));
@@ -1403,6 +1408,63 @@ void TestMapQml::singleVehicleContractIsPresent()
         QStringLiteral("? root.width : root.width * 0.5")));
     QVERIFY(source.contains(
         QStringLiteral("Math.max(340, Math.min(root.width * 0.5, 1100))")));
+}
+
+// 航线下载门禁（2026-12-16）：
+//   missionControl.cpp 的 SITL 开关只约束上传（写飞控）；下载/读取是
+//   只读路径。QML 侧上传按钮显示 blockReason（置灰原因），下载按钮只受
+//   transferBlockReason 约束；清除任务/设当前航点仍是写操作，继续用
+//   blockReason（含 SITL），不能误用放宽后的 canDownload。
+void TestMapQml::missionDownloadGateContractIsPresent()
+{
+    const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
+    QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+
+    QString missionSrc = source;
+    // 上传按钮：canUpload + 非空航线；置灰原因文本消费 blockReason
+    QVERIFY(missionSrc.contains(
+        QStringLiteral("enabled: missionControl.canUpload && missionModel.count > 0")));
+    QVERIFY(missionSrc.contains(
+        QStringLiteral("visible: missionControl.blockReason !== \"\"")));
+    QVERIFY(missionSrc.contains(
+        QStringLiteral("text: \"上传受限：\" + missionControl.blockReason")));
+    // 下载按钮：只消费 canDownload（不再被 SITL 开关挡住）
+    QVERIFY(missionSrc.contains(
+        QStringLiteral("enabled: missionControl.canDownload")));
+    // 清除 / 设当前航点：写操作，仍走含 SITL 的 blockReason
+    QVERIFY(missionSrc.count(
+        QStringLiteral("enabled: missionControl.blockReason === \"\"")) == 2);
+    // 不得回退到"用 canDownload 控制写操作"的混用
+    QVERIFY(!missionSrc.contains(
+        QStringLiteral("enabled: missionControl.canDownload && !missionControl.busy")));
+}
+
+// 全局 Delete/Backspace 守卫（2026-12-16）：
+//   旧实现只排除 missionFileDialog，设置页端口框/图传地址框/方案存档名框
+//   等输入点按退格会误删航点。现在必须同时满足"无文本输入焦点 + 无弹层"。
+void TestMapQml::deleteShortcutGuardContractIsPresent()
+{
+    const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
+    QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
+
+    QVERIFY(source.contains(QStringLiteral("function textInputHasFocus()")));
+    QVERIFY(source.contains(QStringLiteral("function anyOverlayOpen()")));
+    // 输入判定沿 parent 链（TextField 的真实焦点在内嵌 TextInput 上）
+    QVERIFY(source.contains(QStringLiteral("typeof item.cursorPosition")));
+    QVERIFY(source.contains(QStringLiteral("typeof item.echoMode")));
+    QVERIFY(source.contains(
+        QStringLiteral("root.selectedWaypoint > 0 && root._qmlReady")));
+    QVERIFY(source.contains(
+        QStringLiteral("!root.textInputHasFocus() && !root.anyOverlayOpen()")));
+    // 旧的门禁（只排除航线文件对话框）不得回潮
+    QVERIFY(!source.contains(
+        QStringLiteral("enabled: root.selectedWaypoint > 0 && !missionFileDialog.visible")));
+    // 弹层清单必须覆盖输入框所在入口 + 设置页
+    QVERIFY(source.contains(QStringLiteral("settingsPage.visible")));
+    QVERIFY(source.contains(QStringLiteral("missionFileDialog.visible")));
+    QVERIFY(source.contains(QStringLiteral("videoUrlDialog.visible")));
+    QVERIFY(source.contains(QStringLiteral("offlinePackDialog.visible")));
+    QVERIFY(source.contains(QStringLiteral("chartProfilePopup.visible")));
 }
 
 // 动效契约（impeccable animate，2026-10-15）：动效只传达状态、全部
