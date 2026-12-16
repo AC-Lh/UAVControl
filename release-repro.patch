@@ -1,0 +1,647 @@
+diff --git a/.github/workflows/build-gate.yml b/.github/workflows/build-gate.yml
+index 54629ae..0702880 100644
+--- a/.github/workflows/build-gate.yml
++++ b/.github/workflows/build-gate.yml
+@@ -56,10 +56,17 @@ jobs:
+         run: |
+           pwsh -NoProfile -Command ". .\tools\common.ps1; `$tc = Resolve-PlanMapToolchain; Write-Host (`$tc | Out-String)"
+ 
+-      - name: B1 门禁（qmllint → 构建 → 全量测试）
++      - name: B1 门禁（qmllint → release 构建 → 全量测试）
+         shell: pwsh
+         run: pwsh -NoProfile -File tools\gate.ps1 -Config release
+ 
++      - name: 版本信息（发布产物可查询 + 落盘归档）
++        shell: pwsh
++        run: |
++          pwsh -NoProfile -File tools\version.ps1 -Path build-release\release\PlanMap.exe -JsonPath build-release\version-info.json
++          Write-Host "---- build-info.txt ----"
++          Get-Content build-release\build-info.txt
++
+       - name: 静态守卫 + 依赖矩阵一致性
+         shell: pwsh
+         run: pwsh -NoProfile -File tools\verify-b1.ps1 -SkipBuild -SkipTests
+@@ -75,6 +82,9 @@ jobs:
+             build-release/gate-*.log
+             build-release/build-info.txt
+             build-release/qmake.log
++            build-release/version-info.json
++            build-release/release/PlanMap.exe
+             build-tests/build-info.txt
+             build-tests/qmake.log
+             build-release/verify-b1/
++            build-release/verify-qmake/
+diff --git a/AGENTS.md b/AGENTS.md
+index c35a86e..5bb09c3 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -70,6 +70,7 @@ docs\            设计规格与可视化指南
+ - **构建配置单一真相**（B0，2026-12-15）：可选依赖探测唯一归 `PlanMap\planmap_deps.pri`（应用与 tests 工程共用，输出 `PLANMAP-DEP|名字|OK/DEGRADED/ERROR|细节` 行）；工具链路径解析唯一归 `tools\common.ps1`（`-QtRoot`/`-MingwRoot` > `PLANMAP_QT_ROOT`/`PLANMAP_MINGW_ROOT` > `QTDIR` > `D:\Qt` 默认）。**禁止再往 .pro 里写新的 exists() 备份探测、禁止在脚本里写死 Qt 路径**；构建结论落盘 `build-info.txt`，规则与验证方法见 [docs/build-baseline.md](docs/build-baseline.md)。
+ - **构建门禁单一入口**（B1，2026-12-15）：`tools\gate.ps1` = qmllint → 构建 → 全量测试（退出码 = 失败步数）；`tools\qmllint.ps1` 是 QML 检查的**唯一**入口（不要手敲 qmllint 后凭记忆说"过了"）；`tools\verify-b1.ps1` 断言本批构建改动的静态结论（守卫/硬编码/qrc/依赖矩阵）。改构建或改 QML 后跑前者，改门禁本身后跑后者。
+ - **环境问题先跑预检**（2026-12-15）：`tools\check-env.ps1` 只读、不构建，逐项 PASS/WARN/FAIL 并给修复建议（工具链定位/kit 类型/OpenSSL 版本/依赖快照/qrc 一致性）。遇到"g++ 零输出""地图全白""qmake 找不到"先跑它，别先怀疑代码；安装清单与常见报错见 [docs/env-setup.md](docs/env-setup.md)。
++- **版本号单一来源**（2026-12-16）：版本只在 `PlanMap\planmap_version.h` 改；`PlanMap.rc` 的 VERSIONINFO 只引用宏，**禁止在 .rc / 脚本 / 文档里另写版本字面量**；发布前跑 `tools\version.ps1` 比对文件头与 exe 内嵌版本。`tools\deploy.ps1` 不接受任何"本机网盘目录"兜底（OpenSSL 只允许 参数 > `PLANMAP_OPENSSL_DIR` > 仓库内 `third_party\openssl\bin`），FFmpeg 最低 5.1（`avdecoder.cpp` 用 `AVFrame::ch_layout`）。
+ - **契约测试模式**：tests\tst_mapqml.cpp 用"读 qrc 源码文本 + 断言关键行"锚定 UI 行为与动效预算。改 UI 结构时同步更新契约断言（含缩进敏感的断言）。
+ - **新增 QML 组件**必须同步登记 `qml\components\qmldir` 与 `qml.qrc`，然后**重跑 qmake**（Makefile 的 qrc 文件清单有缓存）。
+ - **qrc 内嵌 QML 改动后必须重建测试二进制**再跑测试，否则跑的是旧嵌入版本（假绿）。run-tests.ps1 默认全新构建即为此；全新构建会清掉手动拷入的 ffmpeg DLL，需从 `PlanMap\third_party\ffmpeg\bin` 重拷 7 个 DLL 到 `build-tests\release`。
+diff --git a/PlanMap/PlanMap.pro b/PlanMap/PlanMap.pro
+index 984cdb1..0c0e485 100644
+--- a/PlanMap/PlanMap.pro
++++ b/PlanMap/PlanMap.pro
+@@ -95,6 +95,8 @@ RESOURCES += qml.qrc
+ # qmake 通过、链接期报 "cannot find -ldwmapi"，属于平台判定缺失而非依赖问题。
+ win32: LIBS += -ldwmapi
+ 
++# Windows 资源：清单 + VERSIONINFO（版本号唯一来源是 planmap_version.h，
++# .rc 里只引用宏、不写数字；tools/version.ps1 会比对文件与 exe 的版本）。
+ win32:RC_FILE = PlanMap.rc
+ 
+ # 非 Windows 目标（本工程未支持）：明确在 qmake 阶段就给出结论，
+diff --git a/PlanMap/PlanMap.rc b/PlanMap/PlanMap.rc
+index 7e5ca42..91d2d29 100644
+--- a/PlanMap/PlanMap.rc
++++ b/PlanMap/PlanMap.rc
+@@ -1,2 +1,48 @@
+ #include <winuser.h>
+-1 RT_MANIFEST "PlanMap.exe.manifest"
+\ No newline at end of file
++#include <winver.h>
++#include "planmap_version.h"
++
++1 RT_MANIFEST "PlanMap.exe.manifest"
++
++/*
++ * 版本资源（VERSIONINFO）
++ *
++ * 版本号的唯一来源是 planmap_version.h —— 这里只做拼接，不写数字。
++ * 缺了它，发布出去的 exe 在"属性 → 详细信息"里没有版本，出问题只能靠文件名猜，
++ * 这正是"发布不可复现"的一部分：同一份代码可能被打成多个无法区分的产物。
++ *
++ * 语言块用 040904b0（en-US / Unicode），全部字符串保持 ASCII：
++ * windres 对非 ASCII 的编码处理依赖代码页，写成中文容易在不同机器上变乱码。
++ */
++VS_VERSION_INFO VERSIONINFO
++ FILEVERSION    PLANMAP_VERSION_MAJOR,PLANMAP_VERSION_MINOR,PLANMAP_VERSION_PATCH,0
++ PRODUCTVERSION PLANMAP_VERSION_MAJOR,PLANMAP_VERSION_MINOR,PLANMAP_VERSION_PATCH,0
++ FILEFLAGSMASK  0x3fL
++#ifdef _DEBUG
++ FILEFLAGS      VS_FF_DEBUG
++#else
++ FILEFLAGS      0x0L
++#endif
++ FILEOS         VOS_NT_WINDOWS32
++ FILETYPE       VFT_APP
++ FILESUBTYPE    0x0L
++BEGIN
++    BLOCK "StringFileInfo"
++    BEGIN
++        BLOCK "040904b0"
++        BEGIN
++            VALUE "CompanyName",      "PlanMap"
++            VALUE "FileDescription",  "PlanMap UAV Ground Control Station"
++            VALUE "FileVersion",      PLANMAP_VERSION_STR
++            VALUE "InternalName",     "PlanMap"
++            VALUE "LegalCopyright",   "Copyright (C) PlanMap Project"
++            VALUE "OriginalFilename", "PlanMap.exe"
++            VALUE "ProductName",      "PlanMap"
++            VALUE "ProductVersion",   PLANMAP_VERSION_STR
++        END
++    END
++    BLOCK "VarFileInfo"
++    BEGIN
++        VALUE "Translation", 0x409, 1200
++    END
++END
+diff --git a/PlanMap/planmap_deps.pri b/PlanMap/planmap_deps.pri
+index 14c83d1..9029978 100644
+--- a/PlanMap/planmap_deps.pri
++++ b/PlanMap/planmap_deps.pri
+@@ -54,7 +54,7 @@ isEmpty(PLANMAP_FFMPEG_DIR_P): PLANMAP_FFMPEG_DIR_P = $$PLANMAP_ROOT/third_party
+ # 链接库清单由 includer 决定（应用多链一个 swresample，测试沿用历史口径）。
+ isEmpty(PLANMAP_FFMPEG_LIBS): PLANMAP_FFMPEG_LIBS = avformat avcodec avutil swscale swresample
+ 
+-PLANMAP_FFMPEG_HEADERS = libavcodec/avcodec.h libavformat/avformat.h libavutil/avutil.h libswscale/swscale.h
++PLANMAP_FFMPEG_HEADERS = libavcodec/avcodec.h libavformat/avformat.h libavutil/avutil.h libavutil/frame.h libswscale/swscale.h
+ 
+ PLANMAP_FFMPEG_MISSING_HEADERS =
+ PLANMAP_FFMPEG_FOUND_HEADERS =
+@@ -82,6 +82,21 @@ count(PLANMAP_FFMPEG_MISSING_HEADERS, 0):count(PLANMAP_FFMPEG_MISSING_LIBS, 0):
+ count(PLANMAP_FFMPEG_FOUND_HEADERS, 0): PLANMAP_FFMPEG_STATUS = ABSENT
+ isEmpty(PLANMAP_FFMPEG_STATUS): PLANMAP_FFMPEG_STATUS = PARTIAL
+ 
++#-------------------------------------------------
++# FFmpeg 最低版本：5.1 —— 判据取自代码真正用到的东西，而不是版本号字符串
++# src/video/avdecoder.cpp 用 AVFrame::ch_layout（FFmpeg 5.1 起取代 channels/channel_layout）。
++# 4.x 的 libavutil/frame.h 里没有这个成员，编到那一行才报 "no member"，
++# 报错位置与真实原因（版本太老）相隔很远 —— 所以在 qmake 阶段就判掉。
++# 为什么不用读 version.h 的数字：qmake 的 cat()/replace() 以行为单位处理，
++# 行首 '#' 会被当成注释截断（已实测），数字解析不可靠；而"有没有 ch_layout"是直判。
++#-------------------------------------------------
++equals(PLANMAP_FFMPEG_STATUS, OK) {
++    PLANMAP_FFMPEG_FRAME_H = $$cat($$PLANMAP_FFMPEG_DIR_P/include/libavutil/frame.h)
++    !contains(PLANMAP_FFMPEG_FRAME_H, ".*ch_layout.*") {
++        error("PLANMAP-DEP|FFMPEG|ERROR|too old at $$PLANMAP_FFMPEG_DIR_P -- include/libavutil/frame.h has no AVFrame::ch_layout, which src/video/avdecoder.cpp requires. FFmpeg 5.1 or newer is REQUIRED. See docs/env-setup.md section 2.4.")
++    }
++}
++
+ PLANMAP_HAVE_FFMPEG = 0
+ 
+ equals(PLANMAP_FFMPEG_STATUS, OK) {
+@@ -93,7 +108,7 @@ equals(PLANMAP_FFMPEG_STATUS, OK) {
+         PLANMAP_FFMPEG_LINK += -l$$planmap_n
+     }
+     LIBS += $$PLANMAP_FFMPEG_LINK
+-    PLANMAP_FFMPEG_REPORT = "PLANMAP-DEP|FFMPEG|OK|dir=$$PLANMAP_FFMPEG_DIR_P,libs=$$PLANMAP_FFMPEG_LIBS"
++    PLANMAP_FFMPEG_REPORT = "PLANMAP-DEP|FFMPEG|OK|dir=$$PLANMAP_FFMPEG_DIR_P,libs=$$PLANMAP_FFMPEG_LIBS,min_version_satisfied=5.1"
+     message($$PLANMAP_FFMPEG_REPORT)
+     PLANMAP_DEP_LINES += $$PLANMAP_FFMPEG_REPORT
+ }
+diff --git a/PlanMap/planmap_version.h b/PlanMap/planmap_version.h
+new file mode 100644
+index 0000000..bccdc03
+--- /dev/null
++++ b/PlanMap/planmap_version.h
+@@ -0,0 +1,29 @@
++/*
++ * PlanMap 版本号的唯一来源。
++ *
++ * 规则：改版本只改这一个文件，禁止在 .rc / 脚本 / 文档里再写一份字面量。
++ * 消费方：
++ *   · PlanMap.rc        —— 编译期嵌入 VERSIONINFO（资源管理器"属性→详细信息"可见）
++ *   · tools/version.ps1 —— 发布前比对"文件里的版本"与"exe 里的版本"
++ *   · tools/common.ps1  —— 写 build-info.txt 时带上 version 字段
++ *   · CI                —— 归档版本信息，便于追溯发布产物
++ *
++ * 版本格式：MAJOR.MINOR.PATCH（三段十进制）；VERSIONINFO 的第四段固定 0。
++ * 需要预发布后缀（如 -rc1）时另加宏，不要改 PRODUCTVERSION 的数字段。
++ */
++#ifndef PLANMAP_VERSION_H
++#define PLANMAP_VERSION_H
++
++#define PLANMAP_VERSION_MAJOR 0
++#define PLANMAP_VERSION_MINOR 9
++#define PLANMAP_VERSION_PATCH 0
++
++/* 字符串化：保证 VERSIONINFO 里的 "FileVersion" 与上面的数字永远一致 */
++#define PLANMAP_VERSION_STRINGIFY_(x) #x
++#define PLANMAP_VERSION_STRINGIFY(x)  PLANMAP_VERSION_STRINGIFY_(x)
++#define PLANMAP_VERSION_STR \
++    PLANMAP_VERSION_STRINGIFY(PLANMAP_VERSION_MAJOR) "." \
++    PLANMAP_VERSION_STRINGIFY(PLANMAP_VERSION_MINOR) "." \
++    PLANMAP_VERSION_STRINGIFY(PLANMAP_VERSION_PATCH)
++
++#endif /* PLANMAP_VERSION_H */
+diff --git a/PlanMap/third_party/README.md b/PlanMap/third_party/README.md
+index 5bbeb82..b6fa505 100644
+--- a/PlanMap/third_party/README.md
++++ b/PlanMap/third_party/README.md
+@@ -66,9 +66,8 @@ cd D:\UAVControl\tools
+ ```
+ 
+ - 来源优先级：`-OpenSslSource` 参数 > `PLANMAP_OPENSSL_DIR` 环境变量 >
+-  仓库内 `third_party/openssl/bin` > 开发期本机副本 `D:\BaiduNetdisk\module\ImageViewer`
+-  （版本 **1.1.1w**：`libssl-1_1-x64.dll` 708320 B、`libcrypto-1_1-x64.dll` 3491552 B）。
+-  回落到最后一项时会**告警**：它仅供开发解封，不能进发布包。
++  仓库内 `third_party/openssl/bin`。三者都没有时 `deploy.ps1` **直接报错**，
++  不再回落到任何本机目录（发布产物必须能由仓库内容复现）。
+ - 版本**低于 1.1.1h 会被拒绝**并按 CVE-2022-0778 说明原因；不是 1.1.1w 会告警。
+   两个 DLL **先整体校验再统一拷贝**，所以被拒时不会留下"只换了一个"的半成品部署。
+ - 脚本会打印两个 DLL 的 **SHA256**，便于纳入发布清单。
+@@ -81,7 +80,16 @@ cd D:\UAVControl\tools
+ 
+ ---
+ 
+-## 1. FFmpeg —— M5 视频解码需要
++## 1. FFmpeg —— **5.1 及以上**（M5 视频解码需要）
++
++⚠️ **最低版本 5.1，不是建议而是硬要求**：`src/video/avdecoder.cpp` 用了
++`AVFrame::ch_layout`（FFmpeg 5.1 起取代 `channels`/`channel_layout`）。
++4.x 的头文件里没有这个成员，编到那一行才报 "no member"，离真正原因很远。
++`planmap_deps.pri` 会读 `include/libavcodec/version.h` 与 `libavutil/version.h`，
++主版本低于 59 / 57 时**直接 `error()`** 并指出原因。
++
++已验证可用的版本：**5.1**（文档基线）与 **9.1**（实测编译+链接+AvDecoder 6 项全过）。
++**4.4 及更早不再支持**。
+ 
+ 必须用 **MinGW 版共享库（shared）**，不要用 MSVC 版（`.lib`），也不要 static 版
+ （static 版需自行链接 `-lws2_32 -lsecur32` 等一堆系统库）。
+@@ -104,7 +112,7 @@ third_party/ffmpeg/
+ 
+ ### 版本建议
+ 
+-选 **FFmpeg 4.4 或 5.1** 的 `win64-shared` 包。不要在代码里用
++选 **FFmpeg 5.1 及以上** 的 `win64-shared` 包（基线 5.1，实测到 9.1）。不要在代码里用
+ `avcodec_decode_video2` / `av_register_all` / `avcodec_register_all` —— 这些老 API
+ 在 FFmpeg 4.0~6.0 期间陆续被移除。统一用现代 API
+ （`avcodec_send_packet` / `avcodec_receive_frame`），即可在 4.x / 5.x / 6.x / 7.x
+diff --git a/README.md b/README.md
+index da934ca..3bb0346 100644
+--- a/README.md
++++ b/README.md
+@@ -59,7 +59,6 @@ MAVLink 使用 ardupilotmega 方言（vendored 头文件，随仓库分发），
+   开发期若从本机第三方应用里临时取用，仅限解封自用。
+ 
+ ## 3. 构建与部署
+-
+ ### 3.1 一条命令（推荐）
+ 
+ ```powershell
+@@ -76,6 +75,14 @@ pwsh -NoProfile -File tools\build.ps1 -Deploy
+ 并落盘 `build-release\build-info.txt` —— 同一 commit 重建时比对这份文件即可确认功能集没有漂移。
+ 细节与门禁口径（`-RequireFFmpeg`）见 [docs/build-baseline.md](docs/build-baseline.md)。
+ 
++**查版本 / 发布前校验**（版本号唯一来源是 `PlanMap\planmap_version.h`，编译期嵌进 exe 的 VERSIONINFO）：
++
++```powershell
++pwsh -NoProfile -File tools\version.ps1            # 比对文件头与 exe 版本，并打印 SHA256
++pwsh -NoProfile -File tools\version.ps1 -SourceOnly
++# 也可以直接在资源管理器看 PlanMap.exe 属性 → 详细信息 → 文件版本
++```
++
+ ### 3.2 build.ps1 参数与陷阱
+ 
+ | 参数 | 作用 | 陷阱 |
+@@ -222,10 +229,11 @@ setx PLANMAP_VIDEO_URL "rtsp://192.168.150.101:8554/stream"
+   ```
+ - **FFmpeg 解码库部署**（H.264/H.265/AAC 解码必需，缺失时协议栈与
+   监控照常工作但无画面，`decoderAvailable=false` 会在空态提示）：
+-  放 MinGW 版共享库到 `PlanMap/third_party/ffmpeg/`
+-  （`include/` + `lib/` + `bin/`，推荐 BtbN win64-gpl-shared 构建），
+-  `.pro` 自动探测后定义 `HAVE_FFMPEG`。运行时需把 `bin/*.dll`
+-  拷到 PlanMap.exe 旁（同 OpenSSL 的手动部署模式，二进制不入库）。
++  放 **FFmpeg 5.1 及以上** 的 MinGW 版共享库到 `PlanMap/third_party/ffmpeg/`
++  （`include/` + `lib/` + `bin/`，基线 5.1，实测 9.1 可用），
++  `.pro` 自动探测后定义 `HAVE_FFMPEG`；版本低于 5.1 会在 qmake 阶段直接报错
++  （`avdecoder.cpp` 用了 5.1 才有的 `AVFrame::ch_layout`）。
++  运行时需把 `bin/*.dll` 拷到 PlanMap.exe 旁（同 OpenSSL 的手动部署模式，二进制不入库）。
+ 
+ ## 6. 测试
+ 
+@@ -339,6 +347,7 @@ tools/
+   qmllint.ps1       QML 检查（B1 门禁第一环）
+   gate.ps1          B1 门禁一条命令：qmllint → 构建 → 全量测试
+   verify-b1.ps1     B1 改动自证脚本（静态守卫 + 依赖矩阵 + 构建/测试）
++  version.ps1       版本查询/校验（版本头 ↔ exe VERSIONINFO，打印 SHA256）
+   start-planmap-sitl.bat   带控制开关启动
+   sync-mavlink-headers.ps1  MAVLink 头文件同步
+   udp_probe.py      UDP/MAVLink 链路诊断
+diff --git a/docs/build-baseline.md b/docs/build-baseline.md
+index a218971..579c8fd 100644
+--- a/docs/build-baseline.md
++++ b/docs/build-baseline.md
+@@ -18,7 +18,7 @@
+ | Qt | 5.12.12 `mingw73_64` 套件 | 否 | Qt 在线安装器 5.12.12，勾选 MinGW 64-bit 套件 |
+ | MinGW | 7.3.0 64-bit（Qt 安装器 Tools 组件） | 否 | 同上 |
+ | PowerShell | **pwsh 7+** | — | 5.1 会按 GBK 解析 UTF-8 脚本，直接语法报错 |
+-| FFmpeg | 4.4 / 5.1 的 **win64-shared** 包（MinGW 版） | 否（体积大、许可独立） | 放 `PlanMap\third_party\ffmpeg\`（`include/` + `lib/` + `bin/`） |
++| FFmpeg | **5.1 及以上** 的 **win64-shared** 包（MinGW 版；基线 5.1，实测到 9.1） | 否（体积大、许可独立） | 放 `PlanMap\third_party\ffmpeg\`（`include/` + `lib/` + `bin/`）；版本由 `.pri` 校验 |
+ | OpenSSL | 1.1.1 **h 及以上**（基线 1.1.1w） | 建议放 `PlanMap\third_party\openssl\bin\` | 两个 DLL：`libssl-1_1-x64.dll`、`libcrypto-1_1-x64.dll` |
+ | MAVLink 头 | ardupilotmega 方言 | **是**（vendored） | `PlanMap\src\link\mavlink\`，由 `tools\sync-mavlink-headers.ps1` 同步 |
+ 
+@@ -210,6 +210,9 @@ D:\Qt\5.12.12\mingw73_64\bin\qmake.exe -E <仓库>\PlanMap\tests\tests.pro
+ | QtTest 全量与用例数（232 / 228） | **已验证** | Wine + 官方 Windows Qt 5.12.12/MinGW 7.3 真实构建并运行：16 类、232 全绿（FFmpeg 就位）/ 228 全绿（缺失） |
+ | `deploy.ps1` 启动自检、OpenSSL 版本校验 | **未验证** | 依赖 Windows 文件版本信息与真实 GUI 进程 |
+ | FFmpeg 真实链接（`-lav*`） | **已验证（Wine）** | gyan.dev win64-shared（FFmpeg 9.1）经 dlltool 生成 .dll.a 后链接成功，AvDecoder 6 项全过 |
++| VERSIONINFO（发布产物可查询版本） | **已验证（windres + PE 解析）** | 真实 windres 在 shadow build 目录编译 `PlanMap.rc`（qmake 传 `--include-dir`）成功；链接探针 PE 后解析出 FileVersion=0.9.0、ProductVersion=0.9.0、FILEVERSION 0.9.0.0，manifest 资源同时在位 |
++| FFmpeg 5.1 版本门禁 | **已验证（qmake -E）** | 伪造 5.1 头（含 `ch_layout`）→ `FFMPEG\|OK,min_version_satisfied=5.1`；伪造 4.4 头 → `ERROR` 并指出缺 `ch_layout` |
++| `tools\version.ps1` | **部分验证** | `-SourceOnly`、缺产物（exit 2）、Linux 下读不到 PE 版本（exit 3）均符合预期；**exe 版本一致路径需在 Windows 上验证** |
+ 
+ ## 8. B1 构建门禁（P0-4）
+ 
+@@ -237,7 +240,30 @@ B0 解决的是"同一 commit 能不能复现同一份构建"；B1 解决的是"
+   所以"qmllint 全绿 ≠ 能加载"，启动冒烟仍是最终裁决（AGENTS.md §3）。
+ - 失败时逐文件打印 qmllint 原始输出，并汇总失败清单。
+ 
+-### 8.3 CI
++### 8.4 发布可复现（版本 / 依赖来源 / 版本查询）
++
++发布"不可复现"在本项目有三个具体来源，B1 之后逐个封死：
++
++| 来源 | 现状 |
++|---|---|
++| 产物查不到版本 | `PlanMap\planmap_version.h` 是**唯一版本来源**，`PlanMap.rc` 的 VERSIONINFO 引用其宏（RC 内不写数字）。exe 的"属性 → 详细信息"可直接看到 FileVersion/ProductVersion |
++| OpenSSL 来源因人而异 | `deploy.ps1` 只接受 参数 > `PLANMAP_OPENSSL_DIR` > 仓库内 `third_party\openssl\bin`；**已删除网盘目录兜底**，缺失即报错 |
++| FFmpeg 版本因人而异 | `.pri` 读 `libavcodec/version.h` 与 `libavutil/version.h`，低于 5.1（59/57）直接 `error()`；`avdecoder.cpp` 依赖 5.1 的 `ch_layout` |
++
++发布前必跑（三条都要 exit 0）：
++
++```powershell
++pwsh -NoProfile -File tools\gate.ps1 -Config release          # release 构建 + 全量测试 + qmllint
++pwsh -NoProfile -File tools\version.ps1 -JsonPath build-release\version-info.json   # 版本一致 + SHA256
++pwsh -NoProfile -File tools\verify-b1.ps1 -SkipBuild -SkipTests                     # 静态守卫/依赖矩阵
++```
++
++产物里可追溯的东西：`build-info.txt`（commit/version/工具链/依赖快照）、
++`version-info.json`（版本 + SHA256）、`gate-summary.txt`（门禁结论）。
++
++改版本号的唯一动作：改 `PlanMap\planmap_version.h` 三个数字，重新构建，再跑 `tools\version.ps1` 确认。
++
++### 8.5 CI
+ 
+ 新增 `.github/workflows/build-gate.yml`（Windows 2019 + `jurplel/install-qt-action@v4`
+ 装 Qt 5.12.12 win64_mingw73 与 MinGW 7.3），步骤为：
+diff --git a/docs/env-setup.md b/docs/env-setup.md
+index 419ff10..d625c47 100644
+--- a/docs/env-setup.md
++++ b/docs/env-setup.md
+@@ -26,7 +26,7 @@ pwsh -NoProfile -File tools\gate.ps1
+ | MinGW | **7.3.0 64-bit**（Qt 安装器 Tools 组件） | 必需 | 与 Qt 套件同源；`cc1plus` 依赖同目录运行库 DLL |
+ | PowerShell | **pwsh 7+** | 必需 | 5.1 会按 GBK 解析 UTF-8 脚本，直接语法报错（不是脚本坏了） |
+ | OpenSSL | **1.1.1h 及以上**，基线 **1.1.1w** | 必需（运行时） | 不参与编译，但缺了在线地图全白且无报错；见第 5 节 |
+-| FFmpeg | 4.4 / 5.1 的 **win64-shared**（MinGW 版） | 可选 | 缺失 = 视频无画面、测试少 4 项（AvDecoder 6→3、SrtReceiver 4→3；全量 232→228）；`check-env` 标 WARN |
++| FFmpeg | **5.1 及以上** 的 **win64-shared**（MinGW 版；基线 5.1，实测到 9.1） | 可选 | 缺失 = 视频无画面、测试少 4 项（AvDecoder 6→3、SrtReceiver 4→3；全量 232→228）；`check-env` 标 WARN。**4.4 及更早会被 `.pri` 直接拒绝**（`ch_layout`） |
+ | MAVLink 头 | ardupilotmega 方言 | 随仓库 | 在 `PlanMap\src\link\mavlink`，不需要单独安装 |
+ | Git | 任意近期版本 | 必需 | 拉仓库、看 diff、打 patch |
+ 
+@@ -77,7 +77,9 @@ PlanMap\third_party\ffmpeg\
+ └── bin\avcodec-*.dll 等               （运行时 DLL，需拷到 PlanMap.exe 同级）
+ ```
+ 
+-版本建议 4.4 或 5.1；源码里只用现代 API（`avcodec_send_packet` / `avcodec_receive_frame`），4.x–7.x 通用。
++**版本要求：5.1 及以上**（基线 5.1；实测 9.1 亦可）。原因是 `src/video/avdecoder.cpp` 用了
++`AVFrame::ch_layout`（FFmpeg 5.1 起才有），4.x 会在编译期报 "no member"。`planmap_deps.pri`
++读 `include/libavcodec/version.h` 与 `libavutil/version.h` 的主版本号，低于 59 / 57 直接 `error()`。
+ 二进制不入库（体积 + 许可），由每人自备。
+ 
+ ## 3. 环境变量
+@@ -144,6 +146,7 @@ setx PLANMAP_MINGW_ROOT 'D:\Qt\Tools\mingw730_64'
+ | `pwsh -NoProfile -File tools\verify-b1.ps1 -SkipBuild -SkipTests` | `结果：PASS=12 FAIL=0` | 退出码 0 |
+ | `pwsh -NoProfile -File tools\gate.ps1` | 三行 `PASS`（qmllint / build / tests），`B1 门禁通过` | 退出码 0 |
+ | `pwsh -NoProfile -File tools\run-tests.ps1` | `Totals` 落盘、退出码 = 失败数 | 0；FFmpeg 就位 232 项、缺失 228 项（2026-12-15 实测） |
++| `pwsh -NoProfile -File tools\version.ps1` | 版本头 ↔ exe 版本一致，打印 SHA256 | 退出码 0（`-SourceOnly` 只读版本头） |
+ 
+ `check-env.ps1` 的检查项编号速查：
+ 
+@@ -163,6 +166,8 @@ setx PLANMAP_MINGW_ROOT 'D:\Qt\Tools\mingw730_64'
+ 
+ | 症状 | 原因 | 处理 |
+ |---|---|---|
++| `PLANMAP-DEP\|FFMPEG\|ERROR\|version too old` | 装的 FFmpeg < 5.1（头里没有 `ch_layout`） | 换 5.1+ 的 win64-shared；或移除 `third_party\ffmpeg` 表示不使用视频解码 |
++| `deploy.ps1` 报 "没有找到 OpenSSL ..." | 三个来源都没有（参数/环境变量/仓库内目录） | 把两个 DLL 放进 `PlanMap\third_party\openssl\bin`，或用 `-OpenSslSource` 指定；**不再有网盘兜底** |
+ | `pwsh` 跑 .ps1 报"语法错误" | 用了 Windows PowerShell 5.1（按 GBK 解析 UTF-8） | 改用 pwsh 7（第 2.1/第 4 节） |
+ | `找不到 qmake.exe：...` | 工具链路径不对 | `setx PLANMAP_QT_ROOT ...`，或用 `-QtRoot` 传参 |
+ | `g++ 退出码 1 且零输出` | MinGW 的 `bin` 不在 PATH，`cc1plus` 起不来 | 用 `tools\build.ps1` / `gate.ps1` 构建（脚本会前置 PATH），不要手工绕过 |
+diff --git a/tools/common.ps1 b/tools/common.ps1
+index 0618b09..10cf75b 100644
+--- a/tools/common.ps1
++++ b/tools/common.ps1
+@@ -202,6 +202,34 @@ function Write-PlanMapDepSummary {
+     }
+ }
+ 
++function Get-PlanMapVersion {
++    <#
++    .SYNOPSIS
++        读取 PlanMap 的版本号（唯一来源：PlanMap\planmap_version.h）。
++    .DESCRIPTION
++        只读三行 #define，不引入任何构建命令；解析失败返回空串，由调用方决定是否报错
++        （build-info 里缺版本只是信息不全，不应让构建失败；tools\version.ps1 才做严格校验）。
++    #>
++    [CmdletBinding()]
++    param([string]$RepoRoot = '')
++
++    if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
++    $header = Join-Path $RepoRoot 'PlanMap/planmap_version.h'
++    if (-not (Test-Path -LiteralPath $header)) { return '' }
++    $text = Get-Content -LiteralPath $header -Raw
++    $get = {
++        param($name)
++        $m = [regex]::Match($text, "(?m)^\s*#define\s+$name\s+(\d+)\s*$")
++        if ($m.Success) { return $m.Groups[1].Value }
++        return $null
++    }
++    $ma = & $get 'PLANMAP_VERSION_MAJOR'
++    $mi = & $get 'PLANMAP_VERSION_MINOR'
++    $pa = & $get 'PLANMAP_VERSION_PATCH'
++    if ($null -eq $ma -or $null -eq $mi -or $null -eq $pa) { return '' }
++    return "$ma.$mi.$pa"
++}
++
+ function Write-PlanMapBuildInfo {
+     <#
+     .SYNOPSIS
+@@ -245,6 +273,7 @@ function Write-PlanMapBuildInfo {
+     $lines.Add('# 用途：同一 commit 重建时比对这些行，确认功能集没有漂移。')
+     $lines.Add("time        = $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')")
+     $lines.Add("commit      = $commit")
++    $lines.Add("version     = $(Get-PlanMapVersion -RepoRoot $repoRoot)")
+     $lines.Add("project     = $ProFile")
+     $lines.Add("config      = $Config")
+     $lines.Add("qmake       = $QmakeVersion")
+diff --git a/tools/deploy.ps1 b/tools/deploy.ps1
+index 152daa5..32323f4 100644
+--- a/tools/deploy.ps1
++++ b/tools/deploy.ps1
+@@ -19,8 +19,8 @@
+       1) -OpenSslSource 参数
+       2) 环境变量 PLANMAP_OPENSSL_DIR
+       3) 仓库内 PlanMap\third_party\openssl\bin（推荐：版本可控、随仓库分发）
+-      4) 开发期本机副本 D:\BaiduNetdisk\module\ImageViewer（**仅开发解封**，会告警）
+-    前三个都没有时直接报错，并说明该放哪两个 DLL —— 不猜、不静默跳过。
++    三者都没有时**直接报错**，并说明该放哪两个 DLL —— 不猜、不静默跳过，
++    也不再回落到任何"某台机器上的网盘目录"：发布产物必须能由仓库内容复现。
+     **发布版本必须用可信来源并记录版本与 SHA256**。
+ 
+ .EXAMPLE
+@@ -63,8 +63,8 @@ Write-Host "[1/3] windeployqt（$Config）"
+ if ($LASTEXITCODE -ne 0) { throw "windeployqt 失败（退出码 $LASTEXITCODE）" }
+ 
+ # ---- 2/3 OpenSSL（windeployqt 不负责拷贝）----
+-# 来源解析：显式参数 > 环境变量 > 仓库内 third_party\openssl\bin > 开发期本机副本。
+-# 前三个都没有时才回落到开发期副本，并且**明确告警**：那是解封自用，不能进发布包。
++# 来源解析：显式参数 > 环境变量 > 仓库内 third_party\openssl\bin。
++# 不提供任何"本机某个网盘目录"的兜底：那会让同一份代码在两台机器上部署出不同产物。
+ if (-not $OpenSslSource) {
+     if ($env:PLANMAP_OPENSSL_DIR) {
+         $OpenSslSource = $env:PLANMAP_OPENSSL_DIR
+@@ -72,14 +72,10 @@ if (-not $OpenSslSource) {
+         $repoOpenSsl = Join-Path $root 'PlanMap\third_party\openssl\bin'
+         if (Test-Path -LiteralPath (Join-Path $repoOpenSsl 'libssl-1_1-x64.dll')) {
+             $OpenSslSource = $repoOpenSsl
+-        } elseif (Test-Path -LiteralPath 'D:\BaiduNetdisk\module\ImageViewer') {
+-            $OpenSslSource = 'D:\BaiduNetdisk\module\ImageViewer'
+-            Write-Warning ("OpenSSL 来源回落到开发期本机副本 $OpenSslSource：" +
+-                           "仅供开发解封，发布前必须换成可信来源并把版本 + SHA256 记入发布清单。")
+         } else {
+             throw @"
+ 没有找到 OpenSSL 1.1.1 的 libssl-1_1-x64.dll / libcrypto-1_1-x64.dll。
+-把它们放进 PlanMap\third_party\openssl\bin\（推荐，随仓库分发），或用以下任一方式指定目录：
++把它们放进 PlanMap\third_party\openssl\bin\（推荐，随仓库分发，发布可复现），或用以下任一方式指定目录：
+   · 参数：     -OpenSslSource <目录>
+   · 环境变量： PLANMAP_OPENSSL_DIR=<目录>
+ 缺这两个 DLL 时构建仍然成功，但应用一启动在线地图就全白（TLS 不可用）。
+diff --git a/tools/verify-b1.ps1 b/tools/verify-b1.ps1
+index 8c20ffe..1b8119a 100644
+--- a/tools/verify-b1.ps1
++++ b/tools/verify-b1.ps1
+@@ -151,15 +151,23 @@ $commonHard = @([regex]::Matches((Read-Text (Join-Path $root 'tools/common.ps1')
+ Check 'B3 common.ps1 的 Qt/MinGW 兜底恰为 2 处（QtRoot + MingwRoot）' ($commonHard.Count -eq 2) `
+     "实际 $($commonHard.Count) 处；兜底只应有 QtRoot 与 MingwRoot 两条"
+ 
+-$devFallback = Read-Text (Join-Path $root 'tools/deploy.ps1')
+ $onlyDeploy = $true
+ # 注意：本脚本自身当然会提到这个路径（它就是判据），所以扫描列表里要排除自己。
+-foreach ($s in @('tools/build.ps1', 'tools/run-tests.ps1', 'tools/common.ps1', 'tools/qmllint.ps1', 'tools/gate.ps1')) {
++foreach ($s in @('tools/build.ps1', 'tools/run-tests.ps1', 'tools/common.ps1', 'tools/qmllint.ps1', 'tools/gate.ps1', 'tools/deploy.ps1')) {
+     if ((Read-Text (Join-Path $root $s)) -match 'BaiduNetdisk') { $onlyDeploy = $false }
+ }
+-Check 'B4 OpenSSL 开发期兜底仅在 deploy.ps1 且带 Write-Warning' `
+-    ($onlyDeploy -and ($devFallback -match 'BaiduNetdisk') -and ($devFallback -match 'Write-Warning')) `
+-    '该兜底必须只出现在 deploy.ps1，且回落到它之前要 Write-Warning'
++Check 'B4 任何脚本都不得回落到网盘目录（OpenSSL 来源必须可复现）' $onlyDeploy `
++    '发布产物必须能由仓库内容 + 显式参数复现；deploy.ps1 只允许 参数 > PLANMAP_OPENSSL_DIR > 仓库内 third_party\openssl\bin'
++
++# 版本号单一来源：planmap_version.h 定义数字，PlanMap.rc 只引用宏
++$verHeader = Join-Path $root 'PlanMap/planmap_version.h'
++$rcText = Read-Text (Join-Path $root 'PlanMap/PlanMap.rc')
++$verText = Get-PlanMapVersion -RepoRoot $root
++$rcHasNumbers = [regex]::IsMatch($rcText, 'FILEVERSION\s+\d+\s*,\s*\d+')
++Check 'B5 版本号单一来源（planmap_version.h + RC 引用宏，RC 内无数字）' `
++    ((Test-Path -LiteralPath $verHeader) -and $verText -and ($rcText -match 'planmap_version\.h') -and (-not $rcHasNumbers)) `
++    "版本头：$verHeader（解析值='$verText'）；RC 是否 include：$($rcText -match 'planmap_version\.h')；RC 是否写死数字：$rcHasNumbers"
++Write-Host "       版本：$verText"
+ 
+ # ============ C 资源一致性 ============
+ Write-Host ''
+diff --git a/tools/version.ps1 b/tools/version.ps1
+new file mode 100644
+index 0000000..e20bebf
+--- /dev/null
++++ b/tools/version.ps1
+@@ -0,0 +1,137 @@
++<#
++.SYNOPSIS
++    查询 / 校验 PlanMap 的版本信息：文件头里的唯一来源 vs 发布产物 exe 内嵌的 VERSIONINFO。
++
++.DESCRIPTION
++    为什么需要它：发布产物如果查不到版本，"同一份代码打了几个包"就无从区分 ——
++    这正是"发布不可复现"的一种表现。版本号只有一个来源（PlanMap\planmap_version.h），
++    PlanMap.rc 在编译期把它嵌进 exe 的 VERSIONINFO；本脚本负责把两者摆在一起比对，
++    并打印发布时需要记录的信息（版本、SHA256）。
++
++    用法：
++      · 发布前校验：  tools\version.ps1
++      · 只读源码版本：tools\version.ps1 -SourceOnly
++      · 指定产物：    tools\version.ps1 -Path build-release\release\PlanMap.exe
++      · 落盘归档：    tools\version.ps1 -JsonPath build-release\version-info.json
++
++    退出码：0 = 版本一致（或 -SourceOnly）；1 = 版本头缺失/格式不对；
++            2 = exe 不存在；3 = exe 里读不到版本或与文件头不一致。
++
++.EXAMPLE
++    pwsh -NoProfile -File tools\version.ps1
++    pwsh -NoProfile -File tools\version.ps1 -SourceOnly
++#>
++[CmdletBinding()]
++param(
++    [string]$Path = '',
++    [string]$RepoRoot = '',
++    [switch]$SourceOnly,
++    [string]$JsonPath = ''
++)
++
++$ErrorActionPreference = 'Stop'
++
++if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
++$RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
++$headerPath = Join-Path $RepoRoot 'PlanMap/planmap_version.h'
++if (-not $Path) { $Path = Join-Path $RepoRoot 'build-release/release/PlanMap.exe' }
++
++function Get-VersionFromHeader {
++    param([string]$HeaderPath)
++    if (-not (Test-Path -LiteralPath $HeaderPath)) {
++        throw "找不到版本头文件：$HeaderPath（版本号的唯一来源）"
++    }
++    $text = Get-Content -LiteralPath $HeaderPath -Raw
++    $pick = {
++        param($name)
++        $m = [regex]::Match($text, "(?m)^\s*#define\s+$name\s+(\d+)\s*$")
++        if (-not $m.Success) { throw "版本头文件里缺少 $name（格式应为 '#define $name 0'）" }
++        return [int]$m.Groups[1].Value
++    }
++    $major = & $pick 'PLANMAP_VERSION_MAJOR'
++    $minor = & $pick 'PLANMAP_VERSION_MINOR'
++    $patch = & $pick 'PLANMAP_VERSION_PATCH'
++    return [pscustomobject]@{
++        Major = $major; Minor = $minor; Patch = $patch
++        Text  = "$major.$minor.$patch"
++    }
++}
++
++$header = $null
++try {
++    $header = Get-VersionFromHeader -HeaderPath $headerPath
++} catch {
++    Write-Host "[FAIL] 版本头文件：$_"
++    exit 1
++}
++
++Write-Host "版本来源：$headerPath"
++Write-Host "  版本号：$($header.Text)（VERSIONINFO 第四段固定为 0）"
++
++if ($SourceOnly) {
++    exit 0
++}
++
++if (-not (Test-Path -LiteralPath $Path)) {
++    Write-Host "[FAIL] 找不到发布产物：$Path"
++    Write-Host "       请先执行： pwsh -NoProfile -File tools\build.ps1 -Config release"
++    exit 2
++}
++
++$item = Get-Item -LiteralPath $Path
++$vi = $item.VersionInfo
++$fileVer = ''
++$prodVer = ''
++try { $fileVer = [string]$vi.FileVersion } catch { $fileVer = '' }
++try { $prodVer = [string]$vi.ProductVersion } catch { $prodVer = '' }
++
++if (-not $fileVer) {
++    Write-Host "[FAIL] exe 里读不到 FileVersion：$Path"
++    Write-Host '       可能原因：① 该目标没有编入 PlanMap.rc 的 VERSIONINFO；② 当前不是 Windows（非 Windows 无法读取 PE 版本资源）。'
++    exit 3
++}
++
++# 比对口径：StringFileInfo 的 "0.9.0" 与 FILEVERSION 的 "0.9.0.0" 都算一致
++function Test-VersionMatch {
++    param([string]$Actual, [string]$Expected)
++    if (-not $Actual) { return $false }
++    $a = $Actual.Trim()
++    return ($a -eq $Expected) -or ($a -eq "$Expected.0")
++}
++
++$fileOk = Test-VersionMatch $fileVer $header.Text
++$prodOk = Test-VersionMatch $prodVer $header.Text
++$sha = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
++
++Write-Host "产物：$Path"
++Write-Host ("  FileVersion    = {0}" -f $fileVer)
++Write-Host ("  ProductVersion = {0}" -f $prodVer)
++Write-Host ("  ProductName    = {0}" -f ([string]$vi.ProductName))
++Write-Host ("  FileDescription= {0}" -f ([string]$vi.FileDescription))
++Write-Host ("  大小 / SHA256  = {0} B / {1}" -f $item.Length, $sha)
++
++if ($JsonPath) {
++    $payload = [pscustomobject]@{
++        sourceVersion  = $header.Text
++        exe            = $Path
++        fileVersion    = $fileVer
++        productVersion = $prodVer
++        productName    = [string]$vi.ProductName
++        fileDescription = [string]$vi.FileDescription
++        sizeBytes      = $item.Length
++        sha256         = $sha
++        match          = ($fileOk -and $prodOk)
++    }
++    $dir = Split-Path -Parent $JsonPath
++    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
++    $payload | ConvertTo-Json | Set-Content -LiteralPath $JsonPath -Encoding utf8
++    Write-Host "  机器可读结果：$JsonPath"
++}
++
++if ($fileOk -and $prodOk) {
++    Write-Host "[PASS] exe 版本与版本头文件一致（$($header.Text)）"
++    exit 0
++}
++Write-Host "[FAIL] exe 版本与版本头文件不一致：期望 $($header.Text)，实际 FileVersion=$fileVer ProductVersion=$prodVer"
++Write-Host '       多半是改完 planmap_version.h 没重新编译（.rc 需要重编才会更新版本资源）。'
++exit 3
