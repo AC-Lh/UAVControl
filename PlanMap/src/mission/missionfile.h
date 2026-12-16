@@ -24,36 +24,34 @@ class MissionFile : public QObject
 public:
     explicit MissionFile(QObject *parent = nullptr);
 
-    // ---- 每机一个航线任务 ----
-    // 所有读写都按 droneKey 分目录：missions/<droneKey>/<name>.waypoints
-    // 用子目录而不是文件名前缀，是因为"当前机可选的任务列表"必须天然隔离 ——
-    // 否则操作员会在列表里看到别的飞机的航线，可能误载入。
-    // droneKey 由 QML 传入选中的 sysid；无飞机连接时用 unassigned（允许先规划后上传）。
+    // ---- 单机航线任务 ----
+    // 所有读写都在同一个目录：missions/<name>.waypoints。
+    // 单机地面站只服务一架飞机，不再按 sysid 分目录；旧版本按机分目录
+    // （missions/<旧键>/）的文件在构造时迁移到根目录，见
+    // migrateLegacyVehicleDirs()。
     //
     // name 不带扩展名也可；内部补 .waypoints
     // homeLat/homeLon 为 WPL110 的第 0 行（Home）。homeIsFallback 仅影响提示文案：
     // 无 Home 数据时调用方会用第一个航点顶替，这件事必须让操作员知道 ——
     // 导出的 Home 是猜的，之后拿去飞可能起点不对。
-    Q_INVOKABLE bool saveWpl(const QString &droneKey, const QString &name,
+    Q_INVOKABLE bool saveWpl(const QString &name,
                              const QVariantList &waypoints,
                              double homeLat, double homeLon, bool homeIsFallback);
 
     // 返回 QVariantList，每项 {seq, cmd, lat, lon, alt}。seq 为文件原
     // 序号（1..N；0=Home 已剥离；坏行跳过后可能有空洞——上传侧按索引
     // 重编号，此 seq 供对账）。失败返回空列表，原因在 lastMessage。
-    Q_INVOKABLE QVariantList loadWpl(const QString &droneKey, const QString &name);
+    Q_INVOKABLE QVariantList loadWpl(const QString &name);
 
-    Q_INVOKABLE QStringList listMissions(const QString &droneKey) const;
+    Q_INVOKABLE QStringList listMissions() const;
 
-    // 该飞机是否有未保存的草稿。
+    // 是否有未保存的草稿。
     // 单独提供而不是"直接 load 失败就算没有"：那样首次启动会把
     // "文件不存在"当成错误显示出来，操作员会以为出问题了。
-    Q_INVOKABLE bool hasDraft(const QString &droneKey) const;
+    Q_INVOKABLE bool hasDraft() const;
 
-    // 根目录（仅用于日志/显示）
+    // 任务根目录（界面显示与文件管理共用）
     Q_INVOKABLE QString missionsRoot() const;
-    // 某架飞机的任务目录
-    Q_INVOKABLE QString droneDir(const QString &droneKey) const;
 
     QString lastMessage() const { return m_lastMessage; }
     bool    lastOk()      const { return m_lastOk; }
@@ -62,7 +60,10 @@ signals:
     void lastMessageChanged();
 
 private:
-    QString filePathFor(const QString &droneKey, const QString &name) const;
+    QString filePathFor(const QString &name) const;
+    // 单机化迁移：把旧版本按机分的子目录里的航线移到 missions/ 根下。
+    // 重名不覆盖（旧文件加 __<旧目录名> 后缀），迁移失败保留原文件。
+    void migrateLegacyVehicleDirs();
     void setMessage(bool ok, const QString &msg);
 
     QString m_lastMessage;

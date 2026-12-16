@@ -26,7 +26,6 @@
         <file>qml/components/ThemeField.qml</file>
         <file>qml/components/ThemeComboBox.qml</file>
         <file>qml/components/ThemeCheckBox.qml</file>
-        <file>qml/components/FleetPanel.qml</file>
         <file>qml/components/PopupEnterTransition.qml</file>
         <file>qml/components/PopupExitTransition.qml</file>
         <file>qml/components/TimeFmt.js</file>

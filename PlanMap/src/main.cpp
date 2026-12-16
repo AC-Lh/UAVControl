@@ -271,7 +271,7 @@ int main(int argc, char *argv[])
 
     MissionFile missionFile;
     engine.rootContext()->setContextProperty("missionFile", &missionFile);
-    qInfo() << "[Mission] root =" << missionFile.missionsRoot() << "(每机一个子目录)";
+    qInfo() << "[Mission] root =" << missionFile.missionsRoot() << "(单机任务目录)";
 
     ChartExporter chartExporter;
     engine.rootContext()->setContextProperty("chartExporter", &chartExporter);
@@ -297,7 +297,6 @@ int main(int argc, char *argv[])
                                       sitlControlsEnabled, &app);
 
     engine.rootContext()->setContextProperty("mavlinkLink", &mavlinkLink);
-    engine.rootContext()->setContextProperty("vehicleRegistry", &vehicleRegistry);
     engine.rootContext()->setContextProperty("flightControl", &flightControl);
     engine.rootContext()->setContextProperty("missionControl", &missionControl);
     engine.rootContext()->setContextProperty("parameterControl",

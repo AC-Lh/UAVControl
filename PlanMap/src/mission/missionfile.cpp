@@ -40,7 +40,10 @@ QString num(double v, int decimals)
 
 } // namespace
 
-MissionFile::MissionFile(QObject *parent) : QObject(parent) {}
+MissionFile::MissionFile(QObject *parent) : QObject(parent)
+{
+    migrateLegacyVehicleDirs();
+}
 
 QString MissionFile::missionsRoot() const
 {
@@ -52,7 +55,7 @@ QString MissionFile::missionsRoot() const
     return dir;
 }
 
-// 过滤掉路径分隔符等，避免传入的 key/name 把文件写到目录之外。
+// 过滤掉路径分隔符等，避免传入的 name 把文件写到目录之外。
 //
 // 注意：CJK 范围必须用花括号十六进制转义（见下），不能写成 u 转义 ——
 // QRegularExpression 用的是 PCRE，不认 u 转义。写错的话正则**整体无效**，
@@ -82,22 +85,49 @@ static QString sanitize(const QString &in, const QString &fallback)
     return s;
 }
 
-QString MissionFile::droneDir(const QString &droneKey) const
+// 单机化迁移（一次性、幂等）：旧版本把任务按飞机分在 missions/<旧键>/，
+// 单机版统一放 missions/ 根下。首次构造时把旧子目录里的 *.waypoints 移上来：
+//   · 重名不覆盖——旧文件改名 <name>__<旧目录名>.waypoints，保证旧数据仍可载入；
+//     草稿（_draft）冲突时去掉前导下划线（draft__<旧目录名>），否则会被
+//     "内部草稿不进载入列表"的过滤规则藏起来；
+//   · 迁移失败的源文件原地保留（不让一次 IO 失败吞掉用户的航线）；
+//   · 只有空目录才会被 rmdir 删除，非空目录原样保留。
+void MissionFile::migrateLegacyVehicleDirs()
 {
-    // 未连接飞机时用 unassigned：允许"先在办公室规划、连上再上传"这个常见流程，
-    // 但目录名要明确表示它还不属于任何一架飞机。
-    const QString key = sanitize(droneKey, QStringLiteral("unassigned"));
-    const QString dir = missionsRoot() + QLatin1Char('/') + key;
-    QDir().mkpath(dir);
-    return dir;
+    QDir root(missionsRoot());
+    const QFileInfoList legacyDirs =
+        root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    for (const QFileInfo &dirInfo : legacyDirs) {
+        QDir legacy(dirInfo.absoluteFilePath());
+        const QFileInfoList files = legacy.entryInfoList(
+            QStringList() << QStringLiteral("*.waypoints"), QDir::Files, QDir::Name);
+        for (const QFileInfo &fi : files) {
+            QString target = fi.fileName();
+            if (root.exists(target)) {
+                QString base = fi.completeBaseName();
+                if (base.startsWith(QLatin1Char('_')))
+                    base = base.mid(1);
+                target = base + QStringLiteral("__")
+                         + sanitize(dirInfo.fileName(), QStringLiteral("legacy"))
+                         + QStringLiteral(".waypoints");
+            }
+            if (QFile::rename(fi.absoluteFilePath(), root.filePath(target))) {
+                qInfo() << "[Mission] migrated" << fi.absoluteFilePath() << "->" << target;
+            } else {
+                qWarning() << "[Mission] migrate failed, kept"
+                           << fi.absoluteFilePath();
+            }
+        }
+        legacy.rmdir(legacy.absolutePath());   // 仅空目录成功
+    }
 }
 
-QString MissionFile::filePathFor(const QString &droneKey, const QString &name) const
+QString MissionFile::filePathFor(const QString &name) const
 {
     QString safe = sanitize(name, QStringLiteral("mission"));
     if (!safe.endsWith(QStringLiteral(".waypoints")))
         safe += QStringLiteral(".waypoints");
-    return droneDir(droneKey) + QLatin1Char('/') + safe;
+    return missionsRoot() + QLatin1Char('/') + safe;
 }
 
 void MissionFile::setMessage(bool ok, const QString &msg)
@@ -107,7 +137,7 @@ void MissionFile::setMessage(bool ok, const QString &msg)
     emit lastMessageChanged();
 }
 
-bool MissionFile::saveWpl(const QString &droneKey, const QString &name,
+bool MissionFile::saveWpl(const QString &name,
                           const QVariantList &waypoints,
                           double homeLat, double homeLon, bool homeIsFallback)
 {
@@ -116,7 +146,7 @@ bool MissionFile::saveWpl(const QString &droneKey, const QString &name,
         return false;
     }
 
-    const QString path = filePathFor(droneKey, name);
+    const QString path = filePathFor(name);
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
         setMessage(false, QStringLiteral("无法写入 %1：%2").arg(path, file.errorString()));
@@ -168,9 +198,9 @@ bool MissionFile::saveWpl(const QString &droneKey, const QString &name,
     return true;
 }
 
-QVariantList MissionFile::loadWpl(const QString &droneKey, const QString &name)
+QVariantList MissionFile::loadWpl(const QString &name)
 {
-    const QString path = filePathFor(droneKey, name);
+    const QString path = filePathFor(name);
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         setMessage(false, QStringLiteral("无法读取 %1：%2")
@@ -265,15 +295,14 @@ QVariantList MissionFile::loadWpl(const QString &droneKey, const QString &name)
     return result;
 }
 
-bool MissionFile::hasDraft(const QString &droneKey) const
+bool MissionFile::hasDraft() const
 {
-    return QFile::exists(filePathFor(droneKey, QStringLiteral("_draft")));
+    return QFile::exists(filePathFor(QStringLiteral("_draft")));
 }
 
-QStringList MissionFile::listMissions(const QString &droneKey) const
+QStringList MissionFile::listMissions() const
 {
-    // 只列当前飞机的目录 —— 列表里出现别的飞机的航线会诱导误载入。
-    QDir dir(droneDir(droneKey));
+    QDir dir(missionsRoot());
     const QFileInfoList files = dir.entryInfoList(QStringList() << QStringLiteral("*.waypoints"),
                                                   QDir::Files, QDir::Time);
     QStringList names;

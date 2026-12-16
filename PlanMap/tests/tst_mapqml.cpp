@@ -250,8 +250,7 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
 
     // 详情 5 列（2026-10-20 最终设计图）：宽栏（内容宽 >860）五节并排
     // 一眼全览，窄行 TelemetryRow 自动紧凑字号；中栏 2 列/窄栏 1 列回流。
-    // 五卡按稿改名（导航坐标/动力电池/飞控核心/传感器健康/通讯射频），
-    // 机队节已删（详情仅五卡，多机切换由机群列承载）。
+    // 五卡按稿改名（导航坐标/动力电池/飞控核心/传感器健康/通讯射频）。
     // 高卡契约（"该框的就要框"）：五卡均 dividers 行分隔线 + stretchRows
     // 均布撑高 + Layout.fillHeight，网格至少撑满视口（detailCol.height）。
     // dividers 共 7 处 = 详情五卡 + 仪表行 ATT/WIND 两文本卡
@@ -262,8 +261,6 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("title: \"飞控核心\"")));
     QVERIFY(source.contains(QStringLiteral("title: \"传感器健康\"")));
     QVERIFY(source.contains(QStringLiteral("title: \"通讯射频\"")));
-    QVERIFY2(!source.contains(QStringLiteral("title: \"机队\"")),
-             "fleet section must stay retired (2026-10-20 design)");
     QVERIFY(source.count(QStringLiteral("stretchRows: true")) == 5);
     // dividers 共 5 处 = 详情五卡（仪表行 ATT/WIND 文本卡已退役，
     // 2026-10-21 纯图形行）
@@ -550,13 +547,8 @@ void TestMapQml::visualizationDashboardContractsPresent()
     QVERIFY(source.count(QStringLiteral("DetailTabButton {")) == 4);
     QVERIFY2(!source.contains(QStringLiteral("label: \"看板\"")),
              "dashboard tab must stay retired");
-    QVERIFY2(!source.contains(QStringLiteral("label: \"机队\"")),
-             "fleet tab must stay retired");
     QVERIFY2(!source.contains(QStringLiteral("DashboardPage {")),
              "DashboardPage must not be re-instantiated");
-    // 多机列表由机群列承载（复用同一 droneModel 单一真相）；详情页机队
-    // 分节已删（2026-10-20 设计图定稿：详情仅五卡）
-    QVERIFY(source.contains(QStringLiteral("model: droneModel")));
     // 电池对比条迁入详情动力节（≥2 电池才显示，单电池无比较语义；
     // 显示偏好 AND 门控——两条件缺一不可）
     QVERIFY(source.contains(QStringLiteral("function batteryBars()")));
@@ -568,7 +560,6 @@ void TestMapQml::visualizationDashboardContractsPresent()
     // SYS_STATUS 聚合回退语义保留在 batteryBars（主电池单条）
     QVERIFY(source.contains(QStringLiteral("主电池")));
     // 时间维曲线单一真相不回潮：退役标记存在（文档化删除决策，防无意识回潮）
-    QVERIFY(source.contains(QStringLiteral("---- 机队页已删")));
     QVERIFY(source.contains(QStringLiteral("---- 看板页已删")));
 
     const QString pie = qmlSource(QStringLiteral(":/qml/components/PieChart.qml"));
@@ -931,8 +922,7 @@ void TestMapQml::settingsPageContractIsPresent()
     QVERIFY(page.contains(QStringLiteral("signal requestOfflinePack()")));
     QVERIFY(source.contains(QStringLiteral("onRequestOfflinePack:")));
 
-    // ---- 详情页模块显示偏好（P-distill 迁移模块的可见性开关；
-    // showFleetSection 已退役——2026-10-20 设计图详情仅五卡）----
+    // ---- 详情页模块显示偏好（P-distill 迁移模块的可见性开关）----
     QVERIFY(source.contains(QStringLiteral("property bool showBatteryBars: true")));
     QVERIFY(source.contains(QStringLiteral("property bool showEkfMatrix: true")));
     QVERIFY(page.contains(QStringLiteral("showBatteryBars")));
@@ -942,8 +932,6 @@ void TestMapQml::settingsPageContractIsPresent()
         QStringLiteral("visible: appSettings.showBatteryBars")));
     QVERIFY(source.contains(
         QStringLiteral("visible: appSettings.showEkfMatrix")));
-    QVERIFY2(!source.contains(QStringLiteral("property bool showFleetSection")),
-             "fleet-section display pref must stay retired");
 }
 
 // P4 系统设置页：stub 依赖真实例化。
@@ -1370,64 +1358,51 @@ void TestMapQml::typesetTokenContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("cells: root.ekfCellDefs")));
 }
 
-// 机群功能契约（2026-10-15）：
-//   1. 右拉抽屉：FleetDrawer 组件（把手/展开态/空态引导/读屏/键盘），
-//      收缩只动 x（240ms OutCubic），浮层不参与布局；
-//   2. 切换链路：vehicleRegistry.setCurrentSysid（C++ Q_INVOKABLE）→
-//      onCurrentChanged 全链路随动；每机视频地址记忆 fleetVideoJson，
-//      连接时落库、切机时按记忆自动接入；
-//   3. 地图显示占比 = 界面 1/2（左右 preferred 各 0.5，右栏上限 1100）。
-void TestMapQml::fleetDrawerContractIsPresent()
+// 单机形态契约（单机化收敛）：
+//   1. 多机 UI/模型/切机链路/每机视频记忆/按机任务目录全部删除，
+//      FleetPanel 不再打包进 qrc（组件文件已删）；
+//   2. 当前飞机 = 单一 currentVehicle 上下文属性，root.vehicle 直接绑定；
+//   3. 航线任务在 missions/ 单目录（列表/草稿/目录显示均不再带按机键）；
+//   4. 地图显示占比 = 界面 1/2 保持不变。
+void TestMapQml::singleVehicleContractIsPresent()
 {
-    // ---- FleetPanel 布局列契约（2026-10-15 按用户方案重做：参与布局，
-    // 不再是浮层——任何状态都不叠在按钮上）----
-    const QString panel = qmlSource(QStringLiteral(":/qml/components/FleetPanel.qml"));
-    QVERIFY2(!panel.isEmpty(), "FleetPanel.qml must be available to the test");
-    QVERIFY(panel.contains(QStringLiteral("property bool open")));
-    QVERIFY(panel.contains(QStringLiteral("switchRequested(int sysid)")));
-    QVERIFY(panel.contains(QStringLiteral("无飞机在线")));
-    // 把手/行全部有读屏语义与键盘通道（C2）
-    QVERIFY(panel.contains(QStringLiteral("Accessible.role: Accessible.ListItem")));
-    QVERIFY(panel.contains(QStringLiteral("activeFocusOnTab")));
-    // 列宽动画：收纳 26 竖条 / 展开 280，Behavior 驱动 RowLayout 逐帧回流
-    QVERIFY(panel.contains(QStringLiteral("property int shownW: open ? expandedW : railW")));
-    QVERIFY(panel.contains(QStringLiteral("Behavior on shownW")));
-    QVERIFY(panel.contains(QStringLiteral("implicitWidth: shownW")));
-    // 面板内容向右滑出被裁剪（"向右隐藏"），收纳竖条覆盖残缘
-    QVERIFY(panel.contains(QStringLiteral("width: expandedW")));
-    QVERIFY(panel.contains(QStringLiteral("clip: true")));
-    QVERIFY(panel.contains(QStringLiteral("opacity: root.open ? 0 : 1")));
-
-    // ---- main.qml：实例化 + 数据/切换/视频记忆接线 ----
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
     QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
-    QVERIFY(source.contains(QStringLiteral("FleetPanel {")));
-    QVERIFY(source.contains(QStringLiteral("model: droneModel")));
-    QVERIFY(source.contains(QStringLiteral("currentSysid: root.activeDroneSysid")));
-    // 切换入口：C++ Q_INVOKABLE；切机后按记忆地址按需重连视频
-    QVERIFY(source.contains(QStringLiteral("function switchToFleetVehicle(sysid)")));
-    QVERIFY(source.contains(QStringLiteral("vehicleRegistry.setCurrentSysid(sysid)")));
-    QVERIFY(source.contains(QStringLiteral("videoStream.sourceUrl !== url")));
-    // 每机视频地址记忆：连接两条路径（对话框/一键直连）都落库
-    QVERIFY(source.contains(QStringLiteral("property string fleetVideoJson: \"\"")));
-    QVERIFY(source.contains(QStringLiteral("function fleetVideoUrl(sysid)")));
-    QVERIFY(source.count(QStringLiteral("root.saveFleetVideoUrl(root.activeDroneSysid")) == 2);
-    // 机队单一事实 = 全机队快照 + diff 守卫（高频刷新不重建模型）
-    QVERIFY(source.contains(QStringLiteral("vehicleRegistry.fleetSnapshot()")));
-    QVERIFY(source.contains(QStringLiteral("onVehiclesChanged: root.refreshTelemetryModels()")));
-    QVERIFY(source.contains(QStringLiteral("property string _lastFleetKey: \"\"")));
-    // 布局列全屏态隐藏；右列 preferred 同步减去机群列宽（地图恒 1/2）
-    QVERIFY(source.contains(QStringLiteral("visible: !root.mapFullscreen && !root.videoFullscreen")));
-    QVERIFY(source.contains(
-        QStringLiteral("Math.max(340, Math.min(root.width * 0.5, 1100) - fleetPanel.width)")));
 
-    // ---- 地图显示占比 1/2 ----
+    // ---- 组件/模型/入口/持久化残留清零（防回潮）----
+    QVERIFY2(qmlSource(QStringLiteral(":/qml/components/FleetPanel.qml")).isEmpty(),
+             "FleetPanel.qml must stay removed");
+    QVERIFY(!source.contains(QStringLiteral("FleetPanel")));
+    QVERIFY(!source.contains(QStringLiteral("droneModel")));
+    QVERIFY(!source.contains(QStringLiteral("fleetVideoJson")));
+    QVERIFY(!source.contains(QStringLiteral("fleetSnapshot")));
+    QVERIFY(!source.contains(QStringLiteral("setCurrentSysid")));
+    QVERIFY(!source.contains(QStringLiteral("switchToFleetVehicle")));
+    QVERIFY(!source.contains(QStringLiteral("vehicleRegistry")));
+    QVERIFY(!source.contains(QStringLiteral("currentDroneKey")));
+    QVERIFY(!source.contains(QStringLiteral("activeDroneSysid")));
+    QVERIFY(!source.contains(QStringLiteral("机群")));
+    QVERIFY(!source.contains(QStringLiteral("机队")));
+    QVERIFY(!source.contains(QStringLiteral("多机")));
+
+    // ---- 当前飞机只有一个来源：currentVehicle 上下文属性 ----
+    QVERIFY(source.contains(
+        QStringLiteral("property var vehicle: (typeof currentVehicle !== \"undefined\")")));
+    QVERIFY(source.contains(QStringLiteral("onVehicleChanged:")));
+
+    // ---- 航线任务单目录：不再按机分目录/传键 ----
+    QVERIFY(source.contains(QStringLiteral("missionFile.saveWpl(name")));
+    QVERIFY(source.contains(QStringLiteral("missionFile.loadWpl(name)")));
+    QVERIFY(source.contains(QStringLiteral("missionFile.listMissions()")));
+    QVERIFY(source.contains(QStringLiteral("missionFile.hasDraft()")));
+    QVERIFY(source.contains(QStringLiteral("missionFile.missionsRoot()")));
+    QVERIFY(!source.contains(QStringLiteral("droneDir(")));
+
+    // ---- 地图显示占比 1/2（左右 preferred 各 0.5，右栏上限 1100）----
     QVERIFY(source.contains(
         QStringLiteral("? root.width : root.width * 0.5")));
-    // 机群抽屉宽度上限：1100 封顶后再减去机群列自身宽度（当前实现
-    // 比旧断言的裸表达式更精确——列互不挤压）
     QVERIFY(source.contains(
-        QStringLiteral("Math.max(340, Math.min(root.width * 0.5, 1100) - fleetPanel.width)")));
+        QStringLiteral("Math.max(340, Math.min(root.width * 0.5, 1100))")));
 }
 
 // 动效契约（impeccable animate，2026-10-15）：动效只传达状态、全部
@@ -1436,7 +1411,7 @@ void TestMapQml::fleetDrawerContractIsPresent()
 //      退场瞬时（visible=false 语义不被拦截，测试探针依赖）；
 //   2. 页签/分类切换 = 内容淡入 150ms（主界面 + 设置页两处）；
 //   3. 模态层（9 Dialog + 1 Popup）= 入场淡入+2% 缩放 180ms、退场 130ms；
-//   4. 选中/悬停反馈 = 90ms 色变（FleetDrawer 行，与按钮既有惯例同档）；
+//   4. 选中/悬停反馈 = 90ms 色变（ActionButton 等按钮惯例）；
 //   5. 告警徽章边框 = 150ms 色变（GPS/电池，状态引导不延迟感知）；
 //   6. 设置页反馈层（impeccable animate 2026-10-20）= 错误提示淡入 120ms
 //      （图传/数传两处）、状态点色变 150ms（图传/链路两处）、缓存占用条
@@ -1477,8 +1452,9 @@ void TestMapQml::motionContractIsPresent()
     // 间距令牌化（impeccable layout 2026-10-20）：设置页行距收编 spaceTight
     QVERIFY(settings.contains(QStringLiteral("spacing: Theme.spaceTight")));
 
-    const QString fleetPanelSrc = qmlSource(QStringLiteral(":/qml/components/FleetPanel.qml"));
-    QVERIFY(fleetPanelSrc.contains(QStringLiteral("Behavior on color { ColorAnimation { duration: 90 } }")));
+    // 选中/悬停反馈 90ms 色变（ActionButton 惯例；原机群行已随单机化删除）
+    const QString actionButton = qmlSource(QStringLiteral(":/qml/components/ActionButton.qml"));
+    QVERIFY(actionButton.contains(QStringLiteral("Behavior on color { ColorAnimation { duration: 90 } }")));
 
     const QString batt = qmlSource(QStringLiteral(":/qml/components/BatteryBadge.qml"));
     QVERIFY(batt.contains(QStringLiteral("Behavior on border.color { ColorAnimation { duration: 150 } }")));
@@ -1487,7 +1463,7 @@ void TestMapQml::motionContractIsPresent()
 }
 
 // 令牌漂移契约（impeccable polish 2026-10-20）：本轮把散落的色值字面量、
-// spacing:6 惯例、FleetPanel 字号魔数与三处裸 CheckBox 全部收敛。本用例
+// spacing:6 惯例与三处裸 CheckBox 全部收敛。本用例
 // 是回归守护——任何一项回退到字面量/裸控件即失败。
 // 分类根因：裸 CheckBox = one-off（表单词汇缺员，补 ThemeCheckBox 第三员）；
 // 色值/间距/字号 = missing token（新令牌 markerWhite/overlayBtnPressed/
@@ -1539,11 +1515,6 @@ void TestMapQml::tokenDriftContractIsPresent()
     QVERIFY(!health.contains(QStringLiteral("#2494A3B8")));
     QVERIFY(health.contains(QStringLiteral("Theme.healthOk")));
     QVERIFY(!health.contains(QStringLiteral("spacing: 6")));
-    const QString fleet = qmlSource(QStringLiteral(":/qml/components/FleetPanel.qml"));
-    QVERIFY(!fleet.contains(QStringLiteral("pixelSize: 13")));
-    QVERIFY(!fleet.contains(QStringLiteral("pixelSize: 12")));
-    QVERIFY(!fleet.contains(QStringLiteral("pixelSize: 10")));
-    QVERIFY(!fleet.contains(QStringLiteral("spacing: 6")));
     const QString settings = qmlSource(QStringLiteral(":/qml/components/SettingsPage.qml"));
     QVERIFY(!settings.contains(QStringLiteral("spacing: 6")));
     const QString telemetryRow = qmlSource(QStringLiteral(":/qml/components/TelemetryRow.qml"));
@@ -1570,5 +1541,4 @@ void TestMapQml::tokenDriftContractIsPresent()
     // 组件侧行距/边距令牌化
     const QString tcard = qmlSource(QStringLiteral(":/qml/components/TelemetryCard.qml"));
     QVERIFY(tcard.contains(QStringLiteral("spacing: Theme.spaceTight")));
-    QVERIFY(!fleet.contains(QStringLiteral("leftMargin: 10")));
 }

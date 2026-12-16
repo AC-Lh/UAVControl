@@ -32,7 +32,7 @@ tools\           build.ps1 / deploy.ps1 / run-tests.ps1（全部 pwsh 7 运行�
 docs\            设计规格与可视化指南
 ```
 
-**main.qml 结构备忘**：外层 ColumnLayout 包含 [顶栏 + mainLayout(RowLayout 三列：地图 | 右栏视频+控制 | 机群列) + mapContainer + videoContainer + fullscreenSafetyBar + SettingsPage]。往 mainLayout 插列要插在 rightPanel 闭合之后。videoContainer / mapContainer 都是**动态换父**的多挂载点组件，改动前先读注释。
+**main.qml 结构备忘**：外层 ColumnLayout 包含 [顶栏 + mainLayout(RowLayout 两列：地图 | 右栏视频+控制) + mapContainer + videoContainer + fullscreenSafetyBar + SettingsPage]。往 mainLayout 插列要插在 rightPanel 闭合之后。videoContainer / mapContainer 都是**动态换父**的多挂载点组件，改动前先读注释。单机形态：当前飞机由 C++ context property `currentVehicle` 提供（`vehicleRegistry` 不再暴露给 QML），mainLayout 只有地图与右栏两列。
 
 ## 3. AI 工作流：改代码前 / 改代码后
 
@@ -66,12 +66,12 @@ docs\            设计规格与可视化指南
 
 ## 5. 工程约定
 
-- **单一真相**：设置类持久化唯一归 main.qml 的 appSettings（经 store 属性注入子页面）；图传预设 videoPresetsJson、每机视频记忆 fleetVideoJson 均以 JSON 字符串存 QSettings，损坏回默认。
+- **单一真相**：设置类持久化唯一归 main.qml 的 appSettings（经 store 属性注入子页面）；图传预设 videoPresetsJson、图传上次地址 videoLastUrl 均以 JSON/字符串存 QSettings，损坏回默认。单机形态的航线任务统一存 `文档/PlanMap/missions/<name>.waypoints`（旧版按机分的子目录在启动时迁移到根目录）。
 - **契约测试模式**：tests\tst_mapqml.cpp 用"读 qrc 源码文本 + 断言关键行"锚定 UI 行为与动效预算。改 UI 结构时同步更新契约断言（含缩进敏感的断言）。
 - **新增 QML 组件**必须同步登记 `qml\components\qmldir` 与 `qml.qrc`，然后**重跑 qmake**（Makefile 的 qrc 文件清单有缓存）。
 - **qrc 内嵌 QML 改动后必须重建测试二进制**再跑测试，否则跑的是旧嵌入版本（假绿）。run-tests.ps1 默认全新构建即为此；全新构建会清掉手动拷入的 ffmpeg DLL，需从 `PlanMap\third_party\ffmpeg\bin` 重拷 7 个 DLL 到 `build-tests\release`。
 - 数据模型：ListModel 遍历 get(i) 不建立绑定依赖——"同数异文"刷新靠显式维护的键集合/计数器（参考 fatalAlarmKeys、missionRevision 模式）。
-- 高频刷新列表用**指纹 diff 守卫**（_lastFleetKey 模式）防止 model 重置重建 delegate。
+- 高频刷新列表用**指纹 diff 守卫**防止 model 重置重建 delegate（参考 lastAlarmKeys 的键集合维护模式）。
 - 表单控件一律用 ThemeField / ThemeComboBox / ThemeCheckBox（全库裸 TextField/ComboBox/CheckBox 已清零；裸 CheckBox 走系统 palette，暗底文字实测不可读——impeccable polish 2026-10-20 补第三员）；checkable 状态开关用只读 checked 绑定 + onToggled 写 store（BND-2 坑，见下）。
 - 中性底（`baseColor: Theme.border`）按钮的按压色一律走 ActionButton 默认 `surfacePressed`（蓝灰，G-color 2026-10-17），禁止显式传 `accentBright`——灰底突跳高饱和蓝是"亮蓝闪跳"；选中态（accent 底）按压才用 accentBright，主操作/危险按钮各用 accent、dangerDeepPressed 语义对。
 - 字体家族同样收敛 Theme 单一真相（G-typeset，2026-10-16）：界面 sans 用 `Theme.fontFamilyUi`，遥测数值/时间戳/航点表等数据载体一律 `Theme.fontFamilyMono`（等宽，平台感知）——禁止再写 `"Consolas"` / `"Segoe UI"` 字面量（含仪表 Canvas 的 `ctx.font` 拼串与组件本地平台分支副本）。顶栏/设置页头部属 chrome 层：`bgDeep` + `borderStrong` 分隔线，与工作区 `surface` 分层；顶栏高度改 32 须与 main.cpp `setTitleBarHeight(32)` 同步。

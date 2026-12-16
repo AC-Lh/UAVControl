@@ -44,7 +44,7 @@ QML 只做呈现，禁止在 UI 层发明派生数据（地面站估算除外，
 | 任务进度 | missionCurrentValid/currentWaypoint/total | 航点高亮 + 进度条 + ETA | 航线页 |
 
 **页签结构**（右栏 StackLayout，子项顺序必须与 TabButton 一致）：
-详情 / 曲线 / 机队 / 航线 / 控制 / 参数 / **看板**。
+详情 / 曲线 / 航线 / 控制。
 
 ---
 
@@ -129,7 +129,7 @@ QML 只做呈现，禁止在 UI 层发明派生数据（地面站估算除外，
 | min/max 降采样 | TelemetryChart.onPaint | 1800 点×多序列 → ≤像素数点，绘制开销 O(像素)，极值保留 |
 | 33ms 重绘节流 | 地图轨迹 Canvas（复用 _trigger） | 高频信号不逐帧重绘 |
 | 浅拷贝引用触发 | chartSnapshot 赋值 | 数组成员原地改不误触发绑定 |
-| ListView 虚拟化 | 参数页（1400+ 项）/机队/存档列表 | Qt ListView 仅实例可见 delegate；滚动位置保存恢复 |
+| ListView 虚拟化 | 参数页（1400+ 项）/存档列表 | Qt ListView 仅实例可见 delegate；滚动位置保存恢复 |
 | 采样与渲染解耦 | chartTimer 全程 2Hz | 页签切换不重建数据，切页即显示 |
 | 环形缓冲 | chartSamples/chartTrail 600~1800 点 | 内存有界，超限丢最旧 |
 

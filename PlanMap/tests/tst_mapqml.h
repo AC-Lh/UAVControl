@@ -45,10 +45,10 @@ private slots:
     // P-typeset 排版令牌契约：Theme 语义字号五档 + 双输入缩放接线 +
     // 数据字号设置档 + 数据面板组件全面消费令牌——字号体系不回退到魔数。
     void typesetTokenContractIsPresent();
-    // 机群功能契约：右拉抽屉（把手/列表/空态/读屏）+ 每机视频地址记忆
-    // + 切换链路（setCurrentSysid → currentChanged 全链路随动）
-    // + 地图显示占比 1/2。
-    void fleetDrawerContractIsPresent();
+    // 单机形态契约：多机 UI/状态/持久化（机群面板、机队模型、切机入口、
+    // 每机视频记忆、按机任务目录）不得回潮；当前飞机走单一 currentVehicle，
+    // 航线任务在 missions/ 单目录。
+    void singleVehicleContractIsPresent();
     // 动效契约（impeccable animate，product 语域）：动效只传达状态
     // （层切换淡入 / 模态开合 / 选中反馈 / 告警色变），全部 ≤240ms
     // OutCubic，无装饰动画（PRODUCT.md 反参照）。

@@ -25,21 +25,6 @@ mavlink_message_t heartbeat(uint8_t sysid)
 
 } // namespace
 
-void TestVehicleRegistry::createsOneStatePerSysid()
-{
-    VehicleRegistry registry;
-    registry.handleMessage(heartbeat(1));
-    VehicleState *first = registry.vehicle(1);
-    QVERIFY(first != nullptr);
-
-    registry.handleMessage(heartbeat(1));
-    QCOMPARE(registry.vehicle(1), first);
-
-    registry.handleMessage(heartbeat(2));
-    QVERIFY(registry.vehicle(2) != nullptr);
-    QVERIFY(registry.vehicle(2) != first);
-}
-
 void TestVehicleRegistry::firstHeartbeatBecomesCurrent()
 {
     VehicleRegistry registry;
@@ -47,7 +32,8 @@ void TestVehicleRegistry::firstHeartbeatBecomesCurrent()
 
     registry.handleMessage(heartbeat(7));
 
-    QCOMPARE(registry.current(), registry.vehicle(7));
+    QVERIFY(registry.current() != nullptr);
+    QCOMPARE(registry.current()->sysid(), 7);
 }
 
 void TestVehicleRegistry::ignoresGroundStationHeartbeat()
@@ -55,35 +41,51 @@ void TestVehicleRegistry::ignoresGroundStationHeartbeat()
     VehicleRegistry registry;
     registry.handleMessage(heartbeat(255));
     QVERIFY(registry.current() == nullptr);
-    QVERIFY(registry.vehicle(255) == nullptr);
 }
 
-void TestVehicleRegistry::expiresDataForEveryVehicle()
+void TestVehicleRegistry::ignoresSecondVehicleWhileBound()
+{
+    // 单机形态：首架飞机绑定后，其他 sysid 的心跳不得接管，也不得
+    // 在后台创建第二份 VehicleState（多机状态残留的回归守护）。
+    VehicleRegistry registry;
+    registry.handleMessage(heartbeat(1));
+    VehicleState *first = registry.current();
+    QVERIFY(first != nullptr);
+    QCOMPARE(first->sysid(), 1);
+
+    registry.handleMessage(heartbeat(1));
+    QCOMPARE(registry.current(), first);
+
+    registry.handleMessage(heartbeat(2));
+    QCOMPARE(registry.current(), first);
+    QCOMPARE(registry.current()->sysid(), 1);
+}
+
+void TestVehicleRegistry::expiresDataForCurrentVehicle()
 {
     VehicleRegistry registry;
     registry.handleMessage(heartbeat(1));
-    registry.handleMessage(heartbeat(2));
-    registry.vehicle(1)->setStaleTimeoutMs(20);
-    registry.vehicle(2)->setStaleTimeoutMs(20);
+    VehicleState *vehicle = registry.current();
+    QVERIFY(vehicle != nullptr);
+    vehicle->setStaleTimeoutMs(20);
 
     QTest::qWait(60);
     registry.expireStaleData();
 
-    QVERIFY(!registry.vehicle(1)->heartbeatValid());
-    QVERIFY(!registry.vehicle(2)->heartbeatValid());
+    QVERIFY(!vehicle->heartbeatValid());
 }
 
 void TestVehicleRegistry::vehiclesAreDestroyedWithRegistry()
 {
     // 泄漏存在性验证：VehicleState 由 handleMessage 在堆上创建。
     // 若创建时挂了 registry 作为 Qt 父对象，registry 析构时对象树自动
-    // 释放它们（QPointer 变 null）—— 无泄漏，也不需要 qDeleteAll；
+    // 释放它（QPointer 变 null）—— 无泄漏，也不需要 qDeleteAll；
     // 若没挂父对象，QPointer 在 registry 析构后仍然非空 —— 泄漏成立。
     QPointer<VehicleState> tracked;
     {
         VehicleRegistry registry;
         registry.handleMessage(heartbeat(3));
-        tracked = registry.vehicle(3);
+        tracked = registry.current();
         QVERIFY(tracked != nullptr);
     }   // registry 在此析构
 
@@ -93,25 +95,25 @@ void TestVehicleRegistry::vehiclesAreDestroyedWithRegistry()
 
 void TestVehicleRegistry::silentVehicleIsRemovedAfterGracePeriod()
 {
-    // 断开的车辆：心跳静默超过移除宽限期后，VehicleState 必须被回收，
-    // 否则 7×24 运行的地面站会对每个接入过的 sysid 无界积累对象。
+    // 断开的飞机：心跳静默超过移除宽限期后，VehicleState 必须被回收，
+    // 否则 7×24 运行的地面站会在换机时无界积累对象。
     QPointer<VehicleState> tracked;
     VehicleRegistry registry;
     registry.setRemovalTimeoutMs(20);
     registry.handleMessage(heartbeat(1));
-    tracked = registry.vehicle(1);
+    tracked = registry.current();
     QVERIFY(tracked != nullptr);
 
     QTest::qWait(60);              // 静默 60ms，远超 20ms 宽限期
     registry.expireStaleData();
 
-    QVERIFY(registry.vehicle(1) == nullptr);
-    QVERIFY2(tracked.isNull(), "静默超宽限期的车辆未被移除 —— 无界增长成立");
+    QVERIFY(registry.current() == nullptr);
+    QVERIFY2(tracked.isNull(), "静默超宽限期的飞机未被移除 —— 无界增长成立");
 }
 
 void TestVehicleRegistry::activeVehicleIsNeverRemoved()
 {
-    // 心跳活跃的车辆绝不能被移除：周期性补心跳，静默从不超过宽限期
+    // 心跳活跃的飞机绝不能被移除：周期性补心跳，静默从不超过宽限期
     VehicleRegistry registry;
     registry.setRemovalTimeoutMs(50);
     registry.handleMessage(heartbeat(2));
@@ -121,16 +123,17 @@ void TestVehicleRegistry::activeVehicleIsNeverRemoved()
         registry.handleMessage(heartbeat(2));
         registry.expireStaleData();
     }
-    QVERIFY(registry.vehicle(2) != nullptr);
+    QVERIFY(registry.current() != nullptr);
+    QCOMPARE(registry.current()->sysid(), 2);
 }
 
 void TestVehicleRegistry::currentIsClearedWhenCurrentVehicleRemoved()
 {
-    // 当前车辆被移除时 current 必须回退（置空），否则下游持有悬垂引用
+    // 当前飞机被移除时 current 必须回退（置空），否则下游持有悬垂引用
     VehicleRegistry registry;
     registry.setRemovalTimeoutMs(20);
     registry.handleMessage(heartbeat(1));
-    QCOMPARE(registry.current(), registry.vehicle(1));
+    QVERIFY(registry.current() != nullptr);
 
     QSignalSpy currentSpy(&registry, &VehicleRegistry::currentChanged);
     QTest::qWait(60);
@@ -142,21 +145,22 @@ void TestVehicleRegistry::currentIsClearedWhenCurrentVehicleRemoved()
 
 void TestVehicleRegistry::vehicleRemovedSignalFiresBeforeDeletion()
 {
-    // vehicleRemoved 必须在移除/删除之前发出：接收方（UI/控制器）
-    // 需要在对象仍可访问时断开引用、保存必要状态。
-    // 信号携带 sysid（既有契约），发出时对象还能通过 vehicle() 查到。
+    // vehicleRemoved 必须在删除之前发出：接收方（控制类/UI）需要在
+    // 对象仍可访问时断开引用、保存必要状态。
     VehicleRegistry registry;
     registry.setRemovalTimeoutMs(20);
     registry.handleMessage(heartbeat(1));
+    QPointer<VehicleState> tracked = registry.current();
+    QVERIFY(tracked != nullptr);
 
     quint8 seenSysid = 0;
     int removedCount = 0;
-    bool stillListedAtSignalTime = false;
+    bool stillAliveAtSignalTime = false;
     connect(&registry, &VehicleRegistry::vehicleRemoved,
             [&](quint8 sysid) {
                 ++removedCount;
                 seenSysid = sysid;
-                stillListedAtSignalTime = (registry.vehicle(sysid) != nullptr);
+                stillAliveAtSignalTime = !tracked.isNull();
             });
 
     QTest::qWait(60);
@@ -164,53 +168,25 @@ void TestVehicleRegistry::vehicleRemovedSignalFiresBeforeDeletion()
 
     QCOMPARE(removedCount, 1);
     QCOMPARE(seenSysid, quint8(1));
-    QVERIFY(stillListedAtSignalTime);
+    QVERIFY(stillAliveAtSignalTime);
 }
 
-void TestVehicleRegistry::setCurrentSysidSwitchesCurrent()
+void TestVehicleRegistry::newVehicleBindsAfterPreviousRemoved()
 {
-    // 机群面板切换契约：setCurrentSysid 是 QML 侧唯一的手动切换入口。
-    // 已知 sysid → current 切换 + currentChanged 发出；未知 sysid →
-    // 返回 false 且 current/currentChanged 均不动（误触不抖动全链路）。
+    // 单机形态的唯一"换机"路径：旧机静默回收、槽位释放后，下一架
+    // 接入的飞机重新绑定当前状态（不提供手动切机入口）。
     VehicleRegistry registry;
+    registry.setRemovalTimeoutMs(20);
     registry.handleMessage(heartbeat(1));
+    QVERIFY(registry.current() != nullptr);
+
+    QTest::qWait(60);
+    registry.expireStaleData();
+    QVERIFY(registry.current() == nullptr);
+
+    QSignalSpy currentSpy(&registry, &VehicleRegistry::currentChanged);
     registry.handleMessage(heartbeat(2));
-    QCOMPARE(registry.current(), registry.vehicle(1));   // 首心跳自动选定
-
-    QSignalSpy spy(&registry, &VehicleRegistry::currentChanged);
-    QVERIFY(registry.setCurrentSysid(2));
-    QCOMPARE(registry.current(), registry.vehicle(2));
-    QCOMPARE(spy.count(), 1);
-
-    // 已是 current：幂等，不发信号（面板重复点同一行不触发全链路刷新）
-    QVERIFY(registry.setCurrentSysid(2));
-    QCOMPARE(spy.count(), 1);
-
-    // 未知 sysid：拒绝且不动 current
-    QVERIFY(!registry.setCurrentSysid(9));
-    QCOMPARE(registry.current(), registry.vehicle(2));
-    QCOMPARE(spy.count(), 1);
-}
-
-void TestVehicleRegistry::fleetSnapshotListsAllVehiclesSorted()
-{
-    // 机群快照契约：全部在册车辆、按 sysid 升序（面板行序稳定），
-    // 每项携带 sysid/flightMode/armed/heartbeatValid 四字段。
-    VehicleRegistry registry;
-    registry.handleMessage(heartbeat(3));
-    registry.handleMessage(heartbeat(1));
-    registry.handleMessage(heartbeat(2));
-
-    const QVariantList snap = registry.fleetSnapshot();
-    QCOMPARE(snap.size(), 3);
-    QCOMPARE(snap[0].toMap().value("sysid").toInt(), 1);
-    QCOMPARE(snap[1].toMap().value("sysid").toInt(), 2);
-    QCOMPARE(snap[2].toMap().value("sysid").toInt(), 3);
-    for (const QVariant &entry : snap) {
-        const QVariantMap row = entry.toMap();
-        QVERIFY(row.contains("flightMode"));
-        QVERIFY(row.contains("armed"));
-        QVERIFY(row.contains("heartbeatValid"));
-        QVERIFY(row.value("heartbeatValid").toBool());
-    }
+    QVERIFY(registry.current() != nullptr);
+    QCOMPARE(registry.current()->sysid(), 2);
+    QCOMPARE(currentSpy.count(), 1);
 }

@@ -6,15 +6,14 @@ class TestVehicleRegistry : public QObject
 {
     Q_OBJECT
 private slots:
-    void createsOneStatePerSysid();
     void firstHeartbeatBecomesCurrent();
     void ignoresGroundStationHeartbeat();
-    void expiresDataForEveryVehicle();
+    void ignoresSecondVehicleWhileBound();
+    void expiresDataForCurrentVehicle();
     void vehiclesAreDestroyedWithRegistry();
     void silentVehicleIsRemovedAfterGracePeriod();
     void activeVehicleIsNeverRemoved();
     void currentIsClearedWhenCurrentVehicleRemoved();
     void vehicleRemovedSignalFiresBeforeDeletion();
-    void setCurrentSysidSwitchesCurrent();
-    void fleetSnapshotListsAllVehiclesSorted();
+    void newVehicleBindsAfterPreviousRemoved();
 };

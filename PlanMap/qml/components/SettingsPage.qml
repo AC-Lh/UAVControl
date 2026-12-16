@@ -438,8 +438,7 @@ Rectangle {
                                 Layout.fillWidth: true
                                 spacing: Theme.spacePill
                                 // 两个开关药丸单行排布（impeccable layout）：同类
-                                // 选项一行扫视，窄窗口 Flow 自动折行；机队列表开关
-                                // 已退役（2026-10-20 设计图定稿：详情仅五卡）
+                                // 选项一行扫视，窄窗口 Flow 自动折行。
                                 Flow {
                                     spacing: Theme.spacePill
                                     Repeater {

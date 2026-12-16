@@ -3,17 +3,9 @@
 #include "vehiclestate.h"
 
 #include <QDebug>
-#include <QMap>
 
 VehicleRegistry::VehicleRegistry(QObject *parent)
     : QObject(parent)
-{
-}
-
-VehicleRegistry::VehicleRegistry(const QList<quint8> &allowedSysIds,
-                                 QObject *parent)
-    : QObject(parent)
-    , m_allowedSysIds(allowedSysIds)
 {
 }
 
@@ -24,127 +16,68 @@ void VehicleRegistry::setRemovalTimeoutMs(int timeoutMs)
 
 QObject *VehicleRegistry::currentObject() const
 {
-    return m_current;
-}
-
-bool VehicleRegistry::setCurrentSysid(int sysid)
-{
-    if (sysid < 0 || sysid > 255) {
-        return false;
-    }
-    VehicleState *state = vehicle(static_cast<quint8>(sysid));
-    if (!state || state == m_current) {
-        return state != nullptr;
-    }
-    m_current = state;
-    qInfo() << "[Registry] current vehicle -> sysid" << state->sysid() << "(fleet panel)";
-    emit currentChanged();
-    return true;
-}
-
-QVariantList VehicleRegistry::fleetSnapshot() const
-{
-    // QMap 手动重建（Qt 5.12 无 QHash 构造器）：按 key 升序遍历，
-    // 面板行序稳定（sysid 从小到大），不受 QHash 迭代序扰动
-    QMap<quint8, VehicleState *> ordered;
-    for (auto it = m_vehicles.constBegin(); it != m_vehicles.constEnd(); ++it)
-        ordered.insert(it.key(), it.value());
-    QVariantList list;
-    for (auto it = ordered.constBegin(); it != ordered.constEnd(); ++it) {
-        VehicleState *state = it.value();
-        list.append(QVariantMap{
-            { "sysid", state->sysid() },
-            { "flightMode", state->flightMode() },
-            { "armed", state->armed() },
-            { "heartbeatValid", state->heartbeatValid() }
-        });
-    }
-    return list;
-}
-
-VehicleState *VehicleRegistry::vehicle(quint8 sysid) const
-{
-    return m_vehicles.value(sysid, nullptr);
+    return m_vehicle;
 }
 
 void VehicleRegistry::expireStaleData()
 {
-    for (VehicleState *state : m_vehicles) {
-        state->expireStaleData();
+    if (!m_vehicle) {
+        return;
     }
-    removeSilentVehicles();
-}
+    m_vehicle->expireStaleData();
 
-// 心跳静默超过宽限期的车辆视为永久断开：回收 VehicleState。
-// 与 staleTimeoutMs 的分工：stale（3s）只让数据失效、UI 显示 "—"，
-// 对象保留 —— 换电池/重启飞控后同一 sysid 重连时状态无缝续上；
-// 静默超宽限期（默认 30s）才认定断开，回收对象防止 7×24 运行的
-// 地面站对每个接入过的 sysid 无界积累。
-void VehicleRegistry::removeSilentVehicles()
-{
-    QList<quint8> silent;
-    for (auto it = m_vehicles.constBegin(); it != m_vehicles.constEnd(); ++it) {
-        const qint64 silence = it.value()->heartbeatSilenceMs();
-        if (silence >= 0 && silence > m_removalTimeoutMs) {
-            silent.append(it.key());
-        }
-    }
-    // 先收集再移除：避免在遍历容器时删除元素
-    for (const quint8 sysid : silent) {
-        removeVehicle(sysid);
+    // 心跳静默超过宽限期视为永久断开：回收 VehicleState。
+    // 与 staleTimeoutMs 的分工：stale（3s）只让数据失效、UI 显示 "—"，
+    // 对象保留 —— 换电池/重启飞控后同一 sysid 重连时状态无缝续上；
+    // 静默超宽限期（默认 30s）才认定断开，释放槽位给下一架飞机。
+    const qint64 silence = m_vehicle->heartbeatSilenceMs();
+    if (silence >= 0 && silence > m_removalTimeoutMs) {
+        removeVehicle();
     }
 }
 
-void VehicleRegistry::removeVehicle(quint8 sysid)
+void VehicleRegistry::removeVehicle()
 {
-    VehicleState *state = m_vehicles.value(sysid, nullptr);
+    VehicleState *state = m_vehicle;
     if (!state) {
         return;
     }
-    // 顺序（排查轮 D3，兼顾既有契约"信号发出时对象仍可查"）：
+    // 顺序（沿用既有排查结论，契约不变）：
     // 1) 先清 current 并发 currentChanged——接收方（控制类中止进行中操作）
     //    从此刻起经 current() 拿不到将删对象（悬垂窗口关闭）；
-    // 2) vehicleRemoved 在移除哈希与 delete 之前发出——接收方仍可安全
-    //    访问 state 做收尾，且仍能通过 vehicle(sysid) 查到（既有测试契约）；
-    // 3) 移除哈希、delete、vehiclesChanged 收尾。
-    const bool wasCurrent = (state == m_current);
-    if (wasCurrent) {
-        m_current = nullptr;
-        emit currentChanged();
-    }
-    emit vehicleRemoved(sysid);
-    m_vehicles.remove(sysid);
-    delete state;   // parent 是 registry，QObject 自动从 children 摘除
-    emit vehiclesChanged();
-}
-
-bool VehicleRegistry::accepts(quint8 sysid) const
-{
-    if (sysid == 255) {
-        return false;
-    }
-    return m_allowedSysIds.isEmpty() || m_allowedSysIds.contains(sysid);
+    // 2) vehicleRemoved 在 delete 之前发出——接收方仍可安全访问对象做收尾；
+    // 3) delete 收尾（parent 是 registry，QObject 自动从 children 摘除）。
+    m_vehicle = nullptr;
+    emit currentChanged();
+    emit vehicleRemoved(state->sysid());
+    delete state;
 }
 
 void VehicleRegistry::handleMessage(const mavlink_message_t &msg)
 {
-    if (!accepts(msg.sysid)) {
+    // sysid 255 是地面站自身，不是飞机。
+    if (msg.sysid == 255) {
         return;
     }
 
-    VehicleState *state = vehicle(msg.sysid);
-    if (!state) {
-        state = new VehicleState(msg.sysid, this);
-        m_vehicles.insert(msg.sysid, state);
-        emit vehicleAdded(state);
-        emit vehiclesChanged();
-    }
-
-    state->handleMessage(msg);
-
-    if (!m_current && msg.msgid == MAVLINK_MSG_ID_HEARTBEAT) {
-        m_current = state;
-        qInfo() << "[Registry] current vehicle -> sysid" << state->sysid();
+    if (!m_vehicle) {
+        // 未绑定时只用心跳确认身份：先到的零散遥测（可能来自同网段的
+        // 其他设备）不能把当前飞机定错。
+        if (msg.msgid != MAVLINK_MSG_ID_HEARTBEAT) {
+            return;
+        }
+        m_vehicle = new VehicleState(msg.sysid, this);
+        m_vehicle->handleMessage(msg);
+        qInfo() << "[Registry] current vehicle -> sysid" << m_vehicle->sysid();
         emit currentChanged();
+        return;
     }
+
+    // 单机形态：已绑定一架飞机时，其他 sysid 的数据包一律忽略，
+    // 不创建第二份 VehicleState（避免状态在后台累积）。
+    if (msg.sysid != m_vehicle->sysid()) {
+        return;
+    }
+
+    m_vehicle->handleMessage(msg);
 }

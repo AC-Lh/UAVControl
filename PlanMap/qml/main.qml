@@ -51,8 +51,8 @@ ApplicationWindow {
     onClosing: {
         lineRepaintTimer.stop()
         // 退出时序守卫：析构期 mavlinkLink 的 linkStateChanged 仍会触发
-        // refreshTelemetryModels，而 vehicleRegistry 可能已销毁——
-        // 调 fleetSnapshot() 会抛 TypeError（退出 stderr 噪音，实测）。
+        // refreshTelemetryModels，此时窗口子项已开始销毁——置位后刷新直接返回，
+        // 避免对已销毁对象求值（退出 stderr 噪音，实测）。
         root.appClosing = true
     }
     property bool appClosing: false
@@ -111,8 +111,19 @@ ApplicationWindow {
     // 注：HUD 走独立属性而不是 ListModel —— QML 里用 get(i) 读 ListModel
     // 不会建立依赖，值变了界面不刷新；ListModel 只有在 Repeater delegate 内
     // 按 model.role 访问才具备响应性（关键遥测行退役前的既有教训）。
-    property var vehicle: (typeof vehicleRegistry !== "undefined")
-                          ? vehicleRegistry.current : null
+    property var vehicle: (typeof currentVehicle !== "undefined")
+                          ? currentVehicle : null
+    // 换机（旧机静默回收后新机接入）即新会话：曲线缓冲与 SITL 勾选
+    // 不跨机延续。_qmlReady 守卫——启动期绑定求值时子项尚未创建，
+    // 处理器不能碰 alarmModel 等 id。
+    property bool _qmlReady: false
+    onVehicleChanged: {
+        if (!root._qmlReady || !root.vehicle) return
+        root.clearChartSamples()
+        root.refreshTelemetryModels()
+        if (controlConfirmCheck)
+            controlConfirmCheck.checked = false
+    }
     property string hudHeading:
         vehicle && vehicle.navigationValid ? Math.round(vehicle.heading).toString() : "—"
     property string hudAltitude:
@@ -171,12 +182,10 @@ ApplicationWindow {
     // 散落的字面量迟早会不一致。新增控件请一律取这个值。
     readonly property color accentColor: Theme.accent
 
-    // ---- 顶部状态栏：当前在控飞机 ----
-    // 多机作业时这是最要命的缺失项：不知道自己在控哪一架，就可能把指令
-    // 下给错误的飞机。规范把"系统状态反馈不足"列为 GCS 常见人因缺陷，
-    // 而"在控哪架"是其中后果最严重的一条。
-    // M3 接入 DroneRegistry 后由选中机绑定：颜色取该机识别色（与地图机标、
-    // 机队列表同色，三处必须一致，否则色彩编码就失去意义）。
+    // ---- 顶部状态栏：当前飞机 ----
+    // 单机地面站也必须在顶栏明确"当前连的是哪一架"：遥测/控制/航线都绑定
+    // 同一个 VehicleState，连错飞机时操作员要能第一时间看见。
+    // 颜色与地图机标同色（两处一致，否则色彩编码失去意义）。
     property bool activeDroneOnline:
         vehicle && vehicle.heartbeatValid && mavlinkLink && mavlinkLink.linkState === 2
     property color activeDroneColor: activeDroneOnline ? Theme.accent : Theme.borderStrong
@@ -192,19 +201,14 @@ ApplicationWindow {
         default: return "未知"
         }
     }
-    property int activeDroneSysid:
-        activeDroneOnline && vehicle ? vehicle.sysid : 0
     property real controlTakeoffAltitude: 10
     property string pendingControlAction: ""
     property string pendingControlMode: ""
 
-    // 任务归属的飞机标识 —— "每机一个航线任务"的落地方式。
-    // 任务目录按它分：missions/<key>/。未连接时归入 unassigned，
-    // 允许"先在办公室规划、连上再上传"这个常见流程，但目录名要明确它还不属于任何一架。
-    readonly property string currentDroneKey:
-        activeDroneOnline ? String(activeDroneSysid) : "unassigned"
+    // 机名标签：仅用于界面显示（顶栏/航线文件对话框/航线页），
+    // 单机形态不再用它派生持久化目录或配置键。
     readonly property string currentDroneLabel:
-        activeDroneOnline ? ("飞机 " + activeDroneSysid) : "未连接"
+        activeDroneOnline ? ("飞机 " + vehicle.sysid) : "未连接"
 
     function telemetryValue(valid, value, decimals) {
         if (!valid) return "—"
@@ -412,29 +416,6 @@ ApplicationWindow {
         // statusTelemetryModel 随之退役——不再有"数值刷新了、有效性忘更新"
         // 的模型同步问题。
 
-        // 机队列表：单一事实 = vehicleRegistry.fleetSnapshot（全机队，
-        // 非仅当前机）。diff 守卫——refreshTelemetryModels 随遥测信号
-        // 高频进入，指纹无变化不重建模型，Repeater 反复销毁重建既闪烁
-        // 又会打破面板行的悬停态。
-        var fleetKey = ""
-        var fleetRows = []
-        if (typeof vehicleRegistry !== "undefined") {
-            var snap = vehicleRegistry.fleetSnapshot()
-            for (var fi = 0; fi < snap.length; ++fi) {
-                var s = snap[fi]
-                fleetRows.push({ sysid: s.sysid, callsign: root.modeCn(s.flightMode),
-                                 armed: s.armed, online: s.heartbeatValid })
-                fleetKey += s.sysid + "|" + s.flightMode + "|"
-                            + (s.armed ? 1 : 0) + "|" + (s.heartbeatValid ? 1 : 0) + ";"
-            }
-        }
-        if (fleetKey !== root._lastFleetKey) {
-            root._lastFleetKey = fleetKey
-            droneModel.clear()
-            for (var fj = 0; fj < fleetRows.length; ++fj)
-                droneModel.append(fleetRows[fj])
-        }
-
         alarmModel.clear()
         // level 分级（P1 评审修复）：fatal = 后果最严重、飞行中必须立即处置的
         // 三类（链路丢失/低电/姿态超时），告警条对其脉冲提醒（见 fatalAlarmPulse）；
@@ -512,24 +493,6 @@ ApplicationWindow {
             root._lastFlightStatusCode = flightControl.statusCode
         }
     }
-    Connections {
-        target: vehicleRegistry
-        onCurrentChanged: {
-            root.vehicle = vehicleRegistry.current
-            // 曲线缓冲按飞机会话隔离：上一架的历史画在新机的图里是假趋势
-            root.clearChartSamples()
-            root.refreshTelemetryModels()
-            // SITL 门禁会话级重置（critique 效率项）：换机即换会话——
-            // 勾选不再每条命令重置（那只是高频路径的摩擦税），但换机
-            // 必须重新确认，防"SITL 习惯直接摸真机"
-            if (controlConfirmCheck)
-                controlConfirmCheck.checked = false
-        }
-        // 机群功能：车辆上线/回收（心跳超宽限期）刷新机队列表。
-        // fleetSnapshot 只读不发信号，refresh 无循环风险。
-        onVehiclesChanged: root.refreshTelemetryModels()
-    }
-
     Connections {
         target: root.vehicle
         onHeartbeatChanged: root.refreshTelemetryModels()
@@ -720,15 +683,13 @@ ApplicationWindow {
 
     // 图传连接/断开唯一逻辑入口（2026-10-19 标题行快捷按钮与视频区按钮
     // 共用——两处入口一套行为，不复制代码）。已连接断开；未连接时有
-    // 保存配置一键直连（同址记到当前飞机名下），否则弹地址对话框。
+    // 保存配置一键直连，否则弹地址对话框。
     function toggleVideoConnection() {
         if (videoStream.streaming) {
             videoStream.stop()
         } else if (appSettings.videoLastUrl !== "") {
             videoStream.transport = appSettings.videoLastTransport
             videoStream.start(appSettings.videoLastUrl)
-            root.saveFleetVideoUrl(root.activeDroneSysid,
-                                   appSettings.videoLastUrl)
         } else {
             videoUrlDialog.open()
         }
@@ -871,10 +832,6 @@ ApplicationWindow {
         // "" = 首次未改过（用内置默认）；"[]" = 用户删光（尊重选择，
         // 不再复活默认）；JSON 损坏 = 回默认（不让坏数据卡启动）
         property string videoPresetsJson: ""
-        // 每机视频地址记忆（机群功能，JSON 对象 {"sysid": "url"}）：
-        // 连接图传时记到"当时的当前飞机"名下，机群面板切机时按它自动
-        // 重连该机的流。"" = 无记忆（{}）；损坏 JSON 回空（不卡启动）
-        property string fleetVideoJson: ""
         // 主题偏好持久化（P2 双主题 + 柔雾第三主题）：-1 从未手动选过
         //（跟随系统）/ 0 深色 / 1 浅色 / 2 柔雾（Catppuccin Frappé）。
         // 读写走显式赋值（与 chartWindowSec 同一套惯例）
@@ -900,8 +857,6 @@ ApplicationWindow {
         // 详情页模块显示偏好（P-distill 后迁移模块的可见性开关）：
         // 关闭 = 该模块不渲染（非仅隐藏——省 Canvas/图表开销）。
         // 电池对比条另有 ≥2 电池门控，两条件 AND。
-        // showFleetSection 已退役（2026-10-20 设计图定稿：详情仅五卡，
-        // 机队节删除，多机切换由机群列承载）。
         property bool showBatteryBars: true
         property bool showEkfMatrix: true
         // 窗口分辨率档（2026-10-16 设置页）：0 自适应（默认 1920×1080，
@@ -1081,7 +1036,7 @@ ApplicationWindow {
         return "未知(" + c + ")"
     }
     // 命令靠"形状"区分而不是颜色：颜色在本项目里已被状态色（绿/黄/红）
-    // 和多机识别色占用，再挤进一套命令配色必然造成混淆。
+    // 占用，再挤进一套命令配色必然造成混淆。
     // 普通航点用圆形，其余命令用方角 —— 一眼能分出"这里不是普通航点"。
     function isNavWaypoint(c) { return c === 16 }
     function markerRadius(c) { return isNavWaypoint(c) ? 8 : 3 }
@@ -1200,7 +1155,7 @@ ApplicationWindow {
         var fallback = !homeValid
         var hLat = homeValid ? homeLat : Number(missionModel.get(0).lat)
         var hLon = homeValid ? homeLon : Number(missionModel.get(0).lon)
-        return missionFile.saveWpl(currentDroneKey, name, missionToVariantList(), hLat, hLon, fallback)
+        return missionFile.saveWpl(name, missionToVariantList(), hLat, hLon, fallback)
     }
 
     function doSaveMission() {
@@ -1210,7 +1165,7 @@ ApplicationWindow {
 
     function doLoadMission(name) {
         if (!name) return
-        var list = missionFile.loadWpl(currentDroneKey, name)
+        var list = missionFile.loadWpl(name)
         if (list.length > 0) {
             replaceMission(list)
             missionNameField.text = name
@@ -1220,26 +1175,24 @@ ApplicationWindow {
     // 文件列表来自 Q_INVOKABLE，不是属性，不会自动刷新，需显式重载。
     function reloadMissionList() {
         missionListModel.clear()
-        var names = missionFile.listMissions(currentDroneKey)
+        var names = missionFile.listMissions()
         for (var i = 0; i < names.length; ++i)
             missionListModel.append({ name: names[i] })
     }
     ListModel { id: missionListModel }
 
-    // ---- 草稿自动保存：解决"切换飞机时未保存的航线怎么办" ----
-    // 不靠提示、也不指望操作员记得保存，而是每次改动后延迟落一份草稿。
-    // 草稿按飞机分目录（与其他任务文件同一套规则），所以切换飞机时天然不会串机。
-    // 选"静默自动保存"而不是"弹框提醒"，是因为提醒会被习惯性忽略，自动保存不会 ——
-    // 而丢一条规划好的航线比丢一个数字严重得多。
-    // M3/M4 实现切换飞机时，只需：切走前 saveDraft()、切入后 restoreDraft()。
+    // ---- 草稿自动保存：未保存的航线不靠操作员记得存 ----
+    // 每次改动后延迟落一份 _draft（同一任务目录，单机形态只有一份草稿）。
+    // 选"静默自动保存"而不是"弹框提醒"，是因为提醒会被习惯性忽略，
+    // 自动保存不会 —— 而丢一条规划好的航线比丢一个数字严重得多。
     function saveDraft() {
         if (missionModel.count === 0) return
         saveMissionAs("_draft")
     }
 
     function restoreDraft() {
-        if (!missionFile.hasDraft(currentDroneKey)) return
-        var list = missionFile.loadWpl(currentDroneKey, "_draft")
+        if (!missionFile.hasDraft()) return
+        var list = missionFile.loadWpl("_draft")
         if (list.length > 0)
             replaceMission(list)
     }
@@ -1289,6 +1242,10 @@ ApplicationWindow {
 
     // 根级唯一 Component.onCompleted（同一对象重复声明会致命，合并入口）
     Component.onCompleted: {
+        // 子项此时已全部创建：允许 vehicle 变更处理器操作 alarmModel 等 id。
+        // 若 QML 加载前已收到心跳（currentVehicle 非空），这里补一次模型刷新。
+        root._qmlReady = true
+        root.refreshTelemetryModels()
         // 主题初始化（P2 双主题 + 柔雾第三主题）：手动选过 → 用偏好
         //（0 深色 / 1 浅色 / 2 柔雾，>=0 分支天然覆盖持久化恢复柔雾）；
         // 否则跟随系统深浅色（systemTheme 探测注册表，探测失败回退
@@ -1407,9 +1364,9 @@ ApplicationWindow {
         spacing: 0
 
         // ============ 顶部状态栏 ============
-        // 全局上下文：当前在控哪一架、机队在网几架。
+        // 全局上下文：当前连接的是哪一架飞机、链路是否正常。
         // 放在窗口最顶而不是右栏内部，是因为它约束的是整个作业上下文
-        // （地图、视频、遥测三处都跟随当前选中机），不属于任何单一分区。
+        // （地图、视频、遥测三处都跟随当前飞机），不属于任何单一分区。
         // G-chrome 分层（对照 QGC / Auterion / DJI Pilot 2 的全局工具栏
         // 惯例）：顶栏属"chrome 层"，用 bgDeep 比工作区深一档，一眼分清
         // 全局状态条与业务面板；分隔线同步加强一档保证深底上分界可读。
@@ -1436,8 +1393,7 @@ ApplicationWindow {
                 // 顶栏聚焦飞行上下文（当前飞机 / GPS / 电池）。
 
                 // 当前飞机：色块 + 呼号 + 链路状态
-                // 色块是该机的识别色，与地图机标、机队列表三处必须一致 ——
-                // 否则颜色编码形同虚设，操作员无法把它们对应起来。
+                // 色块与地图机标同色源（两处一致，否则颜色编码形同虚设）。
                 RowLayout {
                     spacing: Theme.spacePill
 
@@ -1551,10 +1507,6 @@ ApplicationWindow {
                     target: videoLinkGroup
                     function onImplicitWidthChanged() { root.syncAlarmBarCaptionExclude() }
                 }
-
-                // D5（2026-10-11）：原"机队在线 N"文字已删——与页签"机队 N"
-                // 计数同屏重复（同源 droneModel.count）。保留页签计数（导航
-                // 上下文），顶部状态栏以 GPS/电池徽章收尾。
 
                 // ================= 状态 / 告警条（常驻，顶栏）=================
                 // 2026-10-20 用户要求迁入顶栏（与设置/退出同一条），右栏让出
@@ -1847,9 +1799,9 @@ ApplicationWindow {
             // 用 root.width 而非 mainLayout.width：后者是 RowLayout 自身宽度，
             // 依赖子项的 preferredWidth，会形成绑定循环（Binding loop）。
             // root.width 由窗口决定，不依赖布局子项，比例照旧。
-            // 2026-10-15 机群改版：地图显示占比调整为界面的 1/2
+            // 2026-10-15 布局改版：地图显示占比为界面的 1/2
             //（旧 0.6 让右栏最窄 340 时地图可达 ~72%；对半后右栏获得等宽
-            // 空间承载视频+遥测+机群抽屉，地图态势范围不减半屏）。
+            // 空间承载视频+遥测，地图态势范围不减半屏）。
             Layout.preferredWidth: (mapFullscreen || videoFullscreen) ? root.width : root.width * 0.5
         }
 
@@ -1861,10 +1813,8 @@ ApplicationWindow {
             Layout.fillHeight: true
             // 视频/状态列的下限，窄屏时优先保地图
             Layout.minimumWidth: 340
-            // 与地图对半分后再让出机群列的宽度（上限 1100 防超宽屏拉伸；
-            // 机群列收纳 26px/展开 280px，宽度动画期间本列逐帧回填——
-            // 地图 preferred 恒为 1/2 不变，机群列宽度全由本列吸收）
-            Layout.preferredWidth: Math.max(340, Math.min(root.width * 0.5, 1100) - fleetPanel.width)
+            // 与地图对半分（上限 1100 防超宽屏把右栏拉成空带宽栏）
+            Layout.preferredWidth: Math.max(340, Math.min(root.width * 0.5, 1100))
             spacing: 0
 
             // 右上：视频 —— 占右侧栏高度的 1/3
@@ -2105,7 +2055,7 @@ ApplicationWindow {
                     // 内容宽居中——宽右栏下不再堆行尾空白，且与上方视频区/
                     // 窗口同轴。
                     // 断点 600：五格行宽 44×4+198+54+4×12=476，600 起绰绰
-                    // 有余（1920 机群展开右栏 680、收纳 934 均宽栏）。
+                    // 有余（1920 右栏 680~934 均宽栏）。
                     // 2026-10-21 纯图形行（用户定稿）：ATT/WIND 文本卡退役
                     //（WIND 六行全 "—" 占位零信息；姿态数字与姿态仪/读数窗
                     // 同屏冗余）——宽栏六格 [THR][ASPD][GND带] (姿态仪)
@@ -2350,8 +2300,8 @@ ApplicationWindow {
                         }
                     }
 
-                    // ================= 详情 / 机队（标签页）=================
-                    // 让每页独占剩余空间，而不是把 14 项详情和机队列表一起挤在竖排里。
+                    // ================= 详情 / 曲线 / 航线 / 控制（标签页）=================
+                    // 让每页独占剩余空间，而不是把 14 项详情一起挤在竖排里。
                     // 分段式页签（segmented control）：选中页签用整块药丸高亮，
                     // 不再用底部下划线 —— 药丸的命中区域感更强，页签间的边界
                     // 由容器凹槽表达，是现代桌面/移动端通用控件形态。
@@ -2369,8 +2319,6 @@ ApplicationWindow {
 
                         DetailTabButton { label: "详情"; compact: controlPanel.width < 560 }
                         DetailTabButton { label: "曲线"; compact: controlPanel.width < 560 }
-                        // 机队页签已删（P-distill）：单机场景恒空且信息为详情/顶栏
-                        // 子集，多机列表并入详情页顶部"机队"分节。
                         // 航线页：任务航点表 + 属性编辑。
                         // 选航线表而不是右键菜单，是因为任务常有上百个航点：
                         // 列表能通览、能交叉核对（地图上找不到的航点在列表里能找到），
@@ -2835,9 +2783,6 @@ ApplicationWindow {
                                         hideEmpty: true
                                     }
                                     }
-
-                                    // 机队节已删（2026-10-20 设计图定稿：详情仅五卡）：
-                                    // 多机切换由机群列承载，当前机信息顶栏/详情五卡都有。
                                 }
                             }
 
@@ -3012,10 +2957,6 @@ ApplicationWindow {
                                 }
                             }
 
-                            // ---- 机队页已删（P-distill）----
-                            // 原页只有一行 "#sysid flightMode" + 内部黑话空态；
-                            // 多机列表并入详情页顶部"机队"分节。
-
                             // ---- 航线页：航点表 + 属性编辑 ----
                             ColumnLayout {
                                 Layout.fillWidth: true
@@ -3026,8 +2967,8 @@ ApplicationWindow {
                                 // 右栏最小宽 340——改为文本行 + 按钮网格（随宽 4/2 列
                                 // 回流，与控制页同款策略），归属文本独立整行可完整读。
                                 Text {
-                                    // 标明归属：每机一个任务，编辑对象搞错会把 A 的航线
-                                    // 规划到 B 上。这个信息必须始终可见，不能只靠"我记得我选了谁"。
+                                    // 标明归属：航线属于当前连接的飞机，连错机时
+                                    // 这行要让操作员看见（单机形态仍有连错机的风险）。
                                     text: root.currentDroneLabel + " · " + missionModel.count + " 航点"
                                           + (missionModel.count > 1
                                              ? " · " + root.fmtDistance(root.missionDistanceM) : "")
@@ -3917,21 +3858,6 @@ exit: PopupExitTransition { }
                 }
             }
         }
-
-        // ============ 机群侧栏（布局第三列） ============
-        // 参与 RowLayout：展开 280 / 收纳 26 竖条，宽度动画期间右列逐帧
-        // 让位/回填——任何状态都不叠在按钮上（浮层方案已按用户反馈否决）。
-        // 全屏态整列隐藏（布局忽略不可见项，空间全额让给地图）。
-        FleetPanel {
-            id: fleetPanel
-            Layout.fillHeight: true
-            visible: !root.mapFullscreen && !root.videoFullscreen
-            model: droneModel
-            currentSysid: root.activeDroneSysid
-            touchMode: root.touchMode
-            videoUrlFor: root.fleetVideoUrl
-            onSwitchRequested: root.switchToFleetVehicle(sysid)
-        }
     }
     }
 
@@ -4326,7 +4252,7 @@ exit: PopupExitTransition { }
             // 机标方向剪影（2026-10-21 去 Canvas）：矩形机身+双翼+尾杆拼装，
             // 默认朝正北，旋转后与飞控航向一致。白描边用底层白块外扩 1px
             // 叠加实现（压任意影像可辨）；识别色是 Rectangle color 绑定——
-            // 切机换色自动跟随（原 Canvas 需手动 Connections 重绘的坑消除）
+            // 换色自动跟随（原 Canvas 需手动 Connections 重绘的坑消除）
             Item {
                 anchors.centerIn: parent
                 width: 30; height: 38
@@ -5152,16 +5078,6 @@ exit: PopupExitTransition { }
         onBackRequested: settingsPage.visible = false
     }
 
-    // 机群列展开期的低频心跳档：非当前机的模式/解锁态变化不经过
-    // root.vehicle 的 Connections（target 只挂当前机），1Hz 快照刷新兜底；
-    // diff 守卫保证无变化不重建模型。
-    Timer {
-        interval: 1000
-        running: fleetPanel.open
-        repeat: true
-        onTriggered: root.refreshTelemetryModels()
-    }
-
     // ============ 数据与功能 ============
     // 任务航线 —— 全应用唯一的航点数据源。
     // 字段按 MAVLink 任务项（WPL110）组织：seq 连续从 1 起，cmd 为 MAV_CMD_*，
@@ -5210,7 +5126,6 @@ exit: PopupExitTransition { }
     property int _lastFlightStatusCode: 0
     // 顶栏链路一键重启用：stop 后 listenPort 归零，记忆最后实际绑定端口
     property int _lastListenPort: 14550
-    property string _lastFleetKey: ""   // 机队快照指纹（diff 守卫，见 refreshTelemetryModels）
 
     // 记录一条告警历史。resolved=true 表示该告警已恢复。
     function pushAlarmHistory(text, resolved) {
@@ -5249,9 +5164,6 @@ exit: PopupExitTransition { }
         root.ackedFatalKeys = root.fatalAlarmKeys.slice()
     }
 
-    // 机队注册表（>16 架）。M3 由 C++ 侧 DroneRegistry 填充，此处仅占位。
-    ListModel { id: droneModel }
-
     // 原 placePoint() 已删除。它只能生成"固定偏移的假航点链"
     // （每个点在上一个点基础上前移 lon+0.0011 / lat-0.0009），不是真实航点。
     // 现在航点由 addWaypointAt() 按地图点击位置生成，数据在 missionModel 里。
@@ -5284,8 +5196,7 @@ exit: PopupExitTransition { }
             Text { text: "航线文件"; font.pixelSize: Theme.fontHeading; font.bold: true; color: Theme.textPrimary
                    Layout.fillWidth: true }
 
-            // 明确标出这条航线属于哪一架。每机一个任务，一旦操作员搞错对象，
-            // 就会把 A 机的航线规划到 B 机上 —— 这是安全相关的信息，必须显著。
+            // 航线归属当前连接的飞机；未连接时仍可先规划（文件存在本机任务目录）。
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Theme.spacePill
@@ -5296,7 +5207,6 @@ exit: PopupExitTransition { }
                 }
                 Text {
                     text: "当前飞机 " + root.currentDroneLabel
-                          + (root.activeDroneOnline ? "" : "（航线暂存于 unassigned）")
                     font.pixelSize: Theme.fontBody; color: Theme.textPrimary
                     Layout.fillWidth: true; elide: Text.ElideRight
                 }
@@ -5399,7 +5309,7 @@ exit: PopupExitTransition { }
 
             Text {
                 Layout.fillWidth: true
-                text: "目录：" + missionFile.droneDir(root.currentDroneKey)
+                text: "目录：" + missionFile.missionsRoot()
                 font.pixelSize: Theme.fontCaption
                 color: Theme.textSecondary
                 wrapMode: Text.WrapAnywhere
@@ -5441,48 +5351,6 @@ exit: PopupExitTransition { }
         var names = []
         for (var i = 0; i < src.length; ++i) names.push(src[i].name)
         return names
-    }
-
-    // ---- 每机视频地址记忆（机群功能）----
-    // 连接图传时把地址记到"当时的当前飞机"名下；机群面板点行切换时，
-    // 目标机有记忆地址 → 自动接入它的流（"快速切换不同飞机的监控视图"）。
-    // 没有当前飞机时连接的视频不归属任何机（仅存 videoLastUrl 全局档）。
-    function fleetVideoUrl(sysid) {
-        if (appSettings.fleetVideoJson === "" || sysid <= 0) return ""
-        try {
-            var map = JSON.parse(appSettings.fleetVideoJson)
-            if (map !== null && typeof map === "object")
-                return map[String(sysid)] !== undefined ? map[String(sysid)] : ""
-        } catch (e) { /* 损坏 JSON 回无记忆 */ }
-        return ""
-    }
-    function saveFleetVideoUrl(sysid, url) {
-        if (sysid <= 0) return
-        var map = {}
-        if (appSettings.fleetVideoJson !== "") {
-            try {
-                var parsed = JSON.parse(appSettings.fleetVideoJson)
-                if (parsed !== null && typeof parsed === "object") map = parsed
-            } catch (e) { map = {} }
-        }
-        map[String(sysid)] = url
-        appSettings.fleetVideoJson = JSON.stringify(map)
-    }
-
-    // ---- 机群面板：切换当前飞机（监控对象）----
-    // 1) vehicleRegistry.setCurrentSysid 切 current —— root.vehicle、
-    //    详情/曲线/控制全链路经 onCurrentChanged 随动；
-    // 2) 目标机有记忆视频地址且与当前流不同 → 自动重连（同址或无记忆
-    //    不动流——重复断流重连是操作员最反感的"切一下闪一下"）。
-    function switchToFleetVehicle(sysid) {
-        if (!vehicleRegistry.setCurrentSysid(sysid)) return
-        var url = root.fleetVideoUrl(sysid)
-        if (url !== "" && videoStream.sourceUrl !== url) {
-            videoStream.transport =
-                url.toLowerCase().indexOf("srt://") === 0 ? "srt"
-                : appSettings.videoLastTransport
-            videoStream.start(url)
-        }
     }
 
     // ============ 视频连接对话框（M5 图传） ============
@@ -5620,12 +5488,10 @@ exit: PopupExitTransition { }
                         if (lower.indexOf("rtsp://") === 0)
                             videoStream.transport = videoTransportBox.currentText
                         // 保存本次配置：下次点「连接图传」一键直连。
-                        // 同地址记到当前飞机名下（机群面板切机自动接入）
                         appSettings.videoLastUrl = url
                         appSettings.videoLastTransport =
                             lower.indexOf("srt://") === 0
                                 ? "srt" : videoTransportBox.currentText
-                        root.saveFleetVideoUrl(root.activeDroneSysid, url)
                         videoUrlDialog.close()
                         videoStream.start(url)
                     }
