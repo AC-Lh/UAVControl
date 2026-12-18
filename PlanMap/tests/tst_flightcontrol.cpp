@@ -229,6 +229,38 @@ void TestFlightControl::rejectsCommandsWithoutConnectedVehicle()
     QVERIFY(harness.control.statusText().contains(QStringLiteral("连接")));
 }
 
+// U1：启动文案只在没有任何链路/心跳时成立。心跳到达后必须归零——
+// 否则顶栏"已连接"与控制区红字"等待 MAVLink 链路"长期同屏矛盾
+//（真实截图 .screenshots/planmap_after_fix.png 复现）。
+void TestFlightControl::startupStatusClearsAfterHeartbeat()
+{
+    Harness harness;
+
+    QVERIFY(harness.control.statusText().contains(QStringLiteral("等待 MAVLink 链路")));
+
+    harness.connectVehicle(false);
+    QVERIFY(harness.control.canControl());
+    QVERIFY2(!harness.control.statusText().contains(QStringLiteral("等待 MAVLink 链路")),
+             "心跳有效后启动态文案必须被清除");
+    QVERIFY(harness.control.statusText().contains(QStringLiteral("暂无控制命令")));
+
+    // 后续心跳不得把文案抖回启动态
+    inject(harness.link, harness.peer, heartbeat(false));
+    QVERIFY(harness.control.statusText().contains(QStringLiteral("暂无控制命令")));
+}
+
+// U1 反向：控制功能被禁用时（enabled=false），刷新只能保留"未启用"，
+// 不能被链路类原因替代。
+void TestFlightControl::startupStatusKeepsDisabledReasonWhenControlsOff()
+{
+    Harness harness(false);
+
+    QVERIFY(harness.control.statusText().contains(QStringLiteral("控制功能未启用")));
+    harness.connectVehicle(false);
+    QVERIFY(!harness.control.canControl());
+    QVERIFY(harness.control.statusText().contains(QStringLiteral("控制功能未启用")));
+}
+
 void TestFlightControl::sendFailureDoesNotLeaveCommandPending()
 {
     Harness harness;

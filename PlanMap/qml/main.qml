@@ -5,10 +5,12 @@ import QtQuick.Layouts 1.12
 import QtPositioning 5.12
 import Qt.labs.settings 1.0
 import "components"
-import "components/Coords.js" as Coords
-import "components/StatustextCn.js" as StatustextCn
-import "components/VideoSource.js" as VideoSource
-import "components/AlarmModel.js" as AlarmModel
+import "stores"
+import "views"
+import "scripts/Coords.js" as Coords
+import "scripts/StatustextCn.js" as StatustextCn
+import "scripts/VideoSource.js" as VideoSource
+import "scripts/AlarmModel.js" as AlarmModel
 
 // M2 步骤一：已从 QtQuick.Controls 1.4 + Controls.Styles 1.4 迁到 Controls 2.12。
 // 瓦片引擎、无边框窗口等本步骤不动，待步骤二整体替换为异步 TileImageProvider。
@@ -66,9 +68,11 @@ ApplicationWindow {
         telemetryCoalesceTimer.stop()
         windowResTimer.stop()
         mapViewSaveTimer.stop()
-        mapClickTimer.stop()
-        lineRepaintTimer.stop()
-        stickTimer.stop()
+        // 地图侧三个 Timer（单击派发/合并重绘/摇杆 10Hz）已随 MapStage 迁出
+        // 主文件（2026-12-14 第九批拆分），跨文件 id 在本函数里不可见。裸 id
+        // 会抛 ReferenceError 中断本函数，使退出确认里的 Qt.quit() 永不执行
+        // （2026-12-16 实测「确认退出」无反应的根因）——必须经组件函数停。
+        mapContainer.stopTransientTimers()
         // 草稿 flush（2026-10-27 航线 bug 修复）：防抖窗口（2s）内的
         // 最后编辑若不落盘，重启后恢复的是旧草稿——"删了航点重开又
         // 出现"的第二根因。空模型走 removeDraft（清空草稿语义）。
@@ -372,10 +376,10 @@ ApplicationWindow {
     // 再大就挤占遥测/操作区的常驻空间，右栏的主体仍是控制。
     // 注意：不能用 Qt 6 的 implicitSourceSize（Qt 5.12 的 Image 无此属性，
     // 引用它会抛 TypeError 且绑定永久死亡——无真实属性可建立依赖）。
+    // 2026-12-15 修复：videoImage 已随视频舞台拆分进 VideoStage（内部 id
+    // 跨文件不可见），画幅比改由组件上抛，避免 ReferenceError 让绑定死亡。
     readonly property real streamAspect:
-        videoImage.implicitHeight > 0
-        ? videoImage.implicitWidth / videoImage.implicitHeight
-        : 0
+        videoContainer.streamAspect
 
     // ---- 尺寸令牌（单点控制整体尺度）----
     // uiScale 按屏幕自动分档（availW 是 DPI 缩放后的逻辑像素）：
@@ -546,6 +550,10 @@ ApplicationWindow {
     // 返回 { enabled: bool, reason: string }；reason 仅在不允许时非空。
     function controlActionPolicy(action) {
         var v = root.vehicle
+        // U2（2026-12-15）：回放互锁——重放报文驱动的是历史状态（armed/GPS 等），
+        // 即便实时上行链路仍连着，也不允许据此点亮任何控制按钮。
+        if (root.replayEngineRef && root.replayEngineRef.open)
+            return { enabled: false, reason: "回放中，控制不可用" }
         // controlConfirmCheck 判空：窗口关闭的拆除序列里绑定仍会重估，
         // 此时控制区（含确认勾选框）已销毁，直接访问状态会刷 TypeError
         if (!flightControl.canControl)
@@ -637,6 +645,9 @@ ApplicationWindow {
 
     function controlGateSummary() {
         var v = root.vehicle
+        // U2：回放态给单条原因（逐操作判据会把同一句话重复四遍）
+        if (root.replayEngineRef && root.replayEngineRef.open)
+            return "回放中，控制不可用"
         // PreArm/最近飞控失败原因优先（2026-12-03）：解锁被拒时操作员
         // 不必翻消息中心，控制区直接看到原因（与告警条同源）
         if (v && v.lastStatustext !== "" && v.statustextSeverity <= 4)
@@ -803,23 +814,47 @@ ApplicationWindow {
     // 也会把"通电即接地"记成一次着陆
     property bool _wasAirborne: false
 
-    // 着陆读数（完整版给控制页卡，compact 给全屏安全条）
-    function landingReadout(compact) {
+    // 全屏安全条的紧凑读数（下降率 + 相对高度，单行）：安全条宽度有限，
+    // 只留判断"是否在危险下降"的两个量。
+    function landingReadout() {
         var v = root.vehicle
         if (!v) return ""
         var parts = []
         parts.push("下降 " + (v.navigationValid
                               ? Math.max(0, -v.climbRate).toFixed(1) : "—") + " m/s")
         parts.push("高 " + (v.positionValid ? v.altRel.toFixed(1) : "—") + " m")
-        if (!compact) {
-            parts.push("地速 " + (v.navigationValid
-                                  ? v.groundSpeed.toFixed(1) : "—") + " m/s")
-            parts.push("距Home " + (v.homeNavigationValid
-                                    ? Math.round(v.homeDistance) + " m" : "—"))
-            parts.push("电 " + (v.batteryValid && v.batteryRemaining >= 0
-                                ? v.batteryRemaining + "%" : "—"))
-        }
         return parts.join(" · ")
+    }
+    // 着陆监控读数（U4，2026-12-15）：原六读数挤一行、同权同色，"电 100%"
+    // 还会被读成电压/电流。改为结构化返回，由控制卡按"运动 / 位置与电量"
+    // 分两行渲染，并把异常档单独着色。
+    // 每项 {label, value, level}：level 0 正常 / 1 注意 / 2 危险（含数据缺失
+    // 不伪装）；电量阈值沿用低电告警的 fleetLowBatteryPct。
+    function landingReadoutRows() {
+        var v = root.vehicle
+        if (!v) return []
+        var rows = []
+        var batt = -1
+        if (v.batteryValid && v.batteryRemaining >= 0) batt = v.batteryRemaining
+        rows.push({ label: "下降率",
+                    value: v.navigationValid
+                           ? Math.max(0, -v.climbRate).toFixed(1) + " m/s" : "—",
+                    level: root.hardDescent ? 2 : 0 })
+        rows.push({ label: "相对高度",
+                    value: v.positionValid ? v.altRel.toFixed(1) + " m" : "—",
+                    level: 0 })
+        rows.push({ label: "地速",
+                    value: v.navigationValid
+                           ? v.groundSpeed.toFixed(1) + " m/s" : "—",
+                    level: 0 })
+        rows.push({ label: "距 Home",
+                    value: v.homeNavigationValid
+                           ? Math.round(v.homeDistance) + " m" : "—",
+                    level: 0 })
+        rows.push({ label: "剩余电量",
+                    value: batt >= 0 ? batt + "%" : "—",
+                    level: batt >= 0 && batt <= appSettings.fleetLowBatteryPct ? 2 : 0 })
+        return rows
     }
     function recordLanding() {
         if (!root._wasAirborne) return   // 地面通电不是着陆
@@ -874,6 +909,26 @@ ApplicationWindow {
         var ok = chartExporter.exportCsv(path, ["项目", "数值"], rows)
         root.pushMessage(ok ? "任务小结已导出：" + path : "任务小结导出失败：" + chartExporter.lastMessage,
                          ok ? "info" : "warn", "command")
+    }
+
+    // U6（2026-12-15）：复盘直达（任务小结卡 / 命令面板 / 顶栏 REC 角标共用）。
+    // 回放与曲线都在主界面之外（设置页分类 / 详情页签），落地后最自然的两个
+    // 复盘动作此前要多跳三层——统一收敛到这两支函数，入口只负责调用。
+    function openFlightReplayPage() {
+        root.mapFullscreen = false
+        root.videoFullscreen = false
+        settingsPage.openPage("flight")
+    }
+    function openFlightReplayLatest() {
+        root.mapFullscreen = false
+        root.videoFullscreen = false
+        settingsPage.openFlightReplayLatest()
+    }
+    function openChartThisSession() {
+        root.mapFullscreen = false
+        root.videoFullscreen = false
+        detailTabs.currentIndex = 3
+        if (root.flightSessionStartMs > 0) root.chartSessionOnly = true
     }
 
     // ---- UX-ER-08：一键诊断包（脱敏 JSON）----
@@ -1288,7 +1343,7 @@ ApplicationWindow {
 
     // 飞控 STATUSTEXT 汉化（2026-11-27 用户需求）：词典命中显示中文，
     // 未命中保留英文原文（不编造含义）。词典单一真相在
-    // components/StatustextCn.js；"Mode XXX" 里的模式名复用 modeCn，
+    // scripts/StatustextCn.js；"Mode XXX" 里的模式名复用 modeCn，
     // 不在词典里复制第二份模式中文表。
     function statustextCn(text) {
         if (!text)
@@ -1531,6 +1586,34 @@ ApplicationWindow {
             { id: "settings.open", name: "打开系统设置", keys: "",
               enabled: true,
               run: function() { settingsPage.openPage() } },
+            // U3（2026-12-15）：设置分类直达——Ctrl+K 此前只能到设置首页，
+            // 高频分类（图传/参数/链路/曲线/传感器）还要在设置页里再点一次。
+            { id: "settings.video", name: "打开图传设置", keys: "",
+              enabled: true,
+              run: function() { settingsPage.openPage("video") } },
+            { id: "settings.params", name: "打开飞控参数读写", keys: "",
+              enabled: true,
+              run: function() { settingsPage.openPage("params") } },
+            { id: "settings.link", name: "打开数传链路设置", keys: "",
+              enabled: true,
+              run: function() { settingsPage.openPage("link") } },
+            { id: "settings.sensor", name: "打开传感器校准", keys: "",
+              enabled: true,
+              run: function() { settingsPage.openPage("sensor") } },
+            { id: "settings.chart", name: "打开遥测曲线配置", keys: "",
+              enabled: true,
+              run: function() { settingsPage.openPage("chart") } },
+            // U6/U3：复盘入口——回放本次、看本次曲线、导出曲线 CSV
+            { id: "flight.replay", name: "打开飞行回放（最近一次）", keys: "",
+              enabled: root.flightRecorderRef !== null
+                       && root.flightRecorderRef !== undefined,
+              run: function() { root.openFlightReplayLatest() } },
+            { id: "chart.session", name: "查看本次飞行曲线", keys: "",
+              enabled: true,
+              run: function() { root.openChartThisSession() } },
+            { id: "chart.export", name: "导出遥测曲线 CSV", keys: "",
+              enabled: chartExporter !== null && chartExporter !== undefined,
+              run: function() { root.exportChartCsv() } },
             { id: "preflight.list", name: "查看起飞前检查清单", keys: "",
               enabled: true,
               run: function() { preflightBadge.openList() } },
@@ -2101,144 +2184,16 @@ ApplicationWindow {
     }
 
     // ---- 可视化偏好持久化（Qt.labs.settings）----
-    // 记住时间窗与指标配置（enabled/axis），重启恢复。配置文件损坏时
-    // 静默回默认值（catch 分支），不让一个坏 JSON 卡死启动。
-    Settings {
+    // appSettings 已拆入 stores/Store.qml（2026-12-16 B1）：43 个持久化
+    // 属性与落盘处理器原样迁移，QSettings 键与默认值完全不变；id 仍为
+    // appSettings，全库消费点一行未改。分辨率档的应用动作在主文件，
+    // 经 Connections 回接（Store 内不反引 main 的 root id）。
+    Store {
         id: appSettings
-        property int chartWindowSec: 300
-        property string chartFieldConfig: ""
-        // 视频连接配置持久化（M5）：记录上次成功连接的地址与传输模式，
-        // 下次点「连接图传」直接重连，不再进对话框
-        property string videoLastUrl: ""
-        property string videoLastTransport: "tcp"
-        // 视觉伴飞端 TCP 地址（2026-11-29 集成到 UAVControl）：
-        // 视觉降落/返航入槽的状态与命令通道（visionLink）。仿真默认本机
-        // 8765；真机填树莓派 <IP>:8765（经电台网）。设置页「图传」分类
-        // 是唯一配置入口，改后即时重连（setEndpoint 内部 abort+重连）。
-        // 设备根地址（2026-12-03）：视频 SRT/RTSP、视觉伴飞端 8765、
-        // 图传延迟时钟共用；换 IP 只改这一处。组播/仿真预设不走 host。
-        property string deviceHost: ""
-        onDeviceHostChanged: {
-            const h = deviceHost.trim()
-            if (h === "") return
-            const ep = h + ":8765"
-            if (visionEndpoint !== ep) visionEndpoint = ep
-            videoStream.clockHost = h
-        }
-        property string visionEndpoint: "127.0.0.1:8765"
-        // 图传精确延迟的时钟同步目标 = 视觉伴飞端同一台 Pi
-        onVisionEndpointChanged: {
-            visionLink.endpoint = visionEndpoint
-            videoStream.clockHost = visionEndpoint.split(":")[0]
-        }
-        // 遥控器轴映射（2026-11-30）：roll,pitch,throttle,yaw 四段，段内
-        // `<轴>` 或 `-<轴>`（取反），轴 = X/Y/Z/R/U/V。摇杆面板里改，这里
-        // 落盘；仿真默认 "x,y,z,r"（WinMM 发射机常见轴序，XInput 手柄同序）。
-        property string rcAxisMap: "x,y,z,r"
-        onRcAxisMapChanged: rcInput.axisMap = rcAxisMap
-        // 图传预设（JSON 数组 [{name,url}]，与 chartFieldConfig 同惯例）。
-        // "" = 首次未改过（用内置默认）；"[]" = 用户删光（尊重选择，
-        // 不再复活默认）；JSON 损坏 = 回默认（不让坏数据卡启动）
-        property string videoPresetsJson: ""
-        // 图传预设使用计数（JSON 对象 {name: count}，UX-EF-04）：
-        // 弹层按计数降序、同计数保持原序；损坏 JSON 回空（不卡启动）。
-        property string videoPresetMrJson: ""
-        // 每机视频地址记忆（机群功能，JSON 对象 {"sysid": "url"}）：
-        // 连接图传时记到"当时的当前飞机"名下，机群面板切机时按它自动
-        // 重连该机的流。"" = 无记忆（{}）；损坏 JSON 回空（不卡启动）
-        property string fleetVideoJson: ""
-        // ---- 机群设置（2026-11-06 设置页「机群」分类）----
-        // 低电告警阈值（%）：低电 fatal 告警与电池余量盘红档共用本值
-        //（范围 10~40，设置页 IntValidator 夹紧；损坏/越界按默认 20 走）。
-        property int fleetLowBatteryPct: 20
-        // 告警阈值个性化（UX-PS-04）：默认值保持原有硬编码行为。
-        property real alarmDescentRateMps: 2.0
-        property real alarmLowAltM: 15
-        property int alarmHomeDistM: 0        // 0 = 关闭 Home 距离提醒
-        // 声音提示（UX-EM-04）：0 关闭 / 1 仅致命（默认）/ 2 全部。
-        // 同一告警 30s 内最多响一次；伴飞端 VLS 阶段不发声（天然进不了告警）。
-        property int soundAlerts: 1
-        // 录像容量预算（MB，2026-11-06 设置页「视频回放」）：录像器每次
-        // 起录前按它清理最旧录像。默认 2048 沿用原硬编码；设置页写入后
-        // 即时推到 recorder.budgetMb（C++ 侧夹紧 64~32768）。
-        property int videoRecordBudgetMb: 2048
-        // 主题偏好持久化（P2 双主题 + 柔雾第三主题）：-1 从未手动选过
-        //（跟随系统）/ 0 深色 / 1 浅色 / 2 柔雾（Catppuccin Frappé）。
-        // 读写走显式赋值（与 chartWindowSec 同一套惯例）
-        property int themeMode: -1
-        // UX-ER-01：首次运行向导是否已完成/跳过（只写这一个键）
-        property bool onboardingDone: false
-        // UX-EF-07：设置页最近访问分类（JSON 数组，最多 3 个 key，
-        // 新→旧；损坏 JSON 在设置页回空，不卡设置页）
-        property string settingsRecentCategoriesJson: ""
-        // 低光工作模式（UX-EM-05）：只组合既有开关，退出时恢复进入前的
-        // 主题与减少动效档；不新增主题。
-        property bool lowLightMode: false
-        property int lowLightPrevTheme: -1
-        property bool lowLightPrevReduceMotion: false
-        // ---- 系统设置页新增（P4）：与 SettingsPage.qml 共用本对象 ----
-        // 触摸模式覆盖：-1 自动 / 1 强制开 / 0 强制关（见 touchMode 注释）
-        property int touchModeOverride: -1
-        // 默认底图源（QGC 式多源 2026-11-05）："gaode_road"/"gaode_sat"/
-        // "google_*"/"bing_*"。运行态是 root.mapSource，本键只做启动恢复与
-        // 持久化（onMapSourceChanged 落盘）。旧键 mapSatellite（bool）保留
-        // 声明作一次性迁移读源：mapSource 为空（老版本用户）时按它回推。
-        // 已退役源（osm/tianditu_*）的旧值启动时经 root.mapSources 白名单
-        // 回退高德路网（见 switchMapSource）。
-        property bool mapSatellite: false
-        property string mapSource: ""
-        // 地图占屏比例（2026-11-05 用户要求"优化布局"）：0.5 对半（默认，
-        // 沿用 2026-10-15 机群改版的定稿）/ 0.6 地图略大 / 0.66 地图优先。
-        // 只影响非全屏态的主布局两列宽度；全屏/互换态各自独占，不参与。
-        // 写在设置页「通用」分类，改后即时生效（绑定自动重算）。
-        property real mapWidthRatio: 0.5
-        // 记住地图位置：开启时拖动/缩放/跟随引起的视野变化防抖落盘，
-        // 启动时恢复；关闭则每次回到默认视野
-        property bool rememberMapView: true
-        // UX-PS-07：最后视图记忆（布局互换 + 详情页签）
-        property bool rememberLastView: true
-        property bool lastContentSwapped: false
-        property int lastDetailTabIndex: 0
-        property real savedCenterLat: 39.9042
-        property real savedCenterLon: 116.4074
-        property int savedMapZoom: 15
-        // 数传链路传输方式（2026-10-22 串口链路；路线 B 后串口与 UDP
-        // 并存，本键仅作"上次使用串口"的启动恢复判据）：
-        // 串口档记录端口名与波特率（8N1 无流控固定，不持久化进阶参数）
-        property string mavlinkTransport: "udp"
-        property string mavlinkSerialName: ""
-        property int mavlinkBaud: 57600
-        // 串口自动识别（QGC autoconnect 惯例）：UDP 未连上心跳时后台
-        // 试探 USB 串口飞控，插入即连接（设置页开关）
-        property bool mavlinkAutoConnect: true
-        // UDP 来源白名单（2026-10-27 评审【中】项）：JSON 数组如
-        // ["192.168.1.20"]，仅清单内来源的数据报被接受（防同网段伪造
-        // 心跳抢占指令目标）；"" = 未配置（自动学习，SITL 对接便利）；
-        // "[]" = 用户明确清空（同样不限制）。MAVLINK_PEER 环境变量是
-        // 更严的单源锁定，同时存在时以锁定为准。损坏 JSON 静默不限制
-        property string mavlinkSourceWhitelistJson: ""
-        // 数据字号档（P-typeset）：0 紧凑 / 1 标准 / 2 大字（强光/低视力）。
-        // 经 Theme.dataScale 作用于全部数据面板文字（遥测/告警/徽章/看板）
-        property int dataTextScale: 1
-        // 布局密度档（UX-PS-01）：0 紧凑 / 1 标准 / 2 舒适。经 Theme.uiDensity
-        // 只作用于右栏行间距与列表行高（不动字号），设置页「通用 → 外观」。
-        property int uiDensity: 1
-        // 减少动效（无障碍/低配机降载）：开启后入场/切换/抽屉/归位动画瞬时，
-        // 告警呼吸、仪表平滑与颜色反馈保留（状态传达不可去）。经 Theme 注入。
-        property bool reduceMotion: false
-        // 详情页模块显示偏好（P-distill 后迁移模块的可见性开关）：
-        // 关闭 = 该模块不渲染（非仅隐藏——省 Canvas/图表开销）。
-        // 电池对比条另有 ≥2 电池门控，两条件 AND。
-        // showFleetSection 已退役（2026-10-20 设计图定稿：详情仅四卡，
-        // 机队节删除，多机切换由机群列承载；2026-11-10 动力电池卡
-        // 整合进视频区右列电池余量块）。
-        // showEkfMatrix 已退役（2026-11-13 飞控核心卡迁入设置页「飞控信息」，
-        // EKF 矩阵随之迁出详情页并恒显示——设置页是诊断场景，不再需要开关）。
-        property bool showBatteryBars: true
-        // 窗口分辨率档（2026-10-16 设置页）：0 自适应（默认 1920×1080，
-        // 小屏收缩）/ 1 1280×720 / 2 1600×900 / 3 1920×1080 / 4 铺满（最大化）。
-        // 设置页选择后经 onWindowResolutionChanged 立即应用到窗口并落盘。
-        property int windowResolution: 0
+    }
+
+    Connections {
+        target: appSettings
         onWindowResolutionChanged: root.applyWindowResolution()
     }
 
@@ -3256,6 +3211,9 @@ ApplicationWindow {
             missionReadyGaps: root.missionReadyGaps()
             onControlFocusRequested: root.focusControlArea()
             onConnectionCenterRequested: root.openConnectionCenter()
+            // U7（2026-12-15）：数据记录角标点击 → 飞行回放页（只读状态，
+            // 不起停录；起停仍由链路自动决定）
+            onDataRecordRequested: root.openFlightReplayPage()
         }
 
         // UX-EF-01：接入中心（状态只读注入；连接动作回 main 的既有入口）
@@ -3542,657 +3500,31 @@ ApplicationWindow {
                                 NumberAnimation { target: detailPages; property: "opacity"; from: 0; to: 1.0; duration: Theme.reduceMotion ? 0 : 150; easing.type: Easing.OutCubic }
                             }
 
-                            // ---- 详情页（三卡直览，2026-11-18 去滚动改版）----
-                            // 用户要求信息界面禁止滑动：去掉页面级 Flickable，
-                            // 三卡直挂 StackLayout 吃满视口——行 stretchRows
-                            // 均布撑高（maxRowHeight 封顶），窗口矮时行距收紧
-                            // 而不是滚动。
-                            // 列数判据（2026-11-18 二次修复）：原阈值
-                            // `>860 ? 3 : >580 ? 2 : 1` 是田字格 368 宽加入
-                            // 之前的账——右栏上限 1100 减田字格后内容卡只有
-                            // 720（上限档）/580（1920 窗口），>860 的三列分支
-                            // 成了死代码，1920 窗口恒走 1 列，三卡垂直堆叠把
-                            // 每卡压到 ~110px，7 行内容只剩 1-2 行可见（真启动
-                            // 截图实证）。改为按"每卡最小可用宽 168"反算：
-                            // 3 列需 3×168+2×12=528，2 列需 168×2+12=348。
-                            // 三卡并排是原设计意图（一眼全览），也让行高有
-                            // 空间放下全部 7 行。
-                            // 显式 fillWidth/fillHeight：StackLayout 对隐式
-                            // 尺寸为 0 的子项可能算成零高度（静默看不见）。
-                            GridLayout {
-                                id: detailCol
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                // 3 列阈值 492 = 3×(compact 卡最小宽 156)+2×12：
-                                // compact 行 = 标签 60 + 单位 28 + 值 ~40 + 边距 16。
-                                // 原 528 在 1080p 实测档位下差 9px 落回 2 列
-                                //（内容卡 519），故按最小可用宽反算。
-                                columns: detailCol.width >= 492 ? 3 : detailCol.width >= 336 ? 2 : 1
-                                columnSpacing: Theme.spaceMD
-                                rowSpacing: Theme.spaceMD
-
-                                    // ---------- 导航坐标 ----------
-                                    // 2026-10-20 设计图定稿：详情卡改高竖卡——每卡
-                                    // 七行、行间分隔细线（dividers）、行均布撑高
-                                    // （stretchRows + Layout.fillHeight）。有 MAVLink
-                                    // 源的行直绑 VehicleState（值与有效性同源，不伪装
-                                    // 读数）；无源行按稿 "—" 占位，接通后替换绑定。
-                                    DetailSection {
-                                        // 显式 preferredWidth：列宽需求钉死，
-                                        // 与行内容字号解耦（TelemetryRow 紧凑
-                                        // 判据读父卡宽，回流链在此断开）
-                                        Layout.preferredWidth: 160
-                                        // 固定 fillHeight（不要改成读布局链高度
-                                        // 的条件绑定——2026-11-18 实测
-                                        // "detailPages.height >= detailCol.implicitHeight"
-                                        // 判据触发 "Binding loop for fillHeight"，
-                                        // detailPages.height 是布局链输出，row1H
-                                        // 教训的横向翻版）。矮视口的行保护由
-                                        // DetailSection 行 minimumHeight 固有高
-                                        // 下限承担：行不再叠印，卡内容溢出裁底。
-                                        Layout.fillHeight: true
-                                        stretchRows: true
-                                        // 大屏行距封顶（2026-11-05 layout）：
-                                        // 40 ≈ 1.7 倍行高。1080P 实际行高约 24，
-                                        // 不触发；4K/大窗口防止 7 行被摊散
-                                        maxRowHeight: 40
-                                        dividers: true
-                                        compactRows: detailCol.width >= 492
-                                        // 状态灯（2026-11-10）：有定位解=绿；有飞控
-                                        // 但无定位解=红；无飞控=灰（无数据不伪装）
-                                        dotColor: root.vehicle
-                                                  ? (root.vehicle.positionValid
-                                                     ? Theme.success : Theme.danger)
-                                                  : Theme.borderStrong
-                                        title: "导航坐标"
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "纬度 LAT"
-                                      labelCompact: "纬度"
-                                        value: root.telemetryValue(root.vehicle && root.vehicle.positionValid,
-                                                                   root.vehicle ? root.vehicle.lat : 0,
-                                                                   detailCol.width >= 492 ? 6 : 4)
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "经度 LON"
-                                      labelCompact: "经度"
-                                        value: root.telemetryValue(root.vehicle && root.vehicle.positionValid,
-                                                                   root.vehicle ? root.vehicle.lon : 0,
-                                                                   detailCol.width >= 492 ? 6 : 4)
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "UTM 投影"
-                                        value: "—"
-                                        hideEmpty: true
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "偏离航线 X-TRK"
-                                        value: "—"
-                                        unit: "m"
-                                        hideEmpty: true
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "已飞总里程"
-                                        value: "—"
-                                        unit: "km"
-                                        hideEmpty: true
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "航向对地 COG"
-                                      labelCompact: "航向"
-                                        value: root.vehicle && root.vehicle.positionValid
-                                               ? Math.round(root.vehicle.groundCourse) + "°" : "—"
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "任务剩余 ETA"
-                                      labelCompact: "任务"
-                                        hint: "到下一航点预估：目标距离 ÷ 地速；悬停/无目标不给假预估"
-                                        value: root.missionEtaText()
-                                    }
-                                    }
-
-                                    // ---- 动力电池卡已删（2026-11-10 用户要求）----
-                                    // 电量条整合进视频区右列「电池余量」块（详情页
-                                    // 不再有电池卡）；功率/电流/耗电量明细行与
-                                    // 单体压差/放电倍率/电芯温升/电调转速一并退役
-                                    //（后者本就无标准 MAVLink 源，按稿 "—" 占位）；
-                                    // 多电池对比条迁入动力页 MotorPanel 上方。
-
-                                    // ---- 飞控核心卡已迁出（2026-11-13 用户要求）----
-                                    // 固件版本/硬件板卡/EKF3 融合状态/系统运行计时/EKF 矩阵
-                                    // 属地面诊断信息，不随飞行扫读——统一迁入「系统设置 →
-                                    // 飞控信息」分类（SettingsPage.qml）。恒为 "—" 的
-                                    // 占位行（CPU/RAM/地磁/温度/黑匣子，无标准 MAVLink
-                                    // 遥测）随卡退役，不再占详情页。详情由四卡减为三卡。
-
-                                    // ---------- 传感器健康 ----------
-                                    // 设计稿七行定稿：自检上报状态由 SYS_STATUS 聚合
-                                    //（任一项故障即"存在故障"，不伪装"全部正常"）；
-                                    // 双IMU一致性/加速度计零偏/双磁罗盘校验/动压差
-                                    // 空速计/激光对地雷达无对应遥测，按稿 "—"。七行
-                                    // 之后保留 SYS_STATUS 逐项健康列表（真实数据，
-                                    // C++ 固定六项顺序：主陀螺仪/加速度计/罗盘/气压计/
-                                    // GPS/RC接收机，超时后全部置"未知"）。
-                                    DetailSection {
-                                        Layout.preferredWidth: 160
-                                        // 固定 fillHeight（不要改成读布局链高度
-                                        // 的条件绑定——2026-11-18 实测
-                                        // "detailPages.height >= detailCol.implicitHeight"
-                                        // 判据触发 "Binding loop for fillHeight"，
-                                        // detailPages.height 是布局链输出，row1H
-                                        // 教训的横向翻版）。矮视口的行保护由
-                                        // DetailSection 行 minimumHeight 固有高
-                                        // 下限承担：行不再叠印，卡内容溢出裁底。
-                                        Layout.fillHeight: true
-                                        stretchRows: true
-                                        // 大屏行距封顶（2026-11-05 layout）：
-                                        // 40 ≈ 1.7 倍行高。1080P 实际行高约 24，
-                                        // 不触发；4K/大窗口防止 7 行被摊散
-                                        maxRowHeight: 40
-                                        dividers: true
-                                        compactRows: detailCol.width >= 492
-                                        // 状态灯：自检全正常=绿，任一项故障=红
-                                        //（与"自检上报状态"行同判据），无自检=灰
-                                        dotColor: {
-                                            if (!root.vehicle || !root.vehicle.sysStatusValid)
-                                                return Theme.borderStrong
-                                            var list = root.vehicle.sensorHealth
-                                            for (var i = 0; i < list.length; ++i)
-                                                if (list[i].status === "故障") return Theme.danger
-                                            return Theme.success
-                                        }
-                                        title: "传感器健康"
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "自检上报状态"
-                                      labelCompact: "自检"
-                                        hint: "SYS_STATUS 3 秒未刷新即视为超时"
-                                        value: {
-                                            if (!root.vehicle || !root.vehicle.sysStatusValid) return "—"
-                                            var list = root.vehicle.sensorHealth
-                                            for (var i = 0; i < list.length; ++i)
-                                                if (list[i].status === "故障") return "存在故障"
-                                            return "全部正常"
-                                        }
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "双 IMU 一致性"
-                                      labelCompact: "双IMU"
-                                        value: "—"
-                                        hideEmpty: true
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "加速度计零偏"
-                                      labelCompact: "加计零偏"
-                                        value: "—"
-                                        hideEmpty: true
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "双磁罗盘校验"
-                                      labelCompact: "磁罗盘"
-                                        value: "—"
-                                        hideEmpty: true
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "动压差空速计"
-                                      labelCompact: "空速计"
-                                        value: "—"
-                                        hideEmpty: true
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "激光对地雷达"
-                                      labelCompact: "激光雷达"
-                                        value: "—"
-                                        hideEmpty: true
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "机体振动水平"
-                                      labelCompact: "振动"
-                                        hint: "VIBRATION 三轴振动（m/s²）+ 加速度计削波累计；3 秒未刷新即视为超时"
-                                        value: {
-                                            if (!root.vehicle || !root.vehicle.vibrationValid) return "—"
-                                            var v = root.vehicle
-                                            var clip = v.vibrationClip0 + v.vibrationClip1 + v.vibrationClip2
-                                            return v.vibrationX.toFixed(2) + " / "
-                                                   + v.vibrationY.toFixed(2) + " / "
-                                                   + v.vibrationZ.toFixed(2)
-                                                   + " m/s² · 削波 " + clip
-                                        }
-                                    }
-                                    Repeater {
-                                        model: root.vehicle ? root.vehicle.sensorHealth : []
-                                        delegate: RowLayout {
-                                            Layout.fillWidth: true
-                                            // 行高下限（2026-11-18 二次修复）：本行
-                                            // 不是 TelemetryRow，拿不到其内置的
-                                            // minimumHeight 绑定；矮视口被压塌时
-                                            // 两列文字会叠印（同款坑，声明式绑定）
-                                            Layout.minimumHeight: implicitHeight
-                                            spacing: Theme.spacePill
-                                            Text { text: modelData.name; font.pixelSize: Theme.fontBody; color: Theme.textSecondary
-                                                   Layout.preferredWidth: 64 }
-                                            Text { text: modelData.status; font.pixelSize: Theme.fontBody
-                                                   font.family: Theme.fontFamilyMono
-                                                   color: modelData.status === "正常" ? Theme.success
-                                                          : (modelData.status === "故障" ? Theme.danger : Theme.textSoft)
-                                                   Layout.fillWidth: true }
-                                        }
-                                    }
-                                    }
-
-                                    // ---------- 通讯射频 ----------
-                                    // 设计稿七行定稿（原"链路"节更名）：接收错误行走
-                                    // RADIO_STATUS rxerrors（累计计数，不是百分比）；
-                                    // 链路质量行用 rssiPercent（0~254 归一，不拿 0% 冒充）；
-                                    // 遥控上行/频段信道/吞吐/RTT/图传射频无标准遥测，
-                                    // 按稿 "—" 占位。远端 RSSI/TX 缓冲稿面没有，退役。
-                                    DetailSection {
-                                        Layout.preferredWidth: 160
-                                        // 固定 fillHeight（不要改成读布局链高度
-                                        // 的条件绑定——2026-11-18 实测
-                                        // "detailPages.height >= detailCol.implicitHeight"
-                                        // 判据触发 "Binding loop for fillHeight"，
-                                        // detailPages.height 是布局链输出，row1H
-                                        // 教训的横向翻版）。矮视口的行保护由
-                                        // DetailSection 行 minimumHeight 固有高
-                                        // 下限承担：行不再叠印，卡内容溢出裁底。
-                                        Layout.fillHeight: true
-                                        stretchRows: true
-                                        // 大屏行距封顶（2026-11-05 layout）：
-                                        // 40 ≈ 1.7 倍行高。1080P 实际行高约 24，
-                                        // 不触发；4K/大窗口防止 7 行被摊散
-                                        maxRowHeight: 40
-                                        dividers: true
-                                        compactRows: detailCol.width >= 492
-                                        // 状态灯：链路质量三档（≥60 稳 / ≥35 弱 /
-                                        // 更低危险，与 LinkPanel.levelColor 同档），
-                                        // 无 RADIO_STATUS=灰
-                                        dotColor: {
-                                            var p = root.rssiPercent()
-                                            if (p < 0) return Theme.borderStrong
-                                            if (p >= 60) return Theme.success
-                                            if (p >= 35) return Theme.warning
-                                            return Theme.danger
-                                        }
-                                        title: "通讯射频"
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "遥控上行链路"
-                                      labelCompact: "遥控上行"
-                                        value: "—"
-                                        hideEmpty: true
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "数传频段信道"
-                                      labelCompact: "频段信道"
-                                        value: "—"
-                                        hideEmpty: true
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "数传吞吐速率"
-                                      labelCompact: "吞吐速率"
-                                        value: "—"
-                                        hideEmpty: true
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "接收错误"
-                                        hint: "RADIO_STATUS rxerrors：累计计数，不是百分比"
-                                        value: root.vehicle && root.vehicle.radioRxErrors >= 0
-                                               ? root.vehicle.radioRxErrors : "—"
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "往返通信延时"
-                                      labelCompact: "往返延时"
-                                        value: "—"
-                                        unit: "ms"
-                                        hideEmpty: true
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "链路质量"
-                                        hint: "RADIO_STATUS.rssi 0~254 归一为百分比（与链路页同一算法）"
-                                        value: root.rssiPercent() >= 0
-                                               ? root.rssiPercent() + " %" : "—"
-                                        // 链路质量量级条（0~100%，与链路页"链路质量"同一真相）
-                                        barFrac: root.rssiPercent() >= 0
-                                                 ? root.rssiPercent() / 100.0 : -1
-                                    }
-                                    TelemetryRow {
-                                        Layout.fillWidth: true
-                                        label: "图传射频"
-                                        value: "—"
-                                        hideEmpty: true
-                                    }
-                                    }
-
-                                    // 机队节已删（2026-10-20 设计图定稿：详情仅四卡）：
-                                    // 多机切换由机群列承载，当前机信息顶栏/详情四卡都有。
-                            }   // detailCol 闭合（详情三卡直览）
-
-                            // ---- 动力页：四电机动力遥测（2026-10-22 参考件
-                            // DroneMotorPanel.qml 移植 + 合规改造）----
-                            // 数据源：VehicleState.motors（SERVO_OUTPUT_RAW 输出
-                            // PWM + ESC_TELEMETRY_1_TO_4 转速/温度/电流）。电调
-                            // 不发遥测时环表自动降级 PWM 输出档、温度/电流显示
-                            // "—"（真实状态优先）；QVariantList 不建绑定依赖，
-                            // 卡片由 motorsRevision 驱动显式刷新（组件内实现）。
-                            // 2026-11-18 去滚动：Flickable 兜底退役，直挂直览。
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                spacing: Theme.spaceMD
-
-                                // 多电池对比条（2026-11-10 随「动力电池」
-                                // 详情卡删除迁入动力页）：≥2 块电池才有
-                                // 比较语义，显示偏好（设置页）与门控 AND
-                                BarChart {
-                                    Layout.fillWidth: true
-                                    visible: appSettings.showBatteryBars
-                                             && root.vehicle
-                                             && root.vehicle.batteries.length >= 2
-                                    implicitHeight: 96
-                                    series: root.batteryBars()
-                                    maxValue: 100
-                                    valid: !!root.vehicle
-                                }
-
-                                MotorPanel {
-                                    Layout.fillWidth: true
-                                    // 窄高视口隐藏环表单位（防与温度行重叠）
-                                    compact: detailPages.height < 300
-                                    motors: root.vehicle ? root.vehicle.motors : []
-                                    motorsRevision: root.vehicle
-                                                    ? root.vehicle.motorsRevision : 0
-                                    motorsValid: root.vehicle
-                                                 ? root.vehicle.motorsValid : false
-                                    packVoltage: root.vehicle
-                                                 ? root.vehicle.batteryVoltage : 0
-                                    packVoltageValid: root.vehicle
-                                                      ? root.vehicle.batteryValid : false
-                                    packCurrent: root.vehicle
-                                                 ? root.vehicle.batteryCurrent : 0
-                                    batteryRemaining: root.vehicle
-                                                      ? root.vehicle.batteryRemaining : -1
-                                    lowPct: appSettings.fleetLowBatteryPct
-                                }
+                            // 详情页已拆入 views/DetailPage.qml（2026-12-16 B2）：
+                            // 三卡结构/绑定原样迁移，读数加工函数经 host 注入消费
+                            DetailPage {
+                                host: root
                             }
 
-                            // ---- 链路页：数据链路遥测（2026-10-22 参考件
-                            // DroneLink.qml 移植 + 合规改造）----
-                            // 数据源：RADIO_STATUS（本地/远端 RSSI 0~254、TX 缓冲、
-                            // 噪声、接收错误、FEC 修复）+ MAVLink 链路状态。参考件
-                            // 的 dBm/延迟/带宽/频段无数据源，一律不显示（真实状态
-                            // 优先）；RSSI 归一算法与顶栏徽章同一真相（*100/254）。
-                            // 2026-11-18 去滚动：单卡直挂直览。
-                            ColumnLayout {
-                                id: linkCol
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                spacing: Theme.spaceMD
-
-                                LinkPanel {
-                                    Layout.fillWidth: true
-                                    radioValid: root.vehicle
-                                                ? root.vehicle.radioStatusValid : false
-                                    rssiRaw: root.vehicle
-                                             ? root.vehicle.radioRssi : -1
-                                    remoteRssiRaw: root.vehicle
-                                                   ? root.vehicle.radioRemoteRssi : -1
-                                    txbufPercent: root.vehicle
-                                                  ? root.vehicle.radioTxBuffer : -1
-                                    noiseRaw: root.vehicle
-                                              ? root.vehicle.radioNoise : -1
-                                    rxErrors: root.vehicle
-                                              ? root.vehicle.radioRxErrors : 0
-                                    fixedErrors: root.vehicle
-                                                 ? root.vehicle.radioFixedErrors : 0
-                                    linkUp: root.activeDroneOnline
-                                    linkStateText: root.activeDroneLink
-                                    // 多链路总览卡已随恒单机化删除（2026-11-12）
-                                    // 链路统计（2026-12-03）：MAVLink 快照 + 图传指标
-                                    mavlinkLinks: root.mavlinkLinks
-                                    videoStreaming: videoStream.streaming
-                                    videoStatus: videoStream.statusText
-                                    videoUrl: videoStream.sourceUrl
-                                    videoTransport: videoStream.transport
-                                    videoBitrateKbps: videoStream.bitrateKbps
-                                    videoLossPct: videoStream.packetLossPercent
-                                    videoJitterMs: videoStream.jitterMs
-                                    videoDecodeFps: videoStream.decodeFps
-                                    videoRtpActive: videoStream.rtpActive
-                                    videoLatencyMeasuredMs: videoStream.latencyMs
-                                    mavlinkRttMs: linkManager.rttMs
-                                }
+                            // 动力页已拆入 views/PowerPage.qml（2026-12-16 B2）
+                            PowerPage {
+                                host: root
+                                // 视口高度注入（组件是 StackLayout 孙辈，
+                                // 不自读布局链高度——row1H 绑定环教训）
+                                pageHeight: detailPages.height
+                                showBatteryBars: appSettings.showBatteryBars
+                                lowBatteryPct: appSettings.fleetLowBatteryPct
                             }
 
-                            // ---- 曲线页：遥测趋势图 ----
-                            // 数据流：chartTimer(2Hz) 采样 VehicleState 当前值 →
-                            // chartSamples 环形缓冲 → chartSnapshot 浅拷贝触发重绘。
-                            // 两图双轴：高度(m)/地速(m·s⁻¹) 与 电压(V)/剩余(%)，
-                            // 量纲相近的序列同轴会互相压扁，必须分轴。
-                            //
-                            // P1 评审修复：工具拆两行。原实现 7 个按钮挤一行，
-                            // 触摸档总宽 ~620px 超右栏最小宽 340 必然截断。
-                            // 第一行 = 时间窗（高频切换，与采样状态文本同组）；
-                            // 第二行 = 低频动作（清空/导出/配置），行宽 336 ≤ 340。
-                            // 2026-10-22 图切换行（用户"尽量不要滑动查看"）：
-                            // 多图一次一张占满视口，纵滚退役（工具行变三行，
-                            // 每行独立语义：选图 / 选窗 / 操作）。
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                spacing: Theme.spacePill
+                            // 链路页已拆入 views/LinkPage.qml（2026-12-16 B2）
+                            LinkPage {
+                                host: root
+                            }
 
-                                // 图选择行：行首"图表"小标签把这一排与下面的
-                                // 状态/动作行区分开（2026-11-27 排版整改：
-                                // 原"视图"语义偏泛，这里选的是图表类型）。
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    Text {
-                                        text: "图表"
-                                        font.pixelSize: Theme.fontCaption
-                                        color: Theme.textSecondary
-                                        Layout.rightMargin: Theme.spaceXS
-                                    }
-                                    Repeater {
-                                        model: [{ idx: 0, label: "飞行" },
-                                                { idx: 1, label: "电池" },
-                                                { idx: 2, label: "链路" },
-                                                { idx: 3, label: "振动" }]
-                                        delegate: ActionButton {
-                                            text: modelData.label
-                                            implicitHeight: root.szSmall
-                                            font.pixelSize: Theme.fontCaption
-                                            Layout.preferredWidth: root.touchMode ? 76 : Math.round(56 * uiScale)
-                                            baseColor: root.chartIndex === modelData.idx
-                                                       ? Theme.accent : Theme.border
-                                            pressedColor: root.chartIndex === modelData.idx
-                                                          ? Theme.accentBright : Theme.surfacePressed
-                                            onClicked: root.chartIndex = modelData.idx
-                                        }
-                                    }
-                                    Item { Layout.fillWidth: true }
-                                }
-                                // 时间窗与序列配置已迁「系统设置 → 遥测曲线」
-                                //（2026-11-13 页签减负）：曲线页只留看图操作——
-                                // 时间窗读数仍在此显示，切换去设置页。
-                                // 2026-11-18 紧凑改版：采样状态与低频动作并一行
-                                //（原两行合并），省下的行高全部让给图。
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spacePill
-
-                                    Text {
-                                        Layout.fillWidth: true
-                                        Layout.leftMargin: Theme.spaceXS
-                                        text: root.vehicle
-                                              ? (root.chartWindowedSamples.length
-                                                 ? "窗口 " + (root.chartWindowSec / 60) + " 分钟 · 最近 "
-                                                   + (root.chartWindowedSamples.length / 2 / 60).toFixed(1)
-                                                   + " 分钟 · " + (root.chartWindowedSamples.length >= root.chartWindowSec * 2
-                                                                  ? "采样已满窗" : "积累中")
-                                                 : "采样中 · 等待数据")
-                                              : "未连接 · 等待连接"
-                                        font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                                        elide: Text.ElideRight
-                                    }
-                                    // 低频动作：清空采样 / 导出 CSV（序列配置与
-                                    // 方案存档已迁设置页「遥测曲线」，2026-11-13）。
-                                    // 动作语义彼此独立 → 间距分开。导出结果跟随
-                                    // 本行显示，不独占一行。
-                                    // UX-EF-08：曲线只看本次飞行（会话起点之后）
-                                    ActionButton {
-                                        visible: root.flightSessionStartMs > 0
-                                        text: root.chartSessionOnly ? "本次 ✓" : "本次"
-                                        implicitHeight: root.szSmall
-                                        font.pixelSize: Theme.fontCaption
-                                        Layout.preferredWidth: root.touchMode ? 76 : Math.round(64 * uiScale)
-                                        baseColor: root.chartSessionOnly
-                                                   ? Theme.accent : Theme.border
-                                        pressedColor: root.chartSessionOnly
-                                                      ? Theme.accentBright
-                                                      : Theme.surfacePressed
-                                        Accessible.name: "曲线只显示本次飞行采样"
-                                        onClicked: root.chartSessionOnly =
-                                                   !root.chartSessionOnly
-                                    }
-                                    ActionButton {
-                                        text: "清空采样"
-                                        implicitHeight: root.szSmall
-                                        font.pixelSize: Theme.fontCaption
-                                        Layout.preferredWidth: root.touchMode ? 88 : Math.round(84 * uiScale)
-                                        baseColor: Theme.border
-                                        onClicked: root.clearChartSamples()
-                                    }
-                                    // M4 CSV 导出：飞行数据留档/离线分析（roadmap M4）
-                                    ActionButton {
-                                        text: "导出 CSV"
-                                        implicitHeight: root.szSmall
-                                        font.pixelSize: Theme.fontCaption
-                                        // 与"清空采样"同宽（2026-11-27 排版整改：
-                                        // 两个相邻动作等宽，按钮右缘成一条线）
-                                        Layout.preferredWidth: root.touchMode ? 88 : Math.round(84 * uiScale)
-                                        baseColor: Theme.border
-                                        onClicked: root.exportChartCsv()
-                                    }
-                                    // 导出结果反馈（成功/失败都走这里，与航线文件行同款模式）
-                                    Text {
-                                        Layout.leftMargin: Theme.spaceXS
-                                        Layout.maximumWidth: 160
-                                        visible: chartExporter.lastMessage !== ""
-                                        text: chartExporter.lastMessage
-                                        font.pixelSize: Theme.fontCaption
-                                        color: chartExporter.lastOk ? Theme.success : Theme.danger
-                                        elide: Text.ElideMiddle
-                                    }
-                                }
-
-                                // 工具栏与绘图区的结构分界（2026-11-27 排版整改）：
-                                // 1px 结构线让"操作区 / 看图区"各成一块
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    height: 1
-                                    color: Theme.border
-                                }
-
-                                // 多图切换查看（2026-10-22 用户"尽量不要滑动
-                                // 查看"，2026-10-23 L3 增振动第四图）：纵滚时
-                                // 右栏 ~500px 每图净绘图区仅
-                                // ~120px 双轴刻度挤成一团难判读，切换后单图
-                                // 占满全部可用高度。各图同位叠放 visible 切换，
-                                // 切入 150ms OutCubic 淡入（页签切换内容淡入
-                                // 同档，退场瞬时）；不可见图不重绘，采样在根层
-                                // 持续进行不丢数据。
-                                Item {
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-
-                                    TelemetryChart {
-                                        anchors.fill: parent
-                                        touchHints: root.touchMode
-                                        visible: root.chartIndex === 0
-                                        opacity: visible ? 1 : 0
-                                        Behavior on opacity {
-                                            NumberAnimation { duration: Theme.reduceMotion ? 0 : 150; easing.type: Easing.OutCubic }
-                                        }
-                                        samples: root.chartWindowedSamples
-                                        events: root.chartEvents()
-                                        windowLabel: "相对高度 / 地速"
-                                        // 序列定义在根属性 chartAltFields（指标配置弹窗
-                                        // 与持久化共用；内联数组会让配置改了曲线不跟）
-                                        fields: root.chartAltFields
-                                        // 抽列与重绘由组件内置（samples 变化自动触发）；
-                                        // 实例侧写 onSamplesChanged 会覆盖组件级 handler
-                                        // 静默吞掉重绘链 —— 禁止添加
-                                    }
-
-                                    TelemetryChart {
-                                        id: batteryChart
-                                        anchors.fill: parent
-                                        touchHints: root.touchMode
-                                        visible: root.chartIndex === 1
-                                        opacity: visible ? 1 : 0
-                                        Behavior on opacity {
-                                            NumberAnimation { duration: Theme.reduceMotion ? 0 : 150; easing.type: Easing.OutCubic }
-                                        }
-                                        samples: root.chartWindowedSamples
-                                        events: root.chartEvents()
-                                        windowLabel: "电池电压 / 剩余电量"
-                                        fields: root.chartVoltFields
-                                    }
-
-                                    // M5 链路质量趋势：RSSI 劣化提前于断链可见
-                                    // （roadmap M5）。数传未上报时两条线全 null（空图），
-                                    // 与"无无线电数据"详情行语义一致，不画 0% 假象。
-                                    TelemetryChart {
-                                        id: linkChart
-                                        anchors.fill: parent
-                                        touchHints: root.touchMode
-                                        visible: root.chartIndex === 2
-                                        opacity: visible ? 1 : 0
-                                        Behavior on opacity {
-                                            NumberAnimation { duration: Theme.reduceMotion ? 0 : 150; easing.type: Easing.OutCubic }
-                                        }
-                                        samples: root.chartWindowedSamples
-                                        events: root.chartEvents()
-                                        windowLabel: "链路 RSSI"
-                                        fields: root.chartLinkFields
-                                    }
-
-                                    // L3 机体振动趋势：三轴 VIBRATION 原值。飞控未发
-                                    // 振动流/数据过期时三条线全 null（空图），与详情行
-                                    // "—" 同语义，不画 0 假象（真实状态优先）
-                                    TelemetryChart {
-                                        id: vibrationChart
-                                        anchors.fill: parent
-                                        touchHints: root.touchMode
-                                        visible: root.chartIndex === 3
-                                        opacity: visible ? 1 : 0
-                                        Behavior on opacity {
-                                            NumberAnimation { duration: Theme.reduceMotion ? 0 : 150; easing.type: Easing.OutCubic }
-                                        }
-                                        samples: root.chartWindowedSamples
-                                        events: root.chartEvents()
-                                        windowLabel: "机体振动 X/Y/Z"
-                                        fields: root.chartVibFields
-                                    }
-                                }
+                            // 曲线页已拆入 views/ChartPage.qml（2026-12-16 B2）：
+                            // chartIndex/chartSessionOnly 写经 host 回主机
+                            ChartPage {
+                                host: root
                             }
 
                             // ---- 机队页已删（P-distill）----

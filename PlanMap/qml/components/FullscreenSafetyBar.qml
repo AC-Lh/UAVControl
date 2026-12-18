@@ -128,7 +128,7 @@ Item {
                      || (host.onGround && host._wasAirborne
                          && host.landingSummary !== "")
             text: host.onGround ? host.landingSummary
-                                : host.landingReadout(true)
+                                : host.landingReadout()
             font.pixelSize: Theme.fontBody
             font.family: Theme.fontFamilyMono
             color: host.hardDescent ? Theme.danger

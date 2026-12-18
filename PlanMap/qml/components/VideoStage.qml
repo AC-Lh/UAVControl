@@ -45,6 +45,12 @@ Rectangle {
     readonly property bool videoFullscreen: host ? host.videoFullscreen : false
     readonly property bool videoFloating: host ? host.videoFloating : false
     readonly property bool videoDocking: host ? host.videoDocking : false
+    // 画幅比（2026-12-15 修复）：main.qml 的 streamAspect 原直读本文件的
+    // videoImage 隐式尺寸，拆分后该 id 跨文件不可见——启动即报
+    // "ReferenceError: videoImage is not defined"，视频区比例永久回退 1/3。
+    // 帧原生尺寸只在本文件可见，经本属性上抛给 host。
+    readonly property real streamAspect: videoImage.implicitHeight > 0
+        ? videoImage.implicitWidth / videoImage.implicitHeight : 0
     width: (videoFloating || videoDocking) ? floatW : parent.width
     height: (videoFloating || videoDocking) ? floatH : parent.height
     // 停靠态恒 x=y=0（换父归位时命令式清零，见 dockNow/归位 ScriptAction）
@@ -264,7 +270,9 @@ Rectangle {
             //「去设置」经信号回 main.qml 的 settingsPage。
             VideoFailurePopup {
                 id: videoFailurePopup
-                host: host
+                // 本组件根属性就叫 host，写 `host: host` 的 RHS 会解析到
+                // 子对象自己的同名属性（自引用绑定环，启动报 Binding loop）。
+                host: videoContainer.host
                 onVideoSettingsRequested: videoContainer.videoSettingsRequested()
             }
         }
@@ -334,7 +342,8 @@ Rectangle {
             // main.qml，appSettings 的「上次使用」地址经 lastUrl 注入。
             VideoPresetPopup {
                 id: videoPresetPopup
-                host: host
+                // 同上：host 必须限定到本组件根，否则自引用
+                host: videoContainer.host
                 lastUrl: videoLastUrl
             }
         }

@@ -130,7 +130,7 @@ private slots:
     void landingMonitorContractIsPresent();
     // 控制区信息/操作分区 + 飞控报错汉化（2026-11-27 用户决策）：
     // 信息卡只读 / 操作卡只放按钮（宽窗左右、窄窗操作在上）；STATUSTEXT
-    // 经 components/StatustextCn.js 单一词典汉化，未命中保留英文原文。
+    // 经 scripts/StatustextCn.js 单一词典汉化，未命中保留英文原文。
     void controlZoneSplitContractIsPresent();
     // 顶栏安全检测徽章 + 告警胶囊（2026-11-27 用户决策）：起飞前检查以
     // 图标+计数常驻顶栏（点击弹完整清单），告警只在异常时出现。

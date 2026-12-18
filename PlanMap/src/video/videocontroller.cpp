@@ -86,6 +86,7 @@ VideoController::VideoController(QObject *parent)
     connect(m_clock, &ClockSync::changed, this,
             [this]() { emit statsChanged(); });
     m_recorder = new VideoRecorder(this);
+    m_recordClock.start();
 
     // SRT 拉流通道：srt:// URL 时替代 RTSP/RTP 整条链，
     // TS 包（Annex-B）直接喂 AvDecoder
@@ -102,9 +103,28 @@ VideoController::VideoController(QObject *parent)
         } else if (stampNs > 0) {
             m_latencyMs = -1.0;
         }
-        // 录像（2026-10-27）：SRT 链路的 frame 是 TS 包，直写模式
-        if (m_recorder->recording())
-            m_recorder->onTsPacket(frame);
+        // 录像（2026-12-16 修复）：SrtReceiver 解复用后交出的是完整
+        // Annex-B 帧/MJPEG 帧，不是 TS 包。H.264/H.265 必须走 onFrame 重新
+        // 封装成合法 MPEG-TS（原先误调 onTsPacket 直写，产出其实是裸流，
+        // SessionPlayer 按 mpegts 解析必然无视频轨）。时间戳用本机单调钟
+        // 换算到 90kHz 刻度（相对首关键帧归零由录制器负责）。
+        if (m_recorder->recording()) {
+            const bool h264 = m_srtCodecName.compare(
+                QLatin1String("h264"), Qt::CaseInsensitive) == 0;
+            const bool hevc = m_srtCodecName.compare(
+                QLatin1String("hevc"), Qt::CaseInsensitive) == 0
+                || m_srtCodecName.compare(
+                    QLatin1String("h265"), Qt::CaseInsensitive) == 0;
+            if (h264 || hevc) {
+                const qint64 ticks90k = m_recordClock.nsecsElapsed() * 9 / 100000;
+                m_recorder->onFrame(
+                    h264 ? VideoRecorder::CodecH264 : VideoRecorder::CodecH265,
+                    frame, ticks90k);
+            } else {
+                // 其余编码（旧 MJPEG 等）保持旧路径，不改变既有行为
+                m_recorder->onTsPacket(frame);
+            }
+        }
         if (m_videoDecoder->isOpen())
             m_videoDecoder->feed(frame, quint32(pts));
     });
@@ -118,6 +138,7 @@ VideoController::VideoController(QObject *parent)
     // codecDetected 先于首个 frameReady 入队，喂帧前完成切换。
     connect(m_srt, &SrtReceiver::codecDetected, this,
             [this](const QString &codec) {
+        m_srtCodecName = codec.trimmed();
         if (!decoderAvailable() || !m_srtMode)
             return;
         const AvDecoder::Codec want =
@@ -663,6 +684,7 @@ void VideoController::resetPipeline()
     m_audioPt = -1;
     m_sdpApplied = false;
     m_srtMode = false;
+    m_srtCodecName.clear();
     m_srtRateTimesMs.clear();
     m_srtRateBytes.clear();
     m_srtRateTotal = 0;

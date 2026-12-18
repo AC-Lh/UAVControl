@@ -127,7 +127,13 @@ FlightRecorder::~FlightRecorder()
 
 int FlightRecorder::elapsedSec() const
 {
-    return m_elapsedValid ? int(m_elapsed.elapsed() / 1000) : 0;
+    if (!m_elapsedValid) {
+        return 0;
+    }
+    const qint64 total = m_elapsed.elapsed();
+    const qint64 pausedNow = m_paused ? (total - m_pausedStartMs) : 0;
+    const qint64 active = total - m_pausedAccumMs - pausedNow;
+    return int(qMax<qint64>(0, active) / 1000);
 }
 
 void FlightRecorder::setStatus(const QString &text)
@@ -183,6 +189,9 @@ bool FlightRecorder::start()
         return false;
     }
     m_recording = true;
+    m_paused = false;
+    m_pausedAccumMs = 0;
+    m_pausedStartMs = 0;
     m_packetCount = 0;
     m_monoStart = std::chrono::steady_clock::now();
     m_wallStartUs = static_cast<qint64>(
@@ -195,9 +204,46 @@ bool FlightRecorder::start()
     setStatus(pruned > 0
                   ? QStringLiteral("记录中（已清理 %1 个旧记录）").arg(pruned)
                   : QStringLiteral("记录中"));
+    // 启动即写初始元数据：崩溃/强杀后仍保留墙钟起点，回放对齐不丢锚点
+    //（停录时会用最终值覆盖回填）。旧实现只在 stop() 落盘，异常终止即丢。
+    writeMetaFile();
+    writeSessionFile();
     // 装配层据此让录像器把视频写进同一目录（数据先行，视频随后）
     emit sessionStarted(m_sessionDir);
     return true;
+}
+
+void FlightRecorder::pause()
+{
+    if (!m_recording || m_paused) {
+        return;
+    }
+    m_paused = true;
+    m_pausedStartMs = m_elapsed.elapsed();
+    flushNow();
+    setStatus(QStringLiteral("已暂停录制"));
+    emit pausedChanged();
+}
+
+void FlightRecorder::resume()
+{
+    if (!m_recording || !m_paused) {
+        return;
+    }
+    m_pausedAccumMs += m_elapsed.elapsed() - m_pausedStartMs;
+    m_pausedStartMs = 0;
+    m_paused = false;
+    setStatus(QStringLiteral("记录中"));
+    emit pausedChanged();
+}
+
+void FlightRecorder::togglePause()
+{
+    if (m_paused) {
+        resume();
+    } else {
+        pause();
+    }
 }
 
 void FlightRecorder::stop()
@@ -205,6 +251,7 @@ void FlightRecorder::stop()
     if (!m_recording) {
         return;
     }
+    const bool wasPaused = m_paused;
     if (m_stopDelay) {
         m_stopDelay->stop();   // 手动/到期收口时取消待停定时器
     }
@@ -222,8 +269,13 @@ void FlightRecorder::stop()
     // 先保存会话目录：无数据分支会清空 m_sessionDir，但视频仍需收口
     const QString finishedDir = m_sessionDir;
     if (m_packetCount == 0) {
-        // 连上即断的瞬间会话：不落空数据文件（与录像器同取舍）
+        // 连上即断的瞬间会话：不落空数据文件（与录像器同取舍）。
+        // start() 已预写 .meta/session.json，这里一并清掉，避免留下空壳。
+        if (!m_filePath.isEmpty()) {
+            QFile::remove(m_filePath + QStringLiteral(".meta"));
+        }
         QFile::remove(m_filePath);
+        QFile::remove(m_sessionDir + QStringLiteral("/session.json"));
         m_filePath.clear();
         setStatus(QStringLiteral("已停止（未记录到数据）"));
     } else {
@@ -245,6 +297,12 @@ void FlightRecorder::stop()
         m_sessionDir.clear();
     }
     m_elapsedValid = false;
+    m_paused = false;
+    m_pausedAccumMs = 0;
+    m_pausedStartMs = 0;
+    if (wasPaused) {
+        emit pausedChanged();
+    }
     emit stateChanged();
 }
 
@@ -286,7 +344,7 @@ void FlightRecorder::writeSessionFile()
 
 void FlightRecorder::recordMessage(const mavlink_message_t &msg)
 {
-    if (!m_recording || !m_file.isOpen()) {
+    if (!m_recording || m_paused || !m_file.isOpen()) {
         return;
     }
     // 时间戳 = 起录墙钟锚点 + 单调时钟增量（微秒，小端 uint64）
@@ -374,9 +432,18 @@ QVariantList FlightRecorder::listFlights() const
             continue;   // 非本类产生的目录（或无数据的残留）
         }
         const QFileInfo tlogInfo(tlog);
-        const QString video = sessionDir + QStringLiteral("/video.ts");
-        const bool hasVideo = QFile::exists(video);
-        const qint64 videoBytes = hasVideo ? QFileInfo(video).size() : 0;
+        // 视频可能因断流重连拆成 video.ts / video_2.ts / video_3.ts…：
+        // 列表大小需汇总全部分段，hasVideo 按任一存在判定。
+        qint64 videoBytes = 0;
+        bool hasVideo = false;
+        const QFileInfoList vids = QDir(sessionDir).entryInfoList(
+            QStringList() << QStringLiteral("video.ts")
+                          << QStringLiteral("video_*.ts"),
+            QDir::Files, QDir::Name);
+        for (const QFileInfo &vi : vids) {
+            videoBytes += vi.size();
+            hasVideo = true;
+        }
         const qint64 totalBytes = tlogInfo.size() + videoBytes;
 
         QVariantMap m;
@@ -397,6 +464,9 @@ QVariantList FlightRecorder::listFlights() const
                  QVariant::fromValue(readMetaWallEndUs(tlog)));
         m.insert(QStringLiteral("hasVideo"), hasVideo);
         m.insert(QStringLiteral("videoBytes"), QVariant::fromValue(videoBytes));
+        m.insert(QStringLiteral("recording"),
+                 m_recording && !m_sessionDir.isEmpty()
+                     && si.fileName() == QFileInfo(m_sessionDir).fileName());
         list.append(m);
     }
 
@@ -423,6 +493,7 @@ QVariantList FlightRecorder::listFlights() const
                  QVariant::fromValue(readMetaWallEndUs(abs)));
         m.insert(QStringLiteral("hasVideo"), false);
         m.insert(QStringLiteral("videoBytes"), QVariant::fromValue(qint64(0)));
+        m.insert(QStringLiteral("recording"), false);
         list.append(m);
     }
     return list;
@@ -493,7 +564,17 @@ bool FlightRecorder::openInPlayer(const QString &sessionName) const
         return false;
     }
     const QString sessionDir = flightsDir() + QLatin1Char('/') + sessionName;
-    if (!QFile::exists(sessionDir + QStringLiteral("/data.tlog"))) {
+    // 新格式（会话目录）要求 data.tlog；旧格式（单文件 xxx.tlog）同样支持，
+    // 由 PlanMapPlayer 的 ReplayEngine 兼容解析（原先只认 data.tlog，旧记录
+    // 点"播放器"会误报"未找到播放器程序"）。
+    const bool sessionOk = QFile::exists(sessionDir + QStringLiteral("/data.tlog"));
+    const bool legacyOk = QFileInfo(sessionDir).isFile();
+    if (!sessionOk && !legacyOk) {
+        return false;
+    }
+    // 正在录制的会话文件尚未封口/可能被占用，拒绝直接交给播放器
+    if (m_recording && !m_sessionDir.isEmpty()
+            && sessionName == QFileInfo(m_sessionDir).fileName()) {
         return false;
     }
     // 播放器查找顺序：与地面站同目录（部署形态）→ 开发构建目录

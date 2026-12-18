@@ -74,6 +74,8 @@ HEADERS += \
     src/core/apppaths.h \
     src/core/flightrecorder.h \
     src/core/replayengine.h \
+    src/core/serviceassembly.h \
+    src/core/startupconfig.h \
     src/player/sessionplayer.h \
     src/core/alertsound.h \
     src/core/framelesshelper.h \
@@ -81,6 +83,7 @@ HEADERS += \
     src/core/vehiclestate.h \
     src/core/vehicleregistry.h \
     src/map/tiledownloader.h \
+    src/map/tilecachestack.h \
     src/mission/geometryfilehandler.h \
     src/mission/missionfile.h \
     src/video/avdecoder.h \
@@ -110,6 +113,8 @@ SOURCES += \
     src/core/apppaths.cpp \
     src/core/flightrecorder.cpp \
     src/core/replayengine.cpp \
+    src/core/serviceassembly.cpp \
+    src/core/startupconfig.cpp \
     src/player/sessionplayer.cpp \
     src/core/alertsound.cpp \
     src/core/framelesshelper.cpp \
@@ -117,6 +122,7 @@ SOURCES += \
     src/core/vehiclestate.cpp \
     src/core/vehicleregistry.cpp \
     src/map/tiledownloader.cpp \
+    src/map/tilecachestack.cpp \
     src/mission/geometryfilehandler.cpp \
     src/mission/missionfile.cpp \
     src/video/avdecoder.cpp \

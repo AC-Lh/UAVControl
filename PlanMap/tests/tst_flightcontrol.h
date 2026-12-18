@@ -9,6 +9,9 @@ class TestFlightControl : public QObject
 private slots:
     void controlsAreDisabledWithoutExplicitSitlOptIn();
     void rejectsCommandsWithoutConnectedVehicle();
+    // U1（2026-12-15）：链路/心跳恢复后启动态"等待 MAVLink 链路"自动归零
+    void startupStatusClearsAfterHeartbeat();
+    void startupStatusKeepsDisabledReasonWhenControlsOff();
     void sendFailureDoesNotLeaveCommandPending();
     void armSendsCommandLongToCurrentVehicle();
     void armAirborneUsesForceParam();

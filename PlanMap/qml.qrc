@@ -60,12 +60,19 @@
         <file>qml/components/WaypointPage.qml</file>
         <file>qml/components/SettingsShortcutPage.qml</file>
         <file>qml/components/SettingsAboutPage.qml</file>
-        <file>qml/components/TimeFmt.js</file>
-        <file>qml/components/Coords.js</file>
-        <file>qml/components/VideoSource.js</file>
-        <file>qml/components/AlarmModel.js</file>
-        <file>qml/components/StatustextCn.js</file>
+        <file>qml/scripts/TimeFmt.js</file>
+        <file>qml/scripts/Coords.js</file>
+        <file>qml/scripts/VideoSource.js</file>
+        <file>qml/scripts/AlarmModel.js</file>
+        <file>qml/scripts/StatustextCn.js</file>
         <file>qml/components/Theme.qml</file>
         <file>qml/components/qmldir</file>
+        <file>qml/stores/qmldir</file>
+        <file>qml/stores/Store.qml</file>
+        <file>qml/views/qmldir</file>
+        <file>qml/views/DetailPage.qml</file>
+        <file>qml/views/PowerPage.qml</file>
+        <file>qml/views/LinkPage.qml</file>
+        <file>qml/views/ChartPage.qml</file>
     </qresource>
 </RCC>

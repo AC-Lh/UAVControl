@@ -35,6 +35,15 @@ Item {
     property var missionModelRef: null
     // 视频舞台实例 id（main.qml 的 videoContainer）：工具列的「全屏前瞬时归位」守卫
     property var videoStage: null
+
+    // 退出收口（main.qml beginShutdown 调用）：三个 Timer 随本组件迁出主文件，
+    // 跨文件 id 不可见 —— 由组件自己停，禁止在 main.qml 里写裸 id。
+    function stopTransientTimers() {
+        mapClickTimer.stop()
+        lineRepaintTimer.stop()
+        stickTimer.stop()
+    }
+
     visible: !videoFullscreen || !contentSwapped
     anchors.fill: parent
     clip: true
@@ -202,7 +211,9 @@ Item {
         //（2026-12-14）：定位点与 showAt 留在组件内，动作回调 host。
         MapContextMenu {
             id: mapContextMenu
-            host: host
+            // 本组件根属性就叫 host，`host: host` 的 RHS 解析到子对象自身
+            //（自引用绑定环）；必须限定到根 id。
+            host: mapContainer.host
         }
     }
 

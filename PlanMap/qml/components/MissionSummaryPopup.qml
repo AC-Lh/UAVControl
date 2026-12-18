@@ -56,6 +56,34 @@ Popup {
                 }
             }
         }
+        // U6（2026-12-15）：落地后最自然的两个复盘动作直接放卡里——
+        // 此前回放藏在「设置 → 飞行回放」、曲线藏在右栏页签，要多跳三层。
+        // 两支入口都由 main.qml 统一收敛（openFlightReplayLatest /
+        // openChartThisSession），本组件不拼跳转逻辑。
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spaceSM
+            ActionButton {
+                text: "回放本次"
+                implicitHeight: 28
+                font.pixelSize: Theme.fontBody
+                Layout.fillWidth: true
+                baseColor: Theme.accentDeep
+                pressedColor: Theme.accent
+                Accessible.name: "打开本次飞行数据回放"
+                onClicked: if (host) host.openFlightReplayLatest()
+            }
+            ActionButton {
+                text: "本次曲线"
+                implicitHeight: 28
+                font.pixelSize: Theme.fontBody
+                Layout.fillWidth: true
+                baseColor: Theme.border
+                pressedColor: Theme.surfacePressed
+                Accessible.name: "查看本次飞行遥测曲线"
+                onClicked: if (host) host.openChartThisSession()
+            }
+        }
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spaceSM

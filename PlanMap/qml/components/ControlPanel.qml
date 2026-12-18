@@ -32,6 +32,17 @@ Rectangle {
     // 触摸档/缩放档本地快照：host 在实例化时注入，判空只为绑定首帧兜底
     readonly property bool touchMode: host ? host.touchMode : false
     readonly property real uiScale: host ? host.uiScale : 1.0
+    // 着陆监控读数（U4，2026-12-15）：结构化行由 host.landingReadoutRows()
+    // 生成，本组件只负责"切成两行 + level→颜色"这两件呈现层的事。
+    // 前 3 项是运动类（下降率/相对高度/地速），后 2 项是位置与电量类。
+    readonly property var landingRows: host ? host.landingReadoutRows() : []
+    readonly property var landingMotionRows: landingRows.slice(0, 3)
+    readonly property var landingStateRows: landingRows.slice(3)
+    // 异常档着色：2 危险 / 1 注意 / 0 正常（数值色，标签恒为弱色）
+    function readoutColor(level) {
+        return level >= 2 ? Theme.danger
+             : level === 1 ? Theme.warning : Theme.textPrimary
+    }
     // 会话确认勾选状态（原 main.qml 直接读写 controlConfirmCheck.checked，
     // 拆分后该 id 跨组件不可见）：主文件读它做门禁，写它做换机/断链复位；
     // 勾选框本身是唯一真相，这里只做镜像与回写。
@@ -205,13 +216,56 @@ Rectangle {
                             }
                         }
 
-                        Text {
-                            text: host.landingReadout(false)
-                            font.pixelSize: Theme.fontLabel
-                            font.family: Theme.fontFamilyMono
-                            color: Theme.textPrimary
-                            wrapMode: Text.WordWrap
+                        // U4（2026-12-15）：原先六个读数挤一行、同权同色，
+                        // 扫读时抓不到异常项，"电 100%" 也容易被读成电压/
+                        // 电流。拆两行——运动类（下降率/相对高度/地速）与
+                        // 位置电量类（距 Home/剩余电量）；标签弱色、数值
+                        // mono 主色，硬下降与低电沿用告警色。
+                        RowLayout {
                             Layout.fillWidth: true
+                            spacing: Theme.spaceMD
+                            Repeater {
+                                model: controlPanel.landingMotionRows
+                                RowLayout {
+                                    spacing: Theme.spaceXS
+                                    Text {
+                                        text: modelData.label
+                                        font.pixelSize: Theme.fontLabel
+                                        color: Theme.textSecondary
+                                    }
+                                    Text {
+                                        text: modelData.value
+                                        font.pixelSize: Theme.fontLabel
+                                        font.family: Theme.fontFamilyMono
+                                        font.bold: modelData.level >= 2
+                                        color: controlPanel.readoutColor(modelData.level)
+                                    }
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceMD
+                            Repeater {
+                                model: controlPanel.landingStateRows
+                                RowLayout {
+                                    spacing: Theme.spaceXS
+                                    Text {
+                                        text: modelData.label
+                                        font.pixelSize: Theme.fontLabel
+                                        color: Theme.textSecondary
+                                    }
+                                    Text {
+                                        text: modelData.value
+                                        font.pixelSize: Theme.fontLabel
+                                        font.family: Theme.fontFamilyMono
+                                        font.bold: modelData.level >= 2
+                                        color: controlPanel.readoutColor(modelData.level)
+                                    }
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
                         }
 
                         Text {

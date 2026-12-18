@@ -146,6 +146,11 @@ private:
     QString m_clockHost;
     double m_latencyMs = -1.0;
     bool m_srtMode = false;            // 当前 URL 走 SRT 而非 RTSP/RTP
+    // SRT/udp 直收通道的真实编码名（avcodec_get_name）：h264/hevc/mjpeg…
+    // 录像分流用：H.264/H.265 走 onFrame 正常封装 TS，不能当 TS 包直写
+    QString m_srtCodecName;
+    // 会话录像时间戳时钟（90kHz 刻度，供 VideoRecorder::onFrame 封装 MPEG-TS）
+    QElapsedTimer m_recordClock;
     // SRT 模式码率滑动窗（SRT 无 RTP 序号统计，字节窗自算）
     QVector<qint64> m_srtRateTimesMs;
     QVector<int> m_srtRateBytes;

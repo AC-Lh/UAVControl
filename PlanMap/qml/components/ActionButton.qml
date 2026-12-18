@@ -41,10 +41,13 @@ Button {
     property real holdProgress: 0
     // UX-MI-02：命令执行态（idle/pending/ok/fail）。pending 时禁止重复下发，
     // ok/fail 由调用方在 3s 后回落 idle；不在按钮上叠转圈动画。
+    // U5（2026-12-15）：ok 态保留动作名只追加 ✓——原先直接替换为"已发送"，
+    // 连续操作时看不出刚成功的是哪一条（fail 态"失败 · 动作名"的命名规则
+    // 也要求两侧对称）。
     property string state: "idle"
     readonly property string displayText:
         state === "pending" ? "发送中…"
-      : state === "ok"      ? "已发送"
+      : state === "ok"      ? text + " ✓"
       : state === "fail"    ? "失败 · " + text
       : text
     signal activated()

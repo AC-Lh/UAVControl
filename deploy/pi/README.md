@@ -2,15 +2,18 @@
 
 本目录是 `192.168.1.20`（raspberrypi）上**实际生效**的配置备份，用于换卡/重装/故障恢复。
 
-- 快照时间：2026-12-08
+- 快照时间：2026-12-16（此前 2026-12-08；已按实机重新采集并校正
+  `/etc/default/vision` 的 `UAV_CTRL_ALLOW`、`UAV_REPROJ_MAX=3.0`、`UAV_A_BITRATE=512000` 等现场值）
 - 设备：Raspberry Pi 4B，Debian 13，用户 `zf`
 - 性质：**只做备份，不参与自动部署**。`tools/pi-deploy.sh` 不会读取本目录。
+- 上线前设备侧备份：`/home/zf/uavcontrol/backup/pre-go-live-20261216/`
+  （含本快照同类配置、`pi/` 代码与 `vision_service.log`，用于快速回滚）
 
 ## 文件清单
 
 | 本仓库路径 | 设备上的原始路径 | SHA-256 |
 |---|---|---|
-| `etc/default/vision` | `/etc/default/vision` | `cb9145e9c2445562adf3eb89844d803f64312c10fec6b72e770b23999a74d10a` |
+| `etc/default/vision` | `/etc/default/vision` | `777cdcef043aaa2de3cdc9621f2eb5d7fe1acda395e5809fafdf05994c50f4ec` |
 | `etc/systemd/system/srt-relay.service` | `/etc/systemd/system/srt-relay.service` | `284ac7e2351470485177e9630c7d00b9f8f11f83693635dcd8745be512b24908` |
 | `etc/systemd/system/mediamtx.service` | `/etc/systemd/system/mediamtx.service` | `57ce60efd3a2a011745a95ed22e9c34799c0afac39ec04dc754cd56f1402804a` |
 | `etc/systemd/system/mavlink-router.service` | `/etc/systemd/system/mavlink-router.service` | `82b163dedb987204848b845d7ce61ebf8ada7d28fb30fc0dc4dc820334dc7553` |

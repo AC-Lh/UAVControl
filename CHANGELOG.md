@@ -3,6 +3,88 @@
 > 口径：每批优化完成后在此追加一节，注明**现场部署注意**；版本号用日期（`YYYY.MM.DD`），
 > 避免与飞控固件/电台固件版本混淆。详细方案见 `docs/` 对应文档。
 
+## 2026.12.16（上线候选版）
+
+### 飞行回放修复（P0/P1）
+
+- **录像格式修复**：GCS 的 SRT/UDP 直收通道原先把 `SrtReceiver` 解复用后的裸
+  Annex-B 帧误当 TS 包传给 `VideoRecorder::onTsPacket()` 直写，导致 `video.ts`
+  实为裸 H.264、回放强制 MPEG-TS 解析必然无视频。现 H.264/H.265 改走
+  `VideoRecorder::onFrame()` 重新封装合法 MPEG-TS（90kHz 单调时间戳，等首个
+  关键帧起录）；仅旧 MJPEG 等保留旧路径。
+- **SessionPlayer 回放增强**：
+  - 兼容旧版裸 Annex-B `video.ts`（按帧内 SEI `PLMAP-H264-TS-01` 重建时间轴）；
+  - 支持断流重连产生的 `video_2.ts`/`video_3.ts` 顺序连播；列表统计全部分段；
+  - 视频起点补偿改用数据首包绝对时间戳（`ReplayEngine::firstTimestampUs()`），
+    消除“首包时刻 − 起录墙钟”的系统性固定偏移；
+  - 进度跳转改分片异步追帧（每片 60 包，0ms 续泵），暂停态也会追到目标帧；
+    帧更新批量合并成一次 `frameIdChanged`；清帧走 `hasFrame` 门控避免 QML
+    Image 加载空帧告警；
+  - 主时钟按真实经过时间推进（500ms 单拍上限），消除 QTimer 累计漂移；
+  - 回放遥测过滤 sysid=255 的 GCS 命令/心跳与 `MAV_TYPE_GCS`/无效 autopilot
+    心跳，修复真实会话中系统号/模式/解锁每 0.5–1 s 跳变；
+  - `flight_*.ts` 无视频/解析失败状态文案细分；旧格式 `.tlog` 纳入独立播放器
+    列表，`FlightRecorder::openInPlayer` 支持旧单文件记录。
+- **录制元数据早写**：`FlightRecorder`/`VideoRecorder` 启动/首帧即落
+  `session.json` / `.meta` 初始锚点，进程崩溃/强杀后仍可做时间对齐。
+- **QML 交互修复**：独立播放器拖动进度条改为松手提交 seek（原先每步触发重建）；
+  设置页回放失败/删除失败/播放器不可用显示明确提示；删除正在回放的会话时关闭
+  内嵌播放器；点击“回放”自动滚回内嵌播放器顶部；列表显示“含视频/仅数据”；
+  说明文案删除已不存在的“「同步」按墙钟对齐”描述。
+- **独立播放器交付**：`tools/build.ps1 -Deploy` 自动构建 `PlanMapPlayer` 并拷贝
+  到发布目录（共享 Qt/FFmpeg 运行时），`deploy.ps1` 单独执行时若已构建也会带入。
+
+### 回放遗留问题收口（同日晚）
+
+- 回放遥测 `dataStale`：回放时间轴超过 1s 无新报文时标记断档，QML 面板按
+  `heartbeatValid/attitudeValid/navigationValid/positionValid` 门控显示“—”，
+  不再显示旧值或默认 0 伪值（新增 `TestReplayEngine::sessionPlayerDetectsDataGap`）。
+- 录制中会话保护：列表标注“录制中”并禁用播放器/回放/导出/删除，`openInPlayer`
+  增加录制中拒绝保护。
+- 视频异常可见性：视频早于数据结束时 QML 展示“视频已结束（数据继续回放）”；
+  连续 10 次解码失败给出损坏提示，避免静默冻结末帧。
+
+### 录制暂停/继续（2026-12-16 用户需求）
+
+- `FlightRecorder` 新增 `paused` 属性与 `pause()/resume()/togglePause()`：
+  暂停期间报文不入盘、`elapsedSec` 不计暂停时长，会话文件/元数据保持打开，
+  状态显示“已暂停录制/记录中”。
+- 同批视频联动：暂停时收口当前视频分段（写 `.meta`），继续后新建
+  `video_2.ts` 分段；回放按多分段顺序连播并保留暂停期间的数据断档。
+- UI：顶栏 REC 角标旁新增“暂停录制/继续录制”按钮（记录中显示，窄窗 <1200
+  可到设置页「飞行回放 → 飞行数据存储」操作同款按钮）；暂停时角标显示
+  “数据已暂停”并转为告警色。
+- 回归：`TestReplayEngine` 新增 `flightRecorderPauseSkipsPackets`
+  （暂停期间报文数不变、继续恢复写入）。
+
+### 上线准备与运维
+
+- 刷新 `deploy/pi/etc/default/vision` 快照至实机当前值（哈希与设备一致
+  `777cdcef…`，含 `UAV_CTRL_ALLOW`、`UAV_REPROJ_MAX=3.0`、`UAV_A_BITRATE=512000`）。
+- 新增 `tools/pi-health.sh`：只读巡检四项服务、`/health`、`/status`、
+  SoC 温度/磁盘/日志/时钟，可作 cron/systemd timer 告警入口。
+- `pi/requirements.txt` numpy 上限放宽为 `<3`（对齐实机 2.2.4）。
+- 新增 `docs/上线发布手册-20261216.md`（部署、监控、回滚、应急预案与验收记录）。
+- 树莓派侧已建立上线前备份：`/home/zf/uavcontrol/backup/pre-go-live-20261216/`。
+
+### 验证记录
+
+- 全量 C++ 测试：24 类 **374 passed / 0 failed / 0 skipped**（含新增
+  `TestReplayEngine::sessionPlayerIgnoresGcsTraffic`）；Python 55 passed / 2 skipped；
+  `qmllint` 退出码 0；`tools/build.ps1 -Deploy` 发布构建+启动自检通过。
+- 真实会话 `flight_20261216_155627`（旧裸流格式）离屏/发布版播放器打开
+  `hasVideo=true`，暂停态跳转 5 s/2 s/60 s/90 s 均解出 640×360 有效帧；
+  合法 TS 测试会话 4 次跳转均解帧、0 解码错误。
+
+### 部署注意
+
+1. GCS 使用 `pwsh -NoProfile -File tools\build.ps1 -Deploy` 构建，产物
+   `build-release\release\`（含 `PlanMap.exe` 与 `PlanMapPlayer.exe`）。
+2. 树莓派配置快照已更新，但已部署代码/服务本次未改动；如需同步仅执行配置恢复流程见手册。
+3. 回滚：GCS 回退上一版发布目录；Pi 使用 `backup/pre-go-live-20261216/` 覆盖恢复
+   （命令见 `docs/上线发布手册-20261216.md`）。
+4. 本次工作区改动尚未提交/打 tag，发布前请由负责人提交并打 `release-20261216`。
+
 ## 2026.12.03
 
 ### 地面站（PlanMap）

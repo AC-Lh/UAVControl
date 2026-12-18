@@ -58,7 +58,8 @@ pwsh -NoProfile -File tools\build.ps1 -Deploy
 `[SSL] supportsSsl = true`、无 `TLS initialization failed`）。
 结束时窗口短暂闪出属正常，那是自检，不是程序自己启动了。
 
-产物：`build-release\release\PlanMap.exe`。
+产物：`build-release\release\PlanMap.exe` 与 `PlanMapPlayer.exe`（独立复盘播放器，
+2026-12-16 起随 `-Deploy` 自动构建并拷贝到同一发布目录，共享已部署的 Qt/FFmpeg 运行时）。
 
 ### 3.2 build.ps1 参数与陷阱
 

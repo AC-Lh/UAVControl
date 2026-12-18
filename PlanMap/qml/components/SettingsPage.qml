@@ -2,9 +2,9 @@ import QtQuick 2.12
 import QtQuick.Controls 2.12
 import QtQuick.Layouts 1.12
 // 飞行时间格式化单一真相（h:mm:ss）：飞控信息分类的系统运行计时消费
-import "TimeFmt.js" as TimeFmt
+import "../scripts/TimeFmt.js" as TimeFmt
 // 视频地址校验/{host} 模板规则单一真相（与 main.qml 共用）
-import "VideoSource.js" as VideoSource
+import "../scripts/VideoSource.js" as VideoSource
 
 // ============ 系统设置页（交互参照 QGroundControl 设置中心）============
 //
@@ -147,6 +147,7 @@ Rectangle {
         refreshCacheSize()
         refreshRecordings()   // 回放列表：进设置页时按当前录像目录刷新
         refreshFlights()      // 飞行数据回放列表：进页时按当前 tlog 目录刷新
+        flightSyncNotice = ""
         refreshChartProfiles()  // 曲线方案存档：进页重载（Q_INVOKABLE 不自动刷新）
         loadRecentCategories()  // 最近访问（UX-EF-07）：进页重载持久化值
         lastDeletedRecording = ""   // 撤销条只服务本次进页的删除动作
@@ -217,69 +218,37 @@ Rectangle {
         for (var i = 0; i < list.length; ++i)
             flightModel.append(list[i])
     }
-
-    // 阶段③：按墙钟区间重叠度，为一段飞行找最匹配的录像（无锚点/无重叠 → null）
-    function findMatchingRecording(flightStartUs, flightEndUs) {
-        if (!flightStartUs || !flightEndUs)
-            flightEndUs = flightStartUs
-        var best = null
-        var bestOverlap = 0
-        for (var i = 0; i < recordingModel.count; ++i) {
-            var r = recordingModel.get(i)
-            if (!r.wallStartUs)
-                continue
-            var rEnd = r.wallEndUs > r.wallStartUs ? r.wallEndUs : r.wallStartUs
-            var overlap = Math.min(flightEndUs, rEnd)
-                        - Math.max(flightStartUs, r.wallStartUs)
-            if (overlap > bestOverlap) {
-                bestOverlap = overlap
-                best = r
-            }
+    // 回放提示（成功/失败）放在列表头部：长列表在底部操作时自动滚到提示处，
+    // 避免提示文案在屏幕外看不见（失败静默 = 操作失效）。
+    function showFlightNotice(text) {
+        flightSyncNotice = text
+        if (flightFlickable && flightListSection && flightCol) {
+            var y = flightListSection.mapToItem(flightCol, 0, 0).y
+            flightFlickable.contentY = Math.max(0, y - 16)
         }
-        return bestOverlap > 0 ? best : null
     }
 
-    // 阶段③：数据+视频同步回放。按各自墙钟锚点求偏移，让两者从"较晚开始
-    // 的那一侧"对齐后同时 1x 推进，看到的就是当时飞行时的数据与画面一致。
-    function startSyncedPlayback(flightName, flightStartUs, flightEndUs, sessionDir) {
-        if (!replayEngine || !playback) {
-            flightSyncNotice = "回放组件未就绪"
-            return
-        }
-        // 新格式（2026-12-14 一次飞行一个文件夹）：视频就在会话目录里，
-        // 与数据同起同停，起点天然一致，无需按墙钟算偏移。
-        if (sessionDir) {
-            if (playback.openPath(sessionDir + "/video.ts")) {
-                replayEngine.open(flightName)
-                playback.play()
-                replayEngine.play()
-                flightSyncNotice = "已同步回放（会话内视频）"
-                return
-            }
-        }
-        // 旧格式兼容：按墙钟重叠匹配手动录像
-        var rec = findMatchingRecording(flightStartUs, flightEndUs)
-        if (!rec) {
-            flightSyncNotice = "未找到匹配的录像（无时间重叠）"
-            return
-        }
-        // offsetMs = 飞行起点 - 录像起点（>0 录像先开，<0 数据先开）
-        var offsetMs = Math.round((flightStartUs - rec.wallStartUs) / 1000)
-        if (offsetMs >= 0) {
-            playback.open(rec.name)
-            if (offsetMs > 0) playback.seekMs(offsetMs)
-            playback.play()
-            replayEngine.open(flightName)
-            replayEngine.play()
+    // U6（2026-12-15）：复盘直达——进「飞行回放」分类并把最近一次会话直接
+    // 装进内嵌播放器（listFlights 按时间降序，首项即最近一次；无记录时只
+    // 停在列表，不装空会话）。入口在主界面（任务小结卡 / 命令面板）。
+    function openFlightReplayLatest() {
+        openPage("flight")
+        if (!sessionPlayer || flightModel.count <= 0) return
+        if (sessionPlayer.openSession(flightModel.get(0).name)) {
+            flightSyncNotice = ""
+            flightFlickable.contentY = 0
         } else {
-            playback.open(rec.name)
-            playback.play()
-            replayEngine.open(flightName)
-            replayEngine.seekMs(-offsetMs)
-            replayEngine.play()
+            showFlightNotice("回放失败："
+                    + (sessionPlayer.statusText !== ""
+                       ? sessionPlayer.statusText
+                       : flightModel.get(0).name))
         }
-        flightSyncNotice = "已同步回放：" + rec.name
     }
+
+    // 阶段③数据+视频同步回放（旧版按墙钟区间匹配录像的两支函数）已于
+    // 2026-12-15 删除：完整回放改由 SessionPlayer 承担（设置页内嵌播放器
+    // 与独立 PlanMapPlayer 共用），原路径无调用点，且其重放引擎会把历史
+    // 报文灌进主界面 VehicleRegistry，与控制门禁形成互锁缺口。
 
     // ---- 遥测曲线配置辅助（2026-11-13 自曲线页迁入）----
     function chartGroupDefs(group) {
@@ -317,8 +286,14 @@ Rectangle {
         if (tileDownloader) tileDownloader.refreshCacheSize()
     }
 
-    // ---- 设置搜索（UX-EF-07）：按分类名/描述/关键词直达分类 ----
+    // ---- 设置搜索（UX-EF-07 / U8 2026-12-15）：分类级 + 控件级两级命中 ----
+    // 分类级：分类名/描述/分组/关键词直接切分类（既有行为，命中即停）。
+    // 控件级：分类元数据都没命中时，继续在全部已实例化的分类内容里按控件
+    // 文案找首个命中——这是解决"知道叫什么、不知道藏在哪个分类"的关键；
+    // 命中后切到该分类并滚到控件，再把命中项闪一下说明"就是这里"。
     property bool settingsSearchFound: true
+    // 最近一次搜到的控件（只服务高亮框；页面切换/清空搜索即失效）
+    property Item settingsSearchHit: null
     function categoryKeywords(key) {
         switch (key) {
         case "general":  return "主题 外观 字体 缩放 密度 告警 声音 单位 语言"
@@ -338,17 +313,57 @@ Rectangle {
     function searchCategories(query) {
         var q = String(query === undefined ? "" : query).trim().toLowerCase()
         settingsSearchFound = true
+        settingsSearchHit = null
         if (q === "") return
+        // ① 分类级命中：切分类后仍在分类内做一次精确滚动（命中才滚）
         for (var i = 0; i < categories.length; ++i) {
             var c = categories[i]
             var hay = (c.name + " " + c.desc + " " + c.group + " "
                        + categoryKeywords(c.key)).toLowerCase()
             if (hay.indexOf(q) >= 0) {
                 categoryList.currentIndex = i
+                searchControlInPage(i, q)
+                return
+            }
+        }
+        // ② 控件级兜底：按页序扫全部分类（contentStack 子序 == categories 序）
+        for (var j = 0; j < contentStack.children.length; ++j) {
+            if (searchControlInPage(j, q)) {
+                categoryList.currentIndex = j
                 return
             }
         }
         settingsSearchFound = false
+    }
+    // 在指定分类页内找首个文案命中的控件，命中则滚动 + 高亮，返回是否命中
+    function searchControlInPage(index, q) {
+        var page = contentStack.children[index]
+        if (!page || !page.contentItem) return false
+        var hit = findTextItem(page.contentItem, q, 0)
+        if (!hit) return false
+        var pos = hit.mapToItem(page.contentItem, 0, 0)
+        page.contentY = Math.max(0, Math.min(pos.y - Theme.spaceLG,
+                                             Math.max(0, page.contentHeight
+                                                         - page.height)))
+        settingsSearchHit = hit
+        searchHitFlash.show(hit)
+        return true
+    }
+    // 深度优先找首个文案命中的控件。只认"短文案"（≤ 40 字）：
+    // 说明段落（几十上百字）也能搜到，但拿它做定位会把整段说明当目标，
+    // 高亮框盖住半屏反而看不出改动点在哪。
+    function findTextItem(item, q, depth) {
+        if (!item || depth > 40) return null
+        if (typeof item.text === "string" && item.text.length > 0
+                && item.text.length <= 40
+                && item.text.toLowerCase().indexOf(q) >= 0)
+            return item
+        var kids = item.children
+        for (var i = 0; i < kids.length; ++i) {
+            var hit = findTextItem(kids[i], q, depth + 1)
+            if (hit) return hit
+        }
+        return null
     }
 
     // ---- 最近访问分类（UX-EF-07）：侧栏顶部最多 3 个快捷入口 ----
@@ -536,18 +551,34 @@ Rectangle {
                 font.pixelSize: Theme.fontBody
                 color: Theme.textSecondary
             }
-            // UX-EF-07：输入分类名/关键词直达（如“图传”“罗盘”“录像”）
+            // UX-EF-07 / U8：输入分类名或控件名直达（如“图传”“罗盘”“剩余电量”）
             ThemeField {
                 id: settingsSearchField
                 Layout.preferredWidth: Math.round(160 * Theme.screenScale)
-                placeholderText: "搜索设置分类"
-                onTextChanged: root.searchCategories(text)
+                placeholderText: "搜索设置（分类或选项）"
+                // 控件级搜索要遍历当前分类的控件树，逐字触发太浪费；
+                // 空串立即复位（无结果提示要马上消失），其余 220ms 防抖。
+                onTextChanged: {
+                    searchDebounce.query = text
+                    if (text.trim() === "") {
+                        searchDebounce.stop()
+                        root.searchCategories("")
+                    } else {
+                        searchDebounce.restart()
+                    }
+                }
+            }
+            Timer {
+                id: searchDebounce
+                interval: 220
+                property string query: ""
+                onTriggered: root.searchCategories(query)
             }
             // UX-EM-06：搜索无结果要立刻说清楚（不能静默无反应）
             Text {
                 visible: settingsSearchField.text.trim() !== ""
                          && !root.settingsSearchFound
-                text: "无匹配分类 — 试 图传/罗盘/录像"
+                text: "无匹配 — 试 图传/罗盘/剩余电量"
                 font.pixelSize: Theme.fontLabel
                 color: Theme.warning
             }
@@ -727,6 +758,36 @@ Rectangle {
     }
 
     // ============ 右侧内容区 ============
+    // U8：搜索命中的瞬时高亮（240ms OutCubic 淡出，只传达"跳到这里"）。
+    // 覆盖层用页面坐标直接定位在命中控件上，不参与任何布局；找不到控件
+    // （分类级命中但分类内无同名项）时保持隐藏。
+    Rectangle {
+        id: searchHitFlash
+        z: 40
+        visible: opacity > 0
+        color: "transparent"
+        radius: Theme.radiusControl
+        border.width: 2
+        border.color: Theme.accent
+        opacity: 0
+        function show(item) {
+            if (!item || item.width <= 0 || item.height <= 0) return
+            var p = item.mapToItem(root, 0, 0)
+            x = p.x - Theme.spaceXS
+            y = p.y - Theme.spaceXS
+            width = item.width + Theme.spaceXS * 2
+            height = item.height + Theme.spaceXS * 2
+            flashAnim.restart()
+        }
+        SequentialAnimation {
+            id: flashAnim
+            PropertyAction { target: searchHitFlash; property: "opacity"; value: 1 }
+            NumberAnimation { target: searchHitFlash; property: "opacity"; to: 0
+                              duration: Theme.reduceMotion ? 0 : 240
+                              easing.type: Easing.OutCubic }
+        }
+    }
+
     Rectangle {
         anchors { top: headerBar.bottom; left: sidebar.right; right: parent.right; bottom: parent.bottom }
         color: Theme.bgDeep
@@ -1386,6 +1447,19 @@ Rectangle {
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
+                        // U10（2026-12-15）：离线覆盖范围必须写在选源的地方。
+                        // TileDownloader 的瓦片地址硬编码高德，Google/Bing 只能
+                        // 在线加载——此前界面对此零说明，切源后断网空白无从判断。
+                        Text {
+                            text: root.mapSource.indexOf("gaode_") === 0
+                                  ? "离线包（瓦片预下载）只覆盖高德路网/卫星；Google、Bing 的瓦片只能在线加载。"
+                                  : "当前图源不是高德：已下载的离线包只覆盖高德瓦片，断网时本图源仍会空白（可切回高德再看离线区域）。"
+                            font.pixelSize: Theme.fontLabel
+                            color: root.mapSource.indexOf("gaode_") === 0
+                                   ? Theme.textSecondary : Theme.warning
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
                     }
 
                     // ---- 视野记忆 ----
@@ -1809,6 +1883,7 @@ Rectangle {
             // tlog 原始报文流回放：按时间戳原样重放，让地面站重走遥测解算
             // 路径——看到的就是当时飞行时的真实数据（不经过舍入/抽样）。
             Flickable {
+                id: flightFlickable
                 clip: true
                 contentWidth: width
                 contentHeight: flightCol.implicitHeight
@@ -1864,13 +1939,23 @@ Rectangle {
                                 fillMode: Image.PreserveAspectFit
                                 cache: false
                                 source: (sessionPlayer && sessionPlayer.hasVideo
-                                         && sessionPlayer.frameId > 0)
+                                         && sessionPlayer.frameId > 0
+                                         && sessionPlayer.hasFrame)
                                         ? ("image://session/" + sessionPlayer.frameId) : ""
                             }
                             Text {
                                 anchors.centerIn: parent
                                 visible: sessionPlayer && !sessionPlayer.hasVideo
                                 text: "本次飞行没有视频，仅回放数据"
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontBody
+                            }
+                            Text {
+                                anchors.centerIn: parent
+                                visible: sessionPlayer && sessionPlayer.open
+                                         && sessionPlayer.hasVideo
+                                         && sessionPlayer.videoEnded
+                                text: "视频已结束（数据继续回放）"
                                 color: Theme.textSecondary
                                 font.pixelSize: Theme.fontBody
                             }
@@ -1931,19 +2016,32 @@ Rectangle {
                                             text: {
                                                 if (index === 11)
                                                     return Math.round(sessionPlayer.fps) + " fps"
-                                                if (!veh)
+                                                // 真实状态优先：无数据/超时断档显示“—”，
+                                                // 不把默认 0 值或旧读数伪装成真实遥测
+                                                if (!veh
+                                                        || (sessionPlayer
+                                                            && sessionPlayer.dataStale))
                                                     return "—"
                                                 switch (index) {
-                                                case 0: return veh.flightMode
-                                                case 1: return veh.armed ? "已解锁" : "未解锁"
-                                                case 2: return Number(veh.roll).toFixed(1) + "°"
-                                                case 3: return Number(veh.pitch).toFixed(1) + "°"
-                                                case 4: return Number(veh.yaw).toFixed(1) + "°"
-                                                case 5: return Number(veh.heading).toFixed(0) + "°"
-                                                case 6: return Number(veh.altitude).toFixed(1) + " m"
-                                                case 7: return Number(veh.groundSpeed).toFixed(1) + " m/s"
-                                                case 8: return Number(veh.lat).toFixed(6)
-                                                case 9: return Number(veh.lon).toFixed(6)
+                                                case 0: return veh.heartbeatValid ? veh.flightMode : "—"
+                                                case 1: return veh.heartbeatValid
+                                                               ? (veh.armed ? "已解锁" : "未解锁") : "—"
+                                                case 2: return veh.attitudeValid
+                                                               ? Number(veh.roll).toFixed(1) + "°" : "—"
+                                                case 3: return veh.attitudeValid
+                                                               ? Number(veh.pitch).toFixed(1) + "°" : "—"
+                                                case 4: return veh.attitudeValid
+                                                               ? Number(veh.yaw).toFixed(1) + "°" : "—"
+                                                case 5: return veh.navigationValid
+                                                               ? Number(veh.heading).toFixed(0) + "°" : "—"
+                                                case 6: return veh.navigationValid
+                                                               ? Number(veh.altitude).toFixed(1) + " m" : "—"
+                                                case 7: return veh.navigationValid
+                                                               ? Number(veh.groundSpeed).toFixed(1) + " m/s" : "—"
+                                                case 8: return veh.positionValid
+                                                               ? Number(veh.lat).toFixed(6) : "—"
+                                                case 9: return veh.positionValid
+                                                               ? Number(veh.lon).toFixed(6) : "—"
                                                 case 10: return String(veh.sysid)
                                                 default: return "—"
                                                 }
@@ -2104,6 +2202,20 @@ Rectangle {
                                         encodeURI("file:///" + flightsRootText))
                             }
                             ActionButton {
+                                text: flightRecorder && flightRecorder.paused
+                                      ? "继续录制" : "暂停录制"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(96 * Theme.screenScale)
+                                baseColor: flightRecorder && flightRecorder.paused
+                                           ? Theme.accentDeep : Theme.border
+                                pressedColor: flightRecorder && flightRecorder.paused
+                                              ? Theme.accentDeepPressed : Theme.surfacePressed
+                                enabled: Boolean(flightRecorder
+                                                 && flightRecorder.recording)
+                                onClicked: if (flightRecorder) flightRecorder.togglePause()
+                            }
+                            ActionButton {
                                 text: "按预算清理"
                                 implicitHeight: Math.round(30 * Theme.screenScale)
                                 font.pixelSize: Theme.fontBody
@@ -2134,6 +2246,7 @@ Rectangle {
 
                     // ---- 记录文件列表 ----
                     ColumnLayout {
+                        id: flightListSection
                         Layout.fillWidth: true
                         spacing: Theme.spaceSM
 
@@ -2144,10 +2257,9 @@ Rectangle {
                             Layout.fillWidth: true
                         }
                         Text {
-                            text: "连接飞控即自动记录（标准 tlog），断链自动封口。"
+                            text: "连接飞控即自动记录（标准 tlog），断链后 5 秒自动封口。"
                                   + "回放按原始报文与时间戳重走遥测解算，"
                                   + "导出后可用 Mission Planner / QGC 交叉验证。"
-                                  + "「同步」按墙钟对齐匹配的录像一起回放。"
                             font.pixelSize: Theme.fontLabel
                             color: Theme.textSecondary
                             wrapMode: Text.WordWrap
@@ -2188,8 +2300,12 @@ Rectangle {
                                     }
                                     Text {
                                         text: model.sizeText + " · " + model.modifiedText
+                                              + (model.recording
+                                                 ? " · 录制中"
+                                                 : (model.hasVideo ? " · 含视频" : " · 仅数据"))
                                         font.pixelSize: Theme.fontCaption
-                                        color: Theme.textSecondary
+                                        color: model.recording ? Theme.warning
+                                                               : Theme.textSecondary
                                     }
                                 }
                                 ActionButton {
@@ -2199,16 +2315,16 @@ Rectangle {
                                     Layout.preferredWidth: Math.round(72 * Theme.screenScale)
                                     baseColor: Theme.accentDeep
                                     pressedColor: Theme.accentDeepPressed
-                                    enabled: Boolean(flightRecorder)
+                                    enabled: Boolean(flightRecorder) && !model.recording
                                     onClicked: {
                                         if (!flightRecorder) return
                                         // 2026-12-14：数据+视频的完整回放交给独立
                                         // 播放器（同一会话、25 帧同步），地面站不再
                                         // 内嵌一套重复的播放界面。
                                         if (flightRecorder.openInPlayer(model.name))
-                                            flightSyncNotice = "已在独立播放器中打开：" + model.name
+                                            showFlightNotice("已在独立播放器中打开：" + model.name)
                                         else
-                                            flightSyncNotice = "未找到播放器程序 PlanMapPlayer.exe"
+                                            showFlightNotice("无法打开：未找到 PlanMapPlayer.exe 或该记录不可用")
                                     }
                                 }
                                 ActionButton {
@@ -2218,12 +2334,22 @@ Rectangle {
                                     Layout.preferredWidth: Math.round(64 * Theme.screenScale)
                                     baseColor: Theme.border
                                     pressedColor: Theme.surfacePressed
-                                    enabled: Boolean(sessionPlayer)
+                                    enabled: Boolean(sessionPlayer) && !model.recording
                                     onClicked: {
                                         // 2026-12-14：地面站内直接用内嵌播放器打开
                                         // （视频 + 遥测 + 25 帧），与独立程序一致。
                                         if (!sessionPlayer) return
-                                        sessionPlayer.openSession(model.name)
+                                        if (sessionPlayer.openSession(model.name)) {
+                                            flightSyncNotice = ""
+                                            // 内嵌播放器在列表上方：自动滚回顶部，
+                                            // 避免点击后看不到播放器误以为无反应
+                                            flightFlickable.contentY = 0
+                                        } else {
+                                            showFlightNotice("回放失败："
+                                                    + (sessionPlayer.statusText !== ""
+                                                       ? sessionPlayer.statusText
+                                                       : model.name))
+                                        }
                                     }
                                 }
                                 ActionButton {
@@ -2233,6 +2359,7 @@ Rectangle {
                                     Layout.preferredWidth: Math.round(64 * Theme.screenScale)
                                     baseColor: Theme.border
                                     pressedColor: Theme.surfacePressed
+                                    enabled: !model.recording
                                     onClicked: {
                                         if (!flightRecorder) return
                                         var dst = flightRecorder.exportFlight(model.name)
@@ -2248,14 +2375,205 @@ Rectangle {
                                     Layout.preferredWidth: Math.round(64 * Theme.screenScale)
                                     baseColor: Theme.dangerDeep
                                     pressedColor: Theme.dangerDeepPressed
+                                    enabled: !model.recording
                                     onClicked: {
                                         if (!flightRecorder) return
                                         if (flightRecorder.removeFlight(model.name)) {
+                                            // 正在回放该会话：关闭内嵌播放器（实际回放走
+                                            // sessionPlayer，原先只查 replayEngine 会漏）
+                                            if (sessionPlayer && sessionPlayer.open
+                                                    && sessionPlayer.sessionName === model.name)
+                                                sessionPlayer.close()
                                             if (replayEngine
                                                     && replayEngine.open
                                                     && replayEngine.fileName === model.name)
                                                 replayEngine.close()
+                                            flightSyncNotice = ""
                                             refreshFlights()
+                                        } else {
+                                            showFlightNotice("删除失败：该记录可能正在录制或文件被占用")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ---- 录像存储（2026-12-15 恢复）----
+                    // f8f7264 引入飞行数据回放时整体删除了「视频回放」分类，
+                    // 连带丢失录像文件管理（目录/预算/清理/删除/撤销）——
+                    // 回放已交 SessionPlayer，这里只保留文件与容量运维。
+                    ColumnLayout {
+                        id: recordingSection
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text {
+                            text: "录像存储"
+                            font.pixelSize: Theme.fontHeading; font.bold: true
+                            color: Theme.textPrimary
+                            Layout.fillWidth: true
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "目录：" + (recordingsRootText !== ""
+                                             ? recordingsRootText : "—")
+                                  + " · 已用 " + recordingsTotalMb.toFixed(1) + " MB"
+                            font.pixelSize: Theme.fontLabel
+                            color: Theme.textSecondary
+                            elide: Text.ElideMiddle
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text {
+                                text: "容量预算"
+                                font.pixelSize: Theme.fontBody
+                                color: Theme.textPrimary
+                                Layout.preferredWidth: Math.round(90 * Theme.screenScale)
+                            }
+                            ThemeField {
+                                Layout.preferredWidth: Math.round(100 * Theme.screenScale)
+                                validator: IntValidator { bottom: 256; top: 8192 }
+                                font.family: Theme.fontFamilyMono
+                                horizontalAlignment: TextInput.AlignHCenter
+                                text: store ? store.videoRecordBudgetMb : 2048
+                                onEditingFinished: {
+                                    if (!store) return
+                                    var v = parseInt(text, 10)
+                                    if (!(v >= 256 && v <= 8192)) {
+                                        text = store.videoRecordBudgetMb
+                                        return
+                                    }
+                                    store.videoRecordBudgetMb = v
+                                }
+                            }
+                            Text {
+                                text: "MB（256~8192）：每次起录前自动清理最旧录像"
+                                font.pixelSize: Theme.fontBody
+                                color: Theme.textSecondary
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            ActionButton {
+                                text: "打开目录"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(96 * Theme.screenScale)
+                                baseColor: Theme.border
+                                pressedColor: Theme.surfacePressed
+                                enabled: recordingsRootText !== ""
+                                onClicked: if (recordingsRootText !== "")
+                                    Qt.openUrlExternally(
+                                        encodeURI("file:///" + recordingsRootText))
+                            }
+                            ActionButton {
+                                text: "按预算清理旧录像"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(140 * Theme.screenScale)
+                                baseColor: Theme.cautionDeep
+                                pressedColor: Theme.cautionDeepPressed
+                                enabled: Boolean(recorder)
+                                onClicked: {
+                                    if (!recorder || !store) return
+                                    var n = recorder.pruneRecordings(
+                                        store.videoRecordBudgetMb * 1024 * 1024)
+                                    recordCleanupNotice = n > 0
+                                        ? "已清理 " + n + " 个旧录像"
+                                        : "未超出预算，无需清理"
+                                    refreshRecordings()
+                                }
+                            }
+                            Text {
+                                visible: recordCleanupNotice !== ""
+                                text: recordCleanupNotice
+                                font.pixelSize: Theme.fontBody
+                                color: Theme.textSecondary
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        // UX-ER-07：删除撤销（回收站保留 7 天，惰性清理）
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: lastDeletedRecording !== ""
+                            spacing: Theme.spaceSM
+                            Text {
+                                text: "已删除 " + lastDeletedRecording
+                                font.pixelSize: Theme.fontBody
+                                color: Theme.textSecondary
+                                Layout.fillWidth: true
+                                elide: Text.ElideMiddle
+                            }
+                            ActionButton {
+                                text: "撤销删除"
+                                implicitHeight: Math.round(28 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(88 * Theme.screenScale)
+                                baseColor: Theme.border
+                                pressedColor: Theme.surfacePressed
+                                enabled: Boolean(recorder)
+                                onClicked: {
+                                    if (!recorder) return
+                                    if (recorder.restoreRecording(lastDeletedRecording)) {
+                                        lastDeletedRecording = ""
+                                        refreshRecordings()
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            visible: recordingModel.count === 0
+                            text: "暂无录像 —— 连接图传后点视频区右上「录制」开始"
+                            font.pixelSize: Theme.fontBody
+                            color: Theme.textSecondary
+                            Layout.fillWidth: true
+                        }
+
+                        Repeater {
+                            model: recordingModel
+                            delegate: RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+                                ColumnLayout {
+                                    spacing: 0
+                                    Layout.fillWidth: true
+                                    Text {
+                                        text: model.name
+                                        font.pixelSize: Theme.fontBody
+                                        font.family: Theme.fontFamilyMono
+                                        color: Theme.textPrimary
+                                        elide: Text.ElideMiddle
+                                        Layout.fillWidth: true
+                                    }
+                                    Text {
+                                        text: model.sizeText + " · " + model.modifiedText
+                                        font.pixelSize: Theme.fontCaption
+                                        color: Theme.textSecondary
+                                    }
+                                }
+                                ActionButton {
+                                    text: "删除"
+                                    implicitHeight: Math.round(28 * Theme.screenScale)
+                                    font.pixelSize: Theme.fontBody
+                                    Layout.preferredWidth: Math.round(64 * Theme.screenScale)
+                                    baseColor: Theme.dangerDeep
+                                    pressedColor: Theme.dangerDeepPressed
+                                    enabled: Boolean(recorder)
+                                    onClicked: {
+                                        if (!recorder) return
+                                        if (recorder.removeRecording(model.name)) {
+                                            lastDeletedRecording = model.name
+                                            refreshRecordings()
                                         }
                                     }
                                 }

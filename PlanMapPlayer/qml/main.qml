@@ -177,7 +177,8 @@ ApplicationWindow {
                     fillMode: Image.PreserveAspectFit
                     smooth: true
                     cache: false
-                    source: (sessionPlayer.frameId > 0 && sessionPlayer.hasVideo)
+                    source: (sessionPlayer.frameId > 0 && sessionPlayer.hasVideo
+                             && sessionPlayer.hasFrame)
                             ? ("image://session/" + sessionPlayer.frameId) : ""
                 }
 
@@ -188,6 +189,15 @@ ApplicationWindow {
                                              : "从左侧选择一次飞行"
                     color: root.textDim
                     font.pixelSize: 15
+                }
+
+                Text {
+                    anchors.centerIn: parent
+                    visible: sessionPlayer.open && sessionPlayer.hasVideo
+                             && sessionPlayer.videoEnded
+                    text: "视频已结束（数据继续回放）"
+                    color: root.textDim
+                    font.pixelSize: 14
                 }
 
                 // 状态条叠加在画面底部：打开失败/播放结束等提示都在这里，
@@ -251,19 +261,29 @@ ApplicationWindow {
                                 text: {
                                     if (index === 11)
                                         return Math.round(sessionPlayer.fps) + " fps"
-                                    if (!veh)
+                                    // 真实状态优先：无效/断档显示“—”，不显示伪零值或旧值
+                                    if (!veh || sessionPlayer.dataStale)
                                         return "—"
                                     switch (index) {
-                                    case 0: return veh.flightMode
-                                    case 1: return veh.armed ? "已解锁" : "未解锁"
-                                    case 2: return Number(veh.roll).toFixed(1) + "°"
-                                    case 3: return Number(veh.pitch).toFixed(1) + "°"
-                                    case 4: return Number(veh.yaw).toFixed(1) + "°"
-                                    case 5: return Number(veh.heading).toFixed(0) + "°"
-                                    case 6: return Number(veh.altitude).toFixed(1) + " m"
-                                    case 7: return Number(veh.groundSpeed).toFixed(1) + " m/s"
-                                    case 8: return Number(veh.lat).toFixed(6)
-                                    case 9: return Number(veh.lon).toFixed(6)
+                                    case 0: return veh.heartbeatValid ? veh.flightMode : "—"
+                                    case 1: return veh.heartbeatValid
+                                                   ? (veh.armed ? "已解锁" : "未解锁") : "—"
+                                    case 2: return veh.attitudeValid
+                                                   ? Number(veh.roll).toFixed(1) + "°" : "—"
+                                    case 3: return veh.attitudeValid
+                                                   ? Number(veh.pitch).toFixed(1) + "°" : "—"
+                                    case 4: return veh.attitudeValid
+                                                   ? Number(veh.yaw).toFixed(1) + "°" : "—"
+                                    case 5: return veh.navigationValid
+                                                   ? Number(veh.heading).toFixed(0) + "°" : "—"
+                                    case 6: return veh.navigationValid
+                                                   ? Number(veh.altitude).toFixed(1) + " m" : "—"
+                                    case 7: return veh.navigationValid
+                                                   ? Number(veh.groundSpeed).toFixed(1) + " m/s" : "—"
+                                    case 8: return veh.positionValid
+                                                   ? Number(veh.lat).toFixed(6) : "—"
+                                    case 9: return veh.positionValid
+                                                   ? Number(veh.lon).toFixed(6) : "—"
                                     case 10: return String(veh.sysid)
                                     default: return "—"
                                     }
@@ -306,7 +326,10 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         from: 0
                         to: Math.max(1, sessionPlayer.durationMs)
-                        onMoved: sessionPlayer.seekMs(value)
+                        // 只松手时提交 seek：拖动过程中每步都重建数据/重开
+                        // 视频会卡死 UI（2026-12-16 优化）
+                        onPressedChanged: if (!pressed && sessionPlayer.open)
+                                             sessionPlayer.seekMs(value)
                     }
 
                     Text {

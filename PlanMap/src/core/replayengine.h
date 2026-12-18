@@ -48,6 +48,13 @@ public:
     QString statusText() const { return m_statusText; }
     qint64 durationMs() const { return m_durationUs / 1000; }
     qint64 positionMs() const { return m_positionUs / 1000; }
+    // 首条报文绝对时间戳（Unix 微秒，来自 tlog 头；未打开/旧测试数据为 0）。
+    // SessionPlayer 用它做视频起点补偿的基准（数据时间轴零点 = 首包时刻，
+    // 不能再拿录制起录墙钟 wallStartUs 代替，否则引入系统性固定偏移）。
+    qint64 firstTimestampUs() const { return m_firstTimestampUs; }
+    // 最近一条成功解析并重放报文的相对时间（微秒）：SessionPlayer 用它
+    // 判断回放时间轴上的遥测断档，避免把旧值/伪零值当真实时读数展示。
+    qint64 lastEmittedTimestampUs() const { return m_lastEmittedTsUs; }
     int packetCount() const { return m_packets.size(); }
     double speed() const { return m_speed; }
     void setSpeed(double speed);
@@ -99,6 +106,8 @@ private:
     bool m_started = false;   // 打开后是否已开始播放（决定首次 play 是否 reset）
     QString m_fileName;
     QString m_statusText;
+    qint64 m_firstTimestampUs = 0; // 首包绝对墙钟（微秒），视频对齐基准
+    qint64 m_lastEmittedTsUs = 0;  // 最近成功重放报文的相对时间
     qint64 m_durationUs = 0;   // 文件内相对首包的时长（微秒）
     qint64 m_positionUs = 0;   // 播放头（文件内相对首包微秒）
     qint64 m_playStartPosUs = 0; // play 起点（seek 后重设）

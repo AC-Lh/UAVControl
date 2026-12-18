@@ -222,6 +222,38 @@ void TestReplayEngine::flightRecorderWritesWallAnchorSidecar()
     QVERIFY(!QFileInfo(recorder.sessionDir()).exists());
 }
 
+void TestReplayEngine::flightRecorderPauseSkipsPackets()
+{
+    FlightRecorder recorder;
+    QVERIFY(recorder.start());
+    QVERIFY(!recorder.paused());
+    const QString sessionName = QFileInfo(recorder.sessionDir()).fileName();
+
+    mavlink_message_t hb{};
+    mavlink_msg_heartbeat_pack(1, 1, &hb, MAV_TYPE_QUADROTOR,
+                               MAV_AUTOPILOT_ARDUPILOTMEGA, 128, 4, 4);
+    recorder.recordMessage(hb);
+    QCOMPARE(recorder.packetCount(), qulonglong(1));
+
+    recorder.pause();
+    QVERIFY(recorder.paused());
+    QCOMPARE(recorder.statusText(), QStringLiteral("已暂停录制"));
+    recorder.recordMessage(hb);
+    QCOMPARE(recorder.packetCount(), qulonglong(1));   // 暂停期间不入盘
+
+    recorder.pause();                                  // 幂等
+    QCOMPARE(recorder.packetCount(), qulonglong(1));
+    recorder.resume();
+    QVERIFY(!recorder.paused());
+    QCOMPARE(recorder.statusText(), QStringLiteral("记录中"));
+    recorder.recordMessage(hb);
+    QCOMPARE(recorder.packetCount(), qulonglong(2));
+
+    recorder.stop();
+    QVERIFY(!recorder.paused());
+    QVERIFY(recorder.removeFlight(sessionName));
+}
+
 void TestReplayEngine::sessionPlayerAdvancesAt25Fps()
 {
     // 造一个会话文件夹（数据 + 无视频）：验证独立播放器的 25 帧节拍
@@ -252,5 +284,94 @@ void TestReplayEngine::sessionPlayerAdvancesAt25Fps()
     player.close();
     QVERIFY(!player.isOpen());
     QVERIFY(player.currentVehicle() == nullptr);
+    QDir(dir).removeRecursively();
+}
+
+void TestReplayEngine::sessionPlayerDetectsDataGap()
+{
+    const QString name = QStringLiteral("_session_player_gap_test");
+    const QString dir = AppPaths::flightsDir() + QLatin1Char('/') + name;
+    QDir().mkpath(dir);
+
+    QByteArray out;
+    mavlink_message_t hb{};
+    mavlink_msg_heartbeat_pack(1, 1, &hb, MAV_TYPE_QUADROTOR,
+                               MAV_AUTOPILOT_ARDUPILOTMEGA, 128, 4, 4);
+    appendRecord(out, 0, hb);
+    // 断档期间地面站自己仍在周期性发心跳：不能被 GCS 报文续命
+    mavlink_message_t gcsHb{};
+    mavlink_msg_heartbeat_pack(255, 190, &gcsHb, MAV_TYPE_GCS,
+                               MAV_AUTOPILOT_INVALID, 0, 0, 0);
+    appendRecord(out, 1500000, gcsHb);
+    mavlink_message_t att{};
+    mavlink_msg_attitude_pack(1, 1, &att, 1000, 0.1f, 0.2f, 0.3f, 0, 0, 0);
+    appendRecord(out, 3000000, att);
+
+    QFile f(dir + QStringLiteral("/data.tlog"));
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write(out);
+    f.close();
+
+    SessionPlayer player;
+    QVERIFY(player.openSession(name));
+    // 定位到两包之间的空白段：距最近重放报文 >1s → dataStale=true
+    player.seekMs(1500);
+    QVERIFY(player.property("dataStale").toBool());
+    // 跳到第二包时刻：新报文到达 → dataStale 复位
+    player.seekMs(3000);
+    QVERIFY(!player.property("dataStale").toBool());
+
+    player.close();
+    QDir(dir).removeRecursively();
+}
+
+void TestReplayEngine::sessionPlayerIgnoresGcsTraffic()
+{
+    // 真实 tlog 是双向录制：含地面站 sysid=255 的命令与心跳。回放必须
+    // 隔离这些报文，否则 GCS 心跳（custom_mode=0/base_mode=0）会把飞控的
+    // GUIDED/已解锁覆盖成 STABILIZE/未解锁，系统号也会 1/255 抖动。
+    const QString name = QStringLiteral("_session_player_gcs_test");
+    const QString dir = AppPaths::flightsDir() + QLatin1Char('/') + name;
+    QDir().mkpath(dir);
+
+    QByteArray out;
+    quint64 us = 0;
+    mavlink_message_t hb{};
+    mavlink_msg_heartbeat_pack(1, 1, &hb, MAV_TYPE_QUADROTOR,
+                               MAV_AUTOPILOT_ARDUPILOTMEGA, 128, 4, 4);
+    appendRecord(out, us, hb);
+    us += 500000;
+    mavlink_message_t gcsHb{};
+    mavlink_msg_heartbeat_pack(255, 190, &gcsHb, MAV_TYPE_GCS,
+                               MAV_AUTOPILOT_INVALID, 0, 0, 0);
+    appendRecord(out, us, gcsHb);
+    us += 500000;
+    mavlink_message_t att{};
+    mavlink_msg_attitude_pack(1, 1, &att, 1000, 0.1f, 0.2f, 0.3f, 0, 0, 0);
+    appendRecord(out, us, att);
+    us += 500000;
+    mavlink_message_t cmd{};
+    mavlink_msg_command_long_pack(255, 190, &cmd, 1, 1,
+                                  MAV_CMD_COMPONENT_ARM_DISARM, 0,
+                                  0, 0, 0, 0, 0, 0, 0);
+    appendRecord(out, us, cmd);
+
+    QFile f(dir + QStringLiteral("/data.tlog"));
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write(out);
+    f.close();
+
+    SessionPlayer player;
+    QVERIFY(player.openSession(name));
+    QCOMPARE(player.durationMs(), 1500);
+    player.seekMs(1500);
+
+    QObject *v = player.currentVehicle();
+    QVERIFY(v != nullptr);
+    QCOMPARE(v->property("sysid").toInt(), 1);
+    QVERIFY(v->property("armed").toBool());
+    QCOMPARE(v->property("flightMode").toString(), QStringLiteral("GUIDED"));
+
+    player.close();
     QDir(dir).removeRecursively();
 }

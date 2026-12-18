@@ -264,6 +264,7 @@ void VideoRecorder::onTsPacket(const QByteArray &packet)
         m_directMode = true;
         m_waitingKey = false;
         m_wallStartUs = wallNowUs();   // 首个视频数据 = 录像内容时间零
+        writeMetaFile();               // 立即落起始锚点：异常终止后仍可做时间对齐
         setStatus(QStringLiteral("录制中"));
         emit stateChanged();
     }
@@ -404,6 +405,7 @@ void VideoRecorder::onFrame(StreamCodec codec, const QByteArray &annexb,
         }
         m_baseTimestamp = timestamp;
         m_wallStartUs = wallNowUs();   // 首个关键帧 = 录像内容时间零
+        writeMetaFile();               // 立即落起始锚点：异常终止后仍可做时间对齐
         setStatus(QStringLiteral("录制中"));
         emit stateChanged();
     }

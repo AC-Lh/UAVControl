@@ -55,7 +55,7 @@ void TestMapQml::flightControlUiContractIsPresent()
         QStringLiteral(":/qml/components/ControlPanel.qml"));
     QVERIFY2(!control.isEmpty(), "ControlPanel.qml must be available to the test");
     QVERIFY(source.contains(QStringLiteral("flightControl")));
-    const QString alarmJs = qmlSource(QStringLiteral(":/qml/components/AlarmModel.js"));
+    const QString alarmJs = qmlSource(QStringLiteral(":/qml/scripts/AlarmModel.js"));
     QVERIFY2(!alarmJs.isEmpty(), "AlarmModel.js must be embedded");
     QVERIFY(source.contains(QStringLiteral("function requestControl(action, mode)")));
     QVERIFY(source.contains(QStringLiteral("if (!controlActionEnabled(action))")));
@@ -185,11 +185,16 @@ void TestMapQml::telemetryDataBindingsContractIsPresent()
     // 直绑 radioRxErrors（累计计数），rssi 经 rssiPercent 归一（0~254），
     // 未报 "—" 不冒充
     QVERIFY(source.contains(QStringLiteral("v.radioStatusValid || v.radioRssi < 0")));
-    QVERIFY(source.contains(QStringLiteral("root.vehicle.radioRxErrors")));
+    // 通讯射频卡/链路页随 B2 迁入 views/（2026-12-16）：接线锚点跟着走
+    const QString rxLinkPageSrc = qmlSource(QStringLiteral(":/qml/views/LinkPage.qml"));
+    QVERIFY2(!rxLinkPageSrc.isEmpty(), "LinkPage.qml must be available to the test");
+    QVERIFY(rxLinkPageSrc.contains(QStringLiteral("vehicle.radioRxErrors")));
 
     // 传感器健康与 EKF（SYS_STATUS / EKF_STATUS_REPORT）
-    QVERIFY(source.contains(QStringLiteral("root.vehicle.sysStatusValid")));
-    QVERIFY(source.contains(QStringLiteral("model: root.vehicle ? root.vehicle.sensorHealth : []")));
+    const QString healthDetailSrc = qmlSource(QStringLiteral(":/qml/views/DetailPage.qml"));
+    QVERIFY2(!healthDetailSrc.isEmpty(), "DetailPage.qml must be available to the test");
+    QVERIFY(healthDetailSrc.contains(QStringLiteral("vehicle.sysStatusValid")));
+    QVERIFY(healthDetailSrc.contains(QStringLiteral("model: vehicle ? vehicle.sensorHealth : []")));
     // EKF 消费点随飞控核心卡迁设置页「飞控信息」（2026-11-13）：
     // 主界面不再直接读 ekfStatusValid，由设置页经 currentVehicle 注入读取
     QVERIFY(qmlSource(QStringLiteral(":/qml/components/SettingsPage.qml"))
@@ -430,7 +435,10 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     // 详情三卡直挂 StackLayout 直览（2026-11-18 去滚动改版）：页面级
     // 滚动容器退役，网格吃满视口、行 stretchRows 均布撑高；第三行
     // controlFlick 保留兜底滚动条（极端窄窗），非详情面板。
-    QVERIFY(source.contains(QStringLiteral("id: detailCol")));
+    // 详情页随 B2 迁入 views/DetailPage.qml（2026-12-16）：结构锚点跟着走
+    const QString detailPageSrc = qmlSource(QStringLiteral(":/qml/views/DetailPage.qml"));
+    QVERIFY2(!detailPageSrc.isEmpty(), "DetailPage.qml must be available to the test");
+    QVERIFY(detailPageSrc.contains(QStringLiteral("id: detailCol")));
     QVERIFY(source.contains(QStringLiteral("Layout.fillHeight: true")));
     QVERIFY2(!source.contains(QStringLiteral("id: detailFlick")),
              "detail page flickable must stay retired (no-scroll since 2026-11-18)");
@@ -445,27 +453,27 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     // 三卡=导航坐标/传感器健康/通讯射频；机队节已删。
     // 高卡契约（"该框的就要框"）：三卡均 dividers 行分隔线 + stretchRows
     // 均布撑高 + Layout.fillHeight。
-    QVERIFY(source.contains(
+    QVERIFY(detailPageSrc.contains(
         QStringLiteral("columns: detailCol.width >= 492 ? 3 : detailCol.width >= 336 ? 2 : 1")));
-    QVERIFY(source.contains(QStringLiteral("title: \"导航坐标\"")));
+    QVERIFY(detailPageSrc.contains(QStringLiteral("title: \"导航坐标\"")));
     QVERIFY2(!source.contains(QStringLiteral("title: \"动力电池\"")),
              "battery card must stay merged into the video-side battery block (2026-11-10)");
     // 飞控核心卡已迁设置页「飞控信息」（2026-11-13）：主界面防复活
     QVERIFY2(!source.contains(QStringLiteral("title: \"飞控核心\"")),
              "fc-core card must stay moved into settings (2026-11-13)");
-    QVERIFY(source.contains(QStringLiteral("title: \"传感器健康\"")));
-    QVERIFY(source.contains(QStringLiteral("title: \"通讯射频\"")));
+    QVERIFY(detailPageSrc.contains(QStringLiteral("title: \"传感器健康\"")));
+    QVERIFY(detailPageSrc.contains(QStringLiteral("title: \"通讯射频\"")));
     QVERIFY2(!source.contains(QStringLiteral("title: \"机队\"")),
              "fleet section must stay retired (2026-10-20 design)");
-    QVERIFY(source.count(QStringLiteral("stretchRows: true")) == 3);
+    QVERIFY(detailPageSrc.count(QStringLiteral("stretchRows: true")) == 3);
     // dividers 共 3 处 = 详情三卡（仪表行 ATT/WIND 文本卡已退役，
     // 2026-10-21 纯图形行）
-    QVERIFY(source.count(QStringLiteral("dividers: true")) == 3);
+    QVERIFY(detailPageSrc.count(QStringLiteral("dividers: true")) == 3);
     // 大屏行距封顶（2026-11-05 impeccable layout）：stretchRows 的
     // Layout.fillHeight 无上限时，高度富余会把 7 行摊到 50-70px（密度与
     // 数据内容失配、扫读变慢）。DetailSection 引入 maxRowHeight，详情三卡
     // 统一封顶 40（1080P 实际行高约 24，不触发；只在大窗口兜底）。
-    QVERIFY(source.count(QStringLiteral("maxRowHeight: 40")) == 3);
+    QVERIFY(detailPageSrc.count(QStringLiteral("maxRowHeight: 40")) == 3);
     const QString detailSec = qmlSource(
         QStringLiteral(":/qml/components/DetailSection.qml"));
     QVERIFY2(!detailSec.isEmpty(), "DetailSection.qml must be available to the test");
@@ -663,7 +671,10 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("readonly property bool touchMode:")));
     QVERIFY(source.contains(QStringLiteral("touchMode ? 44 : 22")));
     QVERIFY(source.contains(QStringLiteral("touchMode ? 44 : 20")));
-    QVERIFY(source.count(QStringLiteral("root.touchMode ? 88 :")) >= 1);
+    // 曲线页工具行按钮随 B2 迁入 views/ChartPage.qml（2026-12-16）：
+    // 88px 宽档（清空/导出）在组件内为 touchMode 快照
+    QVERIFY(qmlSource(QStringLiteral(":/qml/views/ChartPage.qml"))
+            .count(QStringLiteral("touchMode ? 88 :")) >= 1);
     // 工具列缩放（2026-12-14：地图工具列随 MapStage 迁出，touchMode/uiScale 为组件快照）
     QVERIFY(qmlSource(QStringLiteral(":/qml/components/MapStage.qml"))
             .contains(QStringLiteral("toolScale: touchMode ? Math.max(1.375, uiScale) : uiScale")));
@@ -680,6 +691,12 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
         qmlSource(QStringLiteral(":/qml/components/OfflinePackDialog.qml"));
     QVERIFY2(!offlineDlg.isEmpty(), "OfflinePackDialog.qml must be available to the test");
     QVERIFY(offlineDlg.contains(QStringLiteral("tileDownloader.clearTileCache()")));
+    // U10（2026-12-15）：离线包只覆盖高德（TileDownloader 硬编码 autonavi）——
+    // 对话框与设置页图源处都要说清楚，否则切到 Google/Bing 断网空白无从判断
+    QVERIFY(offlineDlg.contains(QStringLiteral("text: \"高德路网\"")));
+    QVERIFY(offlineDlg.contains(QStringLiteral("text: \"高德卫星\"")));
+    QVERIFY(offlineDlg.contains(QStringLiteral("host.mapProvider !== \"gaode\"")));
+    QVERIFY(offlineDlg.contains(QStringLiteral("离线包只预下载高德")));
     // 切图源必须整屏刷新（2026-11-10 修复）：重试经 retrying 参与 source
     // 声明绑定，任何命令式 img.source 赋值都会永久打断绑定 —— 某图源整屏
     // 失败后切回别的源会不再跟随 tileUrl（地图空白、失败角标停在旧值）
@@ -691,7 +708,7 @@ void TestMapQml::detailPaneLayoutContractIsPresent()
     // MAVLink 链路丢失、姿态失效超时；文案统一走 alarmLine 模板（EM-03）。
     // CQ-2：条件/顺序/级别已迁入 AlarmModel.js，源码断言跟着数据走；
     // 行为由 alarmModelRuntimeProbe 真实例化验证。
-    const QString alarmJs = qmlSource(QStringLiteral(":/qml/components/AlarmModel.js"));
+    const QString alarmJs = qmlSource(QStringLiteral(":/qml/scripts/AlarmModel.js"));
     QVERIFY2(!alarmJs.isEmpty(), "AlarmModel.js must be embedded");
     QVERIFY(source.contains(QStringLiteral("AlarmModel.build(")));
     QVERIFY(alarmJs.contains(QStringLiteral("object: \"电池\"")));
@@ -756,8 +773,11 @@ void TestMapQml::visualizationShortTermContractsPresent()
     QVERIFY(settingsWin.contains(QStringLiteral("checked: root.chartWindowSec === modelData.sec")));
     QVERIFY(settingsWin.contains(QStringLiteral("applyChartWindowSec(modelData.sec)")));
     QVERIFY(source.contains(QStringLiteral("property var chartWindowedSamples")));
-    // 曲线图 samples 必须绑定窗口切片（实例侧至少两处：姿态曲线 + 位置曲线）
-    QVERIFY(source.count(QStringLiteral("samples: root.chartWindowedSamples")) >= 2);
+    // 曲线图 samples 必须绑定窗口切片（实例侧至少两处；曲线页随 B2
+    // 迁入 views/ChartPage.qml，四图实例在组件内）
+    const QString s1ChartPageSrc = qmlSource(QStringLiteral(":/qml/views/ChartPage.qml"));
+    QVERIFY2(!s1ChartPageSrc.isEmpty(), "ChartPage.qml must be available to the test");
+    QVERIFY(s1ChartPageSrc.count(QStringLiteral("samples: chartWindowedSamples")) >= 2);
 
     // ---- S2：压降速率（root 属性 + 徽章接线 + 徽章告警态）----
     QVERIFY(source.contains(QStringLiteral("batteryDrainRate")));
@@ -859,8 +879,11 @@ void TestMapQml::visualizationMidTermContractsPresent()
     QVERIFY(source.contains(QStringLiteral("t: Date.now()")));
 
     // ---- M5：链路质量第三图（RSSI/远端 + 采样字段）----
-    QVERIFY(source.contains(QStringLiteral("id: linkChart")));
-    QVERIFY(source.contains(QStringLiteral("windowLabel: \"链路 RSSI\"")));
+    // 第三图实例随 B2 迁入 views/ChartPage.qml（2026-12-16）
+    const QString m5ChartPageSrc = qmlSource(QStringLiteral(":/qml/views/ChartPage.qml"));
+    QVERIFY2(!m5ChartPageSrc.isEmpty(), "ChartPage.qml must be available to the test");
+    QVERIFY(m5ChartPageSrc.contains(QStringLiteral("id: linkChart")));
+    QVERIFY(m5ChartPageSrc.contains(QStringLiteral("windowLabel: \"链路 RSSI\"")));
     QVERIFY(source.contains(
         QStringLiteral("rssi:    v && v.radioStatusValid && v.radioRssi >= 0 ? v.radioRssi : null")));
     // 远端 RSSI 哨兵 -1 → null（不画 0% 假象）
@@ -918,10 +941,13 @@ void TestMapQml::visualizationDashboardContractsPresent()
     QVERIFY2(!source.contains(QStringLiteral("model: droneModel")),
              "droneModel fleet list must stay removed (single-uav)");
     // 电池对比条 2026-11-10 随电池卡删除迁入动力页（≥2 电池才显示，单电池
-    // 无比较语义；显示偏好 AND 门控——两条件缺一不可）
+    // 无比较语义；显示偏好 AND 门控——两条件缺一不可）；
+    // 动力页随 B2 迁入 views/PowerPage.qml（2026-12-16），锚点跟着走
+    const QString powerPageSrc = qmlSource(QStringLiteral(":/qml/views/PowerPage.qml"));
+    QVERIFY2(!powerPageSrc.isEmpty(), "PowerPage.qml must be available to the test");
     QVERIFY(source.contains(QStringLiteral("function batteryBars()")));
-    QVERIFY(source.contains(QStringLiteral("series: root.batteryBars()")));
-    QVERIFY(source.contains(QStringLiteral("batteries.length >= 2")));
+    QVERIFY(powerPageSrc.contains(QStringLiteral("series: batteryBars()")));
+    QVERIFY(powerPageSrc.contains(QStringLiteral("batteries.length >= 2")));
     // EKF 位定义单一真相：main.qml 定义并注入设置页（飞控信息分类消费）
     QVERIFY(source.contains(QStringLiteral("property var ekfCellDefs")));
     QVERIFY(source.contains(QStringLiteral("ekfCells: root.ekfCellDefs")));
@@ -950,9 +976,13 @@ void TestMapQml::visualizationDashboardContractsPresent()
     const QString settingsChartCfg = qmlSource(
         QStringLiteral(":/qml/components/SettingsPage.qml"));
     QVERIFY2(!settingsChartCfg.isEmpty(), "SettingsPage.qml must be available");
-    QVERIFY(source.contains(QStringLiteral("import Qt.labs.settings 1.0")));
+    // Settings 对象随 B1 迁入 stores/Store.qml（2026-12-16）
+    const QString storeD2Src = qmlSource(QStringLiteral(":/qml/stores/Store.qml"));
+    QVERIFY2(!storeD2Src.isEmpty(), "Store.qml must be available to the test");
+    QVERIFY(storeD2Src.contains(QStringLiteral("import Qt.labs.settings 1.0")));
     QVERIFY(source.contains(QStringLiteral("id: appSettings")));
-    QVERIFY(source.contains(QStringLiteral("property string chartFieldConfig")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property string chartFieldConfig")));
     QVERIFY(source.contains(QStringLiteral("function applySavedChartConfig()")));
     QVERIFY(source.contains(QStringLiteral("function saveChartConfig()")));
     // 写入口归 main.qml（单一真相 + 持久化），设置页只发请求
@@ -967,9 +997,10 @@ void TestMapQml::visualizationDashboardContractsPresent()
     QVERIFY(source.contains(QStringLiteral("function resetChartFields(group)")));
     QVERIFY(settingsChartCfg.contains(QStringLiteral("root.resetChartFields(chartGroupWrap.groupKey)")));
     QVERIFY(source.contains(QStringLiteral("resetChartFields: root.resetChartFields")));
-    // UX-MI-06：曲线事件线与消息时间轴同源
+    // UX-MI-06：曲线事件线与消息时间轴同源（接线随 B2 迁入 ChartPage）
     QVERIFY(source.contains(QStringLiteral("function chartEvents()")));
-    QVERIFY(source.contains(QStringLiteral("events: root.chartEvents()")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/views/ChartPage.qml"))
+            .contains(QStringLiteral("events: chartEvents()")));
     const QString chartSrc = qmlSource(QStringLiteral(":/qml/components/TelemetryChart.qml"));
     QVERIFY2(!chartSrc.isEmpty(), "TelemetryChart.qml must be available");
     QVERIFY(chartSrc.contains(QStringLiteral("property var events:")));
@@ -980,6 +1011,16 @@ void TestMapQml::visualizationDashboardContractsPresent()
     QVERIFY(source.contains(QStringLiteral("function missionSummaryRows()")));
     QVERIFY(source.contains(QStringLiteral("function exportMissionSummary()")));
     QVERIFY(source.contains(QStringLiteral("chartExporter.exportCsv(")));
+    // U6（2026-12-15）：小结卡补"回放本次/本次曲线"——复盘路径不再断在小结卡
+    QVERIFY(qmlSource(QStringLiteral(":/qml/components/MissionSummaryPopup.qml"))
+            .contains(QStringLiteral("host.openFlightReplayLatest()")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/components/MissionSummaryPopup.qml"))
+            .contains(QStringLiteral("host.openChartThisSession()")));
+    QVERIFY(source.contains(QStringLiteral("function openFlightReplayLatest()")));
+    QVERIFY(source.contains(QStringLiteral("function openFlightReplayPage()")));
+    QVERIFY(source.contains(QStringLiteral("function openChartThisSession()")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/components/SettingsPage.qml"))
+            .contains(QStringLiteral("function openFlightReplayLatest()")));
     // 旧配置弹窗已删（防复活）
     QVERIFY2(!source.contains(QStringLiteral("id: chartFieldConfigPopup")),
              "chart field config popup must stay moved into settings (2026-11-13)");
@@ -1054,7 +1095,7 @@ void TestMapQml::duplicateDesignGuardsContract()
     const QString settingsFmt = qmlSource(
         QStringLiteral(":/qml/components/SettingsPage.qml"));
     QVERIFY2(!settingsFmt.isEmpty(), "SettingsPage.qml must be available");
-    QVERIFY(settingsFmt.contains(QStringLiteral("import \"TimeFmt.js\" as TimeFmt")));
+    QVERIFY(settingsFmt.contains(QStringLiteral("import \"../scripts/TimeFmt.js\" as TimeFmt")));
     QVERIFY(settingsFmt.contains(
         QStringLiteral("TimeFmt.hms(currentVehicle.flightTimeSeconds)")));
     QVERIFY2(!source.contains(QStringLiteral("function fmtHms")),
@@ -1065,7 +1106,7 @@ void TestMapQml::duplicateDesignGuardsContract()
              "DashboardPage.qml must stay retired (file removed)");
 
     // TimeFmt.js 必须打进 qrc（qrc 内 import 依赖打包，漏登记加载即失败）
-    QVERIFY2(!qmlSource(QStringLiteral(":/qml/components/TimeFmt.js")).isEmpty(),
+    QVERIFY2(!qmlSource(QStringLiteral(":/qml/scripts/TimeFmt.js")).isEmpty(),
              "TimeFmt.js must be packaged into qrc");
 }
 
@@ -1110,7 +1151,7 @@ void TestMapQml::videoStreamContractIsPresent()
     QVERIFY2(!settingsVideo.isEmpty(), "SettingsPage.qml must be available");
     // 地址校验/{host} 规则单一真相在 VideoSource.js（2026-12-03 重构）
     const QString videoSourceJs = qmlSource(
-        QStringLiteral(":/qml/components/VideoSource.js"));
+        QStringLiteral(":/qml/scripts/VideoSource.js"));
     QVERIFY2(!videoSourceJs.isEmpty(), "VideoSource.js must be embedded");
     QVERIFY(videoSourceJs.contains(
         QStringLiteral("地址需以 rtsp://、srt:// 或 udp:// 开头")));
@@ -1131,8 +1172,11 @@ void TestMapQml::videoStreamContractIsPresent()
             .contains(QStringLiteral("third_party/ffmpeg")));
 
     // ---- 配置持久化 + 一键重连：上次地址/传输模式存 appSettings ----
-    QVERIFY(source.contains(QStringLiteral("property string videoLastUrl")));
-    QVERIFY(source.contains(
+    //（appSettings 已拆入 stores/Store.qml，2026-12-16 B1；声明锚点跟着走）
+    const QString storeSrc = qmlSource(QStringLiteral(":/qml/stores/Store.qml"));
+    QVERIFY2(!storeSrc.isEmpty(), "Store.qml must be available to the test");
+    QVERIFY(storeSrc.contains(QStringLiteral("property string videoLastUrl")));
+    QVERIFY(storeSrc.contains(
         QStringLiteral("property string videoLastTransport")));
     QVERIFY(source.contains(
         QStringLiteral("videoStream.transport = appSettings.videoLastTransport")));
@@ -1160,8 +1204,11 @@ void TestMapQml::videoStreamContractIsPresent()
     QVERIFY2(!settings.isEmpty(), "SettingsPage.qml must be available");
     QVERIFY(settings.contains(QStringLiteral("property var recorder: null")));
     QVERIFY(settings.contains(QStringLiteral("property var playback: null")));
-    QVERIFY(settings.contains(QStringLiteral("key: \"replay\"")));
-    QVERIFY(settings.contains(QStringLiteral("image://playback/")));
+    // 2026-12-15：分类 key 已由 "replay" 更名为 "flight"（name 飞行回放）
+    QVERIFY(settings.contains(QStringLiteral("key: \"flight\"")));
+    // 2026-12-15：完整回放改由 SessionPlayer 承担，图像源为 image://session/
+    //（原 image://playback/ 随同步回放死代码一并删除）。
+    QVERIFY(settings.contains(QStringLiteral("image://session/")));
     QVERIFY(settings.contains(QStringLiteral("id: recordingModel")));
     QVERIFY(settings.contains(QStringLiteral("recorder.listRecordings()")));
     QVERIFY(settings.contains(QStringLiteral("recorder.removeRecording(")));
@@ -1172,6 +1219,11 @@ void TestMapQml::videoStreamContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("recorder: videoStream.recorder")));
     QVERIFY(source.contains(QStringLiteral("readonly property var playbackController: playback")));
     QVERIFY(source.contains(QStringLiteral("playback: root.playbackController")));
+    // U2（2026-12-15）：同步回放死代码已删（回放统一走 SessionPlayer），
+    // 主界面门禁加回放互锁——回放报文不得据此点亮控制按钮。
+    QVERIFY(!settings.contains(QStringLiteral("startSyncedPlayback")));
+    QVERIFY(!settings.contains(QStringLiteral("findMatchingRecording")));
+    QVERIFY(source.count(QStringLiteral("回放中，控制不可用")) >= 2);
 }
 
 // 视频悬浮契约（2026-10-16 用户需求）：视频既停靠右栏、又可拖到地图上方
@@ -1360,18 +1412,24 @@ void TestMapQml::settingsPageContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("store: appSettings")));
     QVERIFY(source.contains(QStringLiteral("onBackRequested: settingsPage.visible = false")));
 
-    // ---- 持久化键（main.qml Settings 对象与设置页共用）----
-    QVERIFY(source.contains(QStringLiteral("property int touchModeOverride: -1")));
-    QVERIFY(source.contains(QStringLiteral("property bool mapSatellite: false")));
-    QVERIFY(source.contains(QStringLiteral("property bool rememberMapView: true")));
+    // ---- 持久化键（stores/Store.qml 与设置页共用，2026-12-16 B1 迁入）----
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property int touchModeOverride: -1")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property bool mapSatellite: false")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property bool rememberMapView: true")));
     // mavlinkUdpPortsJson 已随恒单机化删除（2026-11-12）：UDP 端口集
     // 由 main.cpp 启动建好常驻，设置页不再增删 UDP 链路
     QVERIFY2(!source.contains(QStringLiteral("mavlinkUdpPortsJson")),
              "mavlinkUdpPortsJson must stay removed (single-uav)");
     // 串口链路持久化键（2026-10-22）：传输方式/端口名/波特率
-    QVERIFY(source.contains(QStringLiteral("property string mavlinkTransport: \"udp\"")));
-    QVERIFY(source.contains(QStringLiteral("property string mavlinkSerialName: \"\"")));
-    QVERIFY(source.contains(QStringLiteral("property int mavlinkBaud: 57600")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property string mavlinkTransport: \"udp\"")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property string mavlinkSerialName: \"\"")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property int mavlinkBaud: 57600")));
     QVERIFY(page.contains(QStringLiteral("store.themeMode")));
     QVERIFY(page.contains(QStringLiteral("store.touchModeOverride")));
     QVERIFY(page.contains(QStringLiteral("store.rememberMapView")));
@@ -1380,8 +1438,12 @@ void TestMapQml::settingsPageContractIsPresent()
     // 视频设置与视频对话框共用同一组键（单一真相，不允许第二出口）
     QVERIFY(page.contains(QStringLiteral("store.videoLastUrl")));
     QVERIFY(page.contains(QStringLiteral("store.videoLastTransport")));
-    // 图传预设：数据/落盘归 main.qml（单一真相），设置页只做管理 UI
-    QVERIFY(source.contains(QStringLiteral("property string videoPresetsJson")));
+    // 图传预设：数据/落盘归 appSettings（stores/Store.qml 单一真相），
+    // 设置页只做管理 UI（声明随 B1 迁移改读 Store.qml）
+    const QString presetStoreSrc = qmlSource(
+        QStringLiteral(":/qml/stores/Store.qml"));
+    QVERIFY2(!presetStoreSrc.isEmpty(), "Store.qml must be available to the test");
+    QVERIFY(presetStoreSrc.contains(QStringLiteral("property string videoPresetsJson")));
     QVERIFY(source.contains(QStringLiteral("videoPresetDefaults")));
     QVERIFY(source.contains(QStringLiteral("function videoPresets()")));
     QVERIFY(source.contains(QStringLiteral("function saveVideoPresets(list)")));
@@ -1468,13 +1530,16 @@ void TestMapQml::settingsPageContractIsPresent()
     // showFleetSection 已退役——2026-10-20 设计图详情定稿；
     // showEkfMatrix 已退役——2026-11-13 飞控核心卡迁设置页「飞控信息」，
     // EKF 矩阵随迁并恒显示，详情页不再有该模块可关）----
-    QVERIFY(source.contains(QStringLiteral("property bool showBatteryBars: true")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property bool showBatteryBars: true")));
     QVERIFY(page.contains(QStringLiteral("showBatteryBars")));
     // 偏好与既有门控 AND（不是替换）：电池条保 ≥2 电池门控
-    QVERIFY(source.contains(
-        QStringLiteral("visible: appSettings.showBatteryBars")));
     QVERIFY2(!source.contains(QStringLiteral("property bool showEkfMatrix")),
              "EKF matrix display pref must stay retired (moved to settings)");
+    // 电池条可见性接线随 B2 迁入 views/PowerPage.qml（2026-12-16）
+    const QString b2PowerSrc = qmlSource(QStringLiteral(":/qml/views/PowerPage.qml"));
+    QVERIFY2(!b2PowerSrc.isEmpty(), "PowerPage.qml must be available to the test");
+    QVERIFY(b2PowerSrc.contains(QStringLiteral("visible: showBatteryBars")));
     QVERIFY2(!page.contains(QStringLiteral("showEkfMatrix")),
              "settings page must not expose retired EKF matrix pref");
     QVERIFY2(!source.contains(QStringLiteral("property bool showFleetSection")),
@@ -1636,6 +1701,33 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "    objectName: \"systemTheme\"\n"
         "    property bool appUsesDarkTheme: false\n"   // 跟随系统档 → 应切浅色
         "  }\n"
+        // 2026-12-15：SessionPlayer 于 2026-12-14 接管完整回放，设置页
+        // 播放器界面直接消费 context property——探针必须补同名 stub，
+        // 否则加载报 ReferenceError（与 recorder/playback 同一约定）。
+        "  property QtObject sessionPlayer: QtObject {\n"
+        "    objectName: \"sessionPlayer\"\n"
+        "    property bool open: false\n"
+        "    property string sessionName: \"\"\n"
+        "    property bool hasVideo: false\n"
+        "    property bool hasFrame: false\n"
+        "    property bool dataStale: false\n"
+        "    property bool videoEnded: false\n"
+        "    property int frameId: 0\n"
+        "    property string statusText: \"\"\n"
+        "    property var currentVehicle: null\n"
+        "    property real fps: 0\n"
+        "    property bool playing: false\n"
+        "    property double positionMs: 0\n"
+        "    property double durationMs: 0\n"
+        "    property real speed: 1\n"
+        // SettingsPage 的进度条用 Connections onPositionChanged 绑定，
+        // 信号名必须显式声明（positionMs 自带的是 positionMsChanged）
+        "    signal positionChanged()\n"
+        "    property var togglePlayPause: function() { }\n"
+        "    property var seekMs: function(v) { }\n"
+        "    property var close: function() { }\n"
+        "    property var openSession: function(n) { return false }\n"
+        "  }\n"
         "}\n";
 
     QQmlComponent stubComponent(&engine);
@@ -1650,7 +1742,8 @@ void TestMapQml::settingsPageLoadsAndApplies()
         QStringLiteral("appSettings"),   QStringLiteral("tileDownloader"),
         QStringLiteral("videoStream"),   QStringLiteral("linkManager"),
         QStringLiteral("compassCal"),    QStringLiteral("missionFile"),
-        QStringLiteral("parameterControl"), QStringLiteral("systemTheme")
+        QStringLiteral("parameterControl"), QStringLiteral("systemTheme"),
+        QStringLiteral("sessionPlayer")
     };
     for (const QString &name : stubNames) {
         QObject *stub = stubs->findChild<QObject *>(name);
@@ -1675,6 +1768,8 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "  property bool themeAfterFrappe: false\n"
         "  property int pageCacheSizeMb: 0\n"
         "  property bool pageOpened: false\n"
+        "  property bool searchControlFound: false\n"
+        "  property bool searchNothingFound: false\n"
         "  SettingsPage {\n"
         "    id: page\n"
         "    store: appSettings\n"
@@ -1704,6 +1799,11 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "        (Theme.paletteIndex === 2 && Theme.isDark === true\n"
         "         && appSettings.themeMode === 2)\n"
         "    page.setMapSourceRequested(\"bing_sat\")\n"
+        "    // U8：控件级搜索——分类元数据没命中时按控件文案定位\n"
+        "    page.searchCategories(\"数据字号\")\n"
+        "    probe.searchControlFound = page.settingsSearchFound\n"
+        "    page.searchCategories(\"不可能存在的选项zz\")\n"
+        "    probe.searchNothingFound = !page.settingsSearchFound\n"
         "  }\n"
         "}\n";
 
@@ -1741,7 +1841,13 @@ void TestMapQml::settingsPageLoadsAndApplies()
     QVERIFY2(obj->property("satelliteSignalPayload").toString()
                  == QStringLiteral("bing_sat"),
              "mapSource payload must be delivered");
-    // 4. 全程零 QML 警告（绑定错误/未定义引用都会在这里现形）
+    // 4. U8（2026-12-15）：控件级搜索——"数据字号"不在分类元数据里，
+    //    只能靠扫控件文案命中；不存在的词必须如实报"无匹配"
+    QVERIFY2(obj->property("searchControlFound").toBool(),
+             "control-level search must find 数据字号 inside 通用");
+    QVERIFY2(obj->property("searchNothingFound").toBool(),
+             "unknown query must report no match");
+    // 5. 全程零 QML 警告（绑定错误/未定义引用都会在这里现形）
     QVERIFY2(errors.isEmpty(),
              qPrintable(QStringLiteral("SettingsPage probe must load without "
                                       "binding warnings:\n%1").arg(errors.join(
@@ -1861,7 +1967,7 @@ void TestMapQml::alarmModelRuntimeProbe()
         QtObject {
             function build(ctx) { return AlarmModel.build(ctx) }
         }
-    )"), QUrl(QStringLiteral("qrc:/qml/components/__alarm_probe.qml")));
+    )"), QUrl(QStringLiteral("qrc:/qml/scripts/__alarm_probe.qml")));
     QVERIFY2(!probe.isError(), qPrintable(probe.errorString()));
     QScopedPointer<QObject> obj(probe.create());
     QVERIFY2(obj, "AlarmModel probe must instantiate");
@@ -2027,7 +2133,8 @@ void TestMapQml::alarmFeedbackContractIsPresent()
     // ---- UX-EM-04：可配声音提示 ----
     // C++ 侧 AlertSound（src/core/alertsound.*）由编译期保证；这里守护
     // QML 侧唯一入口与设置项接线。
-    QVERIFY(mainSrc.contains(QStringLiteral("property int soundAlerts: 1")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property int soundAlerts: 1")));
     QVERIFY(mainSrc.contains(QStringLiteral("function noteAlarmSound(text, level)")));
     QVERIFY(mainSrc.contains(QStringLiteral("appSettings.soundAlerts")));
     QVERIFY(mainSrc.contains(QStringLiteral("30000")));
@@ -2053,7 +2160,7 @@ void TestMapQml::p1SafetyPresentationContractIsPresent()
 {
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
     QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
-    const QString alarmJs = qmlSource(QStringLiteral(":/qml/components/AlarmModel.js"));
+    const QString alarmJs = qmlSource(QStringLiteral(":/qml/scripts/AlarmModel.js"));
     QVERIFY2(!alarmJs.isEmpty(), "AlarmModel.js must be embedded");
     // 顶栏告警胶囊与豁免带随 S-43 迁入 TopBar（主界面只保留全屏安全条）
     const QString topBarSrc = qmlSource(QStringLiteral(":/qml/components/TopBar.qml"));
@@ -2087,6 +2194,16 @@ void TestMapQml::p1SafetyPresentationContractIsPresent()
     QVERIFY(topBarSrc.contains(QStringLiteral("function syncAlarmBarCaptionExclude()")));
     QVERIFY(topBarSrc.contains(
         QStringLiteral("framelessHelper.setCaptionExcludeRight(")));
+    // U7（2026-12-15）：tlog 记录状态在主界面可见（只读角标，失败档告警色）
+    QVERIFY(topBarSrc.contains(QStringLiteral("id: recChip")));
+    QVERIFY(topBarSrc.contains(QStringLiteral("readonly property var recorder:")));
+    QVERIFY(topBarSrc.contains(QStringLiteral("dataRecordStatus.indexOf(\"无法\") === 0")));
+    QVERIFY(topBarSrc.contains(QStringLiteral("function recChipLabel()")));
+    QVERIFY(topBarSrc.contains(QStringLiteral("root.dataRecordRequested()")));
+    // 角标宽度/显隐必须参与右端豁免带重算（HTCAPTION 纯几何判定）
+    QVERIFY(topBarSrc.contains(QStringLiteral("if (recChip.visible)")));
+    QVERIFY(source.contains(QStringLiteral(
+        "onDataRecordRequested: root.openFlightReplayPage()")));
     // 告警条大字（2026-12-14：地图块拆出后，此档字号可能落在主文件/顶栏/地图/安全条）
     QVERIFY(source.contains(QStringLiteral("font.pixelSize: Theme.fontEmphasis"))
             || topBarSrc.contains(QStringLiteral("font.pixelSize: Theme.fontEmphasis"))
@@ -2208,8 +2325,11 @@ void TestMapQml::p2UxPolishContractIsPresent()
     QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
 
     // ---- 曲线页工具行（2026-11-13 配置迁设置页后只剩看图动作）----
-    QVERIFY(source.contains(QStringLiteral("text: \"导出 CSV\"")));
-    QVERIFY(source.contains(QStringLiteral("text: \"清空采样\"")));
+    // 曲线页随 B2 迁入 views/ChartPage.qml（2026-12-16），工具行锚点跟着走
+    const QString uxChartPageSrc = qmlSource(QStringLiteral(":/qml/views/ChartPage.qml"));
+    QVERIFY2(!uxChartPageSrc.isEmpty(), "ChartPage.qml must be available to the test");
+    QVERIFY(uxChartPageSrc.contains(QStringLiteral("text: \"导出 CSV\"")));
+    QVERIFY(uxChartPageSrc.contains(QStringLiteral("text: \"清空采样\"")));
     // 序列配置/方案存档按钮与两个配置弹窗已迁设置页「遥测曲线」：
     // 主界面防复活 + 设置页落点断言
     const QString settingsChartUi = qmlSource(
@@ -2229,10 +2349,10 @@ void TestMapQml::p2UxPolishContractIsPresent()
              "per-chart minimumHeight belonged to the retired scroll layout");
     // 图选择行：chartIndex 切换态 + 选中样式与时间窗按钮同惯例
     QVERIFY(source.contains(QStringLiteral("property int chartIndex: 0")));
-    QVERIFY(source.contains(QStringLiteral("baseColor: root.chartIndex === modelData.idx")));
+    QVERIFY(uxChartPageSrc.contains(QStringLiteral("baseColor: chartIndex === modelData.idx")));
     // 各图同位叠放，一次一张（visible 四处各锚一图：飞行/电池/链路/振动，
     // 2026-10-23 L3 增第四图）
-    QVERIFY2(source.count(QStringLiteral("visible: root.chartIndex === ")) == 4,
+    QVERIFY2(uxChartPageSrc.count(QStringLiteral("visible: chartIndex === ")) == 4,
              "four stacked charts must toggle by chartIndex");
 
     // ---- 确认层收敛（2026-11-30 用户决策）----
@@ -2299,7 +2419,8 @@ void TestMapQml::typesetTokenContractIsPresent()
     // ---- main.qml：持久化 + 接线 ----
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
     QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
-    QVERIFY(source.contains(QStringLiteral("property int dataTextScale: 1")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property int dataTextScale: 1")));
     QVERIFY(source.contains(
         QStringLiteral("Binding { target: Theme; property: \"screenScale\"; value: root.uiScale }")));
     QVERIFY(source.contains(QStringLiteral("property: \"dataScale\"")));
@@ -2362,6 +2483,10 @@ void TestMapQml::typesetTokenContractIsPresent()
                   .count(QStringLiteral("font.pixelSize: Theme.fontHeading")) >= 7);
     QVERIFY(source.count(QStringLiteral("font.pixelSize: Theme.fontCaption"))
             + qmlSource(QStringLiteral(":/qml/components/MapStage.qml"))
+                  .count(QStringLiteral("font.pixelSize: Theme.fontCaption"))
+            // 2026-12-16 B2：曲线页工具行/图选择行随页迁出 main.qml，
+            // 计数求和把 views/ChartPage.qml 一起算上
+            + qmlSource(QStringLiteral(":/qml/views/ChartPage.qml"))
                   .count(QStringLiteral("font.pixelSize: Theme.fontCaption")) >= 10);
     QVERIFY2(!mainBareFontRx.match(source).hasMatch(),
              "main.qml font sizes must go through Theme tokens (no bare px)");
@@ -2379,7 +2504,8 @@ void TestMapQml::typesetTokenContractIsPresent()
     // ---- UX-PS-01：布局密度三档（右栏行距 + 列表行高，不动字号）----
     QVERIFY(theme.contains(QStringLiteral("property int uiDensity: 1")));
     QVERIFY(theme.contains(QStringLiteral("function densityGap(base)")));
-    QVERIFY(source.contains(QStringLiteral("property int uiDensity: 1")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property int uiDensity: 1")));
     QVERIFY(source.contains(QStringLiteral("property: \"uiDensity\"")));
     QVERIFY(source.contains(QStringLiteral("spacing: Theme.densityGap(Theme.spaceXL)")));
     QVERIFY(page.contains(QStringLiteral("text: \"布局密度\"")));
@@ -2412,7 +2538,9 @@ void TestMapQml::typesetTokenContractIsPresent()
     // DashboardPage 已退役：图表组件消费方为详情页（main.qml）
     QVERIFY2(qmlSource(QStringLiteral(":/qml/components/DashboardPage.qml")).isEmpty(),
              "DashboardPage.qml must stay retired");
-    QVERIFY(source.contains(QStringLiteral("series: root.batteryBars()")));
+    // 电池对比条接线随 B2 迁入 views/PowerPage.qml（2026-12-16）
+    QVERIFY(qmlSource(QStringLiteral(":/qml/views/PowerPage.qml"))
+            .contains(QStringLiteral("series: batteryBars()")));
     QVERIFY(source.contains(QStringLiteral("ekfCells: root.ekfCellDefs")));
 }
 
@@ -2454,7 +2582,8 @@ void TestMapQml::fleetDrawerContractIsPresent()
              "fleet settings category must stay removed (single-uav)");
 
     // ---- 每机视频地址记忆：保留（一键直连动作落库）----
-    QVERIFY(source.contains(QStringLiteral("property string fleetVideoJson: \"\"")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property string fleetVideoJson: \"\"")));
     QVERIFY(source.contains(QStringLiteral("function fleetVideoUrl(sysid)")));
     // 地址对话框已删（2026-11-13 配置统一设置页）——落库只剩动作路径：
     // 一键直连 + 视频区预设快切（G1，2026-12-03）两条
@@ -2462,7 +2591,8 @@ void TestMapQml::fleetDrawerContractIsPresent()
 
     // ---- 地图显示占比（2026-11-05 起可配，默认 0.5 = 原对半定稿）----
     QVERIFY(source.contains(QStringLiteral("root.width * appSettings.mapWidthRatio")));
-    QVERIFY(source.contains(QStringLiteral("property real mapWidthRatio: 0.5")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property real mapWidthRatio: 0.5")));
     // 设置页三档药丸 + 与 store 同源（real 比较留容差，防浮点往返误差）
     QVERIFY(page2.contains(QStringLiteral("store.mapWidthRatio = modelData.value")));
     QVERIFY(page2.contains(QStringLiteral("Math.abs(store.mapWidthRatio - modelData.value) < 0.001")));
@@ -2490,22 +2620,36 @@ void TestMapQml::fleetDrawerContractIsPresent()
     // UX-EM-05：低光模式一键组合（柔雾 + 减少动效）
     QVERIFY(page2.contains(QStringLiteral("function toggleLowLightMode()")));
     QVERIFY(page2.contains(QStringLiteral("root.toggleLowLightMode()")));
-    // UX-PS-04：告警阈值个性化，默认值与旧硬编码一致
-    QVERIFY(source.contains(QStringLiteral("property real alarmDescentRateMps: 2.0")));
-    QVERIFY(source.contains(QStringLiteral("property real alarmLowAltM: 15")));
-    QVERIFY(source.contains(QStringLiteral("property int alarmHomeDistM: 0")));
+    // UX-PS-04：告警阈值个性化，默认值与旧硬编码一致（声明随 B1 迁入 Store.qml）
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property real alarmDescentRateMps: 2.0")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property real alarmLowAltM: 15")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property int alarmHomeDistM: 0")));
     QVERIFY(page2.contains(QStringLiteral("store.alarmDescentRateMps = v")));
     // UX-EF-07：设置分类搜索 + 最近 3 个分类快捷入口（持久化，不重排主列表）
     QVERIFY(page2.contains(QStringLiteral("function searchCategories(query)")));
     QVERIFY(page2.contains(QStringLiteral("id: settingsSearchField")));
-    QVERIFY(source.contains(QStringLiteral(
-        "property string settingsRecentCategoriesJson: \"\"")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml")).contains(
+        QStringLiteral("property string settingsRecentCategoriesJson: \"\"")));
     QVERIFY(page2.contains(QStringLiteral("function recordRecentCategory(key)")));
     QVERIFY(page2.contains(QStringLiteral("store.settingsRecentCategoriesJson")));
     QVERIFY(page2.contains(QStringLiteral("id: recentCategoryRow")));
     QVERIFY(page2.contains(QStringLiteral("if (list.length > 3) list = list.slice(0, 3)")));
     QVERIFY(page2.contains(QStringLiteral("settingsSearchFound")));
-    QVERIFY(page2.contains(QStringLiteral("text: \"无匹配分类 — 试 图传/罗盘/录像\"")));
+    QVERIFY(page2.contains(QStringLiteral("无匹配 — 试 图传/罗盘/剩余电量")));
+    // U8（2026-12-15）：搜索从分类级扩到控件级——分类内按控件文案定位、
+    // 滚动到命中项并瞬时高亮；输入防抖（控件树遍历不能逐字跑）
+    QVERIFY(page2.contains(QStringLiteral("function searchControlInPage(index, q)")));
+    QVERIFY(page2.contains(QStringLiteral("function findTextItem(item, q, depth)")));
+    QVERIFY(page2.contains(QStringLiteral("id: searchHitFlash")));
+    QVERIFY(page2.contains(QStringLiteral("id: searchDebounce")));
+    QVERIFY(page2.contains(QStringLiteral("page.contentY = Math.max(0, Math.min(")));
+    QVERIFY(page2.contains(QStringLiteral("placeholderText: \"搜索设置（分类或选项）\"")));
+    // U10（2026-12-15）：图源选择器旁常显离线覆盖范围（高德才有离线包）
+    QVERIFY(page2.contains(QStringLiteral("离线包（瓦片预下载）只覆盖高德路网/卫星")));
+    QVERIFY(page2.contains(QStringLiteral("当前图源不是高德：已下载的离线包只覆盖高德瓦片")));
     // UX-EM-06：主空态一律“说明 + 下一步”，不再只有名词
     QVERIFY(qmlSource(QStringLiteral(":/qml/components/CommandPalettePopup.qml"))
             .contains(QStringLiteral("没有匹配的动作 — 换个关键词")));
@@ -2536,8 +2680,9 @@ void TestMapQml::fleetDrawerContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("property bool chartSessionOnly: false")));
     QVERIFY(source.contains(QStringLiteral(
         "if (!chartSessionOnly || flightSessionStartMs <= 0)")));
-    QVERIFY(source.contains(QStringLiteral(
-        "Accessible.name: \"曲线只显示本次飞行采样\"")));
+    // 曲线页"只看本次"按钮随 B2 迁入 views/ChartPage.qml（2026-12-16）
+    QVERIFY(qmlSource(QStringLiteral(":/qml/views/ChartPage.qml")).contains(
+        QStringLiteral("Accessible.name: \"曲线只显示本次飞行采样\"")));
     QVERIFY(source.contains(QStringLiteral(
         "root.chartSessionOnly && root.flightSessionStartMs > 0")));
     // UX-ER-07：录像删除进回收站（7 天），列表上方给撤销入口
@@ -2814,12 +2959,14 @@ void TestMapQml::motorPanelContractIsPresent()
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
     QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
 
-    // 页签与页面接线
+    // 页签与页面接线（动力页随 B2 迁入 views/PowerPage.qml，2026-12-16）
     QVERIFY(source.contains(QStringLiteral("DetailTabButton { label: \"动力\"")));
-    QVERIFY(source.contains(QStringLiteral("MotorPanel {")));
-    QVERIFY(source.contains(QStringLiteral("root.vehicle.motors")));
-    QVERIFY(source.contains(QStringLiteral("root.vehicle.motorsRevision")));
-    QVERIFY(source.contains(QStringLiteral("root.vehicle.motorsValid")));
+    const QString mpPowerPageSrc = qmlSource(QStringLiteral(":/qml/views/PowerPage.qml"));
+    QVERIFY2(!mpPowerPageSrc.isEmpty(), "PowerPage.qml must be available to the test");
+    QVERIFY(mpPowerPageSrc.contains(QStringLiteral("MotorPanel {")));
+    QVERIFY(mpPowerPageSrc.contains(QStringLiteral("vehicle.motors")));
+    QVERIFY(mpPowerPageSrc.contains(QStringLiteral("vehicle.motorsRevision")));
+    QVERIFY(mpPowerPageSrc.contains(QStringLiteral("vehicle.motorsValid")));
 
     const QString panel = qmlSource(
         QStringLiteral(":/qml/components/MotorPanel.qml"));
@@ -2858,12 +3005,14 @@ void TestMapQml::linkPanelContractIsPresent()
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
     QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
 
-    // 页签与页面接线
+    // 页签与页面接线（链路页随 B2 迁入 views/LinkPage.qml，2026-12-16）
     QVERIFY(source.contains(QStringLiteral("DetailTabButton { label: \"链路\"")));
-    QVERIFY(source.contains(QStringLiteral("LinkPanel {")));
-    QVERIFY(source.contains(QStringLiteral("root.vehicle.radioRssi")));
-    QVERIFY(source.contains(QStringLiteral("root.vehicle.radioRemoteRssi")));
-    QVERIFY(source.contains(QStringLiteral("linkStateText: root.activeDroneLink")));
+    const QString lpLinkPageSrc = qmlSource(QStringLiteral(":/qml/views/LinkPage.qml"));
+    QVERIFY2(!lpLinkPageSrc.isEmpty(), "LinkPage.qml must be available to the test");
+    QVERIFY(lpLinkPageSrc.contains(QStringLiteral("LinkPanel {")));
+    QVERIFY(lpLinkPageSrc.contains(QStringLiteral("vehicle.radioRssi")));
+    QVERIFY(lpLinkPageSrc.contains(QStringLiteral("vehicle.radioRemoteRssi")));
+    QVERIFY(lpLinkPageSrc.contains(QStringLiteral("linkStateText: activeDroneLink")));
 
     // 罗盘卡（2026-11-17 三行改版）：罗盘迁入第二行右列遥测三卡（图六稿），
     // 原"罗盘融合 PFD 行"退役——航向与姿态/速度/高度分列两行，PFD 在
@@ -2995,12 +3144,15 @@ void TestMapQml::vibrationTelemetryContractIsPresent()
     QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
 
     // ---- 曲线第四图：实例 + 三序列字段定义 ----
-    QVERIFY(source.contains(QStringLiteral("id: vibrationChart")));
-    QVERIFY(source.contains(QStringLiteral("windowLabel: \"机体振动 X/Y/Z\"")));
+    // 第四图实例随 B2 迁入 views/ChartPage.qml（2026-12-16）
+    const QString vibChartPageSrc = qmlSource(QStringLiteral(":/qml/views/ChartPage.qml"));
+    QVERIFY2(!vibChartPageSrc.isEmpty(), "ChartPage.qml must be available to the test");
+    QVERIFY(vibChartPageSrc.contains(QStringLiteral("id: vibrationChart")));
+    QVERIFY(vibChartPageSrc.contains(QStringLiteral("windowLabel: \"机体振动 X/Y/Z\"")));
     QVERIFY(source.contains(QStringLiteral("property var chartVibFields")));
-    QVERIFY(source.contains(
-        QStringLiteral("visible: root.chartIndex === 3")));
-    QVERIFY(source.contains(QStringLiteral("{ idx: 3, label: \"振动\" }")));
+    QVERIFY(vibChartPageSrc.contains(
+        QStringLiteral("visible: chartIndex === 3")));
+    QVERIFY(vibChartPageSrc.contains(QStringLiteral("{ idx: 3, label: \"振动\" }")));
 
     // ---- 采样：vibrationValid 门控，无效存 null（断线语义，不伪装 0）----
     QVERIFY(source.contains(
@@ -3023,9 +3175,12 @@ void TestMapQml::vibrationTelemetryContractIsPresent()
         QStringLiteral("if (cfg.vib  && cfg.vib.length)  root.chartVibFields  = cfg.vib")));
 
     // ---- 详情行：valid 门控 "—" + 削波累计直读（不做差分估算）----
-    QVERIFY(source.contains(QStringLiteral("label: \"机体振动水平\"")));
-    QVERIFY(source.contains(QStringLiteral("root.vehicle.vibrationValid")));
-    QVERIFY(source.contains(QStringLiteral("v.vibrationClip0 + v.vibrationClip1 + v.vibrationClip2")));
+    // 振动行随 B2 迁入 views/DetailPage.qml（2026-12-16）
+    const QString vibDetailSrc = qmlSource(QStringLiteral(":/qml/views/DetailPage.qml"));
+    QVERIFY2(!vibDetailSrc.isEmpty(), "DetailPage.qml must be available to the test");
+    QVERIFY(vibDetailSrc.contains(QStringLiteral("label: \"机体振动水平\"")));
+    QVERIFY(vibDetailSrc.contains(QStringLiteral("vehicle.vibrationValid")));
+    QVERIFY(vibDetailSrc.contains(QStringLiteral("v.vibrationClip0 + v.vibrationClip1 + v.vibrationClip2")));
 }
 
 // 机标与识别色契约（2026-11-12 恒单机化后收缩）：其他机标记层已物理
@@ -3235,7 +3390,7 @@ void TestMapQml::linkOverviewContractIsPresent()
 void TestMapQml::mapCoordDatumContractIsPresent()
 {
     // ---- Coords.js：正/逆变换与椭球常数 ----
-    const QString coords = qmlSource(QStringLiteral(":/qml/components/Coords.js"));
+    const QString coords = qmlSource(QStringLiteral(":/qml/scripts/Coords.js"));
     QVERIFY2(!coords.isEmpty(), "Coords.js must be available to the test");
     QVERIFY(coords.contains(QStringLiteral("function wgsToGcj(lat, lon)")));
     QVERIFY(coords.contains(QStringLiteral("function gcjToWgs(lat, lon)")));
@@ -3246,7 +3401,7 @@ void TestMapQml::mapCoordDatumContractIsPresent()
     // ---- main.qml：导入 + 投影边界 + 反解取点 ----
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
     QVERIFY2(!source.isEmpty(), "main.qml must be available to the test");
-    QVERIFY(source.contains(QStringLiteral("import \"components/Coords.js\" as Coords")));
+    QVERIFY(source.contains(QStringLiteral("import \"scripts/Coords.js\" as Coords")));
     QVERIFY(source.contains(QStringLiteral("function mapPoint(lat, lon)")));
     QVERIFY(source.contains(QStringLiteral("function containerToWgsPoint(cx, cy)")));
     // 叠加层不再裸用像素换算（业务点是 WGS84，必须先过 GCJ 投影）
@@ -3266,7 +3421,7 @@ void TestMapQml::mapCoordDatumContractIsPresent()
     QQmlEngine engine;
     const char *probe =
         "import QtQml 2.12\n"
-        "import \"components/Coords.js\" as Coords\n"
+        "import \"scripts/Coords.js\" as Coords\n"
         "QtObject {\n"
         "  readonly property var bj: Coords.wgsToGcj(39.9042, 116.4074)\n"
         "  readonly property var back: Coords.gcjToWgs(bj[0], bj[1])\n"
@@ -3533,7 +3688,11 @@ void TestMapQml::mapModesContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("function wgsToTile(lat, lon)")));
     QVERIFY(source.contains(QStringLiteral("function tileToWgs(lat, lon)")));
     // 旧键迁移：mapSatellite 保留作一次性读源，不丢用户偏好
-    QVERIFY(source.contains(QStringLiteral("property string mapSource: \"\"")));
+    //（持久化声明随 B1 迁入 stores/Store.qml，消费表达式仍在 main.qml）
+    const QString mapStoreSrc = qmlSource(
+        QStringLiteral(":/qml/stores/Store.qml"));
+    QVERIFY2(!mapStoreSrc.isEmpty(), "Store.qml must be available to the test");
+    QVERIFY(mapStoreSrc.contains(QStringLiteral("property string mapSource: \"\"")));
     QVERIFY(source.contains(QStringLiteral("appSettings.mapSatellite ? \"gaode_sat\" : \"gaode_road\"")));
     // 设置页三种源下拉 + 跨文件信号（六源平铺药丸已退役，2026-11-16）
     QVERIFY(page.contains(QStringLiteral("property string mapSource: \"gaode_road\"")));
@@ -3649,9 +3808,12 @@ void TestMapQml::settingsBackupAndStorageContractIsPresent()
     QVERIFY(paramPanel.contains(QStringLiteral("ToolTip.text: String(modelData.value)")));
 
     // ---- 录像存储 ----
-    QVERIFY(mainSrc.contains(QStringLiteral("property int videoRecordBudgetMb: 2048")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property int videoRecordBudgetMb: 2048")));
     QVERIFY(settings.contains(QStringLiteral("store.videoRecordBudgetMb")));
-    QVERIFY(settings.contains(QStringLiteral("recorder.budgetMb = v")));
+    // 2026-12-15：注入行改为从 store 直读（原 "recorder.budgetMb = v" 已重构）
+    QVERIFY(settings.contains(
+        QStringLiteral("recorder.budgetMb = store.videoRecordBudgetMb")));
     QVERIFY(settings.contains(QStringLiteral("recorder.pruneRecordings(")));
     QVERIFY(settings.contains(QStringLiteral("Qt.openUrlExternally(")));
     QVERIFY(settings.contains(QStringLiteral("encodeURI(\"file:///\"")));
@@ -3681,7 +3843,7 @@ void TestMapQml::landingMonitorContractIsPresent()
     const QString control = qmlSource(
         QStringLiteral(":/qml/components/ControlPanel.qml"));
     QVERIFY2(!control.isEmpty(), "ControlPanel.qml must be available to the test");
-    const QString alarmJs = qmlSource(QStringLiteral(":/qml/components/AlarmModel.js"));
+    const QString alarmJs = qmlSource(QStringLiteral(":/qml/scripts/AlarmModel.js"));
     QVERIFY2(!alarmJs.isEmpty(), "AlarmModel.js must be embedded");
 
     // ---- 判据与读数 ----
@@ -3690,12 +3852,21 @@ void TestMapQml::landingMonitorContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("root.vehicle.altRel <= appSettings.alarmLowAltM")));
     QVERIFY(source.contains(QStringLiteral("readonly property bool hardDescent:")));
     QVERIFY(source.contains(QStringLiteral("root.vehicle.climbRate < -appSettings.alarmDescentRateMps")));
-    QVERIFY(source.contains(QStringLiteral("function landingReadout(compact)")));
+    QVERIFY(source.contains(QStringLiteral("function landingReadoutRows()")));
+    QVERIFY(source.contains(QStringLiteral("function landingReadout()")));
     QVERIFY(source.contains(QStringLiteral("function recordLanding()")));
-    // 全屏安全条读数（2026-12-14 迁入组件）：compact 档在组件内
+    // 全屏安全条读数（2026-12-14 迁入组件）：紧凑档只留下降率/高度
     QVERIFY(qmlSource(QStringLiteral(":/qml/components/FullscreenSafetyBar.qml"))
-            .contains(QStringLiteral("host.landingReadout(true)")));
-    QVERIFY(control.contains(QStringLiteral("host.landingReadout(false)")));
+            .contains(QStringLiteral("host.landingReadout()")));
+    // U4（2026-12-15）：着陆读数拆两行 + 异常着色 + 电量写全
+    QVERIFY(source.contains(QStringLiteral("label: \"剩余电量\"")));
+    QVERIFY(source.contains(QStringLiteral("batt <= appSettings.fleetLowBatteryPct")));
+    QVERIFY(control.contains(QStringLiteral("host.landingReadoutRows()")));
+    QVERIFY(control.contains(QStringLiteral("controlPanel.landingMotionRows")));
+    QVERIFY(control.contains(QStringLiteral("controlPanel.landingStateRows")));
+    QVERIFY(control.contains(QStringLiteral("function readoutColor(level)")));
+    // 防复活：六个读数挤回一行的旧实现（"电 N%" 缩写）不得回来
+    QVERIFY(!source.contains(QStringLiteral("parts.push(\"电 \"")));
 
     // ---- 告警双条目（fatal 走呼吸脉冲；已着陆仍解锁只提醒）----
     QVERIFY(alarmJs.contains(QStringLiteral(
@@ -3739,7 +3910,7 @@ void TestMapQml::landingMonitorContractIsPresent()
 //   1. "观察 / 执行"物理分家——信息卡只读（飞行状态/当前模式/
 //      着陆读数/命令反馈/操作受限），操作卡只放按钮；宽窗左右
 //      两列、窄窗改上下且操作在上（飞行命令永远免滚动可达）。
-//   2. STATUSTEXT 汉化词典单一真相 = components/StatustextCn.js；未命中
+//   2. STATUSTEXT 汉化词典单一真相 = scripts/StatustextCn.js；未命中
 //      保留英文原文（不编造）；"Mode XXX"的模式名复用 modeCn。
 //   3. 告警条 / 告警时间线两处展示都必须经 root.statustextCn
 //      （信息卡第三处 2026-11-30 删除，与前者重复）。
@@ -3855,7 +4026,7 @@ void TestMapQml::controlZoneSplitContractIsPresent()
     // 控制卡「飞控：<最后一条>」行 2026-11-30 删除（与告警条/消息中心第三处重复）
     QVERIFY(source.contains(QStringLiteral("function statustextCn(text)")));
     QVERIFY(source.contains(
-        QStringLiteral("import \"components/StatustextCn.js\" as StatustextCn")));
+        QStringLiteral("import \"scripts/StatustextCn.js\" as StatustextCn")));
     QVERIFY2(source.count(QStringLiteral("root.statustextCn(")) >= 2,
              "alarm bar / timeline must share the translation");
     QVERIFY2(!source.contains(QStringLiteral("text: \"飞控：\"")),
@@ -3863,7 +4034,7 @@ void TestMapQml::controlZoneSplitContractIsPresent()
     // 模式名不复制第二份词典：Mode 前缀走 modeCn
     QVERIFY(source.contains(QStringLiteral("root.modeCn(String(text).substring(5))")));
 
-    const QString dict = qmlSource(QStringLiteral(":/qml/components/StatustextCn.js"));
+    const QString dict = qmlSource(QStringLiteral(":/qml/scripts/StatustextCn.js"));
     QVERIFY2(!dict.isEmpty(), "StatustextCn.js must be registered in qml.qrc");
     QVERIFY(dict.contains(QStringLiteral("function translate(text)")));
     QVERIFY(dict.contains(QStringLiteral("PreArm: ")));
@@ -4216,7 +4387,7 @@ void TestMapQml::guidedOpsContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("返航入槽需要飞机已在空中")));
     // 阶段 STATUSTEXT 必须进汉化词典（VLS: 前缀），否则消息中心显示英文
     const QString statustextCn = qmlSource(
-        QStringLiteral(":/qml/components/StatustextCn.js"));
+        QStringLiteral(":/qml/scripts/StatustextCn.js"));
     QVERIFY2(!statustextCn.isEmpty(), "StatustextCn.js must be embedded");
     QVERIFY(statustextCn.contains(QStringLiteral("\"VLS:RETURN\"")));
     QVERIFY(statustextCn.contains(QStringLiteral("\"VLS:DESCEND\"")));
@@ -4248,14 +4419,19 @@ void TestMapQml::guidedOpsContractIsPresent()
     // ---- 视觉伴飞端地址可配（2026-11-29 集成到 UAVControl）----
     // 真机视觉节点在树莓派（<IP>:8765，经电台网），地址必须可配置并
     // 持久化；默认 127.0.0.1:8765 保持仿真/嵌入形态零改动。
-    QVERIFY(source.contains(QStringLiteral(
+    // 持久化与落盘处理器随 B1 迁入 stores/Store.qml（2026-12-16），
+    // 消费接线（main.qml 的显式注入）留在 main.qml。
+    const QString visionStoreSrc = qmlSource(
+        QStringLiteral(":/qml/stores/Store.qml"));
+    QVERIFY2(!visionStoreSrc.isEmpty(), "Store.qml must be available to the test");
+    QVERIFY(visionStoreSrc.contains(QStringLiteral(
         "property string visionEndpoint: \"127.0.0.1:8765\"")));
     // 2026-12-03：端点变化同时把图传时钟同步目标切到同一台 Pi（块式 handler）
-    QVERIFY(source.contains(QStringLiteral(
+    QVERIFY(visionStoreSrc.contains(QStringLiteral(
         "onVisionEndpointChanged: {")));
-    QVERIFY(source.contains(QStringLiteral(
+    QVERIFY(visionStoreSrc.contains(QStringLiteral(
         "visionLink.endpoint = visionEndpoint")));
-    QVERIFY(source.contains(QStringLiteral(
+    QVERIFY(visionStoreSrc.contains(QStringLiteral(
         "videoStream.clockHost = visionEndpoint.split")));
     QVERIFY(source.contains(QStringLiteral(
         "visionLink.endpoint = appSettings.visionEndpoint")));
@@ -4362,10 +4538,11 @@ void TestMapQml::rcInputContractIsPresent()
     QVERIFY(pad.contains(QStringLiteral("property bool interactive")));
     QVERIFY(pad.contains(QStringLiteral("enabled: pad.interactive")));
 
-    // ---- 轴映射：可配 + 持久化 + 启动注入 ----
-    QVERIFY(source.contains(QStringLiteral("property string rcAxisMap: \"x,y,z,r\"")));
-    QVERIFY(source.contains(QStringLiteral(
-        "onRcAxisMapChanged: rcInput.axisMap = rcAxisMap")));
+    // ---- 轴映射：可配 + 持久化 + 启动注入（声明与落盘随 B1 迁入 Store.qml）----
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property string rcAxisMap: \"x,y,z,r\"")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml")).contains(
+        QStringLiteral("onRcAxisMapChanged: rcInput.axisMap = rcAxisMap")));
     QVERIFY(source.contains(QStringLiteral(
         "rcInput.axisMap = appSettings.rcAxisMap")));
     QVERIFY(qmlSource(QStringLiteral(":/qml/components/MapStage.qml")).contains(QStringLiteral("model: host.rcAxisItems")));
@@ -4383,7 +4560,7 @@ void TestMapQml::rcInputContractIsPresent()
     QVERIFY(vlBlock.contains(QStringLiteral(
         "case \"RETURN_RTL\": return \"RTL 返航\"")));
     const QString statustextCn = qmlSource(
-        QStringLiteral(":/qml/components/StatustextCn.js"));
+        QStringLiteral(":/qml/scripts/StatustextCn.js"));
     QVERIFY(statustextCn.contains(QStringLiteral("\"VLS:RETURN_RTL\"")));
 }
 
@@ -4441,7 +4618,7 @@ void TestMapQml::videoQuickSwitchContractIsPresent()
     QVERIFY(mainSrc.contains(QStringLiteral("VideoSource.isRetiredB(rawUrl)")));
     // 组播标准化：RFC 2365 本地作用域 + IANA 动态端口；旧地址自动迁移
     const QString videoSourceJs = qmlSource(
-        QStringLiteral(":/qml/components/VideoSource.js"));
+        QStringLiteral(":/qml/scripts/VideoSource.js"));
     QVERIFY(mainSrc.contains(
         QStringLiteral("udp://@239.255.42.22:57008")));
     QVERIFY(videoSourceJs.contains(
@@ -4465,12 +4642,23 @@ void TestMapQml::videoQuickSwitchContractIsPresent()
     QVERIFY(vPresetPopup.contains(QStringLiteral("videoPresetPopup.touchMode ? 44 : 28")));
     QVERIFY(vPresetPopup.contains(QStringLiteral("videoPresetPopup.activate(index)")));
     // EF-04：预设 MRU 置顶 + “上次使用”行
-    QVERIFY(mainSrc.contains(QStringLiteral("property string videoPresetMrJson")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property string videoPresetMrJson")));
     QVERIFY(mainSrc.contains(QStringLiteral("function videoPresetsByMru()")));
     QVERIFY(mainSrc.contains(QStringLiteral("root.recordVideoPresetUse(presetUrl)")));
     QVERIFY(vPresetPopup.contains(QStringLiteral("host.lastUsedPresetName()")));
     // EF-02：命令面板 Ctrl+K + 单一动作注册表
     QVERIFY(mainSrc.contains(QStringLiteral("function commandRegistry()")));
+    // U3（2026-12-15）：动作面扩容——设置分类直达 / 飞行回放 / 曲线导出
+    QVERIFY(mainSrc.contains(QStringLiteral("settingsPage.openPage(\"video\")")));
+    QVERIFY(mainSrc.contains(QStringLiteral("settingsPage.openPage(\"params\")")));
+    QVERIFY(mainSrc.contains(QStringLiteral("settingsPage.openPage(\"link\")")));
+    QVERIFY(mainSrc.contains(QStringLiteral("settingsPage.openPage(\"sensor\")")));
+    QVERIFY(mainSrc.contains(QStringLiteral("settingsPage.openPage(\"chart\")")));
+    QVERIFY(mainSrc.contains(QStringLiteral("id: \"flight.replay\"")));
+    QVERIFY(mainSrc.contains(QStringLiteral("root.openFlightReplayLatest()")));
+    QVERIFY(mainSrc.contains(QStringLiteral("id: \"chart.session\"")));
+    QVERIFY(mainSrc.contains(QStringLiteral("id: \"chart.export\"")));
     QVERIFY(qmlSource(QStringLiteral(":/qml/components/CommandPalettePopup.qml"))
             .contains(QStringLiteral("id: commandPalette")));
     QVERIFY(mainSrc.contains(QStringLiteral("sequence: \"Ctrl+K\"")));
@@ -4484,6 +4672,9 @@ void TestMapQml::videoQuickSwitchContractIsPresent()
     QVERIFY2(!actionButtonSrc.isEmpty(), "ActionButton.qml must be available");
     QVERIFY(actionButtonSrc.contains(QStringLiteral("property string state: \"idle\"")));
     QVERIFY(actionButtonSrc.contains(QStringLiteral("readonly property string displayText:")));
+    // U5（2026-12-15）：ok 态保留动作名（只追加 ✓），不再替换为"已发送"
+    QVERIFY(actionButtonSrc.contains(QStringLiteral("state === \"ok\"      ? text + \" ✓\"")));
+    QVERIFY(!actionButtonSrc.contains(QStringLiteral("? \"已发送\"")));
     QVERIFY(mainSrc.contains(QStringLiteral("function controlButtonState(action)")));
     // 按钮状态接线随控制区迁入 ControlPanel.qml（2026-12-14）
     QVERIFY(qmlSource(QStringLiteral(":/qml/components/ControlPanel.qml"))
@@ -4555,11 +4746,13 @@ void TestMapQml::videoQuickSwitchContractIsPresent()
         QStringLiteral(":/qml/components/OnboardingWizard.qml"));
     QVERIFY2(!wizard.isEmpty(), "OnboardingWizard.qml must be available");
     QVERIFY(wizard.contains(QStringLiteral("function openWizard()")));
-    QVERIFY(mainSrc.contains(QStringLiteral("property bool onboardingDone: false")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property bool onboardingDone: false")));
     QVERIFY(mainSrc.contains(QStringLiteral("onboardingStartTimer.restart()")));
     QVERIFY(mainSrc.contains(QStringLiteral("OnboardingWizard {")));
-    // UX-PS-07：记住最后视图（布局互换 + 详情页签）
-    QVERIFY(mainSrc.contains(QStringLiteral("property bool rememberLastView: true")));
+    // UX-PS-07：记住最后视图（布局互换 + 详情页签；声明随 B1 迁入 Store.qml）
+    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
+            .contains(QStringLiteral("property bool rememberLastView: true")));
     QVERIFY(mainSrc.contains(QStringLiteral("appSettings.lastContentSwapped")));
     QVERIFY(mainSrc.contains(QStringLiteral("appSettings.lastDetailTabIndex")));
     // UX-PS-01：分界拖动（双击复位；密度档未做）

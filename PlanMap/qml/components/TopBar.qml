@@ -40,6 +40,8 @@ Rectangle {
     signal connectionCenterRequested()
     // 视觉 chip 点击：聚焦控制区（步骤条/任务开关所在卡，由 main.qml 处理）
     signal controlFocusRequested()
+    // U7：数据记录角标点击 → 飞行回放页（main.qml 统一跳转）
+    signal dataRecordRequested()
     // 左端可点文本右缘变化（主界面 HTCAPTION 豁免带由 main.qml 统一收敛）
     signal captionLeftExcludeChanged()
 
@@ -59,6 +61,36 @@ Rectangle {
     readonly property int unreadCount: app ? app.unreadMessageCount : 0
     readonly property int windowWidth: app ? app.width : 0
     readonly property int alarmCount: alarmModel ? alarmModel.count : 0
+
+    // ---- U7（2026-12-15）：飞行数据（tlog）记录只读角标 ----
+    // FlightRecorder 此前只有设置页可见：记录失败（目录/文件不可写）在主界面
+    // 毫无提示，飞完才发现数据没留下；与视频区有"录像"chip 也不对称。
+    // 本组件只读它的状态，不起停录（起停仍由装配层按链路自动决定）。
+    readonly property var recorder: app ? app.flightRecorderRef : null
+    readonly property bool dataRecording: recorder ? recorder.recording : false
+    readonly property bool dataPaused: recorder ? recorder.paused : false
+    readonly property string dataRecordStatus: recorder ? recorder.statusText : ""
+    // 失败态判定：未在记录且状态是 C++ 写入的失败文案（"无法创建…"）。
+    // 只认这个前缀，避免把"已记录 N 秒"/"已停止（未记录到数据）"误判为故障。
+    readonly property bool dataRecordFailed:
+        !dataRecording && dataRecordStatus.indexOf("无法") === 0
+
+    // 角标文案：记录中显示 REC + 时长（每秒随 stateChanged 刷新），失败显式
+    // 说明"数据未记录"，不拿空白角标暗示成功。
+    function recChipLabel() {
+        if (dataRecordFailed) return "数据未记录"
+        if (!dataRecording) return ""
+        if (dataPaused) return "数据已暂停"
+        var s = recorder ? Math.max(0, recorder.elapsedSec) : 0
+        return "REC 数据 " + Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2)
+    }
+
+    // 飞行录制暂停/继续切换（数据与同批视频录像联动，见 main.cpp）
+    function toggleDataRecordingPause() {
+        if (!recorder || !recorder.recording) return
+        if (recorder.paused) recorder.resume()
+        else recorder.pause()
+    }
 
     // 消息中心是否展开（main.qml 的 pushMessage 据此决定实时刷新还是累计）
     readonly property bool messageCenterOpen: messageCenterPopup.opened
@@ -115,7 +147,7 @@ Rectangle {
     // 顶栏右端豁免带（HTCAPTION 拖动区纯几何判定）：
     // 右端可点区 = 设置/退出组 + 分组细线 + 消息图标（恒可点）
     // + 视觉状态 chip（恒可点，聚焦控制区）+ 安全检测徽章（恒可点）
-    // + 告警胶囊（有告警才可点）。
+    // + 数据记录角标（U7：记录中/失败才出现）+ 告警胶囊（有告警才可点）。
     // 宽度变化（检查计数/告警条显隐/阶段文案变长）都必须重算，否则
     // 点击被拖动区吃掉。framelessHelper 由 main.cpp setContextProperty
     // 注入（测试环境没有，typeof 守卫静默跳过）。
@@ -131,6 +163,12 @@ Rectangle {
         // 就绪 chip 窄窗隐藏（与视觉 chip 延迟后缀同一断点口径）
         if (readyChip.visible)
             width += Math.round(readyChip.width) + Theme.spaceLG
+        // U7：数据记录角标（记录中/失败才显示，窄窗只在失败态出现）
+        if (recChip.visible)
+            width += Math.round(recChip.width) + Theme.spaceLG
+        // 暂停/继续录制按钮与角标同时出现（录制中可随时暂停）
+        if (recPauseChip.visible)
+            width += Math.round(recPauseChip.width) + Theme.spaceLG
         if (alarmBar.visible)
             width += Math.round(alarmBar.width) + Theme.spaceLG
         framelessHelper.setCaptionExcludeRight(width)
@@ -312,6 +350,101 @@ Rectangle {
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: root.controlFocusRequested()
+            }
+        }
+
+        // ============ 数据记录角标（U7，2026-12-15）============
+        // 只读状态呈现：记录中显 "REC 数据 m:ss"，记录失败显 "数据未记录"
+        //（告警档）。窄窗（<1200）正常态让位——1024 右端已排满，异常态
+        // 仍然显示（记录失败必须被看见）。点击进飞行回放页。
+        Rectangle {
+            id: recChip
+            visible: root.dataRecordFailed
+                     || (root.dataRecording && root.windowWidth >= 1200)
+            Layout.alignment: Qt.AlignVCenter
+            implicitHeight: 20
+            implicitWidth: recChipText.implicitWidth + Theme.spaceMD * 2
+            radius: Theme.radiusChip
+            color: root.dataRecordFailed ? Theme.alarmSurface : Theme.surfaceRaised
+            border.width: activeFocus ? 2 : 1
+            border.color: activeFocus ? Theme.accent
+                        : (root.dataRecordFailed ? Theme.alarmBorder : Theme.border)
+            activeFocusOnTab: visible
+            Keys.onReturnPressed: root.dataRecordRequested()
+            Keys.onEnterPressed: root.dataRecordRequested()
+            Keys.onSpacePressed: root.dataRecordRequested()
+            Accessible.role: Accessible.Button
+            Accessible.name: root.dataRecordFailed
+                             ? "飞行数据未记录，点击查看飞行回放"
+                             : (root.dataPaused ? "飞行数据录制已暂停，点击查看飞行回放"
+                                                : "飞行数据记录中，点击查看飞行回放")
+            Accessible.onPressAction: root.dataRecordRequested()
+            // 显隐与文案变化都会改变右端豁免带（HTCAPTION 纯几何判定）
+            onVisibleChanged: root.syncAlarmBarCaptionExclude()
+            onWidthChanged: root.syncAlarmBarCaptionExclude()
+            ToolTip.visible: recChipHover.containsMouse
+            ToolTip.delay: 400
+            ToolTip.text: root.dataRecordFailed
+                          ? "飞行数据（tlog）未能落盘：" + root.dataRecordStatus
+                          : (root.dataPaused ? "飞行数据录制已暂停（视频同步暂停）"
+                                             : "飞行数据正在记录（tlog，一次飞行一个文件夹）")
+            Text {
+                id: recChipText
+                anchors.centerIn: parent
+                text: root.recChipLabel()
+                font.pixelSize: Theme.fontCaption
+                font.family: Theme.fontFamilyMono
+                color: root.dataRecordFailed ? Theme.alarmText
+                                             : (root.dataPaused ? Theme.warning : Theme.success)
+            }
+            MouseArea {
+                id: recChipHover
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.dataRecordRequested()
+            }
+        }
+
+        // 录制暂停/继续开关（2026-12-16）：与记录角标同行，地面待机时可
+        // 随时暂停录制，避免把长时间通电等待写进飞行会话。
+        Rectangle {
+            id: recPauseChip
+            visible: root.dataRecording && root.windowWidth >= 1200
+            Layout.alignment: Qt.AlignVCenter
+            implicitHeight: 20
+            implicitWidth: recPauseText.implicitWidth + Theme.spaceMD * 2
+            radius: Theme.radiusChip
+            color: recPauseHover.containsMouse ? Theme.surfacePressed : Theme.surfaceRaised
+            border.width: activeFocus ? 2 : 1
+            border.color: activeFocus ? Theme.accent : Theme.border
+            activeFocusOnTab: visible
+            Keys.onReturnPressed: root.toggleDataRecordingPause()
+            Keys.onEnterPressed: root.toggleDataRecordingPause()
+            Keys.onSpacePressed: root.toggleDataRecordingPause()
+            Accessible.role: Accessible.Button
+            Accessible.name: root.dataPaused ? "继续飞行录制" : "暂停飞行录制"
+            Accessible.onPressAction: root.toggleDataRecordingPause()
+            onVisibleChanged: root.syncAlarmBarCaptionExclude()
+            onWidthChanged: root.syncAlarmBarCaptionExclude()
+            ToolTip.visible: recPauseHover.containsMouse
+            ToolTip.delay: 400
+            ToolTip.text: root.dataPaused
+                          ? "继续飞行数据与图传录像"
+                          : "暂停飞行数据与图传录像（会话保留，可随时继续）"
+            Text {
+                id: recPauseText
+                anchors.centerIn: parent
+                text: root.dataPaused ? "继续录制" : "暂停录制"
+                font.pixelSize: Theme.fontCaption
+                color: Theme.textPrimary
+            }
+            MouseArea {
+                id: recPauseHover
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.toggleDataRecordingPause()
             }
         }
 

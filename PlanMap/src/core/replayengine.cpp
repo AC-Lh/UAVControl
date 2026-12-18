@@ -173,6 +173,7 @@ bool ReplayEngine::open(const QString &fileName)
     // 相对首包的微秒——duration/position/seek 都在 [0, durationUs] 闭区间，
     // tick 的重放水位也按相对时间推进，与绝对墙钟无关。
     const qint64 firstUs = packets.first().timestampUs;
+    m_firstTimestampUs = firstUs;
     for (Packet &packet : packets) {
         packet.timestampUs -= firstUs;
     }
@@ -181,6 +182,7 @@ bool ReplayEngine::open(const QString &fileName)
     m_fileName = fileName;
     m_open = true;
     m_started = false;
+    m_lastEmittedTsUs = 0;
     m_emitIndex = 0;
     m_positionUs = 0;
     m_durationUs = m_packets.last().timestampUs;
@@ -201,6 +203,8 @@ void ReplayEngine::close()
     m_open = false;
     m_started = false;
     m_packets.clear();
+    m_firstTimestampUs = 0;
+    m_lastEmittedTsUs = 0;
     m_emitIndex = 0;
     m_positionUs = 0;
     m_durationUs = 0;
@@ -356,6 +360,7 @@ void ReplayEngine::emitPacket(const Packet &packet)
 {
     mavlink_message_t msg{};
     if (parsePacketBytes(packet.bytes, &msg)) {
+        m_lastEmittedTsUs = packet.timestampUs;
         emit messageReplayed(msg);
     }
 }

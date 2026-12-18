@@ -110,6 +110,14 @@ foreach ($n in @('Qt5Core.dll', 'platforms\qwindows.dll') + $pair) {
 }
 Write-Host "       运行时文件齐全"
 
+# 独立复盘播放器：若已构建（build-player），随发布目录一起交付，共享本目录
+# 已部署的 Qt/FFmpeg 运行时；未构建时保持原行为，不阻塞地面站部署。
+$playerBuilt = Join-Path $root "build-player\$sub\PlanMapPlayer.exe"
+if (Test-Path -LiteralPath $playerBuilt) {
+    Copy-Item -LiteralPath $playerBuilt -Destination (Join-Path $outDir 'PlanMapPlayer.exe') -Force
+    Write-Host "       已拷贝独立复盘播放器：PlanMapPlayer.exe"
+}
+
 if ($SkipLaunchCheck) {
     Write-Host "       已跳过启动自检（-SkipLaunchCheck）"
     exit 0

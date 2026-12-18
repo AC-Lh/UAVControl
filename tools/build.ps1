@@ -129,6 +129,20 @@ Write-Host "构建成功：$exe"
 if ($Deploy) {
     & (Join-Path $PSScriptRoot 'deploy.ps1') -Config $Config
     if ($LASTEXITCODE -ne 0) { throw "deploy.ps1 失败（退出码 $LASTEXITCODE）" }
+    # 独立复盘播放器随发布产物一起交付：与 PlanMap.exe 同目录共享已部署的
+    # Qt/FFmpeg 运行时，使设置页「播放器」按钮开箱可用（2026-12-16）。
+    $playerScript = Join-Path $PSScriptRoot 'build-player.ps1'
+    if (Test-Path -LiteralPath $playerScript) {
+        & $playerScript -Config $Config -NoDeploy
+        if ($LASTEXITCODE -ne 0) { throw "build-player.ps1 失败（退出码 $LASTEXITCODE）" }
+        $playerSrc = Join-Path $root "build-player\$sub\PlanMapPlayer.exe"
+        $playerDst = Join-Path $build "$sub\PlanMapPlayer.exe"
+        if (-not (Test-Path -LiteralPath $playerSrc)) {
+            throw "找不到播放器产物：$playerSrc"
+        }
+        Copy-Item -LiteralPath $playerSrc -Destination $playerDst -Force
+        Write-Host "已部署独立复盘播放器：$playerDst"
+    }
 } elseif (-not (Test-Path -LiteralPath (Join-Path $build "$sub\Qt5Core.dll"))) {
     Write-Host ""
     Write-Host "提示：该配置下没有部署的 Qt 运行时，直接运行会因缺少 Qt5Core.dll 而无法启动。"

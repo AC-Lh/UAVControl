@@ -83,6 +83,9 @@ private:
                          float p7 = 0.0f);
     bool modeValue(const QString &mode, quint32 *customMode) const;
     void watchCurrentVehicle();
+    // 空闲态状态文案重算（U1，2026-12-15）：链路/心跳变化时把启动态
+    // "等待 MAVLink 链路"归零，或在不可控时同步为当前原因。
+    void refreshIdleStatusText();
     void beginPending(const QString &label, uint16_t command);
     void finishSuccess(const QString &message);
     void finishFailure(const QString &message);

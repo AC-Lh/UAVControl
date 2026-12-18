@@ -45,6 +45,19 @@ Dialog {
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
         }
+        // U10（2026-12-15）：TileDownloader 的瓦片地址硬编码高德（autonavi），
+        // 与当前图源无关。不说清楚，用户会以为"下完包 Google 卫星也能离线"，
+        // 断网后地图空白却找不到原因。
+        Text {
+            Layout.fillWidth: true
+            visible: host && host.mapProvider !== "gaode"
+            text: "当前图源为 " + (host ? host.mapSourceName : "") + "："
+                  + "离线包只预下载高德（路网/卫星）瓦片，下完本图源断网仍会空白。"
+                  + "需要离线看图请先把图源切回高德。"
+            font.pixelSize: Theme.fontLabel
+            color: Theme.warning
+            wrapMode: Text.WordWrap
+        }
 
         // 半径
         RowLayout {
@@ -116,13 +129,13 @@ Dialog {
             Layout.fillWidth: true
             spacing: Theme.spaceLG
             ThemeCheckBox {
-                text: "普通地图"
+                text: "高德路网"
                 checked: host ? host.offlinePackRoadmap : false
                 enabled: !tileDownloader.downloading
                 onToggled: host.offlinePackRoadmap = checked
             }
             ThemeCheckBox {
-                text: "卫星影像"
+                text: "高德卫星"
                 checked: host ? host.offlinePackSatellite : false
                 enabled: !tileDownloader.downloading
                 onToggled: host.offlinePackSatellite = checked

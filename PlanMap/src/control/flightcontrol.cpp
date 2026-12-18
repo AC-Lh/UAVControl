@@ -28,6 +28,21 @@ const QStringList &approvedModeNames()
     return names;
 }
 
+// U1（2026-12-15）：启动态与空闲态文案。启动态"等待 MAVLink 链路"在链路/
+// 心跳恢复后必须归零——原实现只在构造与命令结束时写 statusText，链路恢复
+// 没有任何清除路径，控制区红字会与顶栏"已连接"长期同屏矛盾。
+const QString &initialStatusText()
+{
+    static const QString text = QStringLiteral("等待 MAVLink 链路");
+    return text;
+}
+
+const QString &idleStatusText()
+{
+    static const QString text = QStringLiteral("暂无控制命令");
+    return text;
+}
+
 } // namespace
 
 FlightControl::FlightControl(LinkManager *links, VehicleRegistry *registry,
@@ -38,7 +53,7 @@ FlightControl::FlightControl(LinkManager *links, VehicleRegistry *registry,
     , m_enabled(enabled)
 {
     m_statusText = enabled
-        ? QStringLiteral("等待 MAVLink 链路")
+        ? initialStatusText()
         : QStringLiteral("控制功能未启用");
     m_timeoutTimer.setSingleShot(true);
     connect(&m_timeoutTimer, &QTimer::timeout,
@@ -57,6 +72,9 @@ FlightControl::FlightControl(LinkManager *links, VehicleRegistry *registry,
         connect(m_registry, &VehicleRegistry::currentChanged,
                 this, [this]() {
             watchCurrentVehicle();
+            // U1：首帧心跳在 registry 建立 current 之前就发了心跳信号，
+            // 那次刷新只能看到"没有当前飞机"；current 落定后必须重算一次。
+            refreshIdleStatusText();
             emit stateChanged();
         });
         watchCurrentVehicle();
@@ -316,10 +334,24 @@ void FlightControl::clearStatus()
     }
     m_statusCode = Idle;
     m_statusText = m_enabled
-        ? QStringLiteral("暂无控制命令")
+        ? idleStatusText()
         : QStringLiteral("控制功能未启用");
     m_lastCommand.clear();
     emit stateChanged();
+}
+
+// 空闲态文案随链路/心跳重算：能控制时回到"暂无控制命令"，不能控制时显示
+// 当前原因（链路断/心跳无效等）。命令结果（Pending/Succeeded/Failed）一律
+// 不覆盖——那是操作员要读的回执，只能由下一条命令或"清除状态"翻页。
+void FlightControl::refreshIdleStatusText()
+{
+    if (m_busy || m_statusCode != Idle) {
+        return;
+    }
+    const QString next = canControl() ? idleStatusText() : blockReason();
+    if (!next.isEmpty() && next != m_statusText) {
+        m_statusText = next;
+    }
 }
 
 bool FlightControl::sendCommandLong(const QString &label, uint16_t command,
@@ -384,24 +416,24 @@ void FlightControl::watchCurrentVehicle()
     if (!vehicle) {
         return;
     }
+    // U1：心跳/GPS/位置等有效性变化时一并重算空闲态文案——链路先连、
+    // 心跳后到是常态，只在 onLinksChanged 清会漏掉后者。
+    const auto refreshState = [this]() {
+        refreshIdleStatusText();
+        emit stateChanged();
+    };
     m_vehicleConnections.append(connect(
-        vehicle, &VehicleState::heartbeatChanged,
-        this, &FlightControl::stateChanged));
+        vehicle, &VehicleState::heartbeatChanged, this, refreshState));
     m_vehicleConnections.append(connect(
-        vehicle, &VehicleState::heartbeatValidChanged,
-        this, &FlightControl::stateChanged));
+        vehicle, &VehicleState::heartbeatValidChanged, this, refreshState));
     m_vehicleConnections.append(connect(
-        vehicle, &VehicleState::positionValidChanged,
-        this, &FlightControl::stateChanged));
+        vehicle, &VehicleState::positionValidChanged, this, refreshState));
     m_vehicleConnections.append(connect(
-        vehicle, &VehicleState::gpsValidChanged,
-        this, &FlightControl::stateChanged));
+        vehicle, &VehicleState::gpsValidChanged, this, refreshState));
     m_vehicleConnections.append(connect(
-        vehicle, &VehicleState::homeChanged,
-        this, &FlightControl::stateChanged));
+        vehicle, &VehicleState::homeChanged, this, refreshState));
     m_vehicleConnections.append(connect(
-        vehicle, &VehicleState::landedStateChanged,
-        this, &FlightControl::stateChanged));
+        vehicle, &VehicleState::landedStateChanged, this, refreshState));
 }
 
 void FlightControl::beginPending(const QString &label, uint16_t command)
@@ -508,6 +540,7 @@ void FlightControl::onLinksChanged()
             emit stateChanged();
         }
     } else {
+        refreshIdleStatusText();
         emit stateChanged();
     }
 }

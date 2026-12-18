@@ -35,6 +35,9 @@ class FlightRecorder : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(bool recording READ recording NOTIFY stateChanged)
+    // 录制暂停态（2026-12-16 用户需求）：暂停期间报文不入盘，会话文件与
+    // 元数据保持打开/保留，resume 后继续同一会话；视频录制同步暂停切段。
+    Q_PROPERTY(bool paused READ paused NOTIFY pausedChanged)
     Q_PROPERTY(QString filePath READ filePath NOTIFY stateChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
     Q_PROPERTY(int elapsedSec READ elapsedSec NOTIFY stateChanged)
@@ -57,6 +60,7 @@ public:
     ~FlightRecorder() override;
 
     bool recording() const { return m_recording; }
+    bool paused() const { return m_paused; }
     QString filePath() const { return m_filePath; }
     QString statusText() const { return m_statusText; }
     int elapsedSec() const;
@@ -72,6 +76,10 @@ public:
     // 手动开录（现场以自动为主；测试/设置页可手动）。重复 start 幂等。
     Q_INVOKABLE bool start();
     Q_INVOKABLE void stop();
+    // 暂停/继续录制（仅 recording 时有效；重复调用幂等）
+    Q_INVOKABLE void pause();
+    Q_INVOKABLE void resume();
+    Q_INVOKABLE void togglePause();
     // 记录一条报文（双向都走这里；由装配层接 LinkManager 聚合信号）
     void recordMessage(const mavlink_message_t &msg);
     // 装配层驱动：根据聚合链路状态（2=Connected）决定自动开/停录
@@ -94,6 +102,7 @@ public:
 
 signals:
     void stateChanged();
+    void pausedChanged();
     void budgetChanged();
     void autoRecordChanged();
     // 会话目录已建立：装配层据此让录像器把视频写进同一文件夹
@@ -111,6 +120,9 @@ private:
     void writeSessionFile();
 
     bool m_recording = false;
+    bool m_paused = false;
+    qint64 m_pausedAccumMs = 0;   // 已暂停累计毫秒（elapsedSec 不计暂停时长）
+    qint64 m_pausedStartMs = 0;   // 本次暂停起点的 m_elapsed 毫秒值
     bool m_autoRecord = true;
     int m_lastLinkState = 0;     // 最近一次聚合链路状态（宽限期到期时复核）
     QTimer *m_stopDelay = nullptr;   // 断链宽限：短暂抖动不切分会话
