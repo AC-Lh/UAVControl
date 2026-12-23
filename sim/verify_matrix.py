@@ -12,14 +12,17 @@
 用法：python3 verify_matrix.py [C1 C3 ...]   （不带参数 = 全部）
 """
 import math
+import os
 import socket
 import sys
 import time
 
 from pymavlink import mavutil
 
-MAVLINK = "tcp:127.0.0.1:5763"
-CTRL = ("127.0.0.1", 8765)
+# 与 start_sim.sh 拓扑一致：SITL 的 TCP server 在 127.0.0.1:5760
+# （2026-12-23 审查 S6：旧默认 5763 开箱连不上）
+MAVLINK = os.environ.get("SIM_MAVLINK", "tcp:127.0.0.1:5760")
+CTRL = ("127.0.0.1", int(os.environ.get("SIM_CTRL_PORT", "8765")))
 HOME = (30.584506, 103.986210)
 TS, TC = 1, 1
 LAND_ERR_MAX = 0.35
@@ -73,14 +76,20 @@ class Drone:
             time.sleep(0.5)
         return False
 
-    def set_goto(self, x, y, z):
-        self.m.mav.set_position_target_local_ned_send(
-            0, TS, TC, 1, 0b110111111000, x, y, z, 0, 0, 0, 0, 0, 0, 0, 0)
+    # 与 control_node.py 的掩码一致（bit10=0 显式给 yaw 并钉住机头，
+    # 避免 ArduCopter 按行进方向转头导致下视相机航向漂移）
+    POS_HOLD_YAW_MASK = 0b101111111000
+    VEL_HOLD_YAW_MASK = 0b0000101111000111
 
-    def set_vel(self, vf, vr, vd):
+    def set_goto(self, x, y, z, yaw=0.0):
         self.m.mav.set_position_target_local_ned_send(
-            0, TS, TC, 1, 0b0000111111000111, 0, 0, 0, vf, vr, vd,
-            0, 0, 0, 0, 0)
+            0, TS, TC, 1, self.POS_HOLD_YAW_MASK, x, y, z,
+            0, 0, 0, 0, 0, 0, yaw, 0)
+
+    def set_vel(self, vf, vr, vd, yaw=0.0):
+        self.m.mav.set_position_target_local_ned_send(
+            0, TS, TC, 1, self.VEL_HOLD_YAW_MASK, 0, 0, 0, vf, vr, vd,
+            0, 0, 0, yaw, 0)
 
     def takeoff(self, alt):
         print("  [takeoff] set GUIDED:", self.ack(176, 1, 4))
@@ -325,15 +334,24 @@ def case_c4_vision_loss(d):
 
 
 def case_c3_return_offset(d, offset_m):
-    """到位偏差注入：START 后把飞机推偏 offset，看视觉闭环收敛"""
-    pushed = {"done": False}
+    """到位偏差注入：START 后把飞机真实推偏 offset，看视觉闭环收敛"""
+    pushed = {"done": False, "t0": 0.0}
 
     def inject(phases):
+        # ALIGN 阶段持续下发偏置位置目标，直到飞机确实被推离机槽
         if pushed["done"] or "ALIGN" not in phases:
             return
-        p = d.pos(0.4)
-        if p and p[2] > 4.0:
-            pushed["done"] = True
+        if pushed["t0"] <= 0.0:
+            pushed["t0"] = time.time()
+        p = d.pos(0.3)
+        if p:
+            dn = (p[0] - HOME[0]) * 111320.0
+            de = (p[1] - HOME[1]) * 111320.0 * math.cos(math.radians(HOME[0]))
+            if abs(dn - offset_m) < 0.6 and abs(de) < 0.6 and p[2] > 4.0:
+                pushed["done"] = True
+                return
+        if time.time() - pushed["t0"] < 10.0:
+            d.set_goto(offset_m, 0.0, -5.0)
 
     # 先起飞到 5 m 并偏置，然后 START（伴飞端会先 hold 当前点再对中）
     if not d.takeoff(5.0):
@@ -344,10 +362,11 @@ def case_c3_return_offset(d, offset_m):
         p = d.pos()
         if p and abs(p[2] - 5.0) < 0.6:
             dn = (p[0] - HOME[0]) * 111320.0
-            if abs(dn - offset_m) < 0.8:
+            de = (p[1] - HOME[1]) * 111320.0 * math.cos(math.radians(HOME[0]))
+            if abs(dn - offset_m) < 0.8 and abs(de) < 0.8:
                 break
         time.sleep(0.1)
-    phases, done = dock(b"START")
+    phases, done = dock(b"START", stop_on=inject)
     try:
         idx = done.find("入槽偏差")
         dev = float(done[idx:].split()[1])
@@ -408,8 +427,10 @@ def main():
             results.append(case_c2_wind(d, 3.0))
             time.sleep(4)
             results.append(case_c2_wind(d, 5.0))
-    print("=== 汇总 %d/%d PASS ===" % (sum(1 for r in results if r),
-                                       len(results)))
+    passed = sum(1 for r in results if r)
+    print("=== 汇总 %d/%d PASS ===" % (passed, len(results)))
+    if passed != len(results):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

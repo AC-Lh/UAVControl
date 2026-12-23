@@ -39,7 +39,9 @@ from pymavlink import mavutil
 
 STATUS_URL = "http://127.0.0.1:8000/status"
 CTRL_PORT = 8765
-MAV_CONN = "udpin:0.0.0.0:14552"
+# 与 start_sim.sh 拓扑一致：mavlink-router 转发到 127.0.0.1:14560
+# （2026-12-23 审查 S6：旧默认 14552 开箱连不上飞控）
+MAV_CONN = os.environ.get("SIM_MAV_CONN", "udpin:0.0.0.0:14560")
 MAV_SRC = 252
 DEFAULT_MAP_FILE = os.path.expanduser("~/land/vision_map.json")
 
@@ -500,14 +502,20 @@ class Fc:
             time.sleep(0.1)
 
     def armed(self, timeout=3.0):
+        """True=已解锁，False=未解锁，None=超时内未读到飞控心跳。
+
+        只认飞控心跳（sysid=1/comp=1）：总线上的 GCS 心跳 armed=0 会把
+        已解锁误判成未解锁（2026-12-23 审查）。
+        """
         t0 = time.time()
         while time.time() - t0 < timeout:
             m = self.mav.recv_match(type="HEARTBEAT", blocking=True,
                                     timeout=0.5)
-            if m is not None:
+            if m is not None and m.get_srcSystem() == 1 \
+                    and m.get_srcComponent() == 1:
                 return bool(m.base_mode
                             & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
-        return False
+        return None
 
     def wait_home(self, tol, timeout, stop_check=None):
         """等 RTL 把飞机带回机槽上空（水平距 < tol 连续 1 s 才算到位）。
@@ -639,6 +647,54 @@ class Control:
         return c
 
 
+# ---------------- 安全收尾（与 pi / sim vision_service 同构） ----------------
+ABORT_RTL_ALT = 8.0
+
+
+def safe_land(fc, ctrl, reason):
+    """中止/异常时的分层安全收尾：高空 RTL、低空 LAND，失败必须显式告警。"""
+    try:
+        armed = fc.armed(1.0)
+    except Exception:
+        armed = None
+    if armed is None:
+        log("[safe] %s：读不到飞控心跳，无法确认解锁状态" % reason)
+        try:
+            ctrl.broadcast("SAFE %s：读不到飞控心跳，安全收尾失败" % reason)
+        except Exception:
+            pass
+        return False
+    if not armed:
+        return True
+    try:
+        alt = fc.alt(0.5)
+    except Exception:
+        alt = None
+    order = (["RTL", "LAND"]
+             if (alt is None or alt > ABORT_RTL_ALT) else ["LAND", "RTL"])
+    alt_txt = "?" if alt is None else "%.2f m" % alt
+    for mode in order:
+        try:
+            if fc.set_mode(mode):
+                log("[safe] %s：alt=%s，已切 %s" % (reason, alt_txt, mode))
+                try:
+                    ctrl.broadcast("SAFE %s：alt=%s，已切 %s"
+                                   % (reason, alt_txt, mode))
+                    fc.statustext("VLS:%s" % mode)
+                except Exception:
+                    pass
+                return True
+        except Exception:
+            continue
+    msg = "SAFE %s：%s 均失败，需人工接管" % (reason, "/".join(order))
+    log(msg)
+    try:
+        ctrl.broadcast(msg)
+    except Exception:
+        pass
+    return False
+
+
 # ---------------- 任务状态机（沿用 sim/vision_service.py 的已验证剖面）----------------
 class Mission:
     def __init__(self, vis, ctrl, fc, no_yaw=False):
@@ -647,6 +703,7 @@ class Mission:
         self.fc = fc
         self.no_yaw = no_yaw
         self.abort = False
+        self._abort_safe = False
 
     def phase(self, name):
         log("阶段 %s" % name)
@@ -656,6 +713,7 @@ class Mission:
     def run(self, outbound_return=False):
         fc, vis, ctrl = self.fc, self.vis, self.ctrl
         self.abort = False
+        self._abort_safe = False
         fc.hyaw = None          # 每轮任务重新锁存机头角（LAND 会转头）
         try:
             self.phase("INIT")
@@ -905,11 +963,17 @@ class Mission:
                 alt or 0, verdict,
                 "None" if ned is None else np.round(ned, 2)))
         except Exception as e:
-            self.finish("异常: %r" % e)
+            ok = safe_land(self.fc, self.ctrl, "任务异常: %r" % e)
+            suffix = "" if ok else "（安全收尾失败，需人工接管）"
+            self.finish("异常: %r%s" % (e, suffix))
 
     def check_abort(self):
         if self.ctrl.take_cmd() == "ABORT":
             self.abort = True
+        if self.abort and not self._abort_safe:
+            self._abort_safe = True
+            # 与真机一致：中止不能只停制导，必须交给飞控 RTL/LAND
+            safe_land(self.fc, self.ctrl, "操作员中止")
         return self.abort
 
     def finish(self, text):

@@ -215,6 +215,11 @@ export UAV_POSE_JUMP_DEG=90
 export UAV_CAM_OFFSET_Z=0.13
 export UAV_ENABLE_A=0                  # 外部源无硬编，关掉 A 路避免 5s 取网卡重试刷屏
 export UAV_ARMED_FILE="${HOME}/vision/armed"
+# pi/vision_service.py 的 REQUIRE_AUTH 默认 1（fail-closed）：不配白名单
+# 8765 控制通道会拒绝启动。仿真仅放行本机回环（2026-12-23 审查）。
+export UAV_CTRL_ALLOW="127.0.0.1/32"
+export UAV_HTTP_PORT="${HTTP_PORT}"
+export UAV_CTRL_PORT="${CTRL_PORT}"
 
 mkdir -p "$HOME/vision"
 
