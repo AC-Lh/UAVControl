@@ -35,16 +35,18 @@ for svc in vision.service mediamtx.service srt-relay.service mavlink-router.serv
   fi
 done
 
-# 2) HTTP 健康检查
+# 2) HTTP 健康检查（端口与日志路径可经环境变量覆盖，默认与 vision_service 一致）
+UAV_HTTP_PORT=${UAV_HTTP_PORT:-8000}
+VISION_LOG=${VISION_LOG:-/home/zf/uavcontrol/logs/vision_service.log}
 if command -v curl >/dev/null 2>&1; then
-  HEALTH=$(curl -s --max-time 4 http://127.0.0.1:8000/health || true)
+  HEALTH=$(curl -s --max-time 4 "http://127.0.0.1:${UAV_HTTP_PORT}/health" || true)
   if [ "$HEALTH" = "ok" ]; then
     ok "vision /health = ok"
   else
     fail "vision /health = '${HEALTH:-<no response>}'"
   fi
 
-  STATUS=$(curl -s --max-time 4 http://127.0.0.1:8000/status || true)
+  STATUS=$(curl -s --max-time 4 "http://127.0.0.1:${UAV_HTTP_PORT}/status" || true)
   if [ -n "$STATUS" ] && command -v python3 >/dev/null 2>&1; then
     eval "$(printf '%s' "$STATUS" | python3 -c '
 import sys, json
@@ -96,7 +98,7 @@ else
 fi
 
 # 4) 日志体量（未装 logrotate 时防止 SD 写满）
-LOG=/home/zf/uavcontrol/logs/vision_service.log
+LOG=$VISION_LOG
 if [ -f "$LOG" ]; then
   LOG_MB=$(( $(wc -c < "$LOG") / 1048576 ))
   if [ "$LOG_MB" -ge 200 ]; then

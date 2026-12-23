@@ -1,0 +1,15 @@
+# srt-relay（路A 组播 H.264 → 本机 mediamtx SRT，零转码）运行参数
+# /etc/systemd/system/srt-relay.service 通过 EnvironmentFile=-/etc/default/srt-relay 读取；
+# 未出现的键沿用 unit 内 Environment= 的默认值（与本文件默认一致）。
+# 改完执行：sudo systemctl restart srt-relay
+# 注意：systemd EnvironmentFile 不支持行内注释，注释必须单独成行。
+
+# 源：vision_service 发出的路A H.264 组播
+SRT_SRC_GROUP=239.255.42.22
+SRT_SRC_PORT=57008
+SRT_SRC_LOCALADDR=192.168.1.20
+
+# 目标：本机 mediamtx SRT 发布入口
+SRT_DST_URL=srt://127.0.0.1:8890
+SRT_STREAMID=publish:stream
+SRT_LATENCY=80

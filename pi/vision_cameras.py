@@ -150,6 +150,7 @@ class Picamera2Source(FrameSource):
             if self._pre_cb is not None:
                 self.picam2.pre_callback = self._make_pre_bridge(self._pre_cb)
             self.picam2.start()
+            self._last_frame_mono = time.monotonic()
             if not self.p.focus:
                 try:
                     self.picam2.set_controls(
@@ -308,12 +309,18 @@ class Picamera2Source(FrameSource):
         # constrained baseline = 无 B 帧 + CAVLC，解码端无需重排缓冲，延迟最低；
         # iperiod 按"关键帧间隔 0.3s"反算；enable_sps_framerate 把标称帧率写进
         # SPS timing（raw 裸流无 PTS，误判帧率会缓冲堆积）。
-        self._encoder = H264Encoder(bitrate=bitrate, repeat=True,
-                                    iperiod=iperiod,
-                                    profile="constrained baseline",
-                                    framerate=int(round(fps)),
-                                    enable_sps_framerate=True)
-        self.picam2.start_recording(self._encoder, self._sink)
+        enc = H264Encoder(bitrate=bitrate, repeat=True,
+                          iperiod=iperiod,
+                          profile="constrained baseline",
+                          framerate=int(round(fps)),
+                          enable_sps_framerate=True)
+        try:
+            self.picam2.start_recording(enc, self._sink)
+        except Exception:
+            # 启动失败必须收口：否则 _encoder 非 None 会让 h264_active() 误报可用
+            self.stop_h264()
+            raise
+        self._encoder = enc
 
     def stop_h264(self):
         try:
@@ -336,6 +343,7 @@ class FfmpegSource(FrameSource):
     def __init__(self, profile):
         self.p = profile
         self.proc = None
+        self._last_frame_mono = None
 
     def open(self):
         url = self.p.url
@@ -382,13 +390,30 @@ class FfmpegSource(FrameSource):
                     errf.close()
                 except Exception:
                     pass
+        self._last_frame_mono = time.monotonic()
 
     def read(self):
-        buf = self.proc.stdout.read(self._nbytes)
+        proc = self.proc
+        if proc is None or proc.stdout is None:
+            raise CameraError("外部源已关闭")
+        # 读取超时：进程活着但停发帧时不能让采集线程无限阻塞（POSIX 用
+        # select；Windows 无管道 select，保持阻塞由调用侧看门狗兜底）
+        if os.name != "nt":
+            try:
+                import select
+                ready, _, _ = select.select([proc.stdout], [], [], 5.0)
+                if not ready:
+                    raise CameraError("外部源读取超时（5s 无新帧）")
+            except CameraError:
+                raise
+            except Exception:
+                pass
+        buf = proc.stdout.read(self._nbytes)
         if len(buf) < self._nbytes:
             raise CameraError("外部源断流")
         cap_ts = time.time()
         cap_ns = time.monotonic_ns()
+        self._last_frame_mono = time.monotonic()
         frame = np.frombuffer(buf, np.uint8).reshape(
             self.p.height, self.p.width, 3).copy()
         return frame, cap_ts, cap_ns
@@ -416,7 +441,10 @@ class FfmpegSource(FrameSource):
                 pass
 
     def is_healthy(self):
-        return self.proc is not None and self.proc.poll() is None
+        if self.proc is None or self.proc.poll() is not None:
+            return False
+        return (self._last_frame_mono is not None
+                and time.monotonic() - self._last_frame_mono < 3.0)
 
 
 class V4l2Source(FrameSource):

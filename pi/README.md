@@ -132,6 +132,12 @@ pwsh -NoProfile -File D:\UAVControl\tools\pi-deploy.ps1
 | `UAV_TAG_BIG_SIZE` / `UAV_TAG_SMALL_SIZE` | 未设 | 同时设置才启用双尺度 |
 | `UAV_MAV_CONN` | udp:127.0.0.1:14560 | mavlink-router 本机出口 |
 | `UAV_TIME_PORT` | 8770 | 精确延迟时钟同步（0=禁用） |
+| `UAV_HTTP_PORT` | 8000 | HTTP 接口端口（/stream /status /mode /profile /health） |
+| `UAV_CALIB_FILE` | `~/vision/calib.yaml` | 相机标定文件路径（支持 `~` 展开） |
+| `UAV_STALE_S` | 0.5 | 检测结果超时判定阈值（秒） |
+| `UAV_LAND_ERR_MAX` / `UAV_LAND_ALT` | 0.25 / 0.30 | 入槽合格偏差 / 切 LAND 高度（m） |
+| `UAV_TERMINAL_ALT` / `UAV_BLIND_LAND_ALT` | 1.2 / 0.5 | 末端慢降起始 / 盲降门限高度（m） |
+| `UAV_SOURCE_CONF` / `UAV_SOURCE_FALLBACK_URL` | `~/vision/source.conf` / `rtsp://127.0.0.1:8554/sim` | 外部视频源配置路径 / 兜底地址 |
 | `UAV_RESTART_GUARD` | 1 | 空中重启保护：任务期写 `logs/armed`，服务见到该文件拒绝启动 |
 | `UAV_ARMED_FILE` | /home/zf/uavcontrol/logs/armed | armed 标记路径 |
 | `UAV_RC_TAKEOVER` | 1 | 任务中 RC 杆量偏转判定人工接管（暂停视觉控制） |

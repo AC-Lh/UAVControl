@@ -4,7 +4,11 @@ After=network-online.target mediamtx.service vision.service
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/bin/ffmpeg -hide_banner -loglevel warning -nostdin -f h264 -i "udp://239.255.42.22:57008?localaddr=192.168.1.20&buffer_size=2097152" -c copy -f mpegts "srt://127.0.0.1:8890?streamid=publish:stream&latency=80"
+# 源组播/本机网卡/目标 SRT/延迟均可经 /etc/default/srt-relay 覆盖；
+# 未配置时使用下方默认值（与历史写死参数一致）。
+Environment=SRT_SRC_GROUP=239.255.42.22 SRT_SRC_PORT=57008 SRT_SRC_LOCALADDR=192.168.1.20 SRT_DST_URL=srt://127.0.0.1:8890 SRT_STREAMID=publish:stream SRT_LATENCY=80
+EnvironmentFile=-/etc/default/srt-relay
+ExecStart=/usr/bin/ffmpeg -hide_banner -loglevel warning -nostdin -f h264 -i "udp://${SRT_SRC_GROUP}:${SRT_SRC_PORT}?localaddr=${SRT_SRC_LOCALADDR}&buffer_size=2097152" -c copy -f mpegts "${SRT_DST_URL}?streamid=${SRT_STREAMID}&latency=${SRT_LATENCY}"
 Restart=always
 RestartSec=3
 

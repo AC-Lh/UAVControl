@@ -14,7 +14,7 @@ PI_HOST=${PI_HOST:-192.168.1.20}
 PI_USER=${PI_USER:-zf}
 PI_DIR=${PI_DIR:-/home/zf/uavcontrol}
 SERVICE=${SERVICE:-vision.service}
-HEALTH=${HEALTH:-http://127.0.0.1:8000/health}
+# HEALTH 默认取远端 /etc/default/vision 的 UAV_HTTP_PORT（见下），避免用本地 WSL 环境变量误判
 RESTART=1
 INSTALL_DEFAULTS=0
 INSTALL_LOGROTATE=0
@@ -35,6 +35,10 @@ if ! ssh -o BatchMode=yes -o ConnectTimeout=6 "${PI_USER}@${PI_HOST}" true 2>/de
   echo "!! SSH 不通。先在 Windows 侧确认: ping ${PI_HOST}; 并配好免密（ssh-keygen + ssh-copy-id）"
   exit 1
 fi
+
+REMOTE_HTTP_PORT=$(ssh -o BatchMode=yes "${PI_USER}@${PI_HOST}" \
+  "grep -E '^UAV_HTTP_PORT=' /etc/default/vision 2>/dev/null | tail -n1 | cut -d= -f2 | cut -d'#' -f1 | tr -d ' '" 2>/dev/null || true)
+HEALTH=${HEALTH:-http://127.0.0.1:${REMOTE_HTTP_PORT:-8000}/health}
 
 echo "==> 同步 pi/ -> ${PI_DIR}/pi/"
 rsync -az --delete \
@@ -75,3 +79,10 @@ fi
 
 echo "==> 健康检查 ${HEALTH}"
 ssh "${PI_USER}@${PI_HOST}" "curl -s --max-time 4 ${HEALTH} || echo '!! /health 无响应，看日志: /home/zf/uavcontrol/logs/vision_service.log'"
+
+# 部署后巡检：配置/单元/代码与仓库基线（deploy/pi 快照、pi/、tools/）的 SHA-256 一致性
+AUDIT="$(cd "$(dirname "$0")" && pwd)/pi-config-audit.sh"
+if [ -f "$AUDIT" ]; then
+  echo
+  PI_HOST="$PI_HOST" PI_USER="$PI_USER" bash "$AUDIT" || echo "!! 配置与仓库基线存在漂移（见上），请按 deploy/pi/README.md 恢复"
+fi

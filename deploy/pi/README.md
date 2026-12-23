@@ -2,8 +2,10 @@
 
 本目录是 `192.168.1.20`（raspberrypi）上**实际生效**的配置备份，用于换卡/重装/故障恢复。
 
-- 快照时间：2026-12-16（此前 2026-12-08；已按实机重新采集并校正
-  `/etc/default/vision` 的 `UAV_CTRL_ALLOW`、`UAV_REPROJ_MAX=3.0`、`UAV_A_BITRATE=512000` 等现场值）
+- 快照时间：2026-12-23（在 2026-12-16 快照基础上更新：`srt-relay.service` 升级为可经
+  `/etc/default/srt-relay` 配置的版本并新增该环境变量模板，补录两个 systemd drop-in；
+  此前 2026-12-08/12-16 已按实机校正 `/etc/default/vision` 的
+  `UAV_CTRL_ALLOW`、`UAV_REPROJ_MAX=3.0`、`UAV_A_BITRATE=512000` 等现场值）
 - 设备：Raspberry Pi 4B，Debian 13，用户 `zf`
 - 性质：**只做备份，不参与自动部署**。`tools/pi-deploy.sh` 不会读取本目录。
 - 上线前设备侧备份：`/home/zf/uavcontrol/backup/pre-go-live-20261216/`
@@ -14,24 +16,35 @@
 | 本仓库路径 | 设备上的原始路径 | SHA-256 |
 |---|---|---|
 | `etc/default/vision` | `/etc/default/vision` | `777cdcef043aaa2de3cdc9621f2eb5d7fe1acda395e5809fafdf05994c50f4ec` |
-| `etc/systemd/system/srt-relay.service` | `/etc/systemd/system/srt-relay.service` | `284ac7e2351470485177e9630c7d00b9f8f11f83693635dcd8745be512b24908` |
+| `etc/default/srt-relay` | `/etc/default/srt-relay` | `be07a9fd4225c34a02414df5acacbeb226638b95f2cc9905161c6795a07e500b` |
+| `etc/systemd/system/srt-relay.service` | `/etc/systemd/system/srt-relay.service` | `c754122f6bd2a319e1ef036449f5fb5c9644c1eb5ed05d79cb834a45f31e1d02` |
 | `etc/systemd/system/mediamtx.service` | `/etc/systemd/system/mediamtx.service` | `57ce60efd3a2a011745a95ed22e9c34799c0afac39ec04dc754cd56f1402804a` |
 | `etc/systemd/system/mavlink-router.service` | `/etc/systemd/system/mavlink-router.service` | `82b163dedb987204848b845d7ce61ebf8ada7d28fb30fc0dc4dc820334dc7553` |
+| `etc/systemd/system/vision.service.d/network-online.conf` | `/etc/systemd/system/vision.service.d/network-online.conf` | `80162e43e910e18038627941792bb266cebcf28178d5057eef0b2ad5d6f7cd72` |
+| `etc/systemd/system/mavlink-router.service.d/override.conf` | `/etc/systemd/system/mavlink-router.service.d/override.conf` | `2796d4e994088731c1a63adc84baa150a8fb1648bef01b6bef87209ba16fafae` |
 | `etc/mavlink-router/main.conf` | `/etc/mavlink-router/main.conf` | `22ee2ea3c660caaca96ac152790af1c91dfc3eb4de8e5b9b53e36e2202c1bb13` |
-| `home/zf/mediamtx.yml` | `/home/zf/mediamtx.yml` | `4c663835344be785f9816cae8239073ec1616e17231e1aa89c2155a79c4ae054` |
+| `home/zf/mediamtx.yml` | `/home/zf/mediamtx.yml` | `d40d5f2acdef6ba9f3286f9280060e800b80e272e3e5b13a9f8b33a989e46376` |
 
 `vision.service` 不在此列，它的权威副本是 `pi/vision.service`，已与设备一致。
+`logrotate` 的权威副本是 `tools/logrotate-vision.conf`（安装到 `/etc/logrotate.d/vision`，参考本文件末尾恢复方式）。
 
 ## 恢复方式
 
 ```bash
 # 1. 配置与单元
 sudo install -m 644 deploy/pi/etc/default/vision /etc/default/vision
+sudo install -m 644 deploy/pi/etc/default/srt-relay /etc/default/srt-relay
 sudo install -m 644 deploy/pi/etc/systemd/system/*.service /etc/systemd/system/
+sudo install -D -m 644 deploy/pi/etc/systemd/system/vision.service.d/network-online.conf \
+  /etc/systemd/system/vision.service.d/network-online.conf
+sudo install -D -m 644 deploy/pi/etc/systemd/system/mavlink-router.service.d/override.conf \
+  /etc/systemd/system/mavlink-router.service.d/override.conf
 sudo install -m 644 deploy/pi/etc/mavlink-router/main.conf /etc/mavlink-router/main.conf
 install -m 644 deploy/pi/home/zf/mediamtx.yml /home/zf/mediamtx.yml
+sudo install -m 644 tools/logrotate-vision.conf /etc/logrotate.d/vision
 
 # 2. 重载并重启
+sudo logrotate -d /etc/logrotate.d/vision   # dry-run 校验
 sudo systemctl daemon-reload
 sudo systemctl restart vision srt-relay mediamtx mavlink-router
 ```
@@ -44,8 +57,12 @@ sudo systemctl restart vision srt-relay mediamtx mavlink-router
 - 校验一致性：
 
 ```bash
-sha256sum /etc/default/vision /etc/systemd/system/srt-relay.service \
+sha256sum /etc/default/vision /etc/default/srt-relay \
+          /etc/systemd/system/srt-relay.service \
           /etc/systemd/system/mediamtx.service \
           /etc/systemd/system/mavlink-router.service \
-          /etc/mavlink-router/main.conf /home/zf/mediamtx.yml
+          /etc/systemd/system/vision.service.d/network-online.conf \
+          /etc/systemd/system/mavlink-router.service.d/override.conf \
+          /etc/mavlink-router/main.conf /home/zf/mediamtx.yml \
+          /etc/logrotate.d/vision
 ```

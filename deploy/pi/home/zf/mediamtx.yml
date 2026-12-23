@@ -60,36 +60,29 @@ authMethod: internal
 # Internal authentication.
 # Enabled users.
 authInternalUsers:
-  # Default unprivileged user.
-  # Username. 'any' means any user, including anonymous ones.
-  - user: any
-    # Password. Not used in case of 'any' user.
-    pass:
-    # IPs or networks allowed to use this user. An empty list means any IP.
-    ips: []
-    # Permissions.
-    permissions:
-      # Available actions are: publish, read, playback, api, metrics, pprof.
-      - action: publish
-        # Paths can be set to further restrict access to a specific path.
-        # An empty path means any path.
-        # Regular expressions can be used by using a tilde as prefix.
-        path:
-      - action: read
-        path:
-      - action: playback
-        path:
-
-    # Default administrator.
-    # This allows to use API, metrics and PPROF without authentication,
-    # if the IP is localhost.
+  # 本机回环：srt-relay 推流发布 + 本机调试读 + 管理接口（原默认匿名全放开已收紧）
   - user: any
     pass:
     ips: ["127.0.0.1", "::1"]
     permissions:
+      - action: publish
+        path: stream
+      - action: read
+        path: stream
+      - action: playback
+        path: stream
       - action: api
       - action: metrics
       - action: pprof
+  # 电台网段（地面站 192.168.1.x）：仅允许只读 stream，禁止 publish/管理接口
+  - user: any
+    pass:
+    ips: ["192.168.1.0/24"]
+    permissions:
+      - action: read
+        path: stream
+      - action: playback
+        path: stream
 
 # HTTP-based authentication.
 # URL called to perform authentication. Every time a user wants
@@ -287,7 +280,7 @@ rtspTrustedProxies: []
 # Global settings -> RTMP server
 
 # Enable the RTMP server, which allows to publish and read streams with the RTMP protocol.
-rtmp: true
+rtmp: false
 # Use the secure protocol variant (RTMPS).
 # Available values are "no", "strict", "optional".
 rtmpEncryption: "no"
@@ -311,7 +304,7 @@ rtmpTrustedProxies: []
 # Global settings -> HLS server
 
 # Enable the HLS server, which allows to read streams with the HLS protocol.
-hls: true
+hls: false
 # Address of the TCP/HTTP listener.
 hlsAddress: :8888
 # Enable HTTPS.
@@ -374,7 +367,7 @@ hlsCDNSecret: ""
 # Global settings -> WebRTC server
 
 # Enable the WebRTC server, which allows to publish and read streams with the WebRTC protocol.
-webrtc: true
+webrtc: false
 # Address of the WebRTC TCP/HTTP listener.
 webrtcAddress: :8889
 # Enable HTTPS.
@@ -442,7 +435,7 @@ srtAddress: :8890
 # MoQ server
 
 # Enable the MoQ (Media over QUIC) server, which allows to publish and read streams with the MoQ protocol.
-moq: true
+moq: false
 # Address of the TCP/HTTP2 listener.
 # This hosts the web client.
 moqHTTP2Address: :8892
