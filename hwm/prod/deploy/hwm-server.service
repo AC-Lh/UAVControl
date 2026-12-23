@@ -1,0 +1,24 @@
+[Unit]
+Description=HWM Management Server
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hwm
+Group=hwm
+EnvironmentFile=/etc/hwm/hwm-server.env
+ExecStart=/opt/hwm/bin/hwm-server --env-file /etc/hwm/hwm-server.env
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/hwm /var/log/hwm
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+console/build/
+logs/
+data/
+agent-data/
+agent-files/
+server/*.db
+server/__pycache__/
+agent/__pycache__/
+tests/__pycache__/

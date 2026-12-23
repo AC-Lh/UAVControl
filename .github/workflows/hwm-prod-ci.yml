@@ -1,0 +1,92 @@
+name: HWM Production CI
+
+on:
+  push:
+    paths:
+      - "hwm/prod/**"
+      - ".github/workflows/hwm-prod-ci.yml"
+  pull_request:
+    paths:
+      - "hwm/prod/**"
+      - ".github/workflows/hwm-prod-ci.yml"
+
+jobs:
+  go-server-agent:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hwm_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: hwm/prod/go.sum
+      - name: Go vet & test
+        working-directory: hwm/prod
+        env:
+          HWM_TEST_DSN: "host=127.0.0.1 port=5432 user=postgres password=postgres dbname=hwm_test sslmode=disable"
+        run: |
+          go mod download
+          go vet ./...
+          go test ./... -count=1
+      - name: Cross compile
+        working-directory: hwm/prod
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o bin/hwm-server-linux-amd64 ./cmd/hwm-server
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o bin/hwm-agent-linux-arm64 ./cmd/hwm-agent
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm go build -trimpath -o bin/hwm-agent-linux-armv7 ./cmd/hwm-agent
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o bin/hwm-downlink-linux-amd64 ./cmd/hwm-downlink
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o bin/hwm-downlink-linux-arm64 ./cmd/hwm-downlink
+
+  qt6-console:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Qt 6.8.3 + MinGW 13.1
+        shell: pwsh
+        run: |
+          python -m pip install --quiet aqtinstall
+          python -m aqt install-qt windows desktop 6.8.3 win64_mingw -O C:\Qt
+          python -m aqt install-tool windows desktop tools_mingw1310 -O C:\Qt
+      - name: Build console
+        shell: pwsh
+        working-directory: hwm/prod/console
+        run: |
+          $env:Path = "C:\Qt\6.8.3\mingw_64\bin;C:\Qt\Tools\mingw1310_64\bin;" + $env:Path
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          Set-Location build
+          qmake ..\console.pro
+          mingw32-make -j4
+      - name: Package console
+        shell: pwsh
+        working-directory: hwm/prod/console/build
+        run: |
+          $env:Path = "C:\Qt\6.8.3\mingw_64\bin;" + $env:Path
+          windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw --qmldir .. hwm-console.exe
+          if ($LASTEXITCODE -ne 0) { throw "windeployqt 失败（退出码 $LASTEXITCODE）" }
+          # 只打包运行所需产物，避免把 .o/.moc 等中间文件带入发行包
+          $items = @("hwm-console.exe", "platforms", "styles", "qml", "imageformats", "iconengines", "networkinformation", "tls", "generic", "qmltooling") +
+                   @(Get-ChildItem -File -Include *.dll -Name)
+          $existing = $items | Where-Object { Test-Path $_ }
+          Compress-Archive -Path $existing -DestinationPath ..\..\hwm-console-windows-x64.zip -Force
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build server image
+        run: docker build -f hwm/prod/deploy/Dockerfile -t hwm-server:ci hwm/prod

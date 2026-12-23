@@ -1,0 +1,12 @@
+bin/
+logs/
+dist/
+certs/
+pg/
+pgdata/
+pgsql.zip
+pg.log
+dev-files/
+dev-agent-data/
+console/build/
+.env
