@@ -1,5 +1,6 @@
 #include "guidedcontrol.h"
 
+#include "../core/startupconfig.h"
 #include "../core/vehicleregistry.h"
 #include "../core/vehiclestate.h"
 #include "../link/mavlinklink.h"
@@ -19,8 +20,8 @@ constexpr uint16_t kPositionOnlyMask =
     | POSITION_TARGET_TYPEMASK_YAW_IGNORE
     | POSITION_TARGET_TYPEMASK_YAW_RATE_IGNORE;
 
-// 绕点参数：固定地速沿圆周推进（与 QGC Orbit 的默认观感一致）
-constexpr double kOrbitSpeedMps = 3.0;
+// 绕点参数：固定地速沿圆周推进（与 QGC Orbit 的默认观感一致）；
+// 地速由 StartupConfig::guidedOrbitSpeedMps() 读取（PLANMAP_ORBIT_SPEED_MPS）。
 constexpr int kOrbitTickMs = 500;
 constexpr double kMetersPerDegLat = 111320.0;
 
@@ -33,6 +34,7 @@ GuidedControl::GuidedControl(LinkManager *links, VehicleRegistry *registry,
     , m_registry(registry)
     , m_enabled(enabled)
 {
+    m_ackTimeoutMs = StartupConfig::guidedAckTimeoutMs();
     m_statusText = enabled
         ? QStringLiteral("等待引导指令")
         : QStringLiteral("控制功能未启用");
@@ -134,6 +136,12 @@ bool GuidedControl::ensureReady()
     const QString reason = blockReason();
     if (reason.isEmpty()) {
         return true;
+    }
+    if (m_busy) {
+        // busy 冲突：只拒绝本次请求，不能清掉在途指令的定时器与待确认状态
+        m_statusText = reason;
+        emit stateChanged();
+        return false;
     }
     finishFailure(reason);
     return false;
@@ -314,7 +322,7 @@ void GuidedControl::onOrbitTick()
         return;
     }
 
-    const double omega = kOrbitSpeedMps / m_orbitRadius;   // rad/s
+    const double omega = StartupConfig::guidedOrbitSpeedMps() / m_orbitRadius;   // rad/s
     m_orbitAngle += omega * (kOrbitTickMs / 1000.0);
     const double lat = m_orbitCenterLat
         + (m_orbitRadius * qCos(m_orbitAngle)) / kMetersPerDegLat;

@@ -141,7 +141,9 @@ bool CompassCalibration::ensureReady()
         return false;
     }
     if (m_busy) {
-        finishFailure(QStringLiteral("有命令在途，请稍候"));
+        // busy 冲突：只拒绝本次请求，不能清掉在途命令的定时器与待确认状态
+        m_statusText = QStringLiteral("有命令在途，请稍候");
+        emit stateChanged();
         return false;
     }
     VehicleState *vehicle = m_registry ? m_registry->current() : nullptr;

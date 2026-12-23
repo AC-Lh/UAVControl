@@ -1,5 +1,6 @@
 #include "flightcontrol.h"
 
+#include "../core/startupconfig.h"
 #include "../core/vehicleregistry.h"
 #include "../core/vehiclestate.h"
 #include "../link/mavlinklink.h"
@@ -52,6 +53,11 @@ FlightControl::FlightControl(LinkManager *links, VehicleRegistry *registry,
     , m_registry(registry)
     , m_enabled(enabled)
 {
+    // 超时/重发参数外化到环境变量（PLANMAP_FC_*），未配置保持原默认值。
+    m_ackTimeoutMs = StartupConfig::flightAckTimeoutMs();
+    m_modeTimeoutMs = StartupConfig::flightModeTimeoutMs();
+    m_executingTimeoutMs = StartupConfig::flightExecutingTimeoutMs();
+    m_maxRetries = StartupConfig::flightMaxRetries();
     m_statusText = enabled
         ? initialStatusText()
         : QStringLiteral("控制功能未启用");
@@ -146,6 +152,12 @@ bool FlightControl::ensureReady()
     const QString reason = blockReason();
     if (reason.isEmpty()) {
         return true;
+    }
+    if (m_busy) {
+        // busy 冲突：只拒绝本次请求，不能清掉在途指令的定时器与待确认状态
+        m_statusText = reason;
+        emit stateChanged();
+        return false;
     }
     finishFailure(reason);
     return false;

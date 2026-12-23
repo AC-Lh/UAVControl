@@ -1,5 +1,6 @@
 #include "videocontroller.h"
 
+#include "../core/startupconfig.h"
 #include "avdecoder.h"
 #include "clocksync.h"
 #include "rtpsession.h"
@@ -27,13 +28,8 @@ static_assert(int(VideoRecorder::CodecH264) == int(RtpDepacketizer::H264)
               && int(VideoRecorder::CodecH265) == int(RtpDepacketizer::H265),
               "recorder codec enum drifted: update onFrame call");
 
-namespace {
-const int kReconnectBaseMs = 2000;
-const int kReconnectCapMs = 30000;
-// 无帧看门狗阈值（S-29）：首次帧前允许连接/握手占用同一窗口，
-// 5s 覆盖 RTSP DESCRIBE/SETUP 与 SRT 握手；首帧后 5s 无新帧即判断流
-const int kNoFrameTimeoutMs = 5000;
-} // namespace
+// 重连退避与无帧看门狗阈值见 StartupConfig（PLANMAP_RECONNECT_* /
+// PLANMAP_NOFRAME_TIMEOUT_MS，默认值 2000 / 30000 / 5000 不变）。
 
 QString VideoController::failureHint() const
 {
@@ -115,14 +111,22 @@ VideoController::VideoController(QObject *parent)
                 QLatin1String("hevc"), Qt::CaseInsensitive) == 0
                 || m_srtCodecName.compare(
                     QLatin1String("h265"), Qt::CaseInsensitive) == 0;
-            if (h264 || hevc) {
+            const bool mjpeg = m_srtCodecName.compare(
+                QLatin1String("mjpeg"), Qt::CaseInsensitive) == 0;
+            if (h264 || hevc || mjpeg) {
                 const qint64 ticks90k = m_recordClock.nsecsElapsed() * 9 / 100000;
-                m_recorder->onFrame(
-                    h264 ? VideoRecorder::CodecH264 : VideoRecorder::CodecH265,
-                    frame, ticks90k);
+                const VideoRecorder::StreamCodec recCodec =
+                    h264 ? VideoRecorder::CodecH264
+                    : hevc ? VideoRecorder::CodecH265
+                           : VideoRecorder::CodecMJPEG;
+                m_recorder->onFrame(recCodec, frame, ticks90k);
             } else {
-                // 其余编码（旧 MJPEG 等）保持旧路径，不改变既有行为
-                m_recorder->onTsPacket(frame);
+                // 未知编码无法封装成合法 MPEG-TS：拒绝录像并明确告知，
+                // 不能再把裸帧直接写进 .ts（回放必然无视频轨）
+                m_recorder->fail(QStringLiteral("录像不支持当前视频编码：%1")
+                                     .arg(m_srtCodecName.isEmpty()
+                                              ? QStringLiteral("未知")
+                                              : m_srtCodecName));
             }
         }
         if (m_videoDecoder->isOpen())
@@ -187,19 +191,20 @@ VideoController::VideoController(QObject *parent)
     // 无帧看门狗（S-29）：画面冻结/推流停发时状态不能一直停在"已连接"。
     // 首帧到达前用 start 时刻做宽限起点，首帧后改用最近解码时间。
     m_frameWatchdog.setInterval(1000);
-    connect(&m_frameWatchdog, &QTimer::timeout, this, [this]() {
+    const int noFrameTimeoutMs = StartupConfig::noFrameTimeoutMs();
+    connect(&m_frameWatchdog, &QTimer::timeout, this, [this, noFrameTimeoutMs]() {
         if (m_userStopped || m_reconnectTimer.isActive())
             return;
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         const qint64 base = m_lastFrameMs > 0 ? m_lastFrameMs : m_watchdogStartMs;
-        if (base <= 0 || now - base < kNoFrameTimeoutMs)
+        if (base <= 0 || now - base < noFrameTimeoutMs)
             return;
         finishFailure(VideoFailure::Timeout,
             m_lastFrameMs > 0
             ? QStringLiteral("图传中断：%1 秒无新画面")
-                  .arg(kNoFrameTimeoutMs / 1000)
+                  .arg(noFrameTimeoutMs / 1000)
             : QStringLiteral("图传无画面：%1 秒未解码出帧")
-                  .arg(kNoFrameTimeoutMs / 1000));
+                  .arg(noFrameTimeoutMs / 1000));
     });
 
     // ---- RTSP 信令事件 ----
@@ -713,9 +718,11 @@ void VideoController::scheduleReconnect(const QString &reason)
     if (m_userStopped)
         return;
     ++m_reconnectAttempt;
-    // 2s、4s、8s … 30s 封顶
-    int delay = kReconnectBaseMs << qMin(m_reconnectAttempt - 1, 4);
-    delay = qMin(delay, kReconnectCapMs);
+    // 默认 2s、4s、8s … 30s 封顶；基数/封顶可经 PLANMAP_RECONNECT_* 覆盖
+    const int baseMs = StartupConfig::reconnectBaseMs();
+    const int capMs = StartupConfig::reconnectCapMs();
+    int delay = baseMs << qMin(m_reconnectAttempt - 1, 4);
+    delay = qMin(delay, capMs);
     m_statusText = QStringLiteral("重连中（第 %1 次，%2s 后）：%3")
         .arg(m_reconnectAttempt).arg(delay / 1000).arg(reason);
     emit stateChanged();

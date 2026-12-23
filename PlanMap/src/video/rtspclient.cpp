@@ -15,6 +15,8 @@
 namespace {
 const char kUserAgent[] = "PlanMap-GCS/1.0";
 const char kCrlf[] = "\r\n";
+// 单条 RTSP 响应体上限（SDP 通常几 KB；超出视为异常响应）
+const int kMaxResponseBodyBytes = 1024 * 1024;
 
 // 解析 "96 H264/90000" 形式的 rtpmap 值
 bool parseRtpmap(const QString &value, int *pt, QString *codec,
@@ -196,6 +198,7 @@ void RtspClient::abortConnection()
     m_session.clear();
     m_wwwAuth.clear();
     m_authTried = false;
+    m_keepalivePending = false;
     m_tracks.clear();
     m_setupIndex = 0;
     if (m_state != Idle) {
@@ -240,7 +243,17 @@ void RtspClient::onKeepalive()
     if (m_state != Playing)
         return;
     // 保活不换状态机：超时由 socket 层断开信号兜底
-    sendOptions();
+    sendKeepalive();
+}
+
+void RtspClient::sendKeepalive()
+{
+    // 保活只发 OPTIONS 且保持 Playing 状态。不能复用 sendOptions()：
+    // 它会把状态推进到 Options，响应回来重跑 DESCRIBE/SETUP（此时
+    // m_setupIndex 已等于 m_tracks.size() 导致越界），且期间 interleaved
+    // 帧会被门禁丢弃（2026-12-23 审查）。
+    m_keepalivePending = true;
+    sendRequest("OPTIONS", requestUri());
 }
 
 void RtspClient::onConnected()
@@ -436,6 +449,12 @@ quint16 RtspClient::bindUdpPorts()
 void RtspClient::sendSetup()
 {
     advanceTo(Setup);
+    if (m_setupIndex < 0 || m_setupIndex >= m_tracks.size()) {
+        finishFailure(VideoFailure::Protocol,
+                      QStringLiteral("SDP 媒体轨索引越界（track %1/%2）")
+                          .arg(m_setupIndex).arg(m_tracks.size()));
+        return;
+    }
     const RtspMediaTrack &track = m_tracks.at(m_setupIndex);
     const QString trackUri = track.absoluteControl(m_baseUrl);
     QByteArray transport;
@@ -544,6 +563,10 @@ bool RtspClient::parseOneResponse()
         m_wwwAuth = resp.wwwAuth;
         m_authTried = true;
         emit logMessage(QStringLiteral("[RTSP] 401 认证质询，重发当前指令"));
+        if (m_keepalivePending) {
+            sendKeepalive();
+            return true;
+        }
         switch (m_state) {
         case Options:    sendOptions(); break;
         case Describe:   sendDescribe(); break;
@@ -572,6 +595,11 @@ bool RtspClient::parseOneResponse()
     }
     if (resp.code < 200) {
         return true; // 1xx 临时响应，忽略等正式响应
+    }
+    if (m_keepalivePending) {
+        // 保活 OPTIONS 的 2xx：只确认会话存活，不推进状态机、不重复 playOk
+        m_keepalivePending = false;
+        return true;
     }
 
     // 成功响应按当前状态分发
@@ -633,18 +661,18 @@ RtspClient::HeadOutcome RtspClient::consumeResponseHead(Response *resp)
         return HeadOutcome::Discarded;
     }
     parseHeaders(lines, resp);
-    if (resp->contentLength < 0) {
-        // 恶意/畸形响应：负 Content-Length 会让 totalLen 回绕、缓冲原样
-        // 保留，1xx 临时响应分支下就是解析死循环。防御性断开
+    if (resp->contentLength < 0 || resp->contentLength > kMaxResponseBodyBytes) {
+        // 恶意/畸形响应：负 Content-Length 或超大值会让 totalLen 回绕、
+        // 缓冲原样保留，解析循环死转（2026-12-23 审查）。防御性断开
         finishFailure(VideoFailure::Protocol,
                       QStringLiteral("RTSP 响应 Content-Length 非法，服务器协议异常"));
         return HeadOutcome::Fatal;
     }
-    const int totalLen = headerEnd + 4 + resp->contentLength;
-    if (m_rxBuffer.size() < totalLen)
+    const qint64 totalLen = qint64(headerEnd) + 4 + resp->contentLength;
+    if (qint64(m_rxBuffer.size()) < totalLen)
         return HeadOutcome::NeedMore; // body 未收全
     resp->body = m_rxBuffer.mid(headerEnd + 4, resp->contentLength);
-    m_rxBuffer.remove(0, totalLen);
+    m_rxBuffer.remove(0, static_cast<int>(totalLen));
     parseStatusLine(lines, resp);
     return HeadOutcome::Parsed;
 }
@@ -724,6 +752,7 @@ void RtspClient::dispatchSuccessResponse(const Response &resp)
 void RtspClient::parseSdp(const QByteArray &body)
 {
     m_tracks.clear();
+    m_setupIndex = 0;
     RtspMediaTrack current;
     bool inMedia = false;
     const QString text = QString::fromUtf8(body);

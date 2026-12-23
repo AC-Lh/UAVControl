@@ -177,6 +177,7 @@ bool VideoRecorder::start()
     m_recording = true;
     m_directMode = false;   // 模式由首帧入口决定（onTsPacket/onFrame）
     m_waitingKey = false;
+    m_packetAllocFailures = 0;
     m_baseTimestamp = -1;
     m_bytesWritten = 0;
     m_wallStartUs = 0;
@@ -203,8 +204,13 @@ void VideoRecorder::stop()
     m_wallEndUs = wallNowUs();
 #ifdef HAVE_FFMPEG
     if (m_fmt) {
-        av_write_frame(m_fmt, nullptr);   // 冲刷包队列
-        av_write_trailer(m_fmt);
+        // 收尾写入失败（磁盘满/权限丢失）必须保留失败文案，不能报成功
+        if (av_write_frame(m_fmt, nullptr) < 0 && m_pendingFailure.isEmpty()) {
+            m_pendingFailure = QStringLiteral("录像收尾写入失败，文件可能不完整");
+        }
+        if (av_write_trailer(m_fmt) < 0 && m_pendingFailure.isEmpty()) {
+            m_pendingFailure = QStringLiteral("录像尾写入失败，文件可能不完整");
+        }
         if (m_fmt->pb) avio_closep(&m_fmt->pb);
         avformat_free_context(m_fmt);
         m_fmt = nullptr;
@@ -245,6 +251,15 @@ void VideoRecorder::writeMetaFile()
     if (f.open(QIODevice::WriteOnly)) {
         f.write(QJsonDocument(o).toJson(QJsonDocument::Compact));
     }
+}
+
+void VideoRecorder::fail(const QString &message)
+{
+    if (!m_recording) {
+        return;
+    }
+    m_pendingFailure = message;
+    stop();
 }
 
 void VideoRecorder::onTsPacket(const QByteArray &packet)
@@ -365,13 +380,14 @@ void VideoRecorder::onFrame(StreamCodec codec, const QByteArray &annexb,
         }
         m_waitingKey = false;
 
-        const AVCodecID codecId = h265 ? AV_CODEC_ID_H265 : AV_CODEC_ID_H264;
         if (codec == CodecOther) {
             // CodecOther 只用于测试直写回环，mux 上下文无法按裸数据
             // 建流——直接走直写文件兜底
             onTsPacket(annexb);
             return;
         }
+        const AVCodecID codecId = codec == CodecMJPEG ? AV_CODEC_ID_MJPEG
+                                : h265 ? AV_CODEC_ID_H265 : AV_CODEC_ID_H264;
         if (avformat_alloc_output_context2(&m_fmt, nullptr,
                                            QStringLiteral("mpegts").toUtf8().constData(),
                                            m_filePath.toUtf8().constData()) < 0
@@ -420,6 +436,7 @@ void VideoRecorder::onFrame(StreamCodec codec, const QByteArray &annexb,
         return;
     }
     if (av_new_packet(pkt, annexb.size()) == 0) {
+        m_packetAllocFailures = 0;
         memcpy(pkt->data, annexb.constData(), size_t(annexb.size()));
         pkt->pts = pkt->dts = qMax<qint64>(0, timestamp - m_baseTimestamp);
         pkt->flags = AV_PKT_FLAG_KEY;
@@ -434,6 +451,15 @@ void VideoRecorder::onFrame(StreamCodec codec, const QByteArray &annexb,
             return;
         }
         m_bytesWritten += annexb.size();
+    } else {
+        // 分配失败不能静默丢帧：连续失败视为内存异常，显式收口
+        ++m_packetAllocFailures;
+        if (m_packetAllocFailures >= 3) {
+            av_packet_free(&pkt);
+            m_pendingFailure = QStringLiteral("录像分配连续失败，已停止");
+            stop();
+            return;
+        }
     }
     av_packet_free(&pkt);
 #else

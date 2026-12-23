@@ -1,5 +1,7 @@
 #include "tiledownloader.h"
 
+#include "../core/startupconfig.h"
+
 #include <QBuffer>
 #include <QDirIterator>
 #include <QElapsedTimer>
@@ -60,10 +62,11 @@ TileDownloader::TileDownloader(QAbstractNetworkCache *sharedCache,
         reply->ignoreSslErrors();
     });
     m_paceTimer.setSingleShot(true);
-    // 120ms（≈8 请求/秒）：裸 UA 高频请求会触发高德服务端限流（403/连接重置/
-    // 200+错误页），限流是"部分区域加载失败"的主要根因 —— 15ms（66/s）的
-    // 旧值跑一次预下载就会把整个 IP 拉黑几分钟，显示层同源同伤。
-    m_paceTimer.setInterval(120);
+    // 默认 120ms（≈8 请求/秒）：裸 UA 高频请求会触发高德服务端限流（403/
+    // 连接重置/200+错误页），限流是"部分区域加载失败"的主要根因 —— 15ms
+    // （66/s）的旧值跑一次预下载就会把整个 IP 拉黑几分钟，显示层同源同伤。
+    // 可经 PLANMAP_TILE_PACE_MS 覆盖。
+    m_paceTimer.setInterval(StartupConfig::tilePaceMs());
     connect(&m_paceTimer, &QTimer::timeout,
             this, &TileDownloader::downloadNext);
     // 失败重试的独立 500ms 延时（见 m_retryTimer 注释：不复用节流 timer）
@@ -127,11 +130,24 @@ TileDownloader::TileRange TileDownloader::rangeForRadius(double lat, double lon,
     zoom = qBound(0, zoom, 22);
     const int maxN = 1 << zoom;
 
+    // 入参防御：非有限值会让后续 floor(NaN)/除零变成 UB。
+    // 纬度按 Web Mercator 有效域钳位 ±85.0511°（cos(±90°)=0 → mPerPx=0）
+    if (!std::isfinite(lat)) {
+        lat = 0.0;
+    }
+    if (!std::isfinite(lon)) {
+        lon = 0.0;
+    }
+    if (!std::isfinite(radiusKm) || radiusKm < 0.0) {
+        radiusKm = 0.0;
+    }
+    lat = qBound(-85.0511, lat, 85.0511);
+
     // 半径换算成该缩放级别下的像素跨度：
     // 地面分辨率 = 156543.03392 * cos(lat) / 2^z （米/像素，赤道处 156543）
     const qreal latRad = qDegreesToRadians(lat);
     const qreal mPerPx = 156543.03392 * std::cos(latRad) / qPow(2.0, zoom);
-    const qreal radiusPx = (radiusKm * 1000.0) / mPerPx;
+    const qreal radiusPx = mPerPx > 0.0 ? (radiusKm * 1000.0) / mPerPx : 0.0;
 
     const qreal cxPx = lngToPx(lon, zoom);
     const qreal cyPx = latToPx(lat, zoom);
@@ -180,6 +196,8 @@ void TileDownloader::start(double centerLat, double centerLon,
     m_queue.clear();
     m_index = 0;
     m_failed = 0;
+    // 新会话：旧会话在途 reply 的回调一律丢弃
+    ++m_sessionId;
     // 复位重试态：cancel 时若正处重试延时中，m_retrying 会残留为 true——
     // 下次下载的首个瓦片失败就跳过重试（每瓦片重试 1 次的语义被破坏）
     m_retrying = false;
@@ -223,6 +241,12 @@ void TileDownloader::cancel()
         return;
     }
     m_downloading = false;
+    // 作废旧会话并中止在途请求：否则旧 reply 迟到完成会按旧结果推进
+    // 新会话（若用户取消后立即重新 start）
+    ++m_sessionId;
+    if (m_activeReply) {
+        m_activeReply->abort();
+    }
     m_queue.clear();
     m_paceTimer.stop();
     m_retryTimer.stop();
@@ -335,20 +359,29 @@ void TileDownloader::issueRequest(const QUrl &url)
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
     QNetworkReply *reply = m_nam.get(request);
+    m_activeReply = reply;
     // Qt 5.12 无 QNetworkRequest::setTransferTimeout（5.15 才引入）：
     // 自挂单发 QTimer 兜底，慢节点/半开连接 15s 后中止，走既有失败
     // 重试路径。timer 挂 reply 上，reply 析构时一并销毁
     QTimer *timeout = new QTimer(reply);
     timeout->setSingleShot(true);
     connect(timeout, &QTimer::timeout, reply, &QNetworkReply::abort);
-    timeout->start(15000);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, url]() {
+    timeout->start(StartupConfig::tileRequestTimeoutMs());
+    const quint64 session = m_sessionId;
+    connect(reply, &QNetworkReply::finished, this, [this, reply, url, session]() {
+        if (session != m_sessionId) {
+            reply->deleteLater();   // 旧会话迟到回调：丢弃
+            return;
+        }
         handleReply(reply, url);
     });
 }
 
 void TileDownloader::handleReply(QNetworkReply *reply, const QUrl &url)
 {
+    if (m_activeReply == reply) {
+        m_activeReply.clear();
+    }
     reply->deleteLater();
     if (!m_downloading) {
         return;   // 已取消：后续瓦片不再继续
@@ -381,11 +414,11 @@ void TileDownloader::handleReply(QNetworkReply *reply, const QUrl &url)
         return;
     }
 
-    // 失败/坏内容：每瓦片重试 1 次（500ms 后，限流瞬时抖动多数能过），
+    // 失败/坏内容：每瓦片重试 1 次（默认 500ms 后，限流瞬时抖动多数能过），
     // 重试仍失败计 failed 继续 —— 不阻塞队列。
     if (!m_retrying) {
         m_retrying = true;
-        m_retryTimer.start(500);   // 独立重试 timer，不污染节流间隔
+        m_retryTimer.start(StartupConfig::tileRetryDelayMs());   // 独立重试 timer
         return;   // m_index 不动：downloadNext 重发同一 job
     }
     m_retrying = false;

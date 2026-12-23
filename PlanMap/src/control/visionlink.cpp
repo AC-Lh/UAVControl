@@ -1,12 +1,9 @@
 #include "visionlink.h"
 
+#include "../core/startupconfig.h"
+
 #include <QDebug>
 #include <QStringList>
-
-namespace {
-constexpr int kRetryMs = 3000;      // 断线重连间隔
-constexpr int kKeepAliveMs = 20000; // 未使用，保留语义位
-}
 
 VisionLink::VisionLink(QObject *parent)
     : QObject(parent)
@@ -16,8 +13,6 @@ VisionLink::VisionLink(QObject *parent)
     , m_err(0.0)
     , m_range(0.0)
 {
-    Q_UNUSED(kKeepAliveMs)
-
     connect(&m_socket, &QTcpSocket::connected, this, &VisionLink::onConnected);
     connect(&m_socket, &QTcpSocket::disconnected, this, &VisionLink::onDisconnected);
     connect(&m_socket, &QTcpSocket::readyRead, this, &VisionLink::onReadyRead);
@@ -28,7 +23,7 @@ VisionLink::VisionLink(QObject *parent)
             this, &VisionLink::onSocketError);
 #endif
 
-    m_retry.setInterval(kRetryMs);
+    m_retry.setInterval(StartupConfig::visionRetryIntervalMs());
     connect(&m_retry, &QTimer::timeout, this, &VisionLink::connectToService);
     m_retry.start();
     // 任务计时心跳：任务进行中每秒推进 taskSeconds（面板"耗时"实时走表），
@@ -45,14 +40,17 @@ VisionLink::VisionLink(QObject *parent)
     });
     // 保活：每 5 s 发 STATUS，服务端立即回 PHASE。TCP 半开时写入可能成功
     // 但收不到回应，15 s 无任何行就主动 abort 重连——否则任务在断线期间
-    // 结束（DONE 丢失），UI 会永远停在"下降/对准"。
+    // 结束（DONE 丢失），UI 会永远停在"下降/对准"。间隔/超时可由
+    // PLANMAP_VISION_KEEPALIVE_MS / _TIMEOUT_MS 覆盖（默认行为不变）。
     m_lastRx.start();
-    m_keepAlive.setInterval(5000);
-    connect(&m_keepAlive, &QTimer::timeout, this, [this]() {
+    m_keepAlive.setInterval(StartupConfig::visionKeepAliveMs());
+    const int keepAliveTimeoutMs = StartupConfig::visionKeepAliveTimeoutMs();
+    connect(&m_keepAlive, &QTimer::timeout, this, [this, keepAliveTimeoutMs]() {
         if (!isConnected())
             return;
-        if (m_lastRx.elapsed() > 15000) {
-            qInfo() << "[VISION] 15s 未收到阶段，主动重连";
+        if (m_lastRx.elapsed() > keepAliveTimeoutMs) {
+            qInfo() << "[VISION]" << keepAliveTimeoutMs
+                    << "ms 未收到阶段，主动重连";
             m_socket.abort();
             connectToService();
             return;
