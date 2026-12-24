@@ -1,5 +1,7 @@
 #include "srtreceiver.h"
 
+#include "../core/startupconfig.h"
+
 #include <QDebug>
 #include <QDateTime>
 
@@ -266,10 +268,11 @@ QString SrtReceiver::buildFfmpegUrl(const QUrl &url) const
     const QByteArray streamIdParam = streamId.toUtf8()
         .toPercentEncoding(QByteArrayLiteral(":"),
                            QByteArrayLiteral("=&%#"));
-    return QStringLiteral("srt://%1:%2?streamid=%3&mode=caller&timeout=3000000")
+    return QStringLiteral("srt://%1:%2?streamid=%3&mode=caller&timeout=%4")
         .arg(url.host())
-        .arg(url.port(8890))
-        .arg(QString::fromLatin1(streamIdParam));
+        .arg(url.port(StartupConfig::srtDefaultPort()))
+        .arg(QString::fromLatin1(streamIdParam))
+        .arg(StartupConfig::srtTimeoutUs());
 }
 
 bool SrtReceiver::openInput(const QString &ffUrl, const QUrl &url,
@@ -286,12 +289,17 @@ bool SrtReceiver::openInput(const QString &ffUrl, const QUrl &url,
     ctx->interrupt_callback.opaque = this;
     AVDictionary *opts = nullptr;
     // SRT latency（µs 之外该参数单位是 ms）：缓冲 120ms 吸收无线链路抖动
-    av_dict_set(&opts, "latency", "120000", 0); // libavformat srt: latency µs? 见下注
+    // 可经 PLANMAP_SRT_LATENCY_US 覆盖（默认 120000）。
+    const QByteArray latency = QByteArray::number(StartupConfig::srtLatencyUs());
+    av_dict_set(&opts, "latency", latency.constData(), 0);
     // 注：ffmpeg srt 协议的 latency 参数单位为 µs（内部 /1000 传给 libsrt 的 ms）
     if (url.scheme().compare(QStringLiteral("udp"), Qt::CaseInsensitive) == 0) {
         // udp:// 无读超时：推流停发后 av_read_frame 会永久阻塞，画面冻结
         // 且状态仍显示"已连接"。5s 无数据即返回错误，交给重连（S-09）
-        av_dict_set(&opts, "timeout", "5000000", 0);
+        // 可经 PLANMAP_UDP_TIMEOUT_US 覆盖（默认 5000000）。
+        const QByteArray udpTimeout =
+            QByteArray::number(StartupConfig::udpReadTimeoutUs());
+        av_dict_set(&opts, "timeout", udpTimeout.constData(), 0);
     }
 
     const int ret = avformat_open_input(&ctx, ffUrl.toUtf8().constData(),

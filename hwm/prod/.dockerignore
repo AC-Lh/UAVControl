@@ -1,0 +1,15 @@
+# 构建上下文排除：私钥、数据库数据、本地二进制与产物不得进入镜像层
+certs/
+*.key
+*.pem
+*.crt
+.env
+.env.*
+pg/
+pgdata/
+bin/
+dist/
+logs/
+dev-*
+console/build/
+**/__pycache__/

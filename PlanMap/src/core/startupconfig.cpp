@@ -6,6 +6,31 @@
 #include <QSslSocket>
 #include <QSurfaceFormat>
 
+namespace {
+
+// 读整型环境变量并做范围校验：未配置/非数字/越界一律回退默认值，
+// 保证外化配置不因一个坏值破坏既有行为。
+int envIntInRange(const char *name, int fallback, int minValue, int maxValue)
+{
+    bool ok = false;
+    const int value = qEnvironmentVariableIntValue(name, &ok);
+    if (!ok || value < minValue || value > maxValue)
+        return fallback;
+    return value;
+}
+
+double envDoubleInRange(const char *name, double fallback,
+                        double minValue, double maxValue)
+{
+    bool ok = false;
+    const double value = qEnvironmentVariable(name).trimmed().toDouble(&ok);
+    if (!ok || !qIsFinite(value) || value < minValue || value > maxValue)
+        return fallback;
+    return value;
+}
+
+} // namespace
+
 namespace StartupConfig {
 
 // PlanMap.exe.manifest 声明了 dpiAware=true，即由程序自己承担缩放。
@@ -65,6 +90,102 @@ quint16 mavlinkUdpPort()
 QString videoUrlFromEnv()
 {
     return qEnvironmentVariable("PLANMAP_VIDEO_URL");
+}
+
+int visionRetryIntervalMs()
+{
+    return envIntInRange("PLANMAP_VISION_RETRY_MS", 3000, 100, 600000);
+}
+
+int visionKeepAliveMs()
+{
+    return envIntInRange("PLANMAP_VISION_KEEPALIVE_MS", 5000, 100, 600000);
+}
+
+int visionKeepAliveTimeoutMs()
+{
+    return envIntInRange("PLANMAP_VISION_KEEPALIVE_TIMEOUT_MS", 15000,
+                         1000, 3600000);
+}
+
+int flightAckTimeoutMs()
+{
+    return envIntInRange("PLANMAP_FC_ACK_TIMEOUT_MS", 3000, 1, 600000);
+}
+
+int flightModeTimeoutMs()
+{
+    return envIntInRange("PLANMAP_FC_MODE_TIMEOUT_MS", 5000, 1, 600000);
+}
+
+int flightExecutingTimeoutMs()
+{
+    return envIntInRange("PLANMAP_FC_EXEC_TIMEOUT_MS", 15000, 1, 600000);
+}
+
+int flightMaxRetries()
+{
+    return envIntInRange("PLANMAP_FC_MAX_RETRIES", 2, 0, 20);
+}
+
+int srtLatencyUs()
+{
+    return envIntInRange("PLANMAP_SRT_LATENCY_US", 120000, 0, 60000000);
+}
+
+int srtTimeoutUs()
+{
+    return envIntInRange("PLANMAP_SRT_TIMEOUT_US", 3000000, 1000, 2000000000);
+}
+
+int udpReadTimeoutUs()
+{
+    return envIntInRange("PLANMAP_UDP_TIMEOUT_US", 5000000, 1000, 2000000000);
+}
+
+int srtDefaultPort()
+{
+    return envIntInRange("PLANMAP_SRT_PORT", 8890, 1, 65535);
+}
+
+int reconnectBaseMs()
+{
+    return envIntInRange("PLANMAP_RECONNECT_BASE_MS", 2000, 100, 600000);
+}
+
+int reconnectCapMs()
+{
+    return envIntInRange("PLANMAP_RECONNECT_CAP_MS", 30000, 100, 3600000);
+}
+
+int noFrameTimeoutMs()
+{
+    return envIntInRange("PLANMAP_NOFRAME_TIMEOUT_MS", 5000, 500, 600000);
+}
+
+int tilePaceMs()
+{
+    return envIntInRange("PLANMAP_TILE_PACE_MS", 120, 0, 60000);
+}
+
+int tileRequestTimeoutMs()
+{
+    return envIntInRange("PLANMAP_TILE_REQUEST_TIMEOUT_MS", 15000, 500, 600000);
+}
+
+int tileRetryDelayMs()
+{
+    return envIntInRange("PLANMAP_TILE_RETRY_DELAY_MS", 500, 0, 60000);
+}
+
+double guidedOrbitSpeedMps()
+{
+    return envDoubleInRange("PLANMAP_ORBIT_SPEED_MPS", 3.0, 0.1, 30.0);
+}
+
+int guidedAckTimeoutMs()
+{
+    return envIntInRange("PLANMAP_GUIDED_ACK_TIMEOUT_MS", 3000, 1, 600000);
 }
 
 } // namespace StartupConfig

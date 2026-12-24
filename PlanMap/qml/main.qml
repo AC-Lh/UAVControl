@@ -2683,9 +2683,27 @@ ApplicationWindow {
     // 建立在已存在弹层的 visible 上 —— 本项目的弹层都是静态声明，覆盖足够。
     function anyPopupOpen() {
         var items = Overlay.overlay.children
-        for (var i = 0; i < items.length; ++i)
-            if (items[i].visible) return true
+        for (var i = 0; i < items.length; ++i) {
+            var it = items[i]
+            if (!it.visible) continue
+            // ToolTip 也是 Popup，悬停控件 400ms 后出现在 Overlay 中；
+            // 它不应禁用窗口级快捷键（Esc/Delete 等）
+            if (isToolTipItem(it)) continue
+            return true
+        }
         return false
+    }
+
+    // 识别 ToolTip 的 Overlay 视觉项：Qt 5.12 下所有 Popup 的视觉项都是
+    // QQuickPopupItem（toString 不可区分），但默认 ToolTip 的 contentItem
+    // 是纯 Text 且 padding/margins 为 6；业务弹层均用布局/容器作内容项
+    function isToolTipItem(it) {
+        var s = ("" + it).toLowerCase()
+        if (s.indexOf("tooltip") !== -1) return true
+        var ci = it.contentItem
+        return ci !== undefined && ci !== null
+            && ci.text !== undefined && typeof ci.text === "string"
+            && it.margins === 6 && it.padding === 6
     }
 
     // Esc 逐层退出（P0，2026-11-04）：弹层由各自 CloseOnEscape 处理，

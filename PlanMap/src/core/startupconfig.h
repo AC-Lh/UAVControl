@@ -28,4 +28,44 @@ quint16 mavlinkUdpPort();
 // 未配置返回空串。
 QString videoUrlFromEnv();
 
+// ---- 运行期行为参数（2026-12-22：原硬编码常量外化为环境变量，默认值不变）----
+// 视觉伴飞链路：断线重连间隔 / STATUS 保活间隔 / 无下行判离线超时（ms）。
+// 环境变量：PLANMAP_VISION_RETRY_MS / _KEEPALIVE_MS / _KEEPALIVE_TIMEOUT_MS
+int visionRetryIntervalMs();
+int visionKeepAliveMs();
+int visionKeepAliveTimeoutMs();
+
+// 飞控控制指令：ACK 超时 / 模式确认超时 / 执行中确认超时（ms）/ 未收 ACK 重发次数。
+// 环境变量：PLANMAP_FC_ACK_TIMEOUT_MS / _MODE_TIMEOUT_MS / _EXEC_TIMEOUT_MS / _MAX_RETRIES
+int flightAckTimeoutMs();
+int flightModeTimeoutMs();
+int flightExecutingTimeoutMs();
+int flightMaxRetries();
+
+// 图传接收：SRT latency / SRT URL timeout / UDP 读超时（µs）与 SRT 缺省端口。
+// 环境变量：PLANMAP_SRT_LATENCY_US / PLANMAP_SRT_TIMEOUT_US /
+//           PLANMAP_UDP_TIMEOUT_US / PLANMAP_SRT_PORT
+int srtLatencyUs();
+int srtTimeoutUs();
+int udpReadTimeoutUs();
+int srtDefaultPort();
+
+// 图传重连与无帧看门狗：退避基数 / 封顶 / 无帧超时（ms）。
+// 环境变量：PLANMAP_RECONNECT_BASE_MS / _CAP_MS / PLANMAP_NOFRAME_TIMEOUT_MS
+int reconnectBaseMs();
+int reconnectCapMs();
+int noFrameTimeoutMs();
+
+// 离线瓦片预下载：节流间隔 / 单瓦片请求超时 / 失败重试延时（ms）。
+// 环境变量：PLANMAP_TILE_PACE_MS / PLANMAP_TILE_REQUEST_TIMEOUT_MS /
+//           PLANMAP_TILE_RETRY_DELAY_MS
+int tilePaceMs();
+int tileRequestTimeoutMs();
+int tileRetryDelayMs();
+
+// 引导绕点：圆周地速（m/s）与指令 ACK 超时（ms）。
+// 环境变量：PLANMAP_ORBIT_SPEED_MPS / PLANMAP_GUIDED_ACK_TIMEOUT_MS
+double guidedOrbitSpeedMps();
+int guidedAckTimeoutMs();
+
 } // namespace StartupConfig

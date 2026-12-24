@@ -66,6 +66,17 @@
   UAV_MAV_CONN        MAVLink 连接        默认 udp:127.0.0.1:14560
   UAV_MAVLINK_KEY     MAVLink 签名密钥（64 hex，空=不启用，需飞控/地面站同钥）
   UAV_TIME_PORT       精确延迟时钟服务端口  默认 8770（0=禁用）
+  UAV_HTTP_PORT       HTTP 接口端口         默认 8000
+  UAV_CALIB_FILE      相机标定文件路径      默认 ~/vision/calib.yaml
+  UAV_STALE_S         检测结果超时判定 s     默认 0.5
+  UAV_LAND_ERR_MAX    入槽合格偏差 m         默认 0.25
+  UAV_LAND_ALT        切 LAND 高度 m         默认 0.30
+  UAV_TERMINAL_ALT    末端慢降起始高度 m     默认 1.2
+  UAV_BLIND_LAND_ALT  末端盲降门限高度 m     默认 0.5
+  UAV_LAND_POSE_STALE_S / UAV_ALT_STALE_S / UAV_ALT_STALE_ABORT_S
+                      末端位姿/高度陈旧判定与悬停上限 s（默认 1.0 / 1.0 / 5.0）
+  UAV_SOURCE_CONF     外部视频源配置文件路径 默认 ~/vision/source.conf
+  UAV_SOURCE_FALLBACK_URL source=http 且未配 url 时的兜底地址
 
 资源档 / 健壮性环境变量（默认值保持现状，按需开启）：
   UAV_DETECT_HZ_IDLE     无 tag 检测档 Hz    默认 20（红线：不低于 20）
@@ -77,7 +88,7 @@
   UAV_RC_TAKEOVER        任务中 RC 接管检测   默认 1（0=关闭）
   UAV_CTRL_ALLOW         8765/8000 白名单   默认空=不限制（逗号分隔 IP/CIDR；回环始终允许）
   UAV_CTRL_TOKEN         8765/8000 共享 token 默认空=不鉴权（8765 首行 AUTH <token>）
-  UAV_REQUIRE_AUTH       真机强制鉴权       默认 0；1 时无 ALLOW/TOKEN 则不启动 8765
+  UAV_REQUIRE_AUTH       真机强制鉴权       默认 1（fail-closed）；1 时无 ALLOW/TOKEN 则不启动 8765
   UAV_REPROJ_MAX         重投影 RMSE 上限 px 默认 2.0（0=关闭）；台架后可收紧到 1.0
   UAV_TAG_CONFIRM        连续帧确认          默认 2（1=关闭）；台架后可提到 3
   UAV_FUSION             双码互验+EKF 融合   默认 1（0=退回按高度选码）
@@ -137,6 +148,35 @@ except Exception:
     mavutil = None
     HAVE_PYMAVLINK = False
 
+def _env_num(name, default, cast=float, lo=None, hi=None):
+    """数值型环境变量读取：非法/越界时打日志并回退默认，不抛异常。
+
+    systemd EnvironmentFile 会把行内 '#' 当值的一部分（2026-12-23 审查），
+    任何一项写错都不能让 import 阶段 ValueError 导致整机停服。值里带
+    '#' 时按注释截断，兼容 env.example 的行内注释写法。
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return cast(default)
+    text = raw.split("#", 1)[0].strip()
+    if text == "":
+        return cast(default)
+    try:
+        val = cast(text)
+    except (TypeError, ValueError):
+        print(f"[env] {name}={raw!r} 无法解析为数值，回退默认 {default}",
+              flush=True)
+        return cast(default)
+    if isinstance(val, float) and not math.isfinite(val):
+        print(f"[env] {name}={raw!r} 非有限值，回退默认 {default}", flush=True)
+        return cast(default)
+    if (lo is not None and val < lo) or (hi is not None and val > hi):
+        print(f"[env] {name}={raw!r} 超出范围 [{lo}, {hi}]，回退默认 {default}",
+              flush=True)
+        return cast(default)
+    return val
+
+
 # ---------------- 配置 ----------------
 W, H = 640, 360
 FPS_LOCK = (2000, 19500)          # 帧时长限制 us -> ~51fps (强制 libcamera 选 1536 裁剪模式)
@@ -145,15 +185,17 @@ SCALE_K = 640.0 / 2304.0          # 标定(2304 全 FOV) -> 640 等比 (cx/cy �
 # 中心裁剪 (crop_limits 3072x1728, 即 2/3 FOV) -> 等效焦距放大 4608/3072=1.5 倍;
 # 再叠加实测残差 (真值 2.41m / 原解算 1.696m = 1.421), 总系数 1.421。仅乘 fx/fy;
 # cx/cy 不变 (中心裁剪后主点仍在画面中心, SCALE_K 已给出 ~320/180)。
-FX_CORRECT = float(os.environ.get("UAV_FX_CORRECT", "1.421"))
-PORT = 8000
+FX_CORRECT = _env_num("UAV_FX_CORRECT", "1.421", float, 0.01, 100.0)
+PORT = _env_num("UAV_HTTP_PORT", "8000", int, 1, 65535)
+CALIB_FILE = os.environ.get("UAV_CALIB_FILE", "~/vision/calib.yaml").strip() \
+    or "~/vision/calib.yaml"
 # M1：PlanMap 视觉伴飞控制通道（协议与 sim/vision_service.py 一致）
-CTRL_PORT = int(os.environ.get("UAV_CTRL_PORT", "8765"))
+CTRL_PORT = _env_num("UAV_CTRL_PORT", "8765", int, 1, 65535)
 CTRL_ENABLE = os.environ.get("UAV_ENABLE_CTRL", "1").strip().lower() \
     not in ("0", "false", "no", "off")
 # 精确延迟测量的时钟同步服务（UDP，0=禁用）：地面站 PING/PONG 估时钟偏移
-TIME_PORT = int(os.environ.get("UAV_TIME_PORT", "8770"))
-STALE_S = 0.5                     # 检测结果超时(秒)判定
+TIME_PORT = _env_num("UAV_TIME_PORT", "8770", int, 0, 65535)
+STALE_S = _env_num("UAV_STALE_S", "0.5", float, 0.01, 60.0)  # 检测结果超时(秒)判定
 
 
 def log(msg):
@@ -173,52 +215,54 @@ DETECTOR.getDetectorParameters().cornerRefinementMethod = cv2.aruco.CORNER_REFIN
 
 # PnP 参数：单码默认沿用现有 18.925cm 测试码；
 # 配置了 UAV_TAG_BIG_SIZE + UAV_TAG_SMALL_SIZE 才启用双尺度（大码远距/小码近距）。
-TAG_SIZE = float(os.environ.get("UAV_TAG_SIZE", "0.18925"))
+TAG_SIZE = _env_num("UAV_TAG_SIZE", "0.18925", float, 0.001, 100.0)
 # 单码模式的 ID 白名单：-1=任意（默认，兼容台架）；现场建议固定为目标码 ID
-TAG_ID = int(os.environ.get("UAV_TAG_ID", "-1"))
-TAG_BIG_ID = int(os.environ.get("UAV_TAG_BIG_ID", "0"))
-TAG_SMALL_ID = int(os.environ.get("UAV_TAG_SMALL_ID", "1"))
-_BIG_SIZE = os.environ.get("UAV_TAG_BIG_SIZE", "").strip()
-_SMALL_SIZE = os.environ.get("UAV_TAG_SMALL_SIZE", "").strip()
+TAG_ID = _env_num("UAV_TAG_ID", "-1", int, -1, 1023)
+TAG_BIG_ID = _env_num("UAV_TAG_BIG_ID", "0", int, 0, 1023)
+TAG_SMALL_ID = _env_num("UAV_TAG_SMALL_ID", "1", int, 0, 1023)
+_BIG_SIZE = os.environ.get("UAV_TAG_BIG_SIZE", "").split("#", 1)[0].strip()
+_SMALL_SIZE = os.environ.get("UAV_TAG_SMALL_SIZE", "").split("#", 1)[0].strip()
 DUAL_TAG = bool(_BIG_SIZE and _SMALL_SIZE)
-TAG_SIZE_BIG = float(_BIG_SIZE) if _BIG_SIZE else TAG_SIZE
-TAG_SIZE_SMALL = float(_SMALL_SIZE) if _SMALL_SIZE else TAG_SIZE
-TAG_SWITCH_ALT = float(os.environ.get("UAV_TAG_SWITCH_ALT", "5.0"))
+TAG_SIZE_BIG = (_env_num("UAV_TAG_BIG_SIZE", str(TAG_SIZE), float, 0.001, 100.0)
+                if _BIG_SIZE else TAG_SIZE)
+TAG_SIZE_SMALL = (_env_num("UAV_TAG_SMALL_SIZE", str(TAG_SIZE), float, 0.001, 100.0)
+                  if _SMALL_SIZE else TAG_SIZE)
+TAG_SWITCH_ALT = _env_num("UAV_TAG_SWITCH_ALT", "5.0", float, 0.1, 100.0)
 
 # ---- 方案 A/B：双码互验 + 质量评分 + EKF 融合 ----
 # UAV_FUSION=0 可完全退回旧的"按高度选码"逻辑。
 FUSION_ON = os.environ.get("UAV_FUSION", "1").strip().lower() \
     not in ("0", "false", "no", "off")
 FUSION_FRESH_S = 0.2          # 两码都需在该时长内更新才做互验
-FUSION_XY_TOL_BASE = float(os.environ.get(
-    "UAV_FUSION_XY_TOL_BASE", "0.10"))   # 同心中心差门限基数 m
-FUSION_XY_TOL_RANGE = float(os.environ.get(
-    "UAV_FUSION_XY_TOL_RANGE", "0.03"))  # 随斜距增长的中心差门限
-FUSION_RATIO_TOL = float(os.environ.get(
-    "UAV_FUSION_RATIO_TOL", "0.25"))     # 视觉边长比允许偏差
-FUSION_MIN_SCORE = float(os.environ.get(
-    "UAV_FUSION_MIN_SCORE", "0.25"))     # 低于该质量分记一次坏帧
-FUSION_BAD_FRAMES = max(1, int(os.environ.get(
-    "UAV_FUSION_BAD_FRAMES", "5")))      # 连续坏帧达到该数标记污染
-FUSION_GOOD_FRAMES = max(1, int(os.environ.get(
-    "UAV_FUSION_GOOD_FRAMES", "10")))    # 连续好帧达到该数恢复
-FUSION_RESET_S = float(os.environ.get(
-    "UAV_FUSION_RESET_S", "0.5"))        # EKF 超过该时长无更新则重置
-FUSION_GATE_CHI2 = float(os.environ.get(
-    "UAV_FUSION_GATE_CHI2", "16.27"))    # 4 自由度 99.5% 新息门限
+FUSION_XY_TOL_BASE = _env_num(
+    "UAV_FUSION_XY_TOL_BASE", "0.10", float, 0.0, 10.0)   # 同心中心差门限基数 m
+FUSION_XY_TOL_RANGE = _env_num(
+    "UAV_FUSION_XY_TOL_RANGE", "0.03", float, 0.0, 10.0)  # 随斜距增长的中心差门限
+FUSION_RATIO_TOL = _env_num(
+    "UAV_FUSION_RATIO_TOL", "0.25", float, 0.0, 10.0)     # 视觉边长比允许偏差
+FUSION_MIN_SCORE = _env_num(
+    "UAV_FUSION_MIN_SCORE", "0.25", float, 0.0, 1.0)      # 低于该质量分记一次坏帧
+FUSION_BAD_FRAMES = _env_num(
+    "UAV_FUSION_BAD_FRAMES", "5", int, 1, 1000)      # 连续坏帧达到该数标记污染
+FUSION_GOOD_FRAMES = _env_num(
+    "UAV_FUSION_GOOD_FRAMES", "10", int, 1, 1000)    # 连续好帧达到该数恢复
+FUSION_RESET_S = _env_num(
+    "UAV_FUSION_RESET_S", "0.5", float, 0.01, 60.0)        # EKF 超过该时长无更新则重置
+FUSION_GATE_CHI2 = _env_num(
+    "UAV_FUSION_GATE_CHI2", "16.27", float, 0.01, 10000.0)    # 4 自由度 99.5% 新息门限
 # 双码从未"一致"过时，先验不可信：不一致先悬停，不立即给任一码判坏。
-FUSION_UNRESOLVED_FRAMES = max(1, int(os.environ.get(
-    "UAV_FUSION_UNRESOLVED_FRAMES", "8")))
-FUSION_TRUST_HOLD_S = float(os.environ.get(
-    "UAV_FUSION_TRUST_HOLD_S", "1.0"))
+FUSION_UNRESOLVED_FRAMES = _env_num(
+    "UAV_FUSION_UNRESOLVED_FRAMES", "8", int, 1, 1000)
+FUSION_TRUST_HOLD_S = _env_num(
+    "UAV_FUSION_TRUST_HOLD_S", "1.0", float, 0.01, 60.0)
 # 先验未经双码一致确认时的选码策略：
 #   range = 近地优先小码（大码更易被污染，小码是精密码）
 #   hover = 无法判定就丢帧悬停
 FUSION_TRUST_POLICY = os.environ.get(
     "UAV_FUSION_TRUST_POLICY", "range").strip().lower()
 # range 策略的切换迟滞：小码刚出现在 5 m 边界时避免大小码来回跳
-FUSION_SWITCH_HYST = float(os.environ.get(
-    "UAV_FUSION_SWITCH_HYST", "0.3"))
+FUSION_SWITCH_HYST = _env_num(
+    "UAV_FUSION_SWITCH_HYST", "0.3", float, 0.0, 10.0)
 FUSION_YAW_COMP = os.environ.get("UAV_FUSION_YAW_COMP", "1").strip().lower() \
     not in ("0", "false", "no", "off")
 
@@ -260,10 +304,10 @@ if NESTED:
 
 # 位姿质量门禁（S-1）：默认开启重投影 + 连续 2 帧确认，拦截单帧误检。
 # 台架标定后可 UAV_REPROJ_MAX=1.0 / UAV_TAG_CONFIRM=3 收紧。
-REPROJ_MAX = float(os.environ.get("UAV_REPROJ_MAX", "2.0"))
-TAG_CONFIRM = max(1, int(os.environ.get("UAV_TAG_CONFIRM", "2")))
-POSE_JUMP_M = float(os.environ.get("UAV_POSE_JUMP_M", "0.3"))
-POSE_JUMP_DEG = float(os.environ.get("UAV_POSE_JUMP_DEG", "20.0"))
+REPROJ_MAX = _env_num("UAV_REPROJ_MAX", "2.0", float, 0.0, 1000.0)
+TAG_CONFIRM = _env_num("UAV_TAG_CONFIRM", "2", int, 1, 1000)
+POSE_JUMP_M = _env_num("UAV_POSE_JUMP_M", "0.3", float, 0.01, 100.0)
+POSE_JUMP_DEG = _env_num("UAV_POSE_JUMP_DEG", "20.0", float, 0.1, 180.0)
 
 # 相机系 -> 机体 FRD（下视相机：图像"下"方向 = 机体后方，不是机体下方）。
 # 真机安装若不同，改 UAV_CAM_TO_BODY_* 不在本轮范围，先在台架用打印码复核符号。
@@ -271,9 +315,9 @@ CAM_TO_BODY = np.array([[0.0, -1.0, 0.0],
                         [1.0, 0.0, 0.0],
                         [0.0, 0.0, 1.0]])
 CAM_OFFSET_FRD = np.array([
-    float(os.environ.get("UAV_CAM_OFFSET_X", "0.0")),
-    float(os.environ.get("UAV_CAM_OFFSET_Y", "0.0")),
-    float(os.environ.get("UAV_CAM_OFFSET_Z", "0.0"))])
+    _env_num("UAV_CAM_OFFSET_X", "0.0", float, -10.0, 10.0),
+    _env_num("UAV_CAM_OFFSET_Y", "0.0", float, -10.0, 10.0),
+    _env_num("UAV_CAM_OFFSET_Z", "0.0", float, -10.0, 10.0)])
 
 _OBJ_CACHE = {}
 
@@ -288,7 +332,7 @@ def _objp(size):
     return _OBJ_CACHE[key]
 K, DIST = None, None
 try:
-    fs = cv2.FileStorage(os.path.expanduser("~/vision/calib.yaml"), cv2.FILE_STORAGE_READ)
+    fs = cv2.FileStorage(os.path.expanduser(CALIB_FILE), cv2.FILE_STORAGE_READ)
     _K = fs.getNode("K").mat()    # 2304x1296 标定
     DIST = fs.getNode("dist").mat()   # 归一化坐标畸变，同 FOV 模式通用
     fs.release()
@@ -312,24 +356,25 @@ except Exception as e:
 # ============================================================
 STREAM_IFACE   = os.environ.get("UAV_IFACE", "eth0")
 STREAM_A_GROUP = os.environ.get("UAV_A_GROUP", "239.255.42.22")
-STREAM_A_PORT  = int(os.environ.get("UAV_A_PORT", "57008"))
-STREAM_A_BITRATE = int(os.environ.get("UAV_A_BITRATE", "1000000"))
-STREAM_A_FPS   = float(os.environ.get("UAV_A_FPS", "51"))
+STREAM_A_PORT  = _env_num("UAV_A_PORT", "57008", int, 1, 65535)
+STREAM_A_BITRATE = _env_num("UAV_A_BITRATE", "1000000", int, 1000, 100000000)
+STREAM_A_FPS   = _env_num("UAV_A_FPS", "51", float, 1.0, 200.0)
 # ---- CPU 降占用（2026-12-03）----
 # 检测与 JPEG 按需限频：/stream 仅在有 HTTP 观众或本机 relay 时编码。
 # PERF-03：检测档按"最近是否有 tag"切档（无 tag IDLE / 有 tag TAG），
 # 过温降一档；末端禁止降档。UAV_DETECT_HZ 若显式设置则固定该档（兼容旧配置/回滚）。
 DETECT_HZ_FLOOR = 20.0            # 红线：检测不低于 20 Hz
-DETECT_HZ_IDLE = float(os.environ.get("UAV_DETECT_HZ_IDLE", "20"))
-DETECT_HZ_TAG = float(os.environ.get("UAV_DETECT_HZ_TAG", "30"))
-_DETECT_HZ_FIXED = os.environ.get("UAV_DETECT_HZ", "").strip()
+DETECT_HZ_IDLE = _env_num("UAV_DETECT_HZ_IDLE", "20", float, 1.0, 200.0)
+DETECT_HZ_TAG = _env_num("UAV_DETECT_HZ_TAG", "30", float, 1.0, 200.0)
+_DETECT_HZ_FIXED = os.environ.get("UAV_DETECT_HZ", "").split("#", 1)[0].strip()
 if _DETECT_HZ_FIXED:
-    DETECT_HZ_IDLE = DETECT_HZ_TAG = float(_DETECT_HZ_FIXED)
-JPEG_FPS  = float(os.environ.get("UAV_JPEG_FPS", "15"))
+    DETECT_HZ_IDLE = DETECT_HZ_TAG = _env_num(
+        "UAV_DETECT_HZ", "25", float, 1.0, 200.0)
+JPEG_FPS  = _env_num("UAV_JPEG_FPS", "15", float, 0.1, 120.0)
 # 标注 JPEG 质量：q75→q70 在本分辨率约省 10–15% 带宽，标注文字仍可读。
-JPEG_QUALITY = min(100, max(1, int(os.environ.get("UAV_JPEG_QUALITY", "70"))))
+JPEG_QUALITY = _env_num("UAV_JPEG_QUALITY", "70", int, 1, 100)
 # observe 档检测关闭，标注帧只是"看个画面"：默认 5fps，避免待机时占满链路。
-OBSERVE_JPEG_FPS = float(os.environ.get("UAV_OBSERVE_JPEG_FPS", "5"))
+OBSERVE_JPEG_FPS = _env_num("UAV_OBSERVE_JPEG_FPS", "5", float, 0.1, 120.0)
 JPEG_MIN_DT   = 1.0 / JPEG_FPS if JPEG_FPS > 0 else 0.0
 OBSERVE_JPEG_MIN_DT = (1.0 / OBSERVE_JPEG_FPS if OBSERVE_JPEG_FPS > 0
                        else JPEG_MIN_DT)
@@ -361,7 +406,7 @@ A_TS_Q = collections.deque(maxlen=240)   # 每帧采集时刻（pre_callback 入
 
 # ---- 温度自适应（PERF-03）----
 THERMAL_ZONE = "/sys/class/thermal/thermal_zone0/temp"
-THERMAL_LIMIT_C = float(os.environ.get("UAV_THERMAL_LIMIT_C", "75"))
+THERMAL_LIMIT_C = _env_num("UAV_THERMAL_LIMIT_C", "75", float, 30.0, 120.0)
 THERMAL_HYST_C = 5.0          # 回差：降到 limit-5 以下才恢复高档
 THERMAL_CHECK_S = 2.0
 
@@ -1145,8 +1190,10 @@ LOCK_GRAY = threading.Lock()
 LOCK_RES = threading.Lock()
 LOCK_JPEG = threading.Lock()
 LOCK_STATS = threading.Lock()
-# S-1：位姿门禁状态（与 LOCK_RES 分开，避免检测线程和 /status 抢同一把锁）
-LOCK_POSE = threading.Lock()
+# S-1：位姿门禁/候选元数据与 STATE 结果共用同一把锁做原子快照
+# （2026-12-23 审查：原先跨 LOCK_RES/LOCK_POSE 两锁读，检测线程每帧清空
+# CAND_META 时会出现"cands 新鲜但 meta 为空"的撕裂）
+LOCK_POSE = LOCK_RES
 POSE_STATE = {}          # {tag_id: {pos, theta, hits, last_ts}}
 CAND_META = {}           # {tag_id: {ts, reproj, score, side, source}}
 # 方案 A：每个码的连续好/坏帧计数，用于污染迟滞（坏 5 帧标记，恢复 10 帧）
@@ -1163,13 +1210,15 @@ THERMAL_STATE = {"hot": False}
 FC_ACTIVE = [None]
 
 # Mission 阶段（PERF-03 末端判定 / 8765 广播；Mission 内原地更新）
-MISSION = {"running": False, "phase": "IDLE"}
+MISSION = {"running": False, "phase": "IDLE", "gen": 0}
 
 # 末端阶段白名单：这些阶段禁止降检测档，也不降分辨率
 TERMINAL_PHASES = ("DESCEND", "DESCEND_BLIND", "CORRECT", "TERMINAL", "LAND")
 
 # RC 接管检测只在这些"本机在发速度目标"的阶段生效（RTL/起飞段由模式守卫处理）
-RC_TAKEOVER_PHASES = ("ALIGN", "DESCEND", "DESCEND_BLIND", "CORRECT", "TERMINAL")
+# 含 HOVER/LOST/REACQ：丢标悬停/重捕时本机仍可能发速度或悬停，人工接管必须可感知
+RC_TAKEOVER_PHASES = ("ALIGN", "DESCEND", "DESCEND_BLIND", "CORRECT",
+                      "TERMINAL", "HOVER", "LOST", "REACQ")
 
 
 def get_mode():
@@ -1501,13 +1550,13 @@ HOLD_TIME = 1.5
 LOST_HOVER = 1.0
 LOST_REACQ = 3.0
 REACQ_STEP = 1.0
-LAND_ALT = 0.30              # 真机窄视场下 0.25 m 小码会顶出画面，切 LAND 保 0.30
-TERMINAL_ALT = 1.2
-BLIND_LAND_ALT = 0.5        # 盲降门限：从 1.2 降到 0.5，低空仍优先视觉
+LAND_ALT = _env_num("UAV_LAND_ALT", "0.30", float, 0.05, 10.0)  # 切 LAND 高度（真机 0.30）
+TERMINAL_ALT = _env_num("UAV_TERMINAL_ALT", "1.2", float, 0.05, 50.0)
+BLIND_LAND_ALT = _env_num("UAV_BLIND_LAND_ALT", "0.5", float, 0.05, 50.0)  # 盲降门限
 # 盲降 LAND 横向门限（0.25 是"允许无视觉收尾"的合格线，严于 LAND_GATE_ERR）；
 # 盲降下降段同样受 BLIND_DESCEND_ERR 约束，超过则走重捕而不是带误差下冲。
-BLIND_LAND_ERR = float(os.environ.get("UAV_BLIND_LAND_ERR", "0.25"))
-BLIND_DESCEND_ERR = float(os.environ.get("UAV_BLIND_DESCEND_ERR", "0.5"))
+BLIND_LAND_ERR = _env_num("UAV_BLIND_LAND_ERR", "0.25", float, 0.01, 50.0)
+BLIND_DESCEND_ERR = _env_num("UAV_BLIND_DESCEND_ERR", "0.5", float, 0.01, 50.0)
 TERMINAL_VZ = 0.15          # 末端下降更慢，增加视觉修正帧数
 TERMINAL_VMAX = 0.4         # 末端横移限速收紧，减少过冲
 TERMINAL_KP = 0.8
@@ -1515,24 +1564,24 @@ TERMINAL_KP_FINE = 1.8
 TERMINAL_FINE_ERR = 0.1
 CORRECT_TOL = 0.5
 REACQ_MAX = 2
-LAND_ERR_MAX = 0.25         # 入槽合格线收紧（实测 0.005-0.008 m）
+LAND_ERR_MAX = _env_num("UAV_LAND_ERR_MAX", "0.25", float, 0.01, 50.0)  # 入槽合格线
 # P0 安全门禁（DEC-01/DEC-03）：未收敛不切 LAND，高度陈旧即悬停。
 # 0.25 m 是质量合格线；0.50 m 是"允许就地 LAND"的安全门限，可用环境变量调整。
-LAND_GATE_ERR = float(os.environ.get("UAV_LAND_GATE_ERR", "0.50"))
-LAND_POSE_STALE_S = 1.0     # 到达 LAND 高度时，末端位姿超过该时长视为陈旧
-ALIGN_MAX_ERR = float(os.environ.get("UAV_ALIGN_MAX_ERR", "1.0"))
-ALT_STALE_S = 1.0           # 高度遥测超过该时长未更新，停止下降并悬停
-ALT_STALE_ABORT_S = 5.0     # 悬停等待上限，超过则收尾等人工
+LAND_GATE_ERR = _env_num("UAV_LAND_GATE_ERR", "0.50", float, 0.01, 50.0)
+LAND_POSE_STALE_S = _env_num("UAV_LAND_POSE_STALE_S", "1.0", float, 0.05, 60.0)
+ALIGN_MAX_ERR = _env_num("UAV_ALIGN_MAX_ERR", "1.0", float, 0.01, 50.0)
+ALT_STALE_S = _env_num("UAV_ALT_STALE_S", "1.0", float, 0.05, 60.0)
+ALT_STALE_ABORT_S = _env_num("UAV_ALT_STALE_ABORT_S", "5.0", float, 0.1, 600.0)
 # EXE-01：独立监督线程。控制阶段 setpoint 停发 >1s 发零速，>3s 收尾。
 WATCHDOG_ON = os.environ.get("UAV_WATCHDOG", "1").strip().lower() \
     not in ("0", "false", "no", "off")
-WATCHDOG_ZERO_S = float(os.environ.get("UAV_WATCHDOG_ZERO_S", "1.0"))
-WATCHDOG_SAFE_S = float(os.environ.get("UAV_WATCHDOG_SAFE_S", "3.0"))
+WATCHDOG_ZERO_S = _env_num("UAV_WATCHDOG_ZERO_S", "1.0", float, 0.1, 60.0)
+WATCHDOG_SAFE_S = _env_num("UAV_WATCHDOG_SAFE_S", "3.0", float, 0.2, 120.0)
 WATCHDOG_PHASES = {"ALIGN", "DESCEND", "CORRECT", "TERMINAL",
                    "DESCEND_BLIND", "REACQ", "HOVER", "LOST"}
 # DEC-05/EXE-06：中止分层。auto=高空 RTL、低空 LAND；可强制 land/rtl。
 ABORT_MODE = os.environ.get("UAV_ABORT_MODE", "auto").strip().lower()
-ABORT_RTL_ALT = float(os.environ.get("UAV_ABORT_RTL_ALT", "8.0"))
+ABORT_RTL_ALT = _env_num("UAV_ABORT_RTL_ALT", "8.0", float, 0.5, 500.0)
 YAW_KP = 1.2
 YAW_MAX = 0.6
 YAW_TRACK_MAX = 0.4
@@ -1565,7 +1614,19 @@ class Fc:
                 log("MAVLink signing 已启用")
             except Exception as e:
                 raise RuntimeError(f"MAVLink signing 配置失败: {e}")
-        if not self.mav.wait_heartbeat(timeout=20):
+        # 等飞控心跳：分片轮询以便响应操作员 ABORT（原 wait_heartbeat(20)
+        # 最长 20s 不可打断，且不区分 GCS 心跳）
+        hb = None
+        t0 = time.time()
+        while time.time() - t0 < 20:
+            if ABORT_EVT.is_set():
+                raise RuntimeError("操作员中止（等待飞控心跳）")
+            m = self.mav.recv_match(type="HEARTBEAT", blocking=True,
+                                    timeout=0.5)
+            if self._is_fc_heartbeat(m):
+                hb = m
+                break
+        if hb is None:
             raise RuntimeError(f"未收到飞控心跳（{MAV_CONN}）")
         # 只记飞控心跳：总线上还混着 PlanMap/GCS 的 255 心跳（armed=0、
         # autopilot=INVALID），不过滤会让 armed()/mode_num() 随机误判。
@@ -1634,18 +1695,24 @@ class Fc:
                 return name
         return "?" if num is None else str(num)
 
-    def set_mode(self, name, retries=5):
+    def set_mode(self, name, retries=5, stop_check=None):
         m = self.mav.mode_mapping()
         if name not in m:
             return False
         for _ in range(retries):
+            if stop_check is not None and stop_check():
+                return False
             self.mav.set_mode(m[name])
             for _ in range(20):
+                if stop_check is not None and stop_check():
+                    return False
                 hb = self.mav.recv_match(type="HEARTBEAT", blocking=True,
-                                         timeout=0.5)
+                                         timeout=0.25)
                 if hb and hb.custom_mode == m[name]:
                     log(f"模式 -> {name}")
                     return True
+            if stop_check is not None and stop_check():
+                return False
             time.sleep(0.5)
         return False
 
@@ -1846,6 +1913,11 @@ class Fc:
         self._pump()
 
     def armed(self, timeout=3.0):
+        """True=已解锁，False=未解锁，None=超时内未读到飞控心跳（链路丢失）。
+
+        2026-12-23 审查：原来超时与未解锁都返回 False，safe_land 会把
+        "读不到心跳"当成"未解锁"直接报安全收尾成功。
+        """
         t0 = time.time()
         while time.time() - t0 < timeout:
             m = self.mav.recv_match(type="HEARTBEAT", blocking=True,
@@ -1853,7 +1925,7 @@ class Fc:
             if self._is_fc_heartbeat(m):
                 return bool(m.base_mode
                             & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
-        return False
+        return None
 
     def rc_channels(self, max_age=1.0):
         """最近一帧 RC_CHANNELS 的 1–4 通道值（µs）；过期/为 0 返回 None。"""
@@ -1912,22 +1984,34 @@ class Fc:
         return False
 
 
-def preflight_check(fc):
-    """EXE-03：航前校验 LAND 相关飞控参数；缺失/异常只告警不阻断。"""
+def preflight_check(fc, stop_check=None):
+    """EXE-03：航前校验 LAND 相关飞控参数；缺失/异常只告警不阻断。
+
+    stop_check：操作员 ABORT 时尽快退出参数读取（每项 param 最长 1.5s）。
+    """
     warnings = []
-    rng = fc.param("RNGFND1_TYPE")
+    names = ("RNGFND1_TYPE", "RNGFND1_MAX_CM", "LAND_SPEED", "LAND_REPOSITION")
+    vals = {}
+    for name in names:
+        if stop_check is not None and stop_check():
+            return warnings
+        # 参数读取期间刷新存活时间，避免误触监督线程（INIT 阶段虽不在
+        # WATCHDOG_PHASES，但阶段切换边界仍需保持时间戳新鲜）
+        STATE["last_setpoint_ts"] = time.monotonic()
+        vals[name] = fc.param(name)
+    rng = vals["RNGFND1_TYPE"]
     if rng is None:
         warnings.append("未读到 RNGFND1_TYPE（无测距仪？触地检测依赖气压）")
     elif rng == 0:
         warnings.append("RNGFND1_TYPE=0（未配置测距仪，触地检测依赖气压）")
-    max_cm = fc.param("RNGFND1_MAX_CM")
+    max_cm = vals["RNGFND1_MAX_CM"]
     if max_cm is not None and max_cm < 500:
         warnings.append("RNGFND1_MAX_CM=%.0f cm < 5 m，低空测距可能失效"
                         % max_cm)
-    speed = fc.param("LAND_SPEED")
+    speed = vals["LAND_SPEED"]
     if speed is not None and speed > 50:
         warnings.append("LAND_SPEED=%.0f cm/s > 50，触地冲击偏大" % speed)
-    reposition = fc.param("LAND_REPOSITION")
+    reposition = vals["LAND_REPOSITION"]
     if reposition is not None and reposition == 0:
         warnings.append("LAND_REPOSITION=0，LAND 不修正落点")
     for w in warnings:
@@ -1946,12 +2030,25 @@ def safe_land(fc, ctrl, reason):
     auto 模式下 alt > ABORT_RTL_ALT 先 RTL，低空才 LAND；UAV_ABORT_MODE
     可强制 land/rtl。返回 True 表示已交给飞控自主收尾。
     """
+    # 安全收尾期间退出监督线程的监视阶段：否则 set_mode 等待期间
+    # setpoint 停发会触发 watchdog 抢先发零速/切模式，与收尾动作冲突
+    MISSION["phase"] = "SAFE"
+    STATE["last_setpoint_ts"] = time.monotonic()
     try:
         armed = fc.armed(1.0)
     except Exception as e:
         log(f"[safe] armed 查询失败: {e!r}")
         try:
             ctrl.broadcast(f"SAFE armed 查询失败：{e!r}")
+        except Exception:
+            pass
+        return False
+
+    if armed is None:
+        # 无飞控心跳 = 链路丢失：不能当成"未解锁"，必须按收尾失败告警
+        log(f"[safe] {reason}：读不到飞控心跳，无法确认解锁状态")
+        try:
+            ctrl.broadcast(f"SAFE {reason}：读不到飞控心跳，安全收尾失败")
         except Exception:
             pass
         return False
@@ -2105,17 +2202,19 @@ class Mission:
                 if not fc.armed():
                     return self.finish("返航入槽需要飞机已在空中（当前未解锁）")
                 self.phase("RETURN_RTL")
-                if fc.set_mode("RTL"):
+                if fc.set_mode("RTL", stop_check=self.check_abort):
                     if not fc.wait_home(RETURN_TOL, RETURN_TIMEOUT,
                                         self.check_abort):
                         if self.abort:
                             return self.finish(self.abort_reason)
                         return self.finish("RTL 返航超时（飞机仍在 RTL，将自主降落）")
-                    if not fc.set_mode("GUIDED"):
+                    if not fc.set_mode("GUIDED", stop_check=self.check_abort):
                         return self.finish("RTL 到位后切 GUIDED 失败（飞机仍在 RTL）")
                 else:
+                    if self.abort:
+                        return self.finish(self.abort_reason)
                     log("RTL 模式不可用，回退 GUIDED 位置目标返航")
-                    if not fc.set_mode("GUIDED"):
+                    if not fc.set_mode("GUIDED", stop_check=self.check_abort):
                         return self.finish("模式切换失败")
                     if not fc.wait_ekf(stop_check=self.check_abort):
                         return self.finish("EKF 未就绪")
@@ -2132,7 +2231,9 @@ class Mission:
             else:
                 if fc.armed():
                     return self.finish("视觉自检需要未解锁（当前已解锁）")
-                if not fc.set_mode("GUIDED"):
+                if not fc.set_mode("GUIDED", stop_check=self.check_abort):
+                    if self.abort:
+                        return self.finish(self.abort_reason)
                     return self.finish("模式切换失败")
                 if not fc.wait_ekf(stop_check=self.check_abort):
                     return self.finish("EKF 未就绪")
@@ -2279,24 +2380,29 @@ class Mission:
                     lost_episodes = 0
 
                 if alt < LAND_ALT:
-                    if last_p is not None:
-                        landed_err = math.hypot(last_p[0], last_p[1])
-                        pose_age = time.time() - last_p_t
-                        # DEC-01：到达 LAND 高度后，若位姿陈旧或横向偏差
-                        # 超过安全门限，不允许就地 LAND。
-                        if pose_age > LAND_POSE_STALE_S:
-                            self.ctrl.set_phase("HOVER")
-                            fc.body_vel(0, 0, 0)
-                            return self.finish(
-                                "到达 LAND 高度但末端位姿已陈旧 %.1fs，已悬停等人工"
-                                % pose_age)
-                        if landed_err > LAND_GATE_ERR:
-                            self.ctrl.set_phase("HOVER")
-                            fc.body_vel(0, 0, 0)
-                            return self.finish(
-                                "到达 LAND 高度但横向偏差 %.2f m 超过安全门限 "
-                                "%.2f m，已悬停等人工"
-                                % (landed_err, LAND_GATE_ERR))
+                    if last_p is None:
+                        # 从未获得有效末端位姿：不能绕过 LAND 门禁直接降落
+                        self.ctrl.set_phase("HOVER")
+                        fc.body_vel(0, 0, 0)
+                        return self.finish(
+                            "到达 LAND 高度但无有效末端位姿，已悬停等人工")
+                    landed_err = math.hypot(last_p[0], last_p[1])
+                    pose_age = time.time() - last_p_t
+                    # DEC-01：到达 LAND 高度后，若位姿陈旧或横向偏差
+                    # 超过安全门限，不允许就地 LAND。
+                    if pose_age > LAND_POSE_STALE_S:
+                        self.ctrl.set_phase("HOVER")
+                        fc.body_vel(0, 0, 0)
+                        return self.finish(
+                            "到达 LAND 高度但末端位姿已陈旧 %.1fs，已悬停等人工"
+                            % pose_age)
+                    if landed_err > LAND_GATE_ERR:
+                        self.ctrl.set_phase("HOVER")
+                        fc.body_vel(0, 0, 0)
+                        return self.finish(
+                            "到达 LAND 高度但横向偏差 %.2f m 超过安全门限 "
+                            "%.2f m，已悬停等人工"
+                            % (landed_err, LAND_GATE_ERR))
                     land_requested = True
                     log(f"到达 {alt:.2f} m，切 LAND（tag={_USED_TAG[0] or '-'} "
                         f"err={'—' if landed_err is None else '%.3f m' % landed_err}）")
@@ -2380,9 +2486,11 @@ class Mission:
             land_pose_age = (None if last_p_t <= 0.0
                              else time.time() - last_p_t)
             # DEC-02：LAND 切换失败必须收口，不能继续报"降落完成"。
-            if not fc.set_mode("LAND"):
+            if not fc.set_mode("LAND", stop_check=self.check_abort):
                 self.ctrl.set_phase("HOVER")
                 fc.body_vel(0, 0, 0)
+                if self.abort:
+                    return self.finish(self.abort_reason)
                 return self.finish("切换 LAND 模式失败，已悬停等人工")
             t0 = time.time()
             landed_confirmed = False
@@ -2439,15 +2547,22 @@ class Mission:
         self.fc.statustext("VLS:DONE")
 
 
-def watchdog_job(fc, ctrl):
-    """EXE-01：独立监督线程。任务线程/控制环卡死时先零速、再切 RTL/LAND。"""
+def watchdog_job(fc, ctrl, gen):
+    """EXE-01：独立监督线程。任务线程/控制环卡死时先零速、再切 RTL/LAND。
+
+    按任务代次 gen 隔离（2026-12-23 审查）：线程只监视启动它的那一代
+    任务，代次变化或本代任务结束后立即退出，不再跨任务并发或泄漏。
+    """
     if not WATCHDOG_ON:
         return
     tripped_zero = False
     while True:
         time.sleep(0.2)
-        if not MISSION.get("running") or \
-                MISSION.get("phase") not in WATCHDOG_PHASES:
+        if MISSION.get("gen") != gen:
+            return
+        if not MISSION.get("running"):
+            return
+        if MISSION.get("phase") not in WATCHDOG_PHASES:
             tripped_zero = False
             continue
         age = time.monotonic() - STATE.get("last_setpoint_ts", 0.0)
@@ -2481,45 +2596,50 @@ def watchdog_job(fc, ctrl):
             return
 
 
-def mission_job(ctrl, outbound_return):
+def mission_job(ctrl, outbound_return, gen):
     """任务线程：建 Fc（失败即回执）→ 跑状态机 → 清运行标志与 armed 标记。"""
     try:
         fc = Fc()
     except Exception as e:
         log(f"飞控连接失败: {e}")
-        ctrl.broadcast(f"DONE 飞控连接失败：{e}")
-        ctrl.set_phase("IDLE")
-        MISSION["running"] = False
-        MISSION["phase"] = "IDLE"
-        mark_armed(False)
-        set_profile("observe")
+        if MISSION.get("gen") == gen:
+            ctrl.broadcast(f"DONE 飞控连接失败：{e}")
+            ctrl.set_phase("IDLE")
+            MISSION["running"] = False
+            MISSION["phase"] = "IDLE"
+            mark_armed(False)
+            set_profile("observe")
         return
     FC_ACTIVE[0] = fc
     STATE["last_setpoint_ts"] = time.monotonic()
     try:
         ctrl.set_phase("INIT")      # 参数校验期间给 GCS 一个明确阶段
-        preflight_check(fc)
+        preflight_check(fc, stop_check=lambda: ABORT_EVT.is_set())
     except Exception as e:
         log(f"[preflight] 参数检查异常: {e!r}")
     if WATCHDOG_ON:
-        threading.Thread(target=watchdog_job, args=(fc, ctrl),
+        threading.Thread(target=watchdog_job, args=(fc, ctrl, gen),
                          daemon=True).start()
     try:
         Mission(fc, ctrl).run(outbound_return)
     except Exception as e:
         log(f"任务异常: {e!r}")
-        ok = safe_land(fc, ctrl, f"任务异常: {e!r}")
-        suffix = "" if ok else "（安全收尾失败，需人工接管）"
-        ctrl.broadcast(f"DONE 任务异常：{e}{suffix}")
-        ctrl.set_phase("IDLE")
+        if MISSION.get("gen") == gen:
+            ok = safe_land(fc, ctrl, f"任务异常: {e!r}")
+            suffix = "" if ok else "（安全收尾失败，需人工接管）"
+            ctrl.broadcast(f"DONE 任务异常：{e}{suffix}")
+            ctrl.set_phase("IDLE")
     finally:
-        FC_ACTIVE[0] = None
-        MISSION["running"] = False
-        MISSION["phase"] = "DONE"
-        # ARCH-03：任务收尾（正常/中止/异常）一律清 armed 标记，允许开机自恢复
-        mark_armed(False)
-        # PERF-06：任务结束切回 observe 档（检测关闭，降 CPU/温度）
-        set_profile("observe")
+        # 代次不匹配说明已有新任务接管，不能清掉新任务的运行状态
+        if MISSION.get("gen") == gen:
+            if FC_ACTIVE[0] is fc:
+                FC_ACTIVE[0] = None
+            MISSION["running"] = False
+            MISSION["phase"] = "DONE"
+            # ARCH-03：任务收尾（正常/中止/异常）一律清 armed 标记，允许开机自恢复
+            mark_armed(False)
+            # PERF-06：任务结束切回 observe 档（检测关闭，降 CPU/温度）
+            set_profile("observe")
 
 
 def control_loop(ctrl):
@@ -2550,6 +2670,8 @@ def control_loop(ctrl):
             elif not HAVE_PYMAVLINK:
                 ctrl.broadcast("DONE 未安装 pymavlink，无法执行飞行任务")
             else:
+                MISSION["gen"] = int(MISSION.get("gen", 0)) + 1
+                gen = MISSION["gen"]
                 MISSION["running"] = True
                 MISSION["phase"] = "INIT"
                 ctrl.last_done = ""
@@ -2568,7 +2690,7 @@ def control_loop(ctrl):
                 mark_armed(True, cmd)
                 ctrl.set_phase("INIT")
                 threading.Thread(target=mission_job,
-                                 args=(ctrl, cmd == "RETURN"),
+                                 args=(ctrl, cmd == "RETURN", gen),
                                  daemon=True).start()
         elif cmd == "ABORT":
             if MISSION["running"]:
@@ -2646,8 +2768,7 @@ def detect_worker():
             t0 = time.perf_counter()
             result = []
             cands = {}
-            with LOCK_POSE:
-                CAND_META.clear()
+            cand_meta = {}
 
             def ingest(c, tid, size, ref_range=None, source="standard"):
                 """标准/嵌套共用：PnP + 距离一致性 + 位姿门禁 + cands/result。"""
@@ -2703,11 +2824,10 @@ def detect_worker():
                             int(tid), pos, theta, reproj, gate_now)
                         if accepted:
                             cands[int(tid)] = (pos, rng, theta)
-                            with LOCK_POSE:
-                                CAND_META[int(tid)] = {
-                                    "ts": gate_now, "reproj": reproj,
-                                    "score": score, "side": side,
-                                    "source": source}
+                            cand_meta[int(tid)] = {
+                                "ts": gate_now, "reproj": reproj,
+                                "score": score, "side": side,
+                                "source": source}
                             _health_update(int(tid),
                                            score >= FUSION_MIN_SCORE)
                             with LOCK_STATS:
@@ -2843,10 +2963,13 @@ def detect_worker():
             continue
         # 注意：STATE["result"] 是原地更新（元组整体换新值），不重新绑定 STATE
         mono_res = time.monotonic()
+        # 结果/候选/元数据同锁原子发布：读侧单锁快照，不再出现撕裂
         with LOCK_RES:
             STATE["result"] = (result, mono_res)
             STATE["cands"] = cands
             STATE["cand_ts"] = mono_res
+            CAND_META.clear()
+            CAND_META.update(cand_meta)
         with LOCK_STATS:
             STATE["det_ms"] = dt
             STATE["det_hz"] = 1000.0 / dt if dt > 0 else 0.0
@@ -2863,10 +2986,10 @@ def vision_read(max_age=0.6, alt=None):
     双码且 UAV_FUSION=1：先做中心/边长比互验与质量加权，再进 EKF；
     UAV_FUSION=0 时退回按高度选码。单码模式不区分 ID。
     """
+    # 单锁快照：候选位姿与元数据必须来自同一检测帧
     with LOCK_RES:
         cands = dict(STATE["cands"])
         ts = STATE["cand_ts"]
-    with LOCK_POSE:
         cand_meta = {k: dict(v) for k, v in CAND_META.items()}
     if not cands or time.monotonic() - ts > max_age:
         _USED_TAG[0] = ""
@@ -3019,11 +3142,18 @@ def process_frame(frame, cap_ts, cap_ns=None, mode=None):
     return True
 
 
+SOURCE_CONF = os.environ.get("UAV_SOURCE_CONF", "~/vision/source.conf").strip() \
+    or "~/vision/source.conf"
+SOURCE_FALLBACK_URL = os.environ.get(
+    "UAV_SOURCE_FALLBACK_URL", "rtsp://127.0.0.1:8554/sim").strip() \
+    or "rtsp://127.0.0.1:8554/sim"
+
+
 def _external_source():
-    """读 ~/vision/source.conf 或环境变量，返回外部视频源 URL（无则 None）。"""
+    """读 source.conf（UAV_SOURCE_CONF）或环境变量，返回外部视频源 URL（无则 None）。"""
     src = os.environ.get("UAV_SOURCE", "").strip()
     url = os.environ.get("UAV_HTTP_URL", "").strip()
-    conf = os.path.expanduser("~/vision/source.conf")
+    conf = os.path.expanduser(SOURCE_CONF)
     if os.path.exists(conf):
         try:
             with open(conf, encoding="utf-8") as f:
@@ -3036,7 +3166,7 @@ def _external_source():
         except Exception:
             pass
     if src == "http":
-        return url or "rtsp://127.0.0.1:8554/sim"
+        return url or SOURCE_FALLBACK_URL
     return None
 
 
@@ -3106,6 +3236,7 @@ def capture_loop():
     profile = _down_profile(ext)
     while True:
         src = None
+        stop_wd = None
         # ARCH-05：编码器重试计数随相机生命周期重置（相机重建=新会话，重新计时）
         enc_fail = 0
         enc_next_try = 0.0
@@ -3116,6 +3247,21 @@ def capture_loop():
             # 单路带框流：检测框画进硬编输入（原 B 路标注内容的核心证据）
             src.set_pre_callback(yuv_annotate)
             src.open()
+            # 采集看门狗：read() 阻塞/停帧时 is_healthy() 超时（>3s）→ 关闭
+            # 来源强制 read 抛错，由外层按 run_retry_delay 重建相机
+            stop_wd = threading.Event()
+
+            def _capture_watchdog(s=src, ev=stop_wd):
+                while not ev.wait(1.0):
+                    try:
+                        if not s.is_healthy():
+                            log("[capture] 采集看门狗：超过 3s 无新帧，重建相机")
+                            s.close()
+                            return
+                    except Exception:
+                        return
+
+            threading.Thread(target=_capture_watchdog, daemon=True).start()
             # 路A：硬件 H.264 编码，Annex-B 输出喂给 A_Q（失败非致命，30s 重试）
             if STREAM_A_ENABLE and src.h264_supported():
                 try:
@@ -3131,6 +3277,8 @@ def capture_loop():
         except Exception as e:
             delay = src.start_retry_delay if src is not None else 5.0
             print(f"[capture] 启动失败 {delay:.0f}s 重试: {e}", flush=True)
+            if stop_wd is not None:
+                stop_wd.set()
             try:
                 if src is not None:
                     src.close()
@@ -3176,6 +3324,8 @@ def capture_loop():
         except Exception as e:
             print(f"[capture] 采集异常，重建相机: {e}", flush=True)
         finally:
+            if stop_wd is not None:
+                stop_wd.set()
             try:
                 src.close()
             except Exception:

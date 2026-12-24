@@ -1,0 +1,49 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: hwm
+      POSTGRES_USER: hwm
+      POSTGRES_PASSWORD: ${HWM_DB_PASSWORD:?必须设置 HWM_DB_PASSWORD}
+    volumes:
+      - hwm_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hwm -d hwm"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  hwm-server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      HWM_HOST: "0.0.0.0"
+      HWM_PORT: "18443"
+      HWM_DATABASE_URL: "postgres://hwm:${HWM_DB_PASSWORD:?必须设置 HWM_DB_PASSWORD}@postgres:5432/hwm?sslmode=disable"
+      # 初始账号口令必填；未设置时服务端会随机生成并打印到日志
+      HWM_ADMIN_PASSWORD: ${HWM_ADMIN_PASSWORD:?必须设置 HWM_ADMIN_PASSWORD}
+      HWM_OPERATOR_PASSWORD: ${HWM_OPERATOR_PASSWORD:-}
+      HWM_VIEWER_PASSWORD: ${HWM_VIEWER_PASSWORD:-}
+      HWM_LOG_FILE: "/var/log/hwm/hwm-server.log"
+      HWM_TLS_CERT: ${HWM_TLS_CERT:-}
+      HWM_TLS_KEY: ${HWM_TLS_KEY:-}
+      # 未配置 TLS 时默认拒绝启动；仅内网调试可显式设为 1
+      HWM_ALLOW_PLAINTEXT: ${HWM_ALLOW_PLAINTEXT:-0}
+    # 默认只绑定本机回环，由 Nginx/反向代理对外提供 HTTPS
+    ports:
+      - "127.0.0.1:${HWM_PORT:-18443}:18443"
+    volumes:
+      - hwm_logs:/var/log/hwm
+      - ../certs:/certs:ro
+
+volumes:
+  hwm_pgdata:
+  hwm_logs:

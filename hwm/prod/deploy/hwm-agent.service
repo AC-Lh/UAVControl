@@ -1,0 +1,31 @@
+[Unit]
+Description=HWM Node Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 注意：operator 角色可下发命令/服务操作，在 root 运行下等价于 root 权限，
+# 请仅授予可信人员 operator 角色并限制 HWM_ALLOWED_ROOTS（H5）
+User=root
+EnvironmentFile=/etc/hwm/hwm-agent.env
+ExecStart=/opt/hwm/bin/hwm-agent
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+StandardOutput=journal
+StandardError=journal
+# systemd 沙箱（H5）：禁止提权、保护系统目录、私有临时目录
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+# 仅开放 Agent 必需的写路径；若 --allowed-root 指向其他目录需在此追加
+ReadWritePaths=/etc/hwm/conf /var/lib/hwm-agent /var/log/hwm
+
+[Install]
+WantedBy=multi-user.target

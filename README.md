@@ -121,6 +121,13 @@ pwsh -NoProfile -File tools\deploy.ps1 -SkipLaunchCheck # 跳过启动自检
 ## 5. 连接数据源
 
 程序监听 **UDP 14550**（可用环境变量 `MAVLINK_PORT` 覆盖，取值 1–65535，非法值回落 14550）。
+控制指令超时/重发与视觉伴飞链路保活参数也可经环境变量覆盖（默认值不变，非法/越界回落默认）：
+`PLANMAP_FC_ACK_TIMEOUT_MS`（3000）、`PLANMAP_FC_MODE_TIMEOUT_MS`（5000）、
+`PLANMAP_FC_EXEC_TIMEOUT_MS`（15000）、`PLANMAP_FC_MAX_RETRIES`（2）；
+`PLANMAP_VISION_RETRY_MS`（3000）、`PLANMAP_VISION_KEEPALIVE_MS`（5000）、
+`PLANMAP_VISION_KEEPALIVE_TIMEOUT_MS`（15000）、`PLANMAP_GUIDED_ACK_TIMEOUT_MS`（3000）、
+`PLANMAP_ORBIT_SPEED_MPS`（3.0）。数据目录也可经 `PLANMAP_DATA_DIR`（默认 Documents/PlanMap）、
+`PLANMAP_RECORDINGS_DIR`（默认 Movies/PlanMap）、`PLANMAP_TILE_CACHE_DIR`（默认 CacheLocation/tiles）覆盖。
 
 - **固定对端（可选，真机/复杂网络环境建议设置）**：环境变量 `MAVLINK_PEER`。
   - `MAVLINK_PEER=192.168.150.101:14550`（或 `[::1]:14550`、`主机名:端口`）：
@@ -226,7 +233,13 @@ setx PLANMAP_VIDEO_URL "rtsp://192.168.150.101:8554/stream"
     的原样尊重（可对接非 mediamtx 源）。
     实现基于 FFmpeg avformat 内建 libsrt（QThread 拉流线程 → Annex-B
     直喂解码器），码率统计为字节滑动窗（SRT 无 RTP 序号，丢包率显示
-    0 无意义）。
+    0 无意义）。SRT 缓冲/连接超时与 UDP 读超时可经环境变量覆盖（默认值
+    不变）：`PLANMAP_SRT_LATENCY_US`（120000）、`PLANMAP_SRT_TIMEOUT_US`
+    （3000000）、`PLANMAP_UDP_TIMEOUT_US`（5000000）、`PLANMAP_SRT_PORT`（8890）。
+    断流重连退避与无帧看门狗：`PLANMAP_RECONNECT_BASE_MS`（2000）、
+    `PLANMAP_RECONNECT_CAP_MS`（30000）、`PLANMAP_NOFRAME_TIMEOUT_MS`（5000）。
+    离线瓦片预下载节流/超时/重试：`PLANMAP_TILE_PACE_MS`（120）、
+    `PLANMAP_TILE_REQUEST_TIMEOUT_MS`（15000）、`PLANMAP_TILE_RETRY_DELAY_MS`（500）。
 
 - **图传预设**（连接配置档案，免重复输入协议/IP/端口）：设置页 → 图传
   → 「快速选择」下拉 + 「保存预设」行（名称 + 当前流地址，同名覆盖、
@@ -281,13 +294,14 @@ pwsh -NoProfile -File tools\run-tests.ps1 -Incremental -Class TestVehicleState
   不要直接盯着控制台等输出。
 - **exit code = 失败数**，0 = 全过。
 - `build-tests\` 里是历次验收留下的测试日志证据，**不要清理**。
-- 截至 2026-10-23 全量 16 类全绿，逐类 Totals 合计 248 项（含各类自动的
-  initTestCase/cleanupTestCase 各 2 项）：Smoke 4 / MavlinkLink 21 /
-  VehicleState 44 / VehicleRegistry 13 / MapQml 27 / FlightControl 24 /
-  MissionControl 30 / ParameterControl 23 / TileDownloader 6 / ChartExporter 8 /
-  RtspClient 9 / RtpSession 11 / RtpDepacketizer 12 / AvDecoder 6 /
-  VideoController 6 / SrtReceiver 4。
-  （AvDecoder 按 FFmpeg 就位口径 6 项；二进制缺失时桩口径 3 项，全量相应 -3。）
+- 截至 2026-12-23 全量 24 类全绿，逐类 Totals 合计 376 项（含各类自动的
+  initTestCase/cleanupTestCase 各 2 项）：Smoke 4 / MavlinkLink 24 /
+  VehicleState 51 / VehicleRegistry 15 / MapQml 50 / FlightControl 30 /
+  GuidedControl 14 / RcInput 8 / VisionLink 5 / MissionControl 30 /
+  MissionFile 6 / ParameterControl 31 / CompassCalibration 10 / LinkManager 8 /
+  TileDownloader 6 / ChartExporter 9 / RtspClient 9 / RtpSession 11 /
+  RtpDepacketizer 12 / AvDecoder 7 / VideoController 12 / SrtReceiver 4 /
+  VideoRecorder 9 / ReplayEngine 11。
   逐类数字以 `-o` 落盘文件的 Totals 行为准（exit code = 失败数）。
 
 ## 7. 分发给不用编译的人

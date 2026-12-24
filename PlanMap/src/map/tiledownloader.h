@@ -5,6 +5,7 @@
 #include <QList>
 #include <QNetworkAccessManager>
 #include <QObject>
+#include <QPointer>
 #include <QScopedPointer>
 #include <QSslError>
 #include <QTimer>
@@ -142,6 +143,10 @@ private:
     int m_failed = 0;
     bool m_downloading = false;
     bool m_retrying = false;   // 当前 job 已重试过一次（每瓦片最多重试 1 次）
+    // 会话代次：每次 start/cancel 自增，在途 reply 回调比对代次后丢弃，
+    // 防止取消后立即重开时旧 reply 按旧结果推进新会话
+    quint64 m_sessionId = 0;
+    QPointer<QNetworkReply> m_activeReply;
     QString m_cacheDir;        // 共享缓存目录（构造时从 sharedCache 记录）
     // 缓存占用异步统计（S-37）：分片迭代，每 tick 处理固定条目数
     QScopedPointer<QDirIterator> m_sizeIterator;

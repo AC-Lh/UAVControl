@@ -40,11 +40,14 @@ WORLD = "iris_vision"
 CAM_TOPIC = ("/world/%s/model/iris_with_gimbal/model/iris_with_standoffs"
              "/link/base_link/sensor/down_cam/image" % WORLD)
 IMG_W, IMG_H = 640, 480
-HFOV = 1.4
+# 与现行仿真资产对齐（start_sim.sh 将相机 HFOV 打补丁为 0.8643，
+# make_dual_pad.py / run_prod_vision.sh 使用大码 0.75 m、小码 0.10 m）。
+# 可用环境变量覆盖，避免再次与资产脱节（2026-12-23 审查 S5）。
+HFOV = float(os.environ.get("SIM_HFOV", "0.8643"))
 FX = (IMG_W / 2.0) / math.tan(HFOV / 2.0)
 K = np.array([[FX, 0, IMG_W / 2.0], [0, FX, IMG_H / 2.0], [0, 0, 1]], np.float64)
 DIST = np.zeros(5)
-TAG_SIZE = 1.6                      # 标记黑框外沿边长 (m)，与机槽模型一致
+TAG_SIZE = float(os.environ.get("SIM_TAG_SIZE", "0.75"))   # 单码边长 (m)
 DET_SCALE = 2.0                     # 检测前放大倍数（远处标记）
 CAM_OFFSET_FRD = np.array([0.0, 0.0, 0.13])   # 相机相对机体中心，向下 0.13m
 # 下视相机系 → 机体 FRD（与上方 pos 解算同一约定）：
@@ -143,8 +146,9 @@ RTSP_URL = "rtsp://0.0.0.0:8554/vision"
 # 60 cm / 8 cm 印刷，只需改这两个尺寸常量与偏移。
 TAG_BIG_ID = 0
 TAG_SMALL_ID = 1
-TAG_SIZE_BIG = 1.6       # 大码黑框外沿边长 (m)
-TAG_SIZE_SMALL = 0.12    # 小码黑框外沿边长 (m)；真机按方案 8 cm
+# 与 make_dual_pad.py / 真机现场码板一致（2026-12-09 用户确认）
+TAG_SIZE_BIG = float(os.environ.get("SIM_TAG_BIG_SIZE", "0.75"))
+TAG_SIZE_SMALL = float(os.environ.get("SIM_TAG_SMALL_SIZE", "0.10"))
 TAG_SWITCH_ALT = 5.0     # 高于 = 用大码，低于 = 用小码（方案第 4 节高度带）
 # 小码贴槽中心（偏移为 0）：偏心的小码在低空必然出画——0.3 m 高时
 # 视野半宽只有 ~0.25 m，任何 >0.25 m 的安装偏移都会丢标（1.0 m 偏移
@@ -186,9 +190,11 @@ class Vision:
         self.hits = 0
         self.last_img = None
         self.pts = None
-        self.dict = cv2.aruco.Dictionary_get(cv2.aruco.DICT_APRILTAG_36h11)
-        self.params = cv2.aruco.DetectorParameters_create()
+        # OpenCV 4.10+ 已移除 Dictionary_get/DetectorParameters_create（2026-12-23 审查）
+        self.dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
+        self.params = cv2.aruco.DetectorParameters()
         self.params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+        self.detector = cv2.aruco.ArucoDetector(self.dict, self.params)
         # 两种尺寸的物体点缓存（solvePnP 需要与实际 tag 边长匹配）
         self.obj_by_size = {}
         for size in (TAG_SIZE_BIG, TAG_SIZE_SMALL):
@@ -212,8 +218,7 @@ class Vision:
             gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
             gray2 = cv2.resize(gray, None, fx=DET_SCALE, fy=DET_SCALE,
                                interpolation=cv2.INTER_LINEAR)
-            corners, ids, _ = cv2.aruco.detectMarkers(gray2, self.dict,
-                                                      parameters=self.params)
+            corners, ids, _ = self.detector.detectMarkers(gray2)
             with self.lock:
                 self.frames += 1
                 self.last_img = bgr
@@ -671,10 +676,13 @@ class Fc:
         t0 = time.time()
         while time.time() - t0 < timeout:
             m = self.mav.recv_match(type="HEARTBEAT", blocking=True, timeout=0.5)
-            if m is not None:
+            # 只认飞控心跳（sysid=1/comp=1）：总线上还有 GCS 心跳（armed=0），
+            # 不过滤会把已解锁误判成未解锁（2026-12-23 审查）
+            if m is not None and m.get_srcSystem() == 1 \
+                    and m.get_srcComponent() == 1:
                 return bool(m.base_mode
                             & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
-        return False
+        return None
 
     def wait_home(self, tol, timeout, stop_check=None):
         """等 RTL 把飞机带回机槽上空（水平距 < tol 连续 1 s 才算到位）。
@@ -736,10 +744,14 @@ def clamp(v, lim):
 def safe_land(fc, ctrl, reason):
     """DEC-09：仿真中止也执行 RTL/LAND 分层收尾，与真机同构。"""
     try:
-        if not fc.armed(1.0):
-            return True
+        armed = fc.armed(1.0)
     except Exception:
-        pass
+        armed = None
+    if armed is None:
+        log("[safe] %s：读不到飞控心跳，无法确认解锁状态" % reason)
+        return False
+    if not armed:
+        return True
     try:
         alt = fc.alt(0.5)
     except Exception:

@@ -719,7 +719,13 @@ Rectangle {
                     Flickable {
                         id: alarmScroll
                         Layout.fillWidth: true
-                        Layout.fillHeight: true
+                        // 显式给高度：Flickable 自身 implicitHeight 为 0，若用
+                        // fillHeight 则 ColumnLayout 的 implicitHeight 只剩
+                        // 标题+按钮，弹层高度塌缩成 ~80px（列表区被压成 0）
+                        implicitHeight: Math.min(
+                            Math.round(280 * root.uiScaleValue),
+                            alarmRows.implicitHeight)
+                        Layout.preferredHeight: implicitHeight
                         contentWidth: width
                         contentHeight: alarmRows.implicitHeight
                         clip: true

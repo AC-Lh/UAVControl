@@ -94,6 +94,12 @@ bool MissionControl::uploadMission(const QVariantList &waypoints)
 {
     const QString reason = blockReason();
     if (!reason.isEmpty()) {
+        // busy 冲突：只拒绝本次请求，绝不能停进行中操作的定时器或清在途状态
+        if (m_busy) {
+            m_statusText = reason;
+            emit stateChanged();
+            return false;
+        }
         // 统一走 finishFailure：非 busy 时 m_direction 必为 None（所有
         // 收口函数都会重置），switch 走 default → m_uploadState = Failed，
         // 与下方空航点分支的处理完全一致。
@@ -153,6 +159,14 @@ bool MissionControl::downloadMission()
 {
     const QString reason = blockReason();
     if (!reason.isEmpty()) {
+        if (m_busy) {
+            // busy 冲突：只拒绝本次请求，不打断在途操作；下载态标失败
+            // 以便界面反馈，但不碰定时器与上传/命令在途状态
+            m_downloadState = DownloadFailed;
+            m_statusText = reason;
+            emit stateChanged();
+            return false;
+        }
         m_timeoutTimer.stop();
         m_downloadState = DownloadFailed;
         m_statusText = reason;
@@ -193,6 +207,12 @@ bool MissionControl::clearMission()
 {
     const QString reason = blockReason();
     if (!reason.isEmpty()) {
+        if (m_busy) {
+            // busy 冲突：只拒绝本次请求，不打断在途操作
+            m_statusText = reason;
+            emit stateChanged();
+            return false;
+        }
         m_timeoutTimer.stop();
         m_commandState = CommandFailed;
         m_statusText = reason;
@@ -246,6 +266,12 @@ bool MissionControl::setCurrentItem(int seq)
 {
     const QString reason = blockReason();
     if (!reason.isEmpty()) {
+        if (m_busy) {
+            // busy 冲突：只拒绝本次请求，不打断在途操作
+            m_statusText = reason;
+            emit stateChanged();
+            return false;
+        }
         m_timeoutTimer.stop();
         m_commandState = CommandFailed;
         m_statusText = reason;

@@ -51,7 +51,7 @@ class VideoRecorder : public QObject
 
 public:
     // 码流类型（onFrame 的 codec 参数；决定 mux 模式是否等待关键帧）
-    enum StreamCodec { CodecH264 = 0, CodecH265 = 1, CodecOther = 2 };
+    enum StreamCodec { CodecH264 = 0, CodecH265 = 1, CodecOther = 2, CodecMJPEG = 3 };
     Q_ENUM(StreamCodec)
 
     explicit VideoRecorder(QObject *parent = nullptr);
@@ -95,6 +95,8 @@ public:
     Q_INVOKABLE int pruneRecordings(qint64 maxBytes);
 
     // ---- 帧流入口（VideoController 转发）----
+    // 失败收口：外部检测到不可录制状态时置错误文案并停止（保留文案）
+    void fail(const QString &message);
     // SRT：TS 包直写
     void onTsPacket(const QByteArray &packet);
     // RTP：Annex-B 裸流 mux。codec 用具名枚举而非 int：三处码流枚举
@@ -132,6 +134,7 @@ private:
     AVFormatContext *m_fmt = nullptr;
     qint64 m_baseTimestamp = -1;       // mux 模式首帧基准（pts 归零）
     qint64 m_bytesWritten = 0;
+    int m_packetAllocFailures = 0;     // av_new_packet 连续失败计数
     int m_budgetMb = 2048;             // 录像容量预算（设置页可配）
     QString m_outputDir;               // 会话输出目录（空 = recordings 目录）
     qint64 m_wallStartUs = 0;          // 首个视频数据写入的墙钟（Unix 微秒）

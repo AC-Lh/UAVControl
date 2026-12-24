@@ -68,6 +68,7 @@ HEADERS += \
     ../src/core/vehicleregistry.h \
     ../src/core/chartexporter.h \
     ../src/core/apppaths.h \
+    ../src/core/startupconfig.h \
     ../src/core/replayengine.h \
     ../src/core/flightrecorder.h \
     ../src/control/flightcontrol.h \
@@ -123,6 +124,7 @@ SOURCES += \
     ../src/core/vehicleregistry.cpp \
     ../src/core/chartexporter.cpp \
     ../src/core/apppaths.cpp \
+    ../src/core/startupconfig.cpp \
     ../src/core/replayengine.cpp \
     ../src/core/flightrecorder.cpp \
     ../src/control/flightcontrol.cpp \

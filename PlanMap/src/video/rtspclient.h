@@ -117,6 +117,7 @@ private:
     void advanceTo(State next);
     void finishFailure(VideoFailure code, const QString &message);
     void sendOptions();
+    void sendKeepalive();
     void sendDescribe();
     void sendSetup();
     void sendPlay();
@@ -173,6 +174,7 @@ private:
     int m_sessionTimeoutSec = 60;
     QByteArray m_wwwAuth;               // 最近一次 401 的 WWW-Authenticate 原文
     bool m_authTried = false;           // 防止 401 认证死循环
+    bool m_keepalivePending = false;    // 已发保活 OPTIONS，等响应（不动状态机）
 
     QVector<RtspMediaTrack> m_tracks;   // DESCRIBE 解析结果
     int m_setupIndex = 0;               // 当前 SETUP 到第几路 track

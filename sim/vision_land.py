@@ -77,10 +77,11 @@ class Vision:
         self.hits = 0
         self.err = None
         self.last_img = None
-        self.det = None
-        self.dict = cv2.aruco.Dictionary_get(cv2.aruco.DICT_APRILTAG_36h11)
-        self.params = cv2.aruco.DetectorParameters_create()
+        # OpenCV 4.10+ 已移除 Dictionary_get/DetectorParameters_create（2026-12-23 审查）
+        self.dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
+        self.params = cv2.aruco.DetectorParameters()
         self.params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+        self.det = cv2.aruco.ArucoDetector(self.dict, self.params)
         # SOLVEPNP_IPPE_SQUARE 要求角点顺序：左上、右上、右下、左下（标记坐标系 y 轴向上）
         self.obj = np.array([[-TAG_SIZE / 2, TAG_SIZE / 2, 0],
                              [TAG_SIZE / 2, TAG_SIZE / 2, 0],
@@ -105,11 +106,7 @@ class Vision:
             # 标记在 6m 处只有 ~75px，放大 2 倍再检测显著提高检出率
             gray2 = cv2.resize(gray, None, fx=DET_SCALE, fy=DET_SCALE,
                                interpolation=cv2.INTER_LINEAR)
-            if self.det is not None:
-                corners, ids, _ = self.det.detectMarkers(gray2)
-            else:
-                corners, ids, _ = cv2.aruco.detectMarkers(gray2, self.dict,
-                                                          parameters=self.params)
+            corners, ids, _ = self.det.detectMarkers(gray2)
             with self.lock:
                 self.frames += 1
                 self.last_img = bgr
@@ -350,7 +347,7 @@ def main():
         if vis.last_img is not None:
             img = vis.last_img.copy()
             gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-            cor, ids, _ = cv2.aruco.detectMarkers(gray, vis.dict, parameters=vis.params)
+            cor, ids, _ = vis.det.detectMarkers(gray)
             if ids is not None:
                 cv2.aruco.drawDetectedMarkers(img, cor, ids)
                 print("角点像素:", np.round(cor[0].reshape(4, 2), 1).tolist(),
