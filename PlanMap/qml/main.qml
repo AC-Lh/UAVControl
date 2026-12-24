@@ -1726,9 +1726,11 @@ ApplicationWindow {
 
     // 图传录像开关唯一逻辑入口（视频区录制按钮与 Ctrl+R 共用）。
     // 无流或解码库不可用时按钮不可见，快捷键同样保持无动作。
+    // 计时归零在组件内（Timer.onRunningChanged）——videoRecButton 是
+    // VideoStage.qml 的局部 id，跨文件不可见，曾在此引用导致
+    // ReferenceError 中断函数、录像永远起不来（2026-12-21 实测修复）。
     function toggleVideoRecording() {
         if (!videoStream.streaming || !videoStream.decoderAvailable) return
-        videoRecButton.recSeconds = 0
         if (videoStream.recorder.recording)
             videoStream.recorder.stop()
         else

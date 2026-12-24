@@ -505,14 +505,16 @@ Rectangle {
                         : (hovered || videoStream.recorder.recording
                            ? Theme.overlayForeground : Theme.overlayBorder)
             Behavior on border.color { ColorAnimation { duration: 100 } }
-            Keys.onReturnPressed: videoRecMouse.clicked()
-            Keys.onEnterPressed: videoRecMouse.clicked()
-            Keys.onSpacePressed: videoRecMouse.clicked()
+            Keys.onReturnPressed: host.toggleVideoRecording()
+            Keys.onEnterPressed: host.toggleVideoRecording()
+            Keys.onSpacePressed: host.toggleVideoRecording()
             Accessible.role: Accessible.Button
             Accessible.name: videoStream.recorder.recording
                              ? "停止录像，已录 " + videoRecButton.recSeconds + " 秒"
                              : "开始录制图传视频"
-            Accessible.onPressAction: videoRecMouse.clicked()
+            // 键盘/无障碍与鼠标走同一入口：Qt 5.12 的 click() 需要事件参数，
+            // 直接写 videoRecMouse.clicked() 会报 "Insufficient arguments"
+            Accessible.onPressAction: host.toggleVideoRecording()
 
             // 本地计时（elapsedSec 无 NOTIFY，QML 侧每秒累加显示；
             // 与实际起录时刻偏差 <1s，指示用途足够）
@@ -522,6 +524,9 @@ Rectangle {
                 running: videoStream.recorder.recording
                 repeat: true
                 onTriggered: videoRecButton.recSeconds++
+                // 起录瞬间归零：计时归零归组件所有（拆出后 main.qml 看不到
+                // 本 id，曾因跨文件引用抛 ReferenceError 使录像无法开始）
+                onRunningChanged: if (running) videoRecButton.recSeconds = 0
             }
             // 红点呼吸（录制中）：与告警条脉冲同族（350ms×2，
             // alwaysRunToEnd 防卡半透明）。只让红点呼吸——整块 chip
@@ -580,12 +585,12 @@ Rectangle {
             border.color: activeFocus ? Theme.accent
                         : (hovered ? Theme.overlayForeground : Theme.overlayBorder)
             Behavior on border.color { ColorAnimation { duration: 100 } }
-            Keys.onReturnPressed: videoConnectMouse.clicked()
-            Keys.onEnterPressed: videoConnectMouse.clicked()
-            Keys.onSpacePressed: videoConnectMouse.clicked()
+            Keys.onReturnPressed: host.toggleVideoConnection()
+            Keys.onEnterPressed: host.toggleVideoConnection()
+            Keys.onSpacePressed: host.toggleVideoConnection()
             Accessible.role: Accessible.Button
             Accessible.name: videoStream.streaming ? "断开图传" : "连接图传"
-            Accessible.onPressAction: videoConnectMouse.clicked()
+            Accessible.onPressAction: host.toggleVideoConnection()
             Text { id: videoConnectText; anchors.centerIn: parent
                    text: videoStream.streaming ? "断开" : "连接图传"
                    font.pixelSize: Theme.fontBody; color: Theme.overlayForeground }
