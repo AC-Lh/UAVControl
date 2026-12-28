@@ -3,6 +3,7 @@
 #include <QDebug>
 #include <QHostInfo>
 #include <QNetworkDatagram>
+#include <QNetworkInterface>
 #include <QTimer>
 #include <QUdpSocket>
 #ifdef HAVE_SERIALPORT
@@ -106,6 +107,7 @@ bool MavlinkLink::start(quint16 port)
     // 先赋端口再发状态信号：listenPort 的 NOTIFY 挂在 linkStateChanged 上，
     // QML 在信号里立即重读 listenPort——先通知后赋值会让绑定窗口期读到 0
     m_listenPort = m_socket->localPort();
+    refreshLocalAddresses();
     setLinkState(Bound);
     m_heartbeatTimer->start();
     m_stateTimer->start();
@@ -222,6 +224,7 @@ void MavlinkLink::stop()
     m_lockPort = 0;
     m_peerAddress.clear();
     m_peerPort = 0;
+    m_localAddresses.clear();
     m_lastHeartbeat.invalidate();
     m_streamsRequested = false;   // 新会话重新请求遥测流
     if (m_streamRetryTimer) {
@@ -649,6 +652,21 @@ void MavlinkLink::handleDatagram(const QByteArray &data,
                                  const QHostAddress &sender,
                                  quint16 senderPort)
 {
+    // 本机回环（2026-12-28 死锁修复配套）：无 peer 时 GCS 心跳会广播/
+    // 定向发出，Windows 会把同端口套接字发出的广播回环送回来。不解析
+    // 不学习——防止把自身当成指令目标、把自身心跳当成飞行状态。不计
+    // rej：这不是外来包，污染拒绝统计会误导链路诊断。
+    // 判据必须是"本机地址 + 源端口 == 自身监听端口"双条件：writeDatagram
+    // 出栈的源端口就是本套接字的绑定端口，回环包必带此端口；而真实对端
+    // （mavlink-router 出口不 bind，源端口临时）与本机其它进程发的合法
+    // MAVLink 都不满足，不能一刀切按地址丢弃。
+    if (m_localAddresses.isEmpty()) {
+        refreshLocalAddresses();
+    }
+    if (senderPort == m_listenPort && m_localAddresses.contains(sender)) {
+        return;
+    }
+
     // 锁定模式下只接受已配置来源的数据报：last-writer-wins 的自动学习
     // 意味着任何向本端口发包的主机都能成为指令目标，锁定是唯一的隔离手段。
     // m_lockPort==0 表示仅按 IP 锁定（源端口不限，即使后续学习到了端口
@@ -821,7 +839,55 @@ void MavlinkLink::sendGcsHeartbeat()
     mavlink_msg_heartbeat_pack(255, 190, &heartbeat,
                                MAV_TYPE_GCS, MAV_AUTOPILOT_INVALID,
                                0, 0, 0);
+#ifdef HAVE_SERIALPORT
+    if (m_serial) {
+        // 串口无 peer 概念：开出即发
+        sendMessage(heartbeat);
+        return;
+    }
+#endif
+    if (!m_hasPeer || m_peerPort == 0) {
+        sendHeartbeatNoPeer(heartbeat);
+        return;
+    }
     sendMessage(heartbeat);
+}
+
+// 冷启动死锁破除（2026-12-28）：mavlink-router gcs-radio（UDP Client）等
+// 地面站先发包锁定单播目标，地面站却等首包学习 peer——双方互等、遥测零
+// 数据（2026-12-24 实测）。无 peer 时 GCS 心跳改为喊话发出（QGC 同款做法）：
+//   · 仅 IP 锁定 → 定向 ip:<本链路端口>（端口仍等首包学习）
+//   · 完全无 peer → 受限广播 255.255.255.255:<本链路端口>
+// 广播不跨网段；回环包由 handleDatagram 的本机来源过滤吸收。
+void MavlinkLink::sendHeartbeatNoPeer(const mavlink_message_t &message)
+{
+    QHostAddress target = QHostAddress::Broadcast;
+    if (m_peerLocked && !m_peerAddress.isNull()) {
+        target = m_peerAddress;
+    }
+    unsigned char buffer[MAVLINK_MAX_PACKET_LEN] = {};
+    const uint16_t length = mavlink_msg_to_send_buffer(buffer, &message);
+    const qint64 written = m_socket->writeDatagram(
+        reinterpret_cast<const char *>(buffer), length,
+        target, static_cast<quint16>(m_listenPort));
+    if (written < 0) {
+        qWarning() << "[MAVLink] heartbeat no-peer send failed:"
+                   << m_socket->errorString();
+        return;
+    }
+    emit messageSent(message);
+}
+
+void MavlinkLink::refreshLocalAddresses()
+{
+    m_localAddresses.clear();
+    const auto list = QNetworkInterface::allAddresses();
+    for (const QHostAddress &addr : list) {
+        // 仅 IPv4：广播/定向喊话都是 IPv4；IPv6 本机地址不滤，避免误伤
+        if (addr.protocol() == QAbstractSocket::IPv4Protocol) {
+            m_localAddresses.append(addr);
+        }
+    }
 }
 
 void MavlinkLink::checkHeartbeatTimeout()

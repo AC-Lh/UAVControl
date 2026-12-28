@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -32,6 +33,8 @@ import (
 	"github.com/shirou/gopsutil/v4/mem"
 	gnet "github.com/shirou/gopsutil/v4/net"
 	"github.com/shirou/gopsutil/v4/process"
+
+	"hwm/internal/danger"
 )
 
 type Config struct {
@@ -373,8 +376,8 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 		payload := map[string]any{
 			"node_id": nodeID, "agent_version": a.cfg.Version, "os": runtime.GOOS + "/" + runtime.GOARCH,
 			"metrics": a.collectMetrics(), "processes": processes, "services": services,
-			"service_targets": a.managedSnapshot(),
-			"config_hashes":   a.configHashes(), "policy_version": pv, "policy_hash": ph,
+			"service_targets": a.managedSnapshot(), "allowed_roots": a.cfg.AllowedRoots,
+			"config_hashes": a.configHashes(), "policy_version": pv, "policy_hash": ph,
 		}
 		var resp map[string]any
 		code, err := a.doJSON(ctx, http.MethodPost, "/api/v1/agent/heartbeat", payload, &resp)
@@ -737,6 +740,15 @@ func (a *Agent) handleCommand(ctx context.Context, taskID int64, payload map[str
 	timeoutSec := intFromAny(payload["timeout_sec"])
 	if timeoutSec <= 0 {
 		timeoutSec = 60
+	}
+	// Agent 侧兜底：即便任务被绕过服务端直接投递，未获确认的高危命令也绝不执行。
+	if matched, _ := danger.Match(content, nil); matched {
+		approved, _ := payload["danger_confirmed"].(bool)
+		if !approved {
+			a.postOutput(ctx, cmdID, 0, "拒绝执行：命中高危命令黑名单且未获服务端二次确认\n")
+			a.postResult(ctx, cmdID, 126)
+			return
+		}
 	}
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
@@ -1395,11 +1407,12 @@ func (a *Agent) handleConfigRead(ctx context.Context, taskID int64, payload map[
 }
 
 func (a *Agent) handleConfig(ctx context.Context, taskID int64, payload map[string]any) {
-	path := fmt.Sprint(payload["path"])
+	reqPath := fmt.Sprint(payload["path"])
 	content := fmt.Sprint(payload["content"])
 	digest := fmt.Sprint(payload["sha256"])
 	restartService, _ := payload["restart_service"].(string)
 	restartService = strings.TrimSpace(restartService)
+	allowSystem, _ := payload["allow_system_files"].(bool)
 	keep := intFromAny(payload["backup_keep"])
 	if keep <= 0 {
 		keep = 3
@@ -1407,17 +1420,30 @@ func (a *Agent) handleConfig(ctx context.Context, taskID int64, payload map[stri
 	a.mu.RLock()
 	nodeID := a.nodeID
 	a.mu.RUnlock()
-	fail := func(msg string) {
-		_, _ = a.doJSON(ctx, http.MethodPost, "/api/v1/agent/task-result", map[string]any{
-			"task_id": taskID, "status": "failed", "detail": msg,
-		}, nil)
+	reportConfig := func(status string) {
 		_, _ = a.doJSON(ctx, http.MethodPost, "/api/v1/agent/config-report", map[string]any{
-			"node_id": nodeID, "path": path, "status": "failed",
+			"node_id": nodeID, "path": reqPath, "status": status,
 		}, nil)
 	}
-	real, ok := a.pathAllowed(path)
+	finish := func(status, detail, report string) {
+		if report != "" {
+			reportConfig(report)
+		}
+		_, _ = a.doJSON(ctx, http.MethodPost, "/api/v1/agent/task-result", map[string]any{
+			"task_id": taskID, "status": status, "detail": detail,
+		}, nil)
+	}
+	fail := func(msg string) { finish("failed", msg, "failed") }
+
+	real, ok := a.pathAllowed(reqPath)
 	if !ok {
 		fail("路径不在 allowed_file_roots 内")
+		return
+	}
+	// 系统敏感路径（systemd 单元 / cron / sudoers 等）默认拒绝，
+	// 仅当服务端以管理员身份显式授权（allow_system_files）时才允许写入。
+	if isDangerousSystemPath(real) && !allowSystem {
+		fail("系统敏感路径（systemd 单元/cron/sudoers 等）需要管理员授权")
 		return
 	}
 	if info, err := os.Lstat(real); err == nil && info.Mode()&os.ModeSymlink != 0 {
@@ -1428,65 +1454,264 @@ func (a *Agent) handleConfig(ctx context.Context, taskID int64, payload map[stri
 		fail(err.Error())
 		return
 	}
-	if _, err := os.Stat(real); err == nil {
-		for i := keep; i > 1; i-- {
-			prev := fmt.Sprintf("%s.hwm.bak.%d", real, i-1)
-			if _, err := os.Stat(prev); err == nil {
-				_ = os.Rename(prev, fmt.Sprintf("%s.hwm.bak.%d", real, i))
-			}
-		}
-		if data, err := os.ReadFile(real); err == nil {
-			_ = os.WriteFile(real+".hwm.bak.1", data, 0o644)
-		}
+	oldMode := os.FileMode(0o644)
+	if info, statErr := os.Stat(real); statErr == nil {
+		oldMode = info.Mode().Perm()
 	}
-	tmp := real + ".hwm.tmp"
-	_ = os.Remove(tmp)
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
-	if err != nil {
-		fail(err.Error())
-		return
+	oldData, oldErr := os.ReadFile(real)
+	existed := oldErr == nil
+	if existed {
+		a.rotateConfigBackup(real, oldData, oldMode, keep)
 	}
-	if _, err := f.WriteString(content); err != nil {
-		f.Close()
-		fail(err.Error())
-		return
-	}
-	_ = f.Sync()
-	f.Close()
-	if err := os.Rename(tmp, real); err != nil {
+	if err := writeFileAtomic(real, []byte(content), oldMode); err != nil {
 		fail(err.Error())
 		return
 	}
 	data, _ := os.ReadFile(real)
 	sum := sha256.Sum256(data)
 	actual := hex.EncodeToString(sum[:])
+	if digest != "" && actual != digest {
+		a.restoreConfigFile(real, reqPath, oldData, oldMode, existed)
+		fail("写入后哈希不一致，已回滚原配置")
+		return
+	}
+	// 落盘后先记录，后续步骤失败会回滚到旧内容与旧服务状态。
 	a.mu.Lock()
-	a.configs[path] = actual
+	a.configs[reqPath] = actual
 	a.saveStateLocked()
 	a.mu.Unlock()
-	reportStatus := "applied"
-	taskStatus := "succeeded"
-	detail := "sha=" + actual[:12]
-	if digest != "" && actual != digest {
-		reportStatus = "drift"
-		taskStatus = "failed"
-		detail += " 哈希不一致"
+	rollbackAndFail := func(reason string) {
+		a.restoreConfigFile(real, reqPath, oldData, oldMode, existed)
+		if isSystemdUnitPath(real) {
+			_, _ = a.runSystemctl(ctx, "daemon-reload")
+		}
+		if restartService != "" {
+			// 尽量让服务恢复运行旧配置；失败也保留回滚结果
+			_, _ = a.runServiceAction(ctx, restartService, "restart")
+		}
+		finish("failed", reason+"；已回滚原配置", "rolled_back")
 	}
-	_, _ = a.doJSON(ctx, http.MethodPost, "/api/v1/agent/config-report", map[string]any{
-		"node_id": nodeID, "path": path, "status": reportStatus,
-	}, nil)
-	if taskStatus == "succeeded" && restartService != "" {
-		okRestart, msg := a.runServiceAction(ctx, restartService, "restart")
-		if okRestart {
-			detail += " 服务已重启:" + restartService
-		} else {
-			taskStatus = "failed"
-			detail += " 服务重启失败:" + msg
+	if isSystemdUnitPath(real) {
+		if okReload, msg := a.runSystemctl(ctx, "daemon-reload"); !okReload {
+			rollbackAndFail("systemctl daemon-reload 失败: " + msg)
+			return
 		}
 	}
-	_, _ = a.doJSON(ctx, http.MethodPost, "/api/v1/agent/task-result", map[string]any{
-		"task_id": taskID, "status": taskStatus, "detail": detail,
-	}, nil)
+	detail := "sha=" + actual[:12]
+	if restartService != "" {
+		okRestart, msg := a.runServiceAction(ctx, restartService, "restart")
+		if !okRestart {
+			rollbackAndFail("服务重启失败:" + msg)
+			return
+		}
+		if active, state := a.waitServiceActive(ctx, restartService); !active {
+			rollbackAndFail("服务重启后未处于运行状态(" + state + ")")
+			return
+		}
+		detail += " 服务已重启:" + restartService
+	}
+	finish("succeeded", detail, "applied")
+}
+
+// writeFileAtomic 通过同目录临时文件 + rename 原子写入目标文件，并保留原文件权限位。
+func writeFileAtomic(real string, data []byte, mode os.FileMode) error {
+	if mode == 0 {
+		mode = 0o644
+	}
+	tmp := real + ".hwm.tmp"
+	_ = os.Remove(tmp)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	if err := f.Chmod(mode); err != nil {
+		f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	_ = f.Sync()
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, real); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// backupBase 返回目标文件在 Agent 专用备份目录中的备份前缀（避免备份文件散落在目标目录）。
+func (a *Agent) backupBase(real string) string {
+	sum := sha256.Sum256([]byte(real))
+	return filepath.Join(a.cfg.DataDir, "backups",
+		filepath.Base(real)+"."+hex.EncodeToString(sum[:])[:12]+".bak")
+}
+
+// backupFile 返回第 n 个备份文件路径，供测试与诊断使用。
+func (a *Agent) backupFile(real string, n int) string {
+	if n < 1 {
+		n = 1
+	}
+	return fmt.Sprintf("%s.%d", a.backupBase(real), n)
+}
+
+// rotateConfigBackup 在 Agent 数据目录的 backups 子目录内轮转旧配置备份，并保留原文件权限位。
+func (a *Agent) rotateConfigBackup(real string, data []byte, mode os.FileMode, keep int) {
+	if keep <= 0 {
+		keep = 3
+	}
+	base := a.backupBase(real)
+	if err := os.MkdirAll(filepath.Dir(base), 0o700); err != nil {
+		return
+	}
+	for i := keep; i > 1; i-- {
+		prev := fmt.Sprintf("%s.%d", base, i-1)
+		if _, err := os.Stat(prev); err == nil {
+			_ = os.Rename(prev, fmt.Sprintf("%s.%d", base, i))
+		}
+	}
+	_ = writeFileAtomic(fmt.Sprintf("%s.1", base), data, mode)
+}
+
+// restoreConfigFile 把目标文件恢复为下发前的内容与权限，并同步内存中的哈希记录。
+func (a *Agent) restoreConfigFile(real, reqPath string, oldData []byte, oldMode os.FileMode, existed bool) {
+	if existed {
+		_ = writeFileAtomic(real, oldData, oldMode)
+		sum := sha256.Sum256(oldData)
+		oldSha := hex.EncodeToString(sum[:])
+		a.mu.Lock()
+		a.configs[reqPath] = oldSha
+		a.saveStateLocked()
+		a.mu.Unlock()
+		return
+	}
+	_ = os.Remove(real)
+	a.mu.Lock()
+	delete(a.configs, reqPath)
+	a.saveStateLocked()
+	a.mu.Unlock()
+}
+
+// runSystemctl 执行 systemctl 命令（Windows 跳过）。
+func (a *Agent) runSystemctl(ctx context.Context, args ...string) (bool, string) {
+	if runtime.GOOS == "windows" {
+		return true, "skip"
+	}
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, "systemctl", args...)
+	out, err := cmd.CombinedOutput()
+	msg := strings.TrimSpace(string(out))
+	if len(msg) > 200 {
+		msg = msg[:200]
+	}
+	if err == nil {
+		return true, msg
+	}
+	if msg == "" {
+		msg = err.Error()
+	}
+	return false, msg
+}
+
+// waitServiceActive 在重启后确认服务处于 active/running，失败自动重试少量次数。
+func (a *Agent) waitServiceActive(ctx context.Context, svc string) (bool, string) {
+	state := "unknown"
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			sleepCtx(ctx, 500*time.Millisecond)
+		}
+		if runtime.GOOS == "windows" {
+			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			ps := fmt.Sprintf("(Get-Service -Name '%s' -ErrorAction Stop).Status", strings.ReplaceAll(svc, "'", "''"))
+			cmd := exec.CommandContext(cctx, "powershell", "-NoProfile", "-Command", ps)
+			out, err := cmd.Output()
+			cancel()
+			state = strings.TrimSpace(string(out))
+			if err == nil && strings.EqualFold(state, "Running") {
+				return true, state
+			}
+			continue
+		}
+		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		cmd := exec.CommandContext(cctx, "systemctl", "is-active", svc)
+		out, err := cmd.CombinedOutput()
+		cancel()
+		state = strings.TrimSpace(string(out))
+		if err == nil && state == "active" {
+			return true, state
+		}
+	}
+	if state == "" {
+		state = "inactive"
+	}
+	return false, state
+}
+
+// isDangerousSystemPath 判断路径是否属于系统敏感目录（与 store.IsDangerousConfigPath 保持一致）。
+func isDangerousSystemPath(p string) bool {
+	cleaned := cleanSlashPath(p)
+	for _, prefix := range agentDangerousSystemPaths {
+		if cleaned == prefix || strings.HasPrefix(cleaned, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func isSystemdUnitPath(p string) bool {
+	cleaned := cleanSlashPath(p)
+	for _, prefix := range agentSystemdUnitPaths {
+		if cleaned == prefix || strings.HasPrefix(cleaned, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func cleanSlashPath(p string) string {
+	p = strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+	if p == "" {
+		return ""
+	}
+	return path.Clean(p)
+}
+
+var agentDangerousSystemPaths = []string{
+	"/etc/systemd/system",
+	"/lib/systemd/system",
+	"/usr/lib/systemd/system",
+	"/run/systemd/system",
+	"/etc/sudoers",
+	"/etc/sudoers.d",
+	"/etc/cron.d",
+	"/etc/cron.daily",
+	"/etc/cron.hourly",
+	"/etc/cron.weekly",
+	"/etc/cron.monthly",
+	"/etc/crontab",
+	"/var/spool/cron",
+	"/etc/ssh",
+	"/root/.ssh",
+	"/etc/ld.so.preload",
+	"/etc/profile.d",
+	"/etc/bash.bashrc",
+	"/etc/rc.local",
+	"/etc/pam.d",
+	"/etc/security",
+}
+
+var agentSystemdUnitPaths = []string{
+	"/etc/systemd/system",
+	"/lib/systemd/system",
+	"/usr/lib/systemd/system",
+	"/run/systemd/system",
 }
 
 func intFromAny(v any) int {

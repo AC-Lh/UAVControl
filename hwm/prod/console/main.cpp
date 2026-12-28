@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <QUrl>
 
+#include "serversidecar.h"
 #include "themesettings.h"
 
 int main(int argc, char *argv[])
@@ -34,11 +35,20 @@ int main(int argc, char *argv[])
     }
 
     ThemeSettings themeSettings;
+    EmbeddedServer embeddedServer;
+    embeddedServer.start();
+    QObject::connect(&app, &QGuiApplication::aboutToQuit, [&embeddedServer]() {
+        embeddedServer.stop();
+    });
     QQmlApplicationEngine engine;
     QString apiBase = qEnvironmentVariable("HWM_API_BASE");
     if (apiBase.isEmpty())
-        apiBase = qEnvironmentVariable("HWM_DEMO_API", "http://127.0.0.1:18443");
+        apiBase = qEnvironmentVariable("HWM_DEMO_API", "http://127.0.0.1:18444");
     engine.rootContext()->setContextProperty(QStringLiteral("demoApiBase"), apiBase);
+    QString apiToken = qEnvironmentVariable("HWM_API_TOKEN");
+    if (apiToken.isEmpty())
+        apiToken = qEnvironmentVariable("HWM_MGMT_TOKEN");
+    engine.rootContext()->setContextProperty(QStringLiteral("demoApiToken"), apiToken);
     engine.rootContext()->setContextProperty(QStringLiteral("themeSettings"), &themeSettings);
     const bool smokeMode = qEnvironmentVariableIntValue("HWM_DEMO_SMOKE") == 1;
     engine.rootContext()->setContextProperty(QStringLiteral("demoSmokeMode"), smokeMode);

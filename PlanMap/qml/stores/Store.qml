@@ -69,20 +69,11 @@ Settings {
     // 起录前按它清理最旧录像。默认 2048 沿用原硬编码；设置页写入后
     // 即时推到 recorder.budgetMb（C++ 侧夹紧 64~32768）。
     property int videoRecordBudgetMb: 2048
-    // 主题偏好持久化（P2 双主题 + 柔雾第三主题）：-1 从未手动选过
-    //（跟随系统）/ 0 深色 / 1 浅色 / 2 柔雾（Catppuccin Frappé）。
-    // 读写走显式赋值（与 chartWindowSec 同一套惯例）
-    property int themeMode: -1
+    // 主题偏好持久化：0 深色（QGC 工程色板，默认）/ 1 浅色 / -1 跟随系统 /
+    // 2 柔雾（低刺激暗色板，可选档）。读写走显式赋值。
+    property int themeMode: 0
     // UX-ER-01：首次运行向导是否已完成/跳过（只写这一个键）
     property bool onboardingDone: false
-    // UX-EF-07：设置页最近访问分类（JSON 数组，最多 3 个 key，
-    // 新→旧；损坏 JSON 在设置页回空，不卡设置页）
-    property string settingsRecentCategoriesJson: ""
-    // 低光工作模式（UX-EM-05）：只组合既有开关，退出时恢复进入前的
-    // 主题与减少动效档；不新增主题。
-    property bool lowLightMode: false
-    property int lowLightPrevTheme: -1
-    property bool lowLightPrevReduceMotion: false
     // ---- 系统设置页新增（P4）：与 SettingsPage.qml 共用本对象 ----
     // 触摸模式覆盖：-1 自动 / 1 强制开 / 0 强制关（见 touchMode 注释）
     property int touchModeOverride: -1

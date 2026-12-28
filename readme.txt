@@ -1,4 +1,36 @@
 
+20261228（遥测链路冷启动死锁修复）
+zf
+1、定位并修复遥测链路冷启动死锁：mavlink-router gcs-radio（UDP Client 出口）等地面站
+   先发包锁定单播目标，PlanMap 等 router 先发包学习 peer——双方互等，重启后遥测零数据
+   （2026-12-24 现场分析结论落地）。修复：MavlinkLink 无 peer 时 GCS 心跳不再被
+   "no peer learned" 门禁吞掉，改为喊话发出（QGC 同款做法）——仅 IP 锁定
+   （MAVLINK_PEER=ip）时定向 ip:<本链路端口>，完全无 peer 时受限广播
+   255.255.255.255:<本链路端口>（不跨网段）；已学习 peer 行为不变。
+2、配套回环过滤：广播/定向心跳会被本机同端口套接字收回（Windows 回环），判据为
+   "源端口 == 自身监听端口 且 来源为本机 IPv4"双条件——不解析不学习不计数，防止
+   自指 peer 与自身心跳冒充飞行状态；真实对端（router 出口临时源端口）不受影响。
+3、测试：tst_linkmanager 新增 2 用例（无 peer 心跳照发 messageSent 可观测、仅 IP
+   锁定定向发 + 回环不跃迁），全量 24 类回归通过。
+4、地址配置界面人性化（impeccable 审计八项）：
+   流地址即时探针（协议徽标 + 格式反馈，连接前可见，VideoSource.js probe 单一真相）；
+   设备地址 IPv4 即时校验；手输 srt:// 时传输模式下拉自动锁定禁用（修复手输不联动
+   显示误导性 tcp 的不一致）；组播实际生效网卡展示（localaddr 已在 sourceUrl，亮出
+   来即可）；链路卡补"拒收 N"（packetsRejected 数据一直在、UI 此前未显示）与
+   "监听 0.0.0.0:<端口>"；Bound 态文案按传输类型区分（UDP="等待对端（心跳广播中）"）；
+   预设下拉与快切弹层行内加协议标签（ThemeComboBox 新增 tagRole 通用属性）。
+   顺带修一个既有隐患：Theme 三块主题板均缺 accentDeepPressed 键，回放列表
+   「播放器」按钮按压态赋 undefined（惰性复现报 Unable to assign to QColor），
+   已按各主题板按压方向惯例补齐。tst_mapqml 新增契约断言，全量回归通过，
+   真窗口 stderr QML 报错清零。
+5、图传顶部叠层删减：质量 chip 从三项收为两项（fps · 延迟）——原 RTT 是
+   数传链路读数压在图传画面上语义错位且加宽顶条，链路页签已有完整展示，
+   移除不丢功能（跳变闪提示一并移除，latencyReadout 保留）。预设/录像/
+   连接/状态 chip 与键盘可达性不动。契约测试同步（G5 三项改两项，新增
+   "VideoStage 不得再消费 rttMs" 反向断言）。
+
+
+
 20260930（仿真链路修复）
 zf
 1、定位仿真链路根因：VM 内 SITL 经 mavproxy 转发到 Windows 地面站的链路上，

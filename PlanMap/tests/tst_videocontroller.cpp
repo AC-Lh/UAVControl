@@ -271,3 +271,51 @@ void TestVideoController::legacyMulticastMigration()
     QCOMPARE(q.queryItemValue(QStringLiteral("localaddr")),
              QStringLiteral("192.168.1.102"));
 }
+
+void TestVideoController::noFrameTimeoutTextIsPrecise()
+{
+    // StartupConfig 允许 500~999ms，原整数除法会把它们显示成"0 秒"。
+    // 环境变量在构造 VideoController 时读入，退出时由 RAII 恢复。
+    struct EnvGuard {
+        QByteArray value;
+        bool existed;
+        ~EnvGuard()
+        {
+            if (existed)
+                qputenv("PLANMAP_NOFRAME_TIMEOUT_MS", value);
+            else
+                qunsetenv("PLANMAP_NOFRAME_TIMEOUT_MS");
+        }
+    } guard{ qgetenv("PLANMAP_NOFRAME_TIMEOUT_MS"),
+             qEnvironmentVariableIsSet("PLANMAP_NOFRAME_TIMEOUT_MS") };
+
+    // 亚秒阈值（500ms）：不得截断成"0 秒"
+    qputenv("PLANMAP_NOFRAME_TIMEOUT_MS", "500");
+    {
+        RtspServerMock server;
+        QVERIFY(server.start());
+        VideoController controller;
+        controller.start(QUrl(QStringLiteral("rtsp://127.0.0.1:%1/stream")
+                                  .arg(server.port())));
+        QTRY_COMPARE_WITH_TIMEOUT(controller.failureKind(),
+                                  QStringLiteral("timeout"), 4000);
+        QVERIFY(controller.statusText().contains(
+            QStringLiteral("图传无画面：0.5 秒未解码出帧")));
+        controller.stop();
+    }
+
+    // 整秒阈值：保持整数形式，不出现".0"
+    qputenv("PLANMAP_NOFRAME_TIMEOUT_MS", "1000");
+    {
+        RtspServerMock server;
+        QVERIFY(server.start());
+        VideoController controller;
+        controller.start(QUrl(QStringLiteral("rtsp://127.0.0.1:%1/stream")
+                                  .arg(server.port())));
+        QTRY_COMPARE_WITH_TIMEOUT(controller.failureKind(),
+                                  QStringLiteral("timeout"), 4000);
+        QVERIFY(controller.statusText().contains(
+            QStringLiteral("图传无画面：1 秒未解码出帧")));
+        controller.stop();
+    }
+}

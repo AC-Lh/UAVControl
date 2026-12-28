@@ -191,6 +191,7 @@ QtObject {
             // accent 族：QGC accent #3A9BDC 原值；accentBright 派生亮档；
             // accentDeep 取 QGC accentSubtle #10273a（深蓝选中底）
             accent: "#3A9BDC", accentBright: "#5cb4ef", accentDeep: "#10273a",
+            accentDeepPressed: "#1C3A55",
             accentForeground: "#0b0d10",
             success: "#00e04b", warning: "#e18700", danger: "#ff7070", info: "#3A9BDC",
             violet: "#536dff",
@@ -220,6 +221,7 @@ QtObject {
             border: "#C8BDAC", borderStrong: "#96887A",
             textPrimary: "#211E19", textSoft: "#443E35", textSecondary: "#5A5247",
             accent: "#175E9B", accentBright: "#124C7C", accentDeep: "#0E5F93",
+            accentDeepPressed: "#0B4E77",
             accentForeground: "#FFFFFF",
             success: "#256F47", warning: "#7A5700", danger: "#AC4225", info: "#175E9B",
             violet: "#7C3AED",
@@ -244,6 +246,7 @@ QtObject {
             border: "#51576D", borderStrong: "#626880",
             textPrimary: "#C6D0F5", textSoft: "#B5BFE2", textSecondary: "#ABB2D1",
             accent: "#8CAAEE", accentBright: "#99D1DB", accentDeep: "#4C6EBF",
+            accentDeepPressed: "#5D80D1",
             accentForeground: "#292C3C",
             success: "#A6D189", warning: "#E5C890", danger: "#F2A5AB", info: "#85C1DC",
             violet: "#CA9EE6",
@@ -303,6 +306,10 @@ QtObject {
     readonly property color accent: _tok("accent")             // 选中态/交互强调
     readonly property color accentBright: _tok("accentBright") // 按压反馈（浅色按压变深）
     readonly property color accentDeep: _tok("accentDeep")     // 主操作按钮底（配白字）
+    // accentDeepPressed（2026-12-28 补齐）：accentDeep 底按钮的按压档；
+    // 此前三块主题板漏定义该键，回放列表「播放器」等按钮按压态赋值
+    // undefined 报 "Unable to assign to QColor"（惰性复现：列表有会话才实例化）
+    readonly property color accentDeepPressed: _tok("accentDeepPressed")
     // accent 底上的前景：深色/柔雾主题 accent 是亮蓝须配深字（对比 6.3/6.0），
     // 浅色主题 accent 是深蓝配白字（6.1）。QML 属性名不能以 on 开头
     //（与信号处理器语法冲突），故叫 accentForeground。

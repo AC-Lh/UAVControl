@@ -6,6 +6,7 @@
 
 #include <QUdpSocket>
 #include <QElapsedTimer>
+#include <QSignalSpy>
 #include <QtTest>
 
 namespace {
@@ -146,4 +147,46 @@ void TestLinkManager::rttProbeTimeoutIsBounded()
     QVERIFY2(timer.elapsed() < 100,
              qPrintable(QStringLiteral("非 IPv4 主机名耗时 %1ms")
                             .arg(timer.elapsed())));
+}
+
+void TestLinkManager::heartbeatGoesOutWithoutPeer()
+{
+    LinkManager links;
+    QVERIFY(links.ensureUdpLink(0));
+    MavlinkLink *only = links.links().at(0);
+    QCOMPARE(only->linkState(), MavlinkLink::Bound);
+
+    // 冷启动死锁（2026-12-24 实测）：mavlink-router gcs-radio 等 GCS 先发包
+    // 锁定单播目标，GCS 等首包学习 peer——修复前 sendGcsHeartbeat 撞在
+    // "no peer learned" 门禁上一帧都不发，双方互等、遥测零数据。
+    // 修复后：无 peer 时心跳照发（广播），messageSent 可观测。
+    QSignalSpy sent(only, &MavlinkLink::messageSent);
+    only->setHeartbeatIntervalMs(20);
+    QTest::qWait(250);
+    QVERIFY(sent.count() > 0);
+
+    // 自身广播回环（Windows 会把广播送回同端口套接字）不得被当成对端：
+    // 不学习 peer、不因自身 GCS 心跳冒充飞行状态（真实状态优先原则）
+    QCOMPARE(only->linkState(), MavlinkLink::Bound);
+    QCOMPARE(only->peerText(), QStringLiteral("—"));
+}
+
+void TestLinkManager::lockedIpWithoutPortStillSendsHeartbeat()
+{
+    LinkManager links;
+    QVERIFY(links.ensureUdpLink(0));
+    MavlinkLink *only = links.links().at(0);
+    // MAVLINK_PEER 仅 IP 形态：m_hasPeer=false（端口待首包学习）。
+    // 修复前同样被门禁 skip；修复后定向喊话 ip:<本链路端口>。
+    only->setLockedPeer(QHostAddress::LocalHost, 0);
+
+    QSignalSpy sent(only, &MavlinkLink::messageSent);
+    only->setHeartbeatIntervalMs(20);
+    QTest::qWait(250);
+    QVERIFY(sent.count() > 0);
+
+    // 定向心跳回环到自身端口，锁定 IP（127.0.0.1）匹配、数据报会回到
+    // 自己——但本机来源过滤必须吸收它：不学习自指 peer、不转 Connected
+    QCOMPARE(only->linkState(), MavlinkLink::Bound);
+    QCOMPARE(only->peerText(), QStringLiteral("—"));
 }

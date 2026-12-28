@@ -23,8 +23,28 @@ ComboBox {
     property bool showItemDelete: false
     property bool showAddFooter: false
     property string addFooterText: "＋ 新设预设"
+    // 可选：下拉每行尾部显示协议标签（SRT/RTSP/UDP）。tagRole 指向 model
+    // 中的地址字段（如 "url"），按前缀识别协议；空串/未识别不显示。
+    // 仅影响下拉行视觉，textRole 仍是主文本。
+    property string tagRole: ""
     signal itemDeleteRequested(int index)
     signal addRequested()
+
+    // 地址前缀 → 协议标签文案；识别不出返回空串（不渲染标签）
+    function schemeTagOf(urlText) {
+        var u = String(urlText || "").toLowerCase()
+        if (u.indexOf("srt://") === 0) return "SRT"
+        if (u.indexOf("rtsp://") === 0) return "RTSP"
+        if (u.indexOf("udp://") === 0) return "UDP"
+        return ""
+    }
+    function tagValueFor(index) {
+        if (tagRole === "") return ""
+        var item = model[index]
+        if (item === undefined || item === null) return ""
+        return typeof item === "object" ? (item[tagRole] || "")
+                                        : ""
+    }
 
     background: Rectangle {
         color: Theme.fieldBg
@@ -71,12 +91,47 @@ ComboBox {
         height: Math.round(30 * Theme.screenScale)
         hoverEnabled: true
         highlighted: control.highlightedIndex === index
-        contentItem: Text {
-            text: comboItem.text
-            color: control.currentIndex === index ? Theme.accent : Theme.textPrimary
-            font.pixelSize: Theme.fontBody
-            verticalAlignment: Text.AlignVCenter
-            rightPadding: control.showItemDelete ? 24 : 0
+        contentItem: Item {
+            implicitWidth: comboItemText.implicitWidth
+                           + (schemeTag.visible
+                              ? schemeTag.implicitWidth + Theme.spaceTight : 0)
+            implicitHeight: comboItemText.implicitHeight
+            Text {
+                id: comboItemText
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - (schemeTag.visible
+                                       ? schemeTag.width + Theme.spaceTight : 0)
+                text: comboItem.text
+                color: control.currentIndex === index ? Theme.accent : Theme.textPrimary
+                font.pixelSize: Theme.fontBody
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                rightPadding: control.showItemDelete ? 24 : 0
+            }
+            // 协议标签（可选）：等宽小字 chip，颜色之外的类型通道
+            Rectangle {
+                id: schemeTag
+                visible: control.tagRole !== ""
+                         && control.schemeTagOf(control.tagValueFor(index)) !== ""
+                anchors.right: parent.right
+                anchors.rightMargin: control.showItemDelete ? 24 : 0
+                anchors.verticalCenter: parent.verticalCenter
+                implicitWidth: schemeTagText.implicitWidth + Theme.spaceSM
+                implicitHeight: Math.round(16 * Theme.screenScale)
+                radius: Theme.radiusChip
+                color: Theme.surfaceRaised
+                border.width: 1
+                border.color: Theme.border
+                Text {
+                    id: schemeTagText
+                    anchors.centerIn: parent
+                    text: control.schemeTagOf(control.tagValueFor(index))
+                    font.pixelSize: Theme.fontCaption
+                    font.family: Theme.fontFamilyMono
+                    color: Theme.textSecondary
+                }
+            }
         }
         background: Rectangle {
             radius: Theme.radiusControl

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -120,7 +121,7 @@ func (s *Store) ensureAlert(nodeID, kind, severity, title string) {
 		return
 	}
 	aid := randomID("al", 5)
-	_, _ = s.DB.Exec(`INSERT INTO alerts(id,node_id,kind,severity,title,status) VALUES($1,$2,$3,$4,$5,'firing')`,
+	_, _ = s.DB.Exec(`INSERT INTO alerts(id,node_id,kind,severity,title,status,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'firing',now(),now())`,
 		aid, nodeID, kind, severity, title)
 	s.auditBestEffort("system", "alert.firing", nodeID, "ok", title)
 }
@@ -163,8 +164,8 @@ func (s *Store) Heartbeat(body map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, err = s.DB.Exec(`INSERT INTO metrics(node_id,cpu_pct,mem_pct,disk_pct,net_rx_bps,net_tx_bps,load1)
-		VALUES($1,$2,$3,$4,$5,$6,$7)`, nodeID,
+	_, err = s.DB.Exec(`INSERT INTO metrics(node_id,ts,cpu_pct,mem_pct,disk_pct,net_rx_bps,net_tx_bps,load1)
+		VALUES($1,now(),$2,$3,$4,$5,$6,$7)`, nodeID,
 		asFloat(metrics["cpu_pct"]), asFloat(metrics["mem_pct"]), asFloat(metrics["disk_pct"]),
 		asFloat(metrics["net_rx_bps"]), asFloat(metrics["net_tx_bps"]), asFloat(metrics["load1"]))
 	if err != nil {
@@ -214,6 +215,17 @@ func (s *Store) Heartbeat(body map[string]any) (map[string]any, error) {
 					last_action_at=excluded.last_action_at,last_result=excluded.last_result,updated_at=now()`,
 				nodeID, name, asString(t["status"]), asString(t["last_action"]),
 				int64(toIntVal(t["last_action_at"], 0)), asString(t["last_result"]))
+		}
+	}
+	if roots, ok := body["allowed_roots"].([]any); ok && len(roots) > 0 {
+		list := make([]string, 0, len(roots))
+		for _, raw := range roots {
+			if r := strings.TrimSpace(asString(raw)); r != "" {
+				list = append(list, r)
+			}
+		}
+		if data, err := json.Marshal(list); err == nil {
+			_, _ = s.DB.Exec(`UPDATE nodes SET allowed_roots=$1 WHERE id=$2`, string(data), nodeID)
 		}
 	}
 	if hashes, ok := body["config_hashes"].(map[string]any); ok {
@@ -288,7 +300,7 @@ func (s *Store) AgentTasks(nodeID string) (map[string]any, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.Query(`SELECT id,kind,payload FROM tasks WHERE node_id=$1 AND status='pending' ORDER BY id LIMIT 10 FOR UPDATE SKIP LOCKED`, nodeID)
+	rows, err := tx.Query(`SELECT id,kind,payload FROM tasks WHERE node_id=$1 AND status='pending' ORDER BY id LIMIT 10`, nodeID)
 	if err != nil {
 		return nil, err
 	}
@@ -415,6 +427,26 @@ func (s *Store) TaskGet(taskID int64) (map[string]any, error) {
 	if row == nil {
 		return nil, Err(404, "TASK_NOT_FOUND", "任务不存在")
 	}
+	// 配置读取结果正文落库在 config_observed，tasks.result 仅保留元数据；
+	// 查询任务时按需回填正文，既避免 tasks 表膨胀又不改变前端协议。
+	if asString(row["kind"]) == "config_read" && asString(row["status"]) == "succeeded" {
+		if res := asString(row["result"]); strings.Contains(res, `"content_omitted":true`) {
+			var meta map[string]any
+			if json.Unmarshal([]byte(res), &meta) == nil {
+				var content, sha string
+				if err := s.DB.QueryRow(`SELECT content,sha256 FROM config_observed WHERE node_id=$1 AND path=$2`,
+					asString(row["node_id"]), asString(meta["path"])).Scan(&content, &sha); err == nil {
+					meta["content"] = content
+					if sha != "" {
+						meta["sha256"] = sha
+					}
+					if b, err := json.Marshal(meta); err == nil {
+						row["result"] = string(b)
+					}
+				}
+			}
+		}
+	}
 	return map[string]any{"task": row}, nil
 }
 
@@ -425,12 +457,32 @@ func (s *Store) TaskResult(nodeID string, body map[string]any) (map[string]any, 
 		status = "succeeded"
 	}
 	detail := asString(body["detail"])
-	res, err := s.DB.Exec(`UPDATE tasks SET status=$1,result=$2 WHERE id=$3 AND node_id=$4`, status, detail, taskID, nodeID)
+	var kind, payloadJSON string
+	err := s.DB.QueryRow(`SELECT kind,payload FROM tasks WHERE id=$1 AND node_id=$2`, taskID, nodeID).Scan(&kind, &payloadJSON)
+	if err == sql.ErrNoRows {
+		return nil, Err(404, "TASK_NOT_FOUND", "任务不存在")
+	}
 	if err != nil {
 		return nil, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, Err(404, "TASK_NOT_FOUND", "任务不存在")
+	if kind == "config_read" && status == "succeeded" {
+		s.recordConfigReadResult(nodeID, payloadJSON, detail)
+		// 正文已写入 config_observed，tasks.result 仅保留摘要元数据，防止任务表无限膨胀 (INT-06)
+		if detail != "" {
+			var meta map[string]any
+			if json.Unmarshal([]byte(detail), &meta) == nil {
+				if _, has := meta["content"]; has {
+					delete(meta, "content")
+					meta["content_omitted"] = true
+					if b, err := json.Marshal(meta); err == nil {
+						detail = string(b)
+					}
+				}
+			}
+		}
+	}
+	if _, err := s.DB.Exec(`UPDATE tasks SET status=$1,result=$2 WHERE id=$3 AND node_id=$4`, status, detail, taskID, nodeID); err != nil {
+		return nil, err
 	}
 	return map[string]any{"ok": true}, nil
 }
@@ -438,7 +490,7 @@ func (s *Store) TaskResult(nodeID string, body map[string]any) (map[string]any, 
 func (s *Store) ConfigReport(body map[string]any) (map[string]any, error) {
 	nodeID, path, status := asString(body["node_id"]), asString(body["path"]), asString(body["status"])
 	switch status {
-	case "applied", "failed", "missing", "drift":
+	case "applied", "failed", "missing", "drift", "rolled_back":
 	default:
 		return nil, Err(400, "BAD_REQUEST", "非法配置状态")
 	}
@@ -453,6 +505,11 @@ func (s *Store) ConfigReport(body map[string]any) (map[string]any, error) {
 }
 
 func (s *Store) CreateCommand(body map[string]any, user map[string]any, idemKey string) (map[string]any, int, error) {
+	return s.CreateCommandWithPolicy(body, user, idemKey, true)
+}
+
+// CreateCommandWithPolicy 在策略校验基础上追加高危命令门禁；dangerConfirmed 由服务端按权限点与二次确认计算。
+func (s *Store) CreateCommandWithPolicy(body map[string]any, user map[string]any, idemKey string, dangerConfirmed bool) (map[string]any, int, error) {
 	content := strings.TrimSpace(asString(body["content"]))
 	shell := asString(body["shell"])
 	if shell == "" {
@@ -481,6 +538,7 @@ func (s *Store) CreateCommand(body map[string]any, user map[string]any, idemKey 
 		}
 	}
 	nodeIDs := make([]string, 0, len(nodeIDsRaw))
+	dangerByNode := map[string]bool{}
 	for _, raw := range nodeIDsRaw {
 		nid := asString(raw)
 		node, err := queryOneMap(s.DB, `SELECT id,name,status FROM nodes WHERE id=$1`, nid)
@@ -514,7 +572,24 @@ func (s *Store) CreateCommand(body map[string]any, user map[string]any, idemKey 
 		if timeout < 1 || timeout > maxTimeout {
 			return nil, 0, Err(400, "BAD_TIMEOUT", fmt.Sprintf("timeout_sec 超出 1–%d", maxTimeout))
 		}
+		dangerApproved := false
+		danger, err := IsDangerCommand(content, cfg)
+		if err != nil {
+			return nil, 0, Err(400, "BAD_DANGER_PATTERN", "高危命令正则配置非法")
+		}
+		if danger {
+			needConfirm := true
+			if v, ok := toMap(cfg["command"])["danger_confirm_required"].(bool); ok {
+				needConfirm = v
+			}
+			if needConfirm && !dangerConfirmed {
+				s.auditBestEffort(asString(user["username"]), "command.denied", nid, "denied", "danger command without confirmation")
+				return nil, 0, Err(403, "DANGER_COMMAND_DENIED", "命中高危命令黑名单，需 cmd.exec_danger 权限并二次确认")
+			}
+			dangerApproved = true
+		}
 		nodeIDs = append(nodeIDs, nid)
+		dangerByNode[nid] = dangerApproved
 	}
 	batchID := randomID("batch", 5)
 	traceID := randomID("trace", 6)
@@ -526,13 +601,14 @@ func (s *Store) CreateCommand(body map[string]any, user map[string]any, idemKey 
 	defer tx.Rollback()
 	for _, nid := range nodeIDs {
 		cmdID := randomID("cmd", 5)
-		if _, err := tx.Exec(`INSERT INTO commands(id,batch_id,trace_id,node_id,shell,content,timeout_sec,status,output,output_bytes,truncated,cancel_requested,created_by)
-			VALUES($1,$2,$3,$4,$5,$6,$7,'pending','',0,false,false,$8)`,
+		if _, err := tx.Exec(`INSERT INTO commands(id,batch_id,trace_id,node_id,shell,content,timeout_sec,status,output,output_bytes,truncated,cancel_requested,created_by,created_at)
+			VALUES($1,$2,$3,$4,$5,$6,$7,'pending','',0,false,false,$8,now())`,
 			cmdID, batchID, traceID, nid, shell, content, timeout, asString(user["username"])); err != nil {
 			return nil, 0, err
 		}
-		payload, _ := json.Marshal(map[string]any{"command_id": cmdID, "shell": shell, "content": content, "timeout_sec": timeout})
-		if _, err := tx.Exec(`INSERT INTO tasks(node_id,kind,payload) VALUES($1,'command',$2)`, nid, string(payload)); err != nil {
+		payload, _ := json.Marshal(map[string]any{"command_id": cmdID, "shell": shell, "content": content,
+			"timeout_sec": timeout, "danger_confirmed": dangerByNode[nid]})
+		if _, err := tx.Exec(`INSERT INTO tasks(node_id,kind,payload,created_at) VALUES($1,'command',$2,now())`, nid, string(payload)); err != nil {
 			return nil, 0, err
 		}
 		created = append(created, map[string]any{"command_id": cmdID, "node_id": nid, "status": "pending"})
@@ -543,7 +619,7 @@ func (s *Store) CreateCommand(body map[string]any, user map[string]any, idemKey 
 		return nil, 0, err
 	}
 	if idemKey != "" {
-		if _, err := tx.Exec(`INSERT INTO idempotency(scope,key,response) VALUES('commands',$1,$2)`, idemKey, mustJSON(resp)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO idempotency(scope,key,response,created_at) VALUES('commands',$1,$2,now())`, idemKey, mustJSON(resp)); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -628,7 +704,7 @@ func (s *Store) ServiceAction(nodeID, name, action, actor string) (map[string]an
 	traceID := randomID("trace", 6)
 	payload, _ := json.Marshal(map[string]any{"service": name, "action": action})
 	var taskID int64
-	if err := s.DB.QueryRow(`INSERT INTO tasks(node_id,kind,payload) VALUES($1,'service_action',$2) RETURNING id`, nodeID, string(payload)).Scan(&taskID); err != nil {
+	if err := s.DB.QueryRow(`INSERT INTO tasks(node_id,kind,payload,created_at) VALUES($1,'service_action',$2,now()) RETURNING id`, nodeID, string(payload)).Scan(&taskID); err != nil {
 		return nil, err
 	}
 	s.auditBestEffort(actor, "service.action", asString(node["name"])+"/"+name, "ok", fmt.Sprintf("action=%s trace=%s", action, traceID))
@@ -662,7 +738,7 @@ func (s *Store) ServiceReconcile(nodeID, actor string) (map[string]any, error) {
 		return nil, Err(409, "NO_MANAGED_SERVICE", "该节点没有配置受管服务清单")
 	}
 	var taskID int64
-	if err := s.DB.QueryRow(`INSERT INTO tasks(node_id,kind,payload) VALUES($1,'service_reconcile','{}') RETURNING id`, nodeID).Scan(&taskID); err != nil {
+	if err := s.DB.QueryRow(`INSERT INTO tasks(node_id,kind,payload,created_at) VALUES($1,'service_reconcile','{}',now()) RETURNING id`, nodeID).Scan(&taskID); err != nil {
 		return nil, err
 	}
 	s.auditBestEffort(actor, "service.reconcile", asString(node["name"]), "ok", fmt.Sprintf("managed=%d", len(managedCfg.Manage)))
@@ -702,7 +778,7 @@ func (s *Store) ProcessKill(nodeID string, pid int, force bool, actor string) (m
 	traceID := randomID("trace", 6)
 	payload, _ := json.Marshal(map[string]any{"pid": pid, "force": force, "name": pname})
 	var taskID int64
-	if err := s.DB.QueryRow(`INSERT INTO tasks(node_id,kind,payload) VALUES($1,'process_kill',$2) RETURNING id`, nodeID, string(payload)).Scan(&taskID); err != nil {
+	if err := s.DB.QueryRow(`INSERT INTO tasks(node_id,kind,payload,created_at) VALUES($1,'process_kill',$2,now()) RETURNING id`, nodeID, string(payload)).Scan(&taskID); err != nil {
 		return nil, err
 	}
 	s.auditBestEffort(actor, "process.kill", fmt.Sprintf("%s/%d", asString(node["name"]), pid), "ok",
@@ -711,20 +787,103 @@ func (s *Store) ProcessKill(nodeID string, pid int, force bool, actor string) (m
 }
 
 func (s *Store) ConfigsList(nodeID string) (map[string]any, error) {
-	if nodeID != "" {
-		rows, err := queryMapsDB(s.DB, `SELECT c.*, n.name AS node_name FROM config_files c LEFT JOIN nodes n ON n.id=c.node_id
-			WHERE c.node_id=$1 ORDER BY c.updated_at DESC`, nodeID)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"configs": rows}, nil
+	// 合并「下发记录」与「节点现状（读取基线）」，输出统一的配置清单与漂移标记。
+	type cfgEntry struct {
+		nodeID, path, nodeName   string
+		hasApplied, hasObserved  bool
+		desiredSha, status       string
+		updatedBy, obsBy, obsSha string
+		version                  int
+		obsSize                  int64
+		updatedAt, obsAt         float64
 	}
-	rows, err := queryMapsDB(s.DB, `SELECT c.node_id,c.path,c.sha256,c.version,c.status,c.updated_by,c.updated_at,n.name AS node_name
-		FROM config_files c LEFT JOIN nodes n ON n.id=c.node_id ORDER BY c.updated_at DESC LIMIT 200`)
+	merged := map[string]*cfgEntry{}
+	get := func(nid, p, name string) *cfgEntry {
+		key := nid + "\x00" + p
+		e, ok := merged[key]
+		if !ok {
+			e = &cfgEntry{nodeID: nid, path: p, nodeName: name}
+			merged[key] = e
+		}
+		if e.nodeName == "" {
+			e.nodeName = name
+		}
+		return e
+	}
+	sqlFiles := `SELECT c.node_id,c.path,c.sha256,c.version,c.status,c.updated_by,c.updated_at,n.name AS node_name
+		FROM config_files c LEFT JOIN nodes n ON n.id=c.node_id WHERE c.node_id=$1 ORDER BY c.updated_at DESC`
+	sqlObs := `SELECT o.node_id,o.path,o.sha256 AS observed_sha256,o.size AS observed_size,o.observed_by,o.observed_at,n.name AS node_name
+		FROM config_observed o LEFT JOIN nodes n ON n.id=o.node_id WHERE o.node_id=$1 ORDER BY o.observed_at DESC`
+	var args []any
+	if nodeID != "" {
+		args = []any{nodeID}
+	} else {
+		sqlFiles = `SELECT c.node_id,c.path,c.sha256,c.version,c.status,c.updated_by,c.updated_at,n.name AS node_name
+			FROM config_files c LEFT JOIN nodes n ON n.id=c.node_id ORDER BY c.updated_at DESC LIMIT 200`
+		sqlObs = `SELECT o.node_id,o.path,o.sha256 AS observed_sha256,o.size AS observed_size,o.observed_by,o.observed_at,n.name AS node_name
+			FROM config_observed o LEFT JOIN nodes n ON n.id=o.node_id ORDER BY o.observed_at DESC LIMIT 200`
+	}
+	fileRows, err := queryMapsDB(s.DB, sqlFiles, args...)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"configs": rows}, nil
+	for _, r := range fileRows {
+		e := get(asString(r["node_id"]), asString(r["path"]), asString(r["node_name"]))
+		e.hasApplied = true
+		e.desiredSha = asString(r["sha256"])
+		e.status = asString(r["status"])
+		e.updatedBy = asString(r["updated_by"])
+		e.version = toIntVal(r["version"], 0)
+		e.updatedAt = asFloat(r["updated_at"])
+	}
+	obsRows, err := queryMapsDB(s.DB, sqlObs, args...)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range obsRows {
+		e := get(asString(r["node_id"]), asString(r["path"]), asString(r["node_name"]))
+		e.hasObserved = true
+		e.obsSha = asString(r["observed_sha256"])
+		e.obsSize = int64(asFloat(r["observed_size"]))
+		e.obsBy = asString(r["observed_by"])
+		e.obsAt = asFloat(r["observed_at"])
+	}
+	list := make([]*cfgEntry, 0, len(merged))
+	for _, e := range merged {
+		list = append(list, e)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		ti, tj := list[i].updatedAt, list[j].updatedAt
+		if list[i].obsAt > ti {
+			ti = list[i].obsAt
+		}
+		if list[j].obsAt > tj {
+			tj = list[j].obsAt
+		}
+		return ti > tj
+	})
+	out := make([]map[string]any, 0, len(list))
+	for _, e := range list {
+		drift := e.hasApplied && e.hasObserved && e.desiredSha != "" && e.obsSha != "" && e.desiredSha != e.obsSha
+		status := e.status
+		if drift {
+			status = "drift"
+		} else if !e.hasApplied && e.hasObserved {
+			status = "observed"
+		}
+		if status == "" {
+			status = "observed"
+		}
+		out = append(out, map[string]any{
+			"node_id": e.nodeID, "node_name": e.nodeName, "path": e.path,
+			"has_applied": e.hasApplied, "has_observed": e.hasObserved, "drift": drift,
+			"status": status, "sha256": e.desiredSha, "version": e.version,
+			"updated_by": e.updatedBy, "updated_at": e.updatedAt,
+			"observed_sha256": e.obsSha, "observed_size": e.obsSize,
+			"observed_by": e.obsBy, "observed_at": e.obsAt,
+		})
+	}
+	return map[string]any{"configs": out}, nil
 }
 
 func (s *Store) ConfigReadCreate(nodeID string, body map[string]any, actor string) (map[string]any, error) {
@@ -747,9 +906,9 @@ func (s *Store) ConfigReadCreate(nodeID string, body map[string]any, actor strin
 		return nil, Err(409, "NODE_OFFLINE", "节点不在线，无法读取配置")
 	}
 	traceID := randomID("trace", 6)
-	payload, _ := json.Marshal(map[string]any{"path": path})
+	payload, _ := json.Marshal(map[string]any{"path": path, "requested_by": actor})
 	var taskID int64
-	if err := s.DB.QueryRow(`INSERT INTO tasks(node_id,kind,payload) VALUES($1,'config_read',$2) RETURNING id`,
+	if err := s.DB.QueryRow(`INSERT INTO tasks(node_id,kind,payload,created_at) VALUES($1,'config_read',$2,now()) RETURNING id`,
 		nodeID, string(payload)).Scan(&taskID); err != nil {
 		return nil, err
 	}
@@ -758,7 +917,9 @@ func (s *Store) ConfigReadCreate(nodeID string, body map[string]any, actor strin
 		"path": path, "status": "pending"}, nil
 }
 
-func (s *Store) ConfigApply(nodeID string, body map[string]any, actor string) (map[string]any, error) {
+const configVersionRetention = 50
+
+func (s *Store) ConfigApply(nodeID string, body map[string]any, actor string, isAdmin bool) (map[string]any, error) {
 	path := strings.TrimSpace(asString(body["path"]))
 	contentRaw, exists := body["content"]
 	content, ok := contentRaw.(string)
@@ -770,6 +931,10 @@ func (s *Store) ConfigApply(nodeID string, body map[string]any, actor string) (m
 	}
 	if len([]byte(content)) > 1024*1024 {
 		return nil, Err(400, "TOO_LARGE", "单文件配置上限 1 MB")
+	}
+	dangerous := IsDangerousConfigPath(path)
+	if dangerous && !isAdmin {
+		return nil, Err(403, "DANGEROUS_PATH", "系统敏感路径仅管理员可修改")
 	}
 	restartService := strings.TrimSpace(asString(body["restart_service"]))
 	if restartService != "" {
@@ -797,16 +962,58 @@ func (s *Store) ConfigApply(nodeID string, body map[string]any, actor string) (m
 	if downlinkDisabled(cfg) {
 		return nil, Err(409, "DOWNLINK_DISABLED", "节点下行已关闭: "+asString(node["name"]))
 	}
-	backupKeep := toIntVal(toMap(cfg["configpush"])["backup_keep"], 3)
-	digest := sha256Text(content)
+	// 路径级授权：策略 configpush.operator_path_prefixes 非空时，operator 仅能改动授权前缀内路径 (INT-07)
+	if !isAdmin {
+		prefixes := toList(toMap(cfg["configpush"])["operator_path_prefixes"])
+		if len(prefixes) > 0 {
+			cleaned := cleanSlashPath(path)
+			allowed := false
+			for _, raw := range prefixes {
+				prefix := cleanSlashPath(asString(raw))
+				if prefix == "" {
+					continue
+				}
+				if prefix == "/" || cleaned == prefix || strings.HasPrefix(cleaned, prefix+"/") {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				return nil, Err(403, "PATH_NOT_AUTHORIZED", "当前策略未授权操作该路径")
+			}
+		}
+	}
+	// 同一路径同时只允许一个在途下发任务
+	var pending bool
+	if err := s.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE node_id=$1 AND kind='config_apply'
+		AND status IN ('pending','dispatched') AND json_extract(payload,'$.path')=$2)`, nodeID, path).Scan(&pending); err == nil && pending {
+		return nil, Err(409, "CONFIG_BUSY", "该配置有正在下发的任务，请稍候再试")
+	}
+	baseSha := strings.TrimSpace(asString(body["base_sha256"]))
 	version := 1
 	var oldVer int
-	err = s.DB.QueryRow(`SELECT version FROM config_files WHERE node_id=$1 AND path=$2`, nodeID, path).Scan(&oldVer)
-	if err == nil {
+	var oldSha string
+	rowErr := s.DB.QueryRow(`SELECT version, sha256 FROM config_files WHERE node_id=$1 AND path=$2`, nodeID, path).Scan(&oldVer, &oldSha)
+	if rowErr == nil {
+		if baseSha != "" && baseSha != oldSha {
+			return nil, Err(409, "CONFIG_CONFLICT", "配置已被其他操作更新，请重新读取后再保存")
+		}
 		version = oldVer + 1
-	} else if err != sql.ErrNoRows {
-		return nil, err
+	} else if rowErr != sql.ErrNoRows {
+		return nil, rowErr
+	} else if baseSha != "" {
+		// 尚无下发记录：仅当读取基线与 base_sha256 一致时允许保存
+		var obsSha string
+		if err := s.DB.QueryRow(`SELECT sha256 FROM config_observed WHERE node_id=$1 AND path=$2`, nodeID, path).Scan(&obsSha); err != nil {
+			return nil, Err(409, "CONFIG_CONFLICT", "该文件尚无下发记录且基线已变化，请重新读取后再保存")
+		}
+		if obsSha != baseSha {
+			return nil, Err(409, "CONFIG_CONFLICT", "配置已被其他操作更新，请重新读取后再保存")
+		}
 	}
+	backupKeep := toIntVal(toMap(cfg["configpush"])["backup_keep"], 3)
+	digest := sha256Text(content)
+	warnings := s.ConfigLinkWarnings(nodeID, path, content)
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return nil, err
@@ -825,23 +1032,30 @@ func (s *Store) ConfigApply(nodeID string, body map[string]any, actor string) (m
 		return nil, err
 	}
 	if _, err := tx.Exec(`DELETE FROM config_versions WHERE node_id=$1 AND path=$2 AND id NOT IN (
-		SELECT id FROM config_versions WHERE node_id=$1 AND path=$2 ORDER BY version DESC, id DESC LIMIT 20)`,
-		nodeID, path); err != nil {
+		SELECT id FROM config_versions WHERE node_id=$1 AND path=$2 ORDER BY version DESC, id DESC LIMIT $3)`,
+		nodeID, path, configVersionRetention); err != nil {
 		return nil, err
 	}
 	payloadMap := map[string]any{"path": path, "content": content, "sha256": digest, "backup_keep": backupKeep}
 	if restartService != "" {
 		payloadMap["restart_service"] = restartService
 	}
+	if dangerous {
+		// 仅管理员可触达：授权 Agent 写入系统敏感路径（如 systemd unit）
+		payloadMap["allow_system_files"] = true
+	}
 	payload, _ := json.Marshal(payloadMap)
 	var taskID int64
-	if err := tx.QueryRow(`INSERT INTO tasks(node_id,kind,payload) VALUES($1,'config_apply',$2) RETURNING id`, nodeID, string(payload)).Scan(&taskID); err != nil {
+	if err := tx.QueryRow(`INSERT INTO tasks(node_id,kind,payload,created_at) VALUES($1,'config_apply',$2,now()) RETURNING id`, nodeID, string(payload)).Scan(&taskID); err != nil {
 		return nil, err
 	}
 	traceID := randomID("trace", 6)
-	auditDetail := fmt.Sprintf("v%d sha=%.12s trace=%s", version, digest, traceID)
+	auditDetail := fmt.Sprintf("v%d sha256=%s trace=%s", version, digest, traceID)
 	if restartService != "" {
 		auditDetail += " restart=" + restartService
+	}
+	if dangerous {
+		auditDetail += " dangerous_path=admin"
 	}
 	if _, err := s.auditTx(tx, actor, "config.apply", asString(node["name"])+":"+path, "ok", auditDetail); err != nil {
 		return nil, err
@@ -851,7 +1065,7 @@ func (s *Store) ConfigApply(nodeID string, body map[string]any, actor string) (m
 	}
 	return map[string]any{"task_id": taskID, "trace_id": traceID, "node_id": nodeID,
 		"path": path, "version": version, "sha256": digest, "status": "pending",
-		"restart_service": restartService}, nil
+		"restart_service": restartService, "warnings": warnings}, nil
 }
 
 // ConfigVersions 返回某节点某配置文件的历史版本，最新在前。
@@ -868,15 +1082,16 @@ func (s *Store) ConfigVersions(nodeID, path string) (map[string]any, error) {
 		return nil, Err(404, "NODE_NOT_FOUND", "节点不存在")
 	}
 	rows, err := queryMapsDB(s.DB, `SELECT version,sha256,length(content) AS size,created_by,created_at
-		FROM config_versions WHERE node_id=$1 AND path=$2 ORDER BY version DESC, id DESC LIMIT 20`, nodeID, path)
+		FROM config_versions WHERE node_id=$1 AND path=$2 ORDER BY version DESC, id DESC LIMIT $3`,
+		nodeID, path, configVersionRetention)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"node_id": nodeID, "path": path, "versions": rows}, nil
 }
 
-// ConfigRollback 用历史版本内容重新下发配置，走与正常保存一致的备份、校验与任务链路。
-func (s *Store) ConfigRollback(nodeID, path string, version int, actor string) (map[string]any, error) {
+// ConfigVersionGet 返回指定历史版本的完整内容，供回滚前差异预览。
+func (s *Store) ConfigVersionGet(nodeID, path string, version int) (map[string]any, error) {
 	path = strings.TrimSpace(path)
 	if nodeID == "" || path == "" || strings.ContainsRune(path, 0) || len(path) > 512 {
 		return nil, Err(400, "BAD_PATH", "node_id 与 path 必填且 path 长度不超过 512")
@@ -884,22 +1099,77 @@ func (s *Store) ConfigRollback(nodeID, path string, version int, actor string) (
 	if version <= 0 {
 		return nil, Err(400, "BAD_VERSION", "version 必须是正整数")
 	}
-	var content string
-	err := s.DB.QueryRow(`SELECT content FROM config_versions WHERE node_id=$1 AND path=$2 AND version=$3`,
-		nodeID, path, version).Scan(&content)
+	var content, sha, creator string
+	var createdAt any
+	err := s.DB.QueryRow(`SELECT content,sha256,created_by,created_at FROM config_versions
+		WHERE node_id=$1 AND path=$2 AND version=$3 ORDER BY id DESC LIMIT 1`,
+		nodeID, path, version).Scan(&content, &sha, &creator, &createdAt)
 	if err == sql.ErrNoRows {
 		return nil, Err(404, "VERSION_NOT_FOUND", "历史版本不存在")
 	}
 	if err != nil {
 		return nil, err
 	}
-	resp, err := s.ConfigApply(nodeID, map[string]any{"path": path, "content": content}, actor)
+	return map[string]any{"node_id": nodeID, "path": path, "version": version, "content": content,
+		"sha256": sha, "size": len([]byte(content)), "created_by": creator, "created_at": createdAt}, nil
+}
+
+// ConfigRollback 用历史版本内容重新下发配置，走与正常保存一致的备份、校验与任务链路。
+func (s *Store) ConfigRollback(nodeID, path string, version int, restartService, actor string, isAdmin bool) (map[string]any, error) {
+	path = strings.TrimSpace(path)
+	if nodeID == "" || path == "" || strings.ContainsRune(path, 0) || len(path) > 512 {
+		return nil, Err(400, "BAD_PATH", "node_id 与 path 必填且 path 长度不超过 512")
+	}
+	if version <= 0 {
+		return nil, Err(400, "BAD_VERSION", "version 必须是正整数")
+	}
+	restartService = strings.TrimSpace(restartService)
+	if restartService != "" {
+		if !serviceNameRe.MatchString(restartService) {
+			return nil, Err(400, "BAD_SERVICE_NAME", "非法服务名")
+		}
+		if ProtectedServices[restartService] {
+			return nil, Err(403, "PROTECTED_SERVICE", "保护名单内的服务禁止操作")
+		}
+	}
+	var content string
+	err := s.DB.QueryRow(`SELECT content FROM config_versions WHERE node_id=$1 AND path=$2 AND version=$3
+		ORDER BY id DESC LIMIT 1`, nodeID, path, version).Scan(&content)
+	if err == sql.ErrNoRows {
+		return nil, Err(404, "VERSION_NOT_FOUND", "历史版本不存在")
+	}
 	if err != nil {
 		return nil, err
 	}
-	s.auditBestEffort(actor, "config.rollback", path, "ok", fmt.Sprintf("from=v%d to=v%v", version, resp["version"]))
+	body := map[string]any{"path": path, "content": content}
+	if restartService != "" {
+		body["restart_service"] = restartService
+	}
+	resp, err := s.ConfigApply(nodeID, body, actor, isAdmin)
+	if err != nil {
+		return nil, err
+	}
+	s.auditBestEffort(actor, "config.rollback", path, "ok",
+		fmt.Sprintf("from=v%d to=v%v sha256=%v", version, resp["version"], resp["sha256"]))
 	resp["rolled_back_from"] = version
 	return resp, nil
+}
+
+// ConfigObservedGet 返回节点某配置文件最近一次读取到的现状快照。
+func (s *Store) ConfigObservedGet(nodeID, path string) (map[string]any, error) {
+	path = strings.TrimSpace(path)
+	if nodeID == "" || path == "" || strings.ContainsRune(path, 0) || len(path) > 512 {
+		return nil, Err(400, "BAD_PATH", "node_id 与 path 必填且 path 长度不超过 512")
+	}
+	row, err := queryOneMap(s.DB, `SELECT node_id,path,content,sha256,size,observed_by,observed_at
+		FROM config_observed WHERE node_id=$1 AND path=$2`, nodeID, path)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, Err(404, "OBSERVED_NOT_FOUND", "暂无该文件的读取快照")
+	}
+	return map[string]any{"observed": row}, nil
 }
 
 func (s *Store) PoliciesGet() (map[string]any, error) {
@@ -997,8 +1267,8 @@ func (s *Store) PolicyPut(scopeType, scopeID string, body map[string]any, actor 
 		if n, _ := res.RowsAffected(); n == 0 {
 			return nil, Err(409, "VERSION_CONFLICT", "策略覆盖已被其他会话创建，请刷新后重试")
 		}
-		if _, err := tx.Exec(`INSERT INTO policy_versions(scope_type,scope_id,version,schema_version,config,sha256,created_by)
-			VALUES($1,$2,1,$3,$4,$5,$6)`, scopeType, scopeID, PolicySchemaVersion, cfgText, PolicySHA256(cfgText), actor); err != nil {
+		if _, err := tx.Exec(`INSERT INTO policy_versions(scope_type,scope_id,version,schema_version,config,sha256,created_by,created_at)
+			VALUES($1,$2,1,$3,$4,$5,$6,now())`, scopeType, scopeID, PolicySchemaVersion, cfgText, PolicySHA256(cfgText), actor); err != nil {
 			return nil, err
 		}
 		if _, err := s.auditTx(tx, actor, "policy.update", scopeType+"/"+scopeID, "ok", "v0 -> v1（新建覆盖）"); err != nil {
@@ -1042,8 +1312,8 @@ func (s *Store) PolicyPut(scopeType, scopeID string, body map[string]any, actor 
 		_ = json.Unmarshal([]byte(asString(row["config"])), &curCfg)
 		return nil, &ConflictError{Current: map[string]any{"version": row["version"], "schema_version": row["schema_version"], "config": curCfg}}
 	}
-	if _, err := tx.Exec(`INSERT INTO policy_versions(scope_type,scope_id,version,schema_version,config,sha256,created_by)
-		VALUES($1,$2,$3,$4,$5,$6,$7)`, scopeType, scopeID, newVersion, PolicySchemaVersion, cfgText, PolicySHA256(cfgText), actor); err != nil {
+	if _, err := tx.Exec(`INSERT INTO policy_versions(scope_type,scope_id,version,schema_version,config,sha256,created_by,created_at)
+		VALUES($1,$2,$3,$4,$5,$6,$7,now())`, scopeType, scopeID, newVersion, PolicySchemaVersion, cfgText, PolicySHA256(cfgText), actor); err != nil {
 		return nil, err
 	}
 	if _, err := s.auditTx(tx, actor, "policy.update", scopeType+"/"+scopeID, "ok", fmt.Sprintf("v%d -> v%d", curVersion, newVersion)); err != nil {
@@ -1094,8 +1364,8 @@ func (s *Store) PolicyRollback(scopeType, scopeID string, targetVersion int, act
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, Err(409, "VERSION_CONFLICT", "策略已被其他会话修改，请刷新后重试")
 	}
-	if _, err := tx.Exec(`INSERT INTO policy_versions(scope_type,scope_id,version,schema_version,config,sha256,created_by)
-		VALUES($1,$2,$3,$4,$5,$6,$7)`, scopeType, scopeID, newVersion, PolicySchemaVersion, cfgText, PolicySHA256(cfgText), actor); err != nil {
+	if _, err := tx.Exec(`INSERT INTO policy_versions(scope_type,scope_id,version,schema_version,config,sha256,created_by,created_at)
+		VALUES($1,$2,$3,$4,$5,$6,$7,now())`, scopeType, scopeID, newVersion, PolicySchemaVersion, cfgText, PolicySHA256(cfgText), actor); err != nil {
 		return nil, err
 	}
 	if _, err := s.auditTx(tx, actor, "policy.rollback", scopeType+"/"+scopeID, "ok",
@@ -1226,18 +1496,16 @@ func (s *Store) Overview() (map[string]any, error) {
 
 func (s *Store) MetricsSummary() (map[string]float64, error) {
 	out := map[string]float64{}
-	var online, total, firing, sessions, auditCount int
+	var online, total, firing, auditCount int
 	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM nodes WHERE status='online'`).Scan(&online); err != nil {
 		return nil, err
 	}
 	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM nodes`).Scan(&total)
 	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM alerts WHERE status='firing'`).Scan(&firing)
-	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM sessions WHERE expires_at>now()`).Scan(&sessions)
 	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM audit_logs`).Scan(&auditCount)
 	out["nodes_online"] = float64(online)
 	out["nodes_total"] = float64(total)
 	out["alerts_firing"] = float64(firing)
-	out["sessions_active"] = float64(sessions)
 	out["audit_records"] = float64(auditCount)
 	return out, nil
 }

@@ -1,280 +1,393 @@
-# HWM 生产部署手册
+# HWM 部署手册（SQLite + 双端口）
+
+本文适用于当前版本：内嵌 SQLite（无 PostgreSQL）、无用户登录体系、服务端拆分管理口与 Agent 口两个监听器。
 
 ## 1. 架构与端口
 
-| 组件 | 技术栈 | 默认端口/方向 | 说明 |
-|---|---|---|---|
-| hwm-server | Go 1.24+ | 18443/TCP 入站（或经 Nginx 443） | REST API + Agent 接入，唯一事实源 |
-| PostgreSQL | 16.x | 5432（仅服务端访问） | 持久化数据与审计链 |
-| hwm-agent | Go 1.24+ | 出站访问服务端 18443/443 | Windows / Linux / 树莓派，无需入站端口 |
-| hwm-console | Qt 6.8.3 | 出站访问服务端 | Windows 桌面管理端 |
+服务端由三个可独立运行的组件组成：
+
+- `hwm-server`：唯一读写数据库的进程，内嵌 SQLite，数据保存在一个 `.db` 文件中，首次启动自动建表。默认无登录/角色体系。
+- `hwm-console`：Qt 6.8.3 QML 桌面管理端，只通过 HTTP 调服务端**管理口**。
+- `hwm-agent`：每台受管机器运行一个，只出站连接服务端 **Agent 口**，自身无需开放入站端口。
+
+服务端在同一个进程内开两个互不串通的 HTTP 监听器：
+
+```text
+本机管理端 Console ──HTTP 127.0.0.1:18444──┐
+                                        ├─▶ 管理口（ManagementHandler）
+远程管理（可选）──HTTPS+令牌 :18444───────┘    只提供 /api/v1/*（管理接口）、/metrics、/healthz
+                                              不提供任何 /api/v1/agent/*
+
+各机器 Agent ──HTTP/HTTPS :18443──────────┐
+                                        ├─▶ Agent 口（AgentHandler）
+本机 Nginx(443 TLS) ──HTTP :18443─────────┘    只提供 /api/v1/agent/*、/healthz
+                                              不提供任何管理 API 与 /metrics
+                                              除注册外强制校验节点专属 Agent 令牌
+```
+
+SQLite 数据文件（含运行时生成的 `hwm.db-wal`、`hwm.db-shm`）必须放在服务端进程有读写权限的目录。
 
 ## 2. 前置条件
 
-- PostgreSQL 16，创建独立数据库与账号（最小权限）：
-  ```sql
-  CREATE USER hwm WITH PASSWORD '强口令';
-  CREATE DATABASE hwm OWNER hwm;
-  ```
-- 服务端主机：2C4G 起步（≤200 节点）；磁盘按日志/指标保留规划。
-- 时间同步（NTP/chrony），确保日志与审计时间一致。
-- 如使用 HTTPS：准备服务端证书，或使用 Nginx 反向代理。
+- 不需要安装 PostgreSQL 或任何外部数据库服务，也不要求目标机安装 sqlite3 命令行工具（驱动已内嵌编译进二进制）。
+- 构建机 Go 版本：按 `go.mod` 当前要求使用 **Go 1.26+**（纯 Go SQLite 驱动依赖该版本，旧版 Go 1.24 工具链会拒绝编译）。
+- 服务端主机建议 2C4G 起步（几十台规模）；保持 NTP/系统时间同步。
+- 管理端桌面机为 Windows，需要 Qt 6.8.3 运行库（分发用 `build.ps1 -PackageConsole` 打出的 zip，不要单拷 exe）。
 
 ## 3. 构建
 
+在仓库根目录执行：
+
 ```powershell
-# Windows：Go 服务端/Agent + Qt 6.8 管理端 + 控制台打包
+# 构建 Go 服务端/Agent/downlink + Qt6 管理端，并用 windeployqt 打包管理端 zip（含 MinGW 运行库）
 pwsh -NoProfile -File hwm\prod\scripts\build.ps1 -PackageConsole
 
-# Linux 交叉编译（在任意安装 Go 的机器上）
+# 单元/集成测试（自动用临时目录的 SQLite，无需任何数据库服务）
+pwsh -NoProfile -File hwm\prod\scripts\test.ps1
+```
+
+交叉编译 Linux 服务端与 Agent（在已安装 Go 1.26+ 的机器上执行，纯静态无 CGO）：
+
+```bash
 cd hwm/prod
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o bin/hwm-server-linux-amd64 ./cmd/hwm-server
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin/hwm-server-linux-arm64 ./cmd/hwm-server
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o bin/hwm-agent-linux-amd64 ./cmd/hwm-agent
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin/hwm-agent-linux-arm64 ./cmd/hwm-agent
 CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags "-s -w" -o bin/hwm-agent-linux-armv7 ./cmd/hwm-agent
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o bin/hwm-downlink-linux-amd64 ./cmd/hwm-downlink
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin/hwm-downlink-linux-arm64 ./cmd/hwm-downlink
 ```
 
-产物：
-- `bin/hwm-server.exe` / `bin/hwm-server-linux-amd64`
-- `bin/hwm-agent.exe` / `bin/hwm-agent-linux-*`
-- `bin/hwm-downlink.exe` / `bin/hwm-downlink-linux-*`（工作机下行视频/数据通道控制工具）
-- `console/build/hwm-console.exe`（Qt 6.8.3）
-- `dist/hwm-console-windows-x64.zip`（windeployqt 打包）
+产物位置：
+
+- Windows 二进制：`hwm/prod/bin/hwm-server.exe`、`hwm-agent.exe`、`hwm-downlink.exe`
+- 管理端发布包：`hwm/prod/dist/hwm-console-windows-x64.zip`（解压目录直接运行 `hwm-console.exe`）
+- Linux 交叉编译产物：`hwm/prod/bin/hwm-server-linux-*`、`hwm-agent-linux-*`、`hwm-downlink-linux-*`
 
 ## 4. 服务端部署
 
-### 4.1 Docker Compose（推荐）
+### 4.1 本机一键联调（开发/演示）
 
-```bash
-cd hwm/prod/deploy
-cp ../.env.example ../.env
-# 修改 HWM_DB_PASSWORD / HWM_ADMIN_PASSWORD / HWM_TLS_CERT / HWM_TLS_KEY 等
-docker compose --env-file ../.env up -d --build
-curl http://127.0.0.1:18443/healthz
+```powershell
+pwsh -NoProfile -File hwm\prod\scripts\run-local.ps1
 ```
 
-### 4.2 Linux systemd
+脚本会启动 `hwm-server`（本机管理口 `127.0.0.1:18444`、Agent 口 `127.0.0.1:18443`），生成注册令牌拉起本机 Agent，并打开 Console 直连 `http://127.0.0.1:18444`（免登录）。SQLite 默认写到 `hwm/prod/hwm.db`，可用 `-DatabaseUrl <路径>` 指定库文件。
+
+### 4.2 Linux systemd（推荐原生部署）
+
+脚本默认把二进制装到 `/opt/hwm/bin/hwm-server`，数据库放 `/var/lib/hwm/hwm.db`，环境文件写到 `/etc/hwm/hwm-server.env`（已存在则保留不覆盖），并注册 `hwm-server.service`。
+
+1. 本机/同机 Nginx 反代模式（默认最安全）：
 
 ```bash
+sudo ./deploy/install-server.sh --bin ./bin/hwm-server-linux-amd64
+curl -s http://127.0.0.1:18444/healthz   # 管理口健康检查
+curl -s http://127.0.0.1:18443/healthz   # Agent 口健康检查
+```
+
+2. 局域网 Agent 直连服务端（不走 Nginx）：
+
+```bash
+# 先生成证书（SAN 必须包含 Agent 访问用的 IP/域名）
+./deploy/gen-certs.sh 10.0.0.10 "DNS:hwm.example.com,IP:10.0.0.10,IP:127.0.0.1" /tmp/hwm-certs
+
 sudo ./deploy/install-server.sh --bin ./bin/hwm-server-linux-amd64 \
-  --db-url "postgres://hwm:强口令@127.0.0.1:5432/hwm?sslmode=require"
-sudo editor /etc/hwm/hwm-server.env   # 修改初始账号口令
-sudo systemctl restart hwm-server
+  --agent-host 0.0.0.0 --agent-port 18443 \
+  --tls-cert /tmp/hwm-certs/server.crt --tls-key /tmp/hwm-certs/server.key
 ```
+
+3. 封闭内网临时用明文 HTTP（不推荐，仅调试）：在上面命令加 `--allow-plaintext`，Agent 侧也必须同时允许（见第 8 节）。
+
+脚本参数速查：
+
+- `--bin <路径>`：服务端二进制来源。
+- `--db-file <路径>`：SQLite 文件位置，默认 `/var/lib/hwm/hwm.db`。
+- `--agent-host` / `--agent-port`：Agent 口监听地址与端口，默认 `127.0.0.1:18443`。
+- `--mgmt-host` / `--mgmt-port`：管理口监听地址与端口，默认 `127.0.0.1:18444`。
+- `--tls-cert` / `--tls-key`：启用 HTTPS（成对使用）。
+- `--allow-plaintext`：显式允许非回环明文 HTTP。
+
+`hwm-server.service` 已开启 `ProtectSystem=strict`，写权限只放行 `/var/lib/hwm` 和 `/var/log/hwm`。若通过 `--db-file` 把库放到其它目录，必须同步把该目录加进 `hwm-server.service` 的 `ReadWritePaths`，否则进程因只读文件系统打不开数据库。
 
 ### 4.3 Windows 计划任务
 
-```powershell
-# 管理员 PowerShell
-.\deploy\install-server.ps1 -DatabaseUrl "postgres://hwm:强口令@127.0.0.1:5432/hwm?sslmode=require"
-```
-
-脚本会复制二进制到 `C:\HWM`、写入受 ACL 保护的环境文件并注册开机任务 `HWM Server`。
-
-### 4.4 TLS / HTTPS
-
-方式一：服务端直接 TLS
-
-```bash
-./deploy/gen-certs.sh hwm.example.com "DNS:hwm.example.com,IP:10.0.0.10"
-# 将 certs/server.crt、server.key 放到服务端，设置：
-HWM_TLS_CERT=/etc/hwm/certs/server.crt
-HWM_TLS_KEY=/etc/hwm/certs/server.key
-```
-
-方式二：Nginx 终止 TLS（推荐，便于统一证书管理）：
-
-```nginx
-include /opt/hwm/deploy/nginx-hwm.conf;
-```
-
-此时服务端可只监听 `127.0.0.1:18443`，防火墙只放行 443。经 Nginx 反代时需设置 `HWM_TRUSTED_PROXIES=127.0.0.1`（逗号分隔 IP/CIDR），服务端才会按 `X-Forwarded-For` 识别真实客户端 IP，避免所有请求共享同一限流/登录锁定桶。
-
-Agent 与管理端连接 HTTPS 时设置 `HWM_CA_CERT` 指向私有 CA 证书（如 `certs/ca.crt`）。
-
-## 5. 环境变量
-
-| 变量 | 默认 | 说明 |
-|---|---|---|
-| `HWM_HOST` / `HWM_PORT` | `127.0.0.1` / `18443` | 服务端监听地址 |
-| `HWM_DATABASE_URL` | — | PostgreSQL DSN，优先于分量变量 |
-| `HWM_DB_HOST/PORT/USER/PASSWORD/NAME/SSLMODE` | `127.0.0.1/5432/postgres//hwm/disable` | 分量式 DSN |
-| `HWM_ADMIN_PASSWORD` 等 | 空（随机生成并打印） | 首次初始化账号口令；未设置时生成随机口令并只在首次启动日志显示 |
-| `HWM_SESSION_TTL_SEC` | `43200` | 会话有效期 |
-| `HWM_RATE_LIMIT_PER_MIN` | `1200` | 管理端每 IP 每分钟请求上限（Agent 认证后按节点独立限流，默认 ≥6000/分钟） |
-| `HWM_LOGIN_MAX_FAIL` / `HWM_LOGIN_LOCK_SEC` | `10` / `300` | 登录失败锁定策略 |
-| `HWM_MAX_BODY_BYTES` | `2097152` | 请求体上限 |
-| `HWM_TLS_CERT` / `HWM_TLS_KEY` | 空 | 直接启用 HTTPS；未配置时拒绝在非回环地址明文监听 |
-| `HWM_ALLOW_PLAINTEXT` | `0` | 显式允许非回环地址明文 HTTP（仅内网调试，不推荐） |
-| `HWM_LOG_FILE` / `HWM_LOG_LEVEL` | 空 / `INFO` | JSON 日志文件（10MB×5 轮转） |
-| `HWM_CORS_ORIGIN` | 空 | 仅浏览器跨域场景需要 |
-| `HWM_TRUSTED_PROXIES` | 空（反代部署必须设 `127.0.0.1`） | 可信反向代理 IP/CIDR（逗号分隔）；配置后按 `X-Forwarded-For` 识别客户端 IP；否则限流/登录锁定会共享到反代地址 |
-| `HWM_AUDIT_HMAC_KEY` | 空（回退无密钥 SHA-256 兼容旧库） | 审计链 HMAC-SHA256 密钥，生产建议必填 |
-| `HWM_SERVER` | `https://127.0.0.1:18443` | Agent 服务端地址（非 https 仅限回环或显式 `HWM_AGENT_ALLOW_INSECURE_HTTP=1`） |
-| `HWM_AGENT_TOKEN` | — | Agent 一次性注册令牌 |
-| `HWM_AGENT_NAME/TYPE/GROUP/LABELS` | — | 节点身份信息 |
-| `HWM_ALLOWED_ROOTS` | `~/.hwm-agent/files` | 允许配置下发的根目录（路径分隔符分隔）；Agent 自身凭据/状态/CA/安装目录始终禁止 |
-| `HWM_CA_CERT` | 空 | Agent/管理端信任的私有 CA |
-| `HWM_API_BASE` | `http://127.0.0.1:18443` | 管理端服务端地址 |
-
-## 6. 节点 Agent 部署
-
-### 6.1 Linux / 树莓派
-
-1. 管理端「节点纳管」生成注册令牌（可选择“注册后自动批准”或人工审批）。
-2. 将对应架构的二进制放到目标机，执行：
-   ```bash
-   sudo ./deploy/install-agent.sh \
-     --bin ./bin/hwm-agent-linux-arm64 \
-     --server https://hwm.example.com:18443 \
-     --token enr-xxxx \
-     --name pi-vision-01 --type host --group 树莓派机群 \
-     --allowed-root /home/zf/uavcontrol --ca-cert /etc/hwm/ca.crt
-   ```
-3. 查看状态：`systemctl status hwm-agent`、`journalctl -u hwm-agent -f`。
-4. 如令牌未开启自动批准，在管理端「节点纳管」点击“批准”。
-5. 安装脚本会同时安装 `hwm-downlink`（`/opt/hwm/bin/hwm-downlink`，并软链到 `/usr/local/bin/hwm-downlink`），供管理端「远程命令」下发下行视频/数据指令；如使用自定义推流或数据发送程序，请在策略的 `start_command` / `stop_command` 中填写实际命令。
-6. Linux Agent 以 root 运行（`hwm-agent.service` 已启用 NoNewPrivileges/ProtectSystem/ProtectHome/PrivateTmp 沙箱）。注意：operator 角色可下发命令与服务操作，**等价于目标机 root 权限**，请只授予可信人员并限制 `HWM_ALLOWED_ROOTS`；若 `--allowed-root` 指向 `/etc/hwm/conf`、`/var/lib/hwm-agent`、`/var/log/hwm` 之外的目录，需同步把该目录加入 service 的 `ReadWritePaths`。
-
-### 6.2 Windows（系统托盘程序）
-
-Windows 上 Agent 默认安装为当前用户的**系统托盘程序**（开机自启，普通用户权限）：
+用**管理员 PowerShell**执行：
 
 ```powershell
-# 普通 PowerShell 即可（默认安装到 %LOCALAPPDATA%\HWM Agent）
-.\deploy\install-agent.ps1 -Server "https://hwm.example.com:18443" -Token "enr-xxxx" `
-  -Name "WS-01" -Type workstation -Group "地面站" -AllowedRoots "D:\hwm-configs" `
-  -CaCert "C:\HWM\certs\ca.crt"
+# 默认：管理口 127.0.0.1:18444，Agent 口 127.0.0.1:18443，库在 C:\HWM\data\hwm.db
+.\deploy\install-server.ps1
+
+# Agent 跨机器直连（原生 TLS）
+.\deploy\install-server.ps1 -AgentHost "0.0.0.0" -TlsCert "C:\HWM\certs\server.crt" -TlsKey "C:\HWM\certs\server.key"
 ```
 
 脚本会：
 
-- 复制 `hwm-agent.exe`、`hwm-downlink.exe` 到安装目录 `bin`，并把 `bin` 加入当前用户 PATH；
-- 写入 `etc\hwm-agent.env`（包含服务端地址、注册令牌、节点信息、允许根目录、CA 证书）；
-- 在“启动”文件夹创建 `HWM Agent.lnk`（登录后自动启动），并立即启动托盘程序。
+- 复制二进制到 `C:\HWM\bin`，创建 `data`、`logs`、`etc` 目录；
+- 首次生成 `etc\hwm-server.env`（内含随机 `HWM_AUDIT_HMAC_KEY`，并用 ACL 限制只有 SYSTEM/Administrators 可读）；
+- 注册并启动开机计划任务 `HWM Server`（SYSTEM 运行）；
+- 仅当 Agent 口监听非回环地址时放行防火墙对应端口；管理口默认不开放防火墙。
 
-托盘图标右键菜单：
+### 4.4 Docker Compose
 
-- **状态 / 节点 / 权限**：显示在线、待审批、离线、节点 ID、当前是否管理员；
-- **以管理员身份重启（授权服务控制）**：通过 Windows UAC 弹窗**手动授权**管理员权限；授权后重启的 Agent 可执行服务启停、结束系统进程等操作；
-- **打开日志 / 打开数据目录**：查看 `logs\hwm-agent.log` 和 `data\agent.json`；
-- **退出**：停止 Agent 并移除托盘图标。
-
-说明：
-
-- 默认普通用户权限下，指标采集、心跳、远程命令（普通权限）均可用；服务启停、结束受保护进程、写入受保护目录会因权限不足失败，需要先通过托盘菜单授权管理员权限。
-- 每次从“启动”项自动启动都是普通权限，需要管理员操作时手动通过托盘菜单授权（UAC）。
-- 同一用户会话只允许运行一个 Agent 实例，重复启动会提示已在运行。
-- 无交互桌面的服务器可使用 `-Background` 安装为 SYSTEM 后台计划任务（无托盘，`--no-tray`，需要管理员权限）。
-- 从旧版（SYSTEM 计划任务）升级时，请以管理员身份运行安装脚本，脚本会自动注销旧任务并切换为托盘模式。
-
-## 7. 管理端部署
-
-- 分发 `dist/hwm-console-windows-x64.zip`，解压后运行 `hwm-console.exe`。
-- 通过环境变量指定服务端与 CA：
-  ```powershell
-  $env:HWM_API_BASE = "https://hwm.example.com:18443"
-  $env:HWM_CA_CERT = "C:\HWM\certs\ca.crt"
-  .\hwm-console.exe
-  ```
-- 管理端为 Qt 6.8.3（LGPLv3）动态链接，打包时已包含许可证与 Qt 运行库。
-
-## 7.1 多主机部署与连接建立（清单）
-
-### 连接关系
-
-```
-管理端 (Windows)   ──HTTPS 443/18443──▶  服务端主机 (hwm-server + PostgreSQL)
-工作机/主机 Agent  ──HTTPS 443/18443──▶  服务端主机
-```
-
-- 工作机/主机 Agent 只主动出站连接服务端，不需要任何入站端口，可位于 NAT/防火墙后。
-- 服务端只对管理端/工作机网段开放 18443（或经 Nginx 443）；PostgreSQL 仅监听本机/内网，不对工作机开放。
-- 管理端只连接服务端，不直接连接工作机。
-
-### 步骤一：服务端主机
-
-1. 安装 PostgreSQL 16 并创建库/账号（见第 2 节），或使用 Docker Compose（第 4.1 节）。
-2. 部署 `hwm-server`（Linux 用 `deploy/install-server.sh`，Windows 用 `deploy/install-server.ps1`，或容器）。
-3. 配置 TLS（推荐 Nginx 443 或直接 `HWM_TLS_CERT/HWM_TLS_KEY`）；私有 CA 可用 `deploy/gen-certs.sh` / `gen-certs.ps1` 生成，证书 SAN 必须包含客户端访问的域名/IP。
-4. 防火墙放行 443/18443；本机验证：
-   ```bash
-   curl --cacert /etc/hwm/certs/ca.crt https://hwm.example.com:18443/healthz
-   ```
-5. 首次启动后立即修改默认口令。
-
-### 步骤二：工作机/主机 Agent
-
-1. 管理端「节点纳管」生成注册令牌：工作机选 `workstation`，主机/树莓派选 `host`；生产环境建议关闭“注册后自动批准”，由管理员审批。
-2. 将对应架构的 `hwm-agent` 与 `hwm-downlink` 拷贝到目标机并执行安装脚本：
-   - Linux/树莓派：
-     ```bash
-     sudo ./deploy/install-agent.sh --bin ./bin/hwm-agent-linux-arm64 \
-       --downlink-bin ./bin/hwm-downlink-linux-arm64 \
-       --server https://hwm.example.com:18443 --token enr-xxxx \
-       --name pi-vision-01 --type host --group 树莓派机群 \
-       --allowed-root /home/zf/uavcontrol --ca-cert /etc/hwm/ca.crt
-     ```
-   - Windows（系统托盘，普通 PowerShell 即可；`-Background` 才需要管理员）：
-     ```powershell
-     .\deploy\install-agent.ps1 -Server "https://hwm.example.com:18443" -Token "enr-xxxx" `
-       -Name "WS-01" -Type workstation -Group "地面站" -AllowedRoots "D:\hwm-configs" `
-       -CaCert "C:\HWM\certs\ca.crt"
-     ```
-     安装后托盘图标出现在通知区域；默认普通权限，需要服务控制时右键托盘图标选择「以管理员身份重启（授权服务控制）」并在 UAC 中手动确认。
-3. 连接建立过程：
-   - Agent 按 `HWM_SERVER` 主动请求 `POST /api/v1/agent/enroll`（携带一次性注册令牌）；
-   - 服务端返回 `node_id` 与节点专属 `agent_token`，Agent 保存到 data-dir；后续心跳、任务、结果全部携带 `Authorization: Bearer <agent_token>`；
-   - 若令牌未自动批准，在管理端「节点纳管」点击批准；批准后约 2 秒内节点上线；
-   - 节点详情显示在线、指标、进程、服务，策略状态显示“已同步”。
-4. 连接故障排查：确认目标机可访问 `https://hwm.example.com:18443/healthz`、证书 SAN 与访问地址一致、系统时间正确、注册令牌未过期/未使用、节点未被禁用。
-
-### 步骤三：管理端
-
-1. 解压 `dist/hwm-console-windows-x64.zip`。
-2. 设置服务端地址与私有 CA（使用公共证书时无需 CA）：
-   ```powershell
-   $env:HWM_API_BASE = "https://hwm.example.com:18443"
-   $env:HWM_CA_CERT = "C:\HWM\certs\ca.crt"
-   .\hwm-console.exe
-   ```
-3. 使用管理员账号登录，确认节点列表在线。
-
-### 步骤四：下行视频/下行数据配置与指令下发
-
-1. 管理端「下行策略」：
-   - 下行视频：启用/禁用、协议（udp/rtp/tcp）、监听地址、端口、路径、编码（h264/h265/mjpeg）、码率(kbps)、帧率(fps)、启动命令、停止命令；
-   - 下行数据：启用/禁用、协议（tcp/udp/ws）、监听地址、端口、路径、间隔(ms)、启动命令、停止命令；
-   - 表单修改实时同步到下方 JSON，点击「保存策略」；节点约 2 秒内通过心跳同步。
-2. 管理端「远程命令」选择目标工作机，页面自动加载节点生效策略（`GET /api/v1/nodes/{id}/policy`）；在「下行指令」区域点击启动/停止/状态，将生成的命令填入命令框，确认 Shell 后点击「执行」。
-3. 命令来源：
-   - 默认使用 `hwm-downlink video|data start|stop|status ...`，参数取自策略；
-   - 若策略填写了 `start_command` / `stop_command`，优先使用配置的命令（例如 `/opt/uav/start_video.sh`）；
-   - 命令输出与退出码在管理端「执行输出」回显并写入审计。
-
-## 8. 升级与回滚
-
-1. 备份数据库：`deploy/backup-postgres.sh`（或 `backup-postgres.ps1`）。
-2. 替换服务端二进制并重启服务；数据库迁移在启动时自动执行（`CREATE TABLE IF NOT EXISTS` + `ADD COLUMN IF NOT EXISTS`，向前兼容）。
-3. Agent：Linux 替换二进制并重启 systemd 服务；Windows 托盘模式右键托盘图标退出后替换 `bin\hwm-agent.exe` 并重新启动（或重新运行 `install-agent.ps1`）。`-Background` 模式则重启计划任务。
-4. 管理端替换 zip 即可，配置仅存环境变量与内存会话。
-5. 回滚：恢复上一版二进制与数据库备份；审计记录不可删除，回滚操作请记录变更单。
-
-## 9. 备份与恢复
+Compose 只需要一个服务端容器，SQLite 数据放在命名卷 `hwm_data` 中。
 
 ```bash
-# 每日备份（cron）
-0 2 * * * /opt/hwm/deploy/backup-postgres.sh >> /var/log/hwm/backup.log 2>&1
-
-# 恢复
-pg_restore -h 127.0.0.1 -U hwm -d hwm --clean --if-exists /var/backups/hwm/hwm-YYYYMMDD-HHMMSS.dump
+cd hwm/prod/deploy
+cp ../.env.example .env
+# 编辑 .env：必须修改 HWM_MGMT_TOKEN（容器内管理口绑定 0.0.0.0，服务端强制要求非空令牌）
+docker compose up -d --build
+docker compose ps
+curl http://127.0.0.1:18444/healthz
 ```
 
-建议每季度做一次恢复演练，并验证管理端登录、节点列表、审计校验。
+端口与网络说明：
+
+- 宿主机默认只映射两个回环端口：`127.0.0.1:18444`（管理口）和 `127.0.0.1:18443`（Agent 口）。
+- 宿主机本机的 Console 这样连（因为管理口在容器内非回环监听，令牌必填）：
+  ```powershell
+  $env:HWM_API_BASE = "http://127.0.0.1:18444"
+  $env:HWM_API_TOKEN = "<.env 中设置的 HWM_MGMT_TOKEN>"
+  .\hwm-console.exe
+  ```
+- 远程 Agent 推荐走宿主机 Nginx（443 TLS）反代到 `127.0.0.1:18443`（见第 5 节）。
+- 若要让 Agent 不经 Nginx 直连宿主机的 18443：把 `docker-compose.yml` 中 Agent 口映射改为 `"18443:18443"`，并配置 `HWM_TLS_CERT`/`HWM_TLS_KEY`（或仅限可信内网调试保持 `HWM_ALLOW_PLAINTEXT=1`）。
+
+## 5. 网络安全与 TLS
+
+### 5.1 非回环监听的三道强制护栏（不满足直接退出，退出码 2）
+
+1. 管理口绑非回环地址（`--mgmt-host 0.0.0.0`）时，必须设置 `HWM_MGMT_TOKEN`。
+2. 管理口绑非回环地址时，默认还要求 TLS（`HWM_TLS_CERT`/`HWM_TLS_KEY`）或显式 `HWM_ALLOW_PLAINTEXT=1`。
+3. Agent 口绑非回环地址时，默认要求 TLS，或显式 `HWM_ALLOW_PLAINTEXT=1`。
+
+此外，Agent 客户端自己也有一道限制：非回环 `HWM_SERVER` 若不是 `https://`，默认拒绝连接，除非显式设置 `HWM_AGENT_ALLOW_INSECURE_HTTP=1`（或安装脚本加 `--allow-insecure-http` / `-AllowInsecureHttp`）。
+
+### 5.2 方案 A：Nginx 终止 TLS（跨机器推荐）
+
+Nginx 只对外提供 Agent 接口与健康检查的 HTTPS 入口，**不反代管理 API 和 `/metrics`**。
+
+1. 服务端保持默认本机监听（Agent 口 `127.0.0.1:18443`、管理口 `127.0.0.1:18444`，均为明文回环）。
+2. 编辑 `/etc/hwm/hwm-server.env`，设置 `HWM_TRUSTED_PROXIES=127.0.0.1`（让按 IP 限流能识别真实客户端 IP），然后 `systemctl restart hwm-server`。
+3. 把 `deploy/nginx-hwm.conf` 放到 `/etc/nginx/conf.d/hwm.conf`，把证书与 `server_name` 换成实际值，执行 `nginx -t && systemctl reload nginx`。
+4. 防火墙只对 Agent 开放 443，不需要开放 18443 或 18444。
+5. Agent 的 `--server` 填 `https://hwm.example.com`（443 默认端口）或 `https://hwm.example.com:443`，并配置 CA。
+
+`deploy/nginx-hwm.conf` 只允许 `location /api/v1/agent/` 与 `/healthz` 转发到 `http://127.0.0.1:18443`，其它路径一律返回 404。
+
+### 5.3 方案 B：服务端原生 TLS
+
+不经过 Nginx，直接由 `hwm-server` 的 Agent 口监听 HTTPS：
+
+```bash
+./deploy/gen-certs.sh hwm.example.com "DNS:hwm.example.com,IP:10.0.0.10,IP:127.0.0.1" /etc/hwm/certs
+# 编辑 /etc/hwm/hwm-server.env：
+#   HWM_HOST=0.0.0.0
+#   HWM_TLS_CERT=/etc/hwm/certs/server.crt
+#   HWM_TLS_KEY=/etc/hwm/certs/server.key
+sudo systemctl restart hwm-server
+```
+
+注意：管理口若仍绑在 `127.0.0.1:18444`，**本机回环管理口始终保持明文 HTTP**（回环流量不出机器），Console 在本机连接时地址写 `http://127.0.0.1:18444`，不要写成 `https://`。只有管理口绑非回环地址时才复用同一证书启用 HTTPS。
+
+### 5.4 证书生成工具
+
+- Linux：`./deploy/gen-certs.sh <CommonName> "<SAN列表>" <输出目录>`，例：`./deploy/gen-certs.sh hwm.example.com "DNS:hwm.example.com,IP:192.168.1.10" ./certs`
+- Windows：`.\deploy\gen-certs.ps1 -OutDir .\certs -CommonName "hwm.example.com" -San @("DNS:hwm.example.com","IP:192.168.1.10")`
+
+签发时需要 `openssl`。证书 SAN 必须包含 Agent 实际访问的域名或 IP；自签私有 CA 场景下，Agent 通过 `--ca-cert` 或 `HWM_CA_CERT` 指向 `ca.crt`。
+
+## 6. 管理端 Console 部署与远程连接
+
+两种分发形态：**安装器（推荐）** 或 **绿色 zip**。
+
+- **安装器形态**：`build.ps1 -PackageConsole` 在打包后自动调用 Inno Setup（ISCC.exe，
+  未安装则跳过并保留 zip），产出 `dist\hwm-console-setup.exe` 与 `dist\hwm-agent-setup.exe`。
+  - 管理端安装器：装 console + 内嵌服务端 + 证书到 `Program Files\HWM Console`，可选桌面快捷方式与
+    开机自启（自启用户 Startup 文件夹），带卸载器；数据按 sidecar 约定落 `%APPDATA%\HWM`，
+    卸载时有意保留（卸载完成有提示）。
+  - Agent 安装器：装 agent + downlink + 站点 CA 到 `Program Files\HWM Agent`，向导页收集
+    服务端地址 / 节点名 / 纳管令牌写入 `agent.env`（agent 以 `--env-file` 读取），注册
+    `HKCU\...\Run` 开机自启，卸载时自动结束托盘进程并清理。静默安装参数：
+    `/VERYSILENT /SERVER=<地址> /NAME=<节点名> /TOKEN=<令牌>`。
+  - 节点名约定与 enroll 一致：仅 `字母/数字/._-`（1–64 位），中文不被接受。
+  - 安装器脚本：`deploy\installer\hwm-console.iss`、`deploy\installer\hwm-agent.iss`；
+    中文界面语言包 `ChineseSimplified.isl` 官方不随包分发（ISSRC Unofficial 翻译），需手动放入
+    Inno Setup `Languages\` 目录。
+- **绿色 zip 形态**：分发 `dist/hwm-console-windows-x64.zip`，解压后运行 `hwm-console.exe`，不需要登录页。
+
+- **合并部署（sidecar，推荐：管理端 + 内嵌服务端一台起）**
+
+  `build.ps1 -PackageConsole` 打出的包内含 `hwm-server.exe` 与 `certs\`。console 启动时检测到同目录存在
+  `hwm-server.exe` 即自动拉起内嵌服务端（隐藏子进程），退出时一并回收；崩溃自动重启（上限 3 次）。
+  各 Agent 把 `HWM_SERVER` 指向 console 所在机器的 `https://<console机器IP>:18443`（`--ca-cert` 用包内
+  `certs\ca.crt`）即可，Agent 安装流程不变。默认零配置，行为约定：
+
+  - 管理口固定 `127.0.0.1:18444`（回环明文，console 默认 `HWM_API_BASE` 直连免登录）；
+  - Agent 口：`certs\server.crt`+`server.key` 存在时绑 `0.0.0.0:18443`（TLS），缺证书退回
+    `127.0.0.1:18443`（仅本机可用，保证双击必然能起）；
+  - 数据与日志落在包目录 `data\`（不可写时退回 `%APPDATA%\HWM`）；`data\server.env` 首次运行自动生成
+    `HWM_AUDIT_HMAC_KEY` 与 `HWM_MGMT_TOKEN`（只补缺失键，不重写已有值），console 自身经
+    `HWM_API_TOKEN` 注入同一令牌完成管理口鉴权（Agent 口绑非回环时服务端为生产鉴权模式）；
+  - 可选环境变量：`HWM_EMBEDDED_SERVER=0` 关闭内嵌；`HWM_EMBEDDED_AGENT_PORT` /
+    `HWM_EMBEDDED_MGMT_PORT` 覆盖端口；`HWM_EMBEDDED_DATA_DIR` 覆盖数据目录；
+  - 包内自签证书仅便于开箱即用，正式对外部署应替换为站点自有证书（替换后重启 console 即生效）。
+
+- **场景一：Console 与独立部署的 Server 装在同一台机器**
+
+  什么都不用设，默认连接 `http://127.0.0.1:18444` 免登录。若显式指定：
+  ```powershell
+  $env:HWM_API_BASE = "http://127.0.0.1:18444"
+  ```
+
+- **场景二：Console 在另一台电脑（推荐 SSH 隧道，不动管理口监听）**
+
+  Server 保持 `127.0.0.1:18444` 不变，在管理端电脑建立本地端口转发（Windows 10+ 自带 OpenSSH 客户端）：
+  ```powershell
+  ssh -N -L 18444:127.0.0.1:18444 user@<服务端IP>
+  # 另开窗口启动 Console（隧道期间 HWM_API_BASE 用默认 18444 即可）
+  ```
+  隧道把远端回环管理口映射到本机回环，管理面依然不出内网监听，Console 也不需要令牌。
+
+- **场景三：Console 远程直连管理口（开放非回环管理口）**
+
+  服务端必须同时满足：设 `HWM_MGMT_HOST=0.0.0.0`、设 `HWM_MGMT_TOKEN=<强随机串>`、配置 TLS 证书。Console 侧：
+  ```powershell
+  $env:HWM_API_BASE = "https://<服务端地址>:18444"
+  $env:HWM_API_TOKEN = "<与 HWM_MGMT_TOKEN 一致>"
+  $env:HWM_CA_CERT = "C:\HWM\certs\ca.crt"   # 使用私有 CA 时设置
+  .\hwm-console.exe
+  ```
+
+## 7. 环境变量清单
+
+配置文件均为 `KEY=VALUE` 格式（服务端支持 `--env-file`；systemd 的 `EnvironmentFile` 也兼容）。进程环境中已有的同名变量优先级高于 `--env-file`。
+
+### 服务端
+
+- `HWM_DATABASE_URL` / `HWM_DB_FILE`：SQLite 数据库文件路径，默认 `hwm.db`（相对当前工作目录）。不要再填 `postgres://` 或 `host=...` 形式的连接串，服务端会直接报错拒绝。
+- `--dsn`：命令行指定 SQLite 路径，优先级高于环境变量。
+- `--backup <新文件路径>`：执行一次在线一致性备份后退出，不启动 HTTP 监听。
+- `HWM_HOST` / `HWM_PORT`：Agent 口监听地址与端口，默认 `127.0.0.1:18443`（对应 `--host`/`--port`）。
+- `HWM_MGMT_HOST` / `HWM_MGMT_PORT`：管理口监听地址与端口，默认 `127.0.0.1:18444`（对应 `--mgmt-host`/`--mgmt-port`）。
+- `HWM_MGMT_TOKEN`：管理口共享令牌。非空时管理口要求 `Authorization: Bearer <值>`；非回环管理口必填。
+- `HWM_TLS_CERT` / `HWM_TLS_KEY`：TLS 证书与私钥路径，必须成对设置。
+- `HWM_ALLOW_PLAINTEXT`：设为 `1` 时允许非回环明文 HTTP，默认 `0`。
+- `HWM_AUDIT_HMAC_KEY`：审计链 HMAC-SHA256 密钥。为空时使用无密钥 SHA-256；启用后请勿随意更换，否则旧审计链无法通过校验。
+- `HWM_RATE_LIMIT_PER_MIN`：管理口按来源 IP 限流（次/分钟），默认 `1200`（Agent 口认证后按节点限流，阈值独立且更高）。
+- `HWM_MAX_BODY_BYTES`：请求体上限（字节），默认 `2097152`。
+- `HWM_TRUSTED_PROXIES`：可信反代 IP/CIDR（逗号分隔）；反代在同机时设为 `127.0.0.1`。
+- `HWM_LOG_FILE` / `HWM_LOG_LEVEL`：JSON 日志文件路径（10MB×5 轮转）与级别（默认 `INFO`，支持 `DEBUG`）。
+
+### 节点 Agent
+
+- `HWM_SERVER`：服务端 **Agent 口** 地址（默认 `https://127.0.0.1:18443`），或经 Nginx 的 `https://域名`。
+- `HWM_AGENT_ALLOW_INSECURE_HTTP`：设为 `1` 才允许非回环明文 HTTP 连接。
+- `HWM_AGENT_TOKEN`：首次注册用的一次性注册令牌（纳管令牌）；注册成功后节点专属 `agent_token` 保存在 data-dir 中。
+- `HWM_AGENT_NAME` / `HWM_AGENT_TYPE` / `HWM_AGENT_GROUP` / `HWM_AGENT_LABELS`：节点名（必填）、类型（`host`/`workstation`）、分组、标签。
+- `HWM_AGENT_DATA_DIR`：Agent 数据目录（存节点 ID 与专属令牌）。
+- `HWM_ALLOWED_ROOTS`：允许配置下发的根目录。多个目录用系统路径分隔符分隔：**Linux 用冒号 `:`，Windows 用分号 `;`**（不要用逗号）。Agent 自身凭据、状态、安装目录始终禁止下发写入。
+- `HWM_CA_CERT`：信任的私有 CA 证书路径（`https` 自签场景使用）。
+- `HWM_AGENT_LOG`：Agent 日志路径。
+
+### 管理端 Console
+
+- `HWM_API_BASE`：管理口地址，默认 `http://127.0.0.1:18444`。
+- `HWM_API_TOKEN`：可选，管理口启用 `HWM_MGMT_TOKEN` 时填入同一令牌（未设 `HWM_API_TOKEN` 时也会尝试读取 `HWM_MGMT_TOKEN`）。
+- `HWM_CA_CERT`：远程管理口使用私有 CA HTTPS 时的 CA 证书路径。
+- `HWM_THEME`：可选 `light`/`dark` 主题。
+
+## 8. 节点 Agent 部署
+
+先在管理端「节点纳管」生成注册令牌（单次有效，可设置是否自动批准），然后在目标机安装。注意 `--server` 永远指向**Agent 口**（或 Nginx 443），不要填管理口 18444。
+
+### 8.1 Linux / 树莓派
+
+安装脚本默认把 `--allowed-root` 设为 `/etc/hwm/conf`，并把沙箱写目录也限制在 `/etc/hwm/conf`、`/var/lib/hwm-agent`、`/var/log/hwm`：
+
+```bash
+sudo ./deploy/install-agent.sh \
+  --bin ./bin/hwm-agent-linux-arm64 \
+  --downlink-bin ./bin/hwm-downlink-linux-arm64 \
+  --server https://hwm.example.com \
+  --token enr-xxxx \
+  --name pi-vision-01 --type host --group 树莓派机群 \
+  --allowed-root /home/zf/uavcontrol \
+  --ca-cert /etc/hwm/certs/ca.crt
+```
+
+注意事项：
+
+- `--allowed-root` 若不在默认沙箱写路径内（如上面的 `/home/zf/uavcontrol`），脚本会打印提示。需要手动编辑 `/etc/systemd/system/hwm-agent.service` 的 `ReadWritePaths` 加上该目录，再执行 `systemctl daemon-reload && systemctl restart hwm-agent`，否则配置下发写文件会被 systemd 拦截（只读）。
+- 若 `--server` 是内网明文 `http://<IP>:18443`，必须显式加 `--allow-insecure-http`（脚本会写入 `HWM_AGENT_ALLOW_INSECURE_HTTP=1`）且服务端 Agent 口允许明文。
+- Agent 以 root 运行并带 systemd 沙箱（`ProtectSystem=full`、`ProtectHome=read-only` 等）。`ProtectHome=read-only` 意味着即使允许根目录在 `/home/...` 下，还需把该具体目录加入 `ReadWritePaths` 覆盖只读挂载，务必改完 unit 后重启验证一次下发。
+- 下行工具 `hwm-downlink` 会被安装到 `/opt/hwm/bin/hwm-downlink` 并软链到 `/usr/local/bin/hwm-downlink`。
+
+### 8.2 Windows（系统托盘）
+
+```powershell
+# 普通 PowerShell（默认装到 %LOCALAPPDATA%\HWM Agent）
+.\deploy\install-agent.ps1 -Server "https://hwm.example.com" -Token "enr-xxxx" `
+  -Name "WS-01" -Type workstation -Group "地面站" -AllowedRoots "D:\hwm-configs" `
+  -CaCert "C:\HWM\certs\ca.crt"
+```
+
+- 默认安装为当前用户托盘程序（普通权限、开机启动）。需要启停服务、结束受保护进程时，右键托盘图标「以管理员身份重启（授权服务控制）」走一次 UAC。
+- 无桌面服务器使用 `-Background`（需管理员）安装为 SYSTEM 后台计划任务。
+- 多根目录用分号分隔，例如 `-AllowedRoots "D:\hwm-configs;D:\vision-conf"`。
+- 内网调试连明文 `http://<IP>:18443` 时加 `-AllowInsecureHttp`。
+- 注册流程：Agent 请求 `POST /api/v1/agent/enroll`（携带注册令牌）→ 服务端返回 `node_id` 与专属 `agent_token` 并存入 data-dir → 之后心跳和任务轮询均携带 `Authorization: Bearer <agent_token>`。若令牌要求审批，在管理端「节点纳管」批准后下一次心跳上线。
+
+## 9. 备份、升级与回滚
+
+### 9.1 在线备份（无需停服）
+
+服务端内置了 `--backup`（基于 SQLite `VACUUM INTO` 生成一致性快照，目标文件必须事先不存在）。即使服务正在对外提供服务也可执行，且**不需要** `sqlite3` 或 `pg_dump`：
+
+```bash
+/opt/hwm/bin/hwm-server --dsn /var/lib/hwm/hwm.db --backup /var/backups/hwm/hwm-manual.db
+```
+
+日常定时备份直接用脚本（默认保留 14 天，支持 `HWM_BACKUP_DIR` / `HWM_BACKUP_KEEP_DAYS` 环境变量覆盖）：
+
+```bash
+# Linux（cron 示例：每天 2:00 执行）
+0 2 * * * /opt/hwm/deploy/backup-sqlite.sh >> /var/log/hwm/backup.log 2>&1
+```
+
+```powershell
+# Windows（建议任务计划程序每日执行）
+.\deploy\backup-sqlite.ps1 -BackupDir "C:\HWM\backups" -DatabaseFile "C:\HWM\data\hwm.db" -KeepDays 14
+```
+
+不要只手工复制 `hwm.db` 主文件：运行中最新数据还在 `hwm.db-wal` 里，单拷主文件会丢近期数据。
+
+### 9.2 升级
+
+1. 用 `--backup` 或 `backup-sqlite` 做一次备份。
+2. 替换 `hwm-server` 二进制并重启（`systemctl restart hwm-server` 或重启 Windows `HWM Server` 计划任务）。启动时自动执行幂等建表/补列迁移。
+3. Agent 升级：Linux 替换二进制后 `systemctl restart hwm-agent`；Windows 托盘模式退出托盘后替换 exe 再启动（或重跑安装脚本）。
+4. 管理端升级：解压新版 zip 替换旧目录。
+5. `HWM_AUDIT_HMAC_KEY` 在升级中保持原值不动（安装脚本不会覆盖已有 env 文件）。
+
+### 9.3 回滚与恢复
+
+恢复 SQLite 备份必须先停服务并清理旧 WAL 文件，不能把旧 `-wal` 留在新库旁边（否则 SQLite 会把旧 WAL 重放到新库上）：
+
+```bash
+sudo systemctl stop hwm-server
+sudo cp /var/backups/hwm/hwm-YYYYMMDD-HHMMSS.db /var/lib/hwm/hwm.db
+sudo rm -f /var/lib/hwm/hwm.db-wal /var/lib/hwm/hwm.db-shm
+sudo systemctl start hwm-server
+curl -s http://127.0.0.1:18444/healthz
+```
+
+启动后在管理端「审计日志」执行一次「校验审计链」，并确认节点心跳恢复。若回滚到旧版本二进制，请确保旧二进制与当前库 schema 兼容；如旧版不兼容，用同一备份库配套恢复旧二进制。
 
 ## 10. 健康检查与可观测性
 
-- `GET /healthz` / `GET /readyz`：数据库、磁盘余量、运行时长、TLS 状态。
-- `GET /metrics`：Prometheus 文本指标（请求量、错误数、认证失败、限流、在线节点、告警数、会话数、审计记录数）。
-- 日志：JSON 结构化日志，包含 `request_id/method/path/status/duration_ms/client/user`，支持 10MB×5 轮转。
+两个监听口都提供 `GET /healthz` 和 `GET /readyz`，返回 JSON：`status`（`ok` 或 `degraded`）、`db`（数据库探活）、`disk_free_mb`（数据库所在目录磁盘剩余 MB）、`uptime_sec`、`version`、日志请求号等。
+
+Prometheus 指标 `GET /metrics` **只在管理口提供**（本机默认 `http://127.0.0.1:18444/metrics`）。监控若在外部主机，可在同机用 `curl` + 本地 exporter 推送，或自行加带认证的采集代理，不要为抓指标把管理口暴露到网络。

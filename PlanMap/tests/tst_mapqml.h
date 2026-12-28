@@ -35,6 +35,8 @@ private slots:
     // P4 系统设置页：QGC 风格设置中心的接线契约
     //（入口/分类/持久化共用 store/即时生效链路/跨文件信号）。
     void settingsPageContractIsPresent();
+    // 设置页去 AI 模板感五步走契约：选中态对比度/表单控件类型/骨架/文案/分类去重
+    void settingsVisualDeAiContractIsPresent();
     // P4 系统设置页：stub 依赖真实例化（打开/缓存读取/主题应用/信号）。
     // 文本契约验证不了绑定求值与函数体（stub 注入、跨对象调用、
     // Theme 联动），这里用最小探针真加载一次。

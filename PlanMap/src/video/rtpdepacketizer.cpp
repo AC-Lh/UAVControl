@@ -45,6 +45,13 @@ void RtpDepacketizer::setCodec(Codec codec)
 
 void RtpDepacketizer::setFmtp(const QString &fmtp)
 {
+    // 幂等重建：VideoController 的 depacketizer 跨重连复用，每次 sdpReady
+    // 都会重调 setFmtp()。只累加不清空会让 SPS/PPS/VPS 前缀逐次堆积，
+    // 污染后续所有帧（2026-12-28 修复）；AAC config 同理，避免旧流残留。
+    m_annexbPrelude.clear();
+    m_aacConfigHex.clear();
+    m_preludeUsed = false;
+
     const auto fields = parseFmtp(fmtp);
     for (const auto &kv : fields) {
         const QString &key = kv.first;

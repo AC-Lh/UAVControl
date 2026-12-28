@@ -31,6 +31,16 @@ static_assert(int(VideoRecorder::CodecH264) == int(RtpDepacketizer::H264)
 // 重连退避与无帧看门狗阈值见 StartupConfig（PLANMAP_RECONNECT_* /
 // PLANMAP_NOFRAME_TIMEOUT_MS，默认值 2000 / 30000 / 5000 不变）。
 
+// 无画面超时阈值秒数：StartupConfig 允许 500~999ms，整数除法会截断成
+// "0 秒"（误导为未设置超时）。整秒保持整数，亚秒显示一位小数（不带单位，
+// 单位由调用处模板统一给出）。
+static QString noFrameTimeoutSeconds(int ms)
+{
+    if (ms % 1000 == 0)
+        return QString::number(ms / 1000);
+    return QString::number(ms / 1000.0, 'f', 1);
+}
+
 QString VideoController::failureHint() const
 {
     // CQ-5：分类来自源头枚举，不再解析中文错误文本。
@@ -202,9 +212,9 @@ VideoController::VideoController(QObject *parent)
         finishFailure(VideoFailure::Timeout,
             m_lastFrameMs > 0
             ? QStringLiteral("图传中断：%1 秒无新画面")
-                  .arg(noFrameTimeoutMs / 1000)
+                  .arg(noFrameTimeoutSeconds(noFrameTimeoutMs))
             : QStringLiteral("图传无画面：%1 秒未解码出帧")
-                  .arg(noFrameTimeoutMs / 1000));
+                  .arg(noFrameTimeoutSeconds(noFrameTimeoutMs)));
     });
 
     // ---- RTSP 信令事件 ----

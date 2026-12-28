@@ -2,55 +2,34 @@ package server
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"hwm/internal/store"
 )
 
 // TestMain 显式设定测试用初始口令：生产版未设置 HWM_*_PASSWORD 时会随机生成。
 func TestMain(m *testing.M) {
-	_ = os.Setenv("HWM_ADMIN_PASSWORD", "admin123")
-	_ = os.Setenv("HWM_OPERATOR_PASSWORD", "operator123")
-	_ = os.Setenv("HWM_VIEWER_PASSWORD", "viewer123")
 	os.Exit(m.Run())
 }
 
-func testDSN() string {
-	dsn := os.Getenv("HWM_TEST_DSN")
-	if dsn == "" {
-		dsn = "host=127.0.0.1 port=55432 user=postgres dbname=hwm_test sslmode=disable"
-	}
-	// 安全护栏：测试会执行 DROP SCHEMA public CASCADE，必须指向本机专用测试库。
-	dbname, host := "", ""
-	for _, f := range strings.Fields(dsn) {
-		kv := strings.SplitN(f, "=", 2)
-		if len(kv) != 2 {
-			continue
+func testDSN(t *testing.T) string {
+	if dsn := os.Getenv("HWM_TEST_DSN"); dsn != "" {
+		// 安全护栏：测试会写入该数据库文件，必须带 _test 标记避免误伤真实数据。
+		if !strings.Contains(dsn, "_test") {
+			panic("HWM_TEST_DSN 必须包含 _test（测试会写入该数据库文件）: " + dsn)
 		}
-		switch kv[0] {
-		case "dbname":
-			dbname = kv[1]
-		case "host":
-			host = kv[1]
-		}
+		return dsn
 	}
-	if !strings.HasSuffix(dbname, "_test") {
-		panic("HWM_TEST_DSN 的 dbname 必须以 _test 结尾（测试会清空 schema）: " + dsn)
-	}
-	if host != "" && host != "127.0.0.1" && host != "localhost" {
-		panic("HWM_TEST_DSN 必须指向本机回环地址（测试会清空 schema）: " + dsn)
-	}
-	return dsn
+	return filepath.Join(t.TempDir(), "hwm_test.db")
 }
 
 type testEnv struct {
@@ -62,15 +41,7 @@ type testEnv struct {
 
 func newTestEnv(t *testing.T, mutate func(*Config)) *testEnv {
 	t.Helper()
-	dsn := testDSN()
-	raw, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatalf("open raw db: %v", err)
-	}
-	if _, err := raw.Exec(`DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
-		t.Fatalf("reset schema: %v", err)
-	}
-	_ = raw.Close()
+	dsn := testDSN(t)
 	st, err := store.Open(dsn)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -78,7 +49,6 @@ func newTestEnv(t *testing.T, mutate func(*Config)) *testEnv {
 	cfg := Config{
 		Host: "127.0.0.1", Port: 0, DSN: dsn,
 		MaxBodyBytes: 2 * 1024 * 1024, RateLimit: 1200,
-		LoginMaxFail: 10, LoginLockSec: 300, SessionTTL: 12 * time.Hour,
 	}
 	if mutate != nil {
 		mutate(&cfg)
@@ -139,11 +109,11 @@ func (e *testEnv) req(t *testing.T, method, path string, body any, token string,
 
 func login(t *testing.T, e *testEnv, username, password string) string {
 	t.Helper()
-	code, data, _ := e.req(t, "POST", "/api/v1/auth/login", map[string]any{"username": username, "password": password}, "", nil)
-	if code != 200 {
-		t.Fatalf("login failed: %d %v", code, data)
-	}
-	return data["token"].(string)
+	_ = e
+	_ = username
+	_ = password
+	// 本地信任模式：管理接口不再鉴权，无令牌
+	return ""
 }
 
 func createNode(t *testing.T, e *testEnv, token, name string, auto bool) string {
@@ -184,46 +154,11 @@ func heartbeat(t *testing.T, e *testEnv, nodeID string, cpu float64, pv int, ph 
 	return code, data
 }
 
-func TestAuthRBACAndUsers(t *testing.T) {
+func TestHealthAndSecurityHeaders(t *testing.T) {
 	e := newTestEnv(t, nil)
 	code, _, hdr := e.req(t, "GET", "/healthz", nil, "", nil)
 	if code != 200 || hdr.Get("X-Content-Type-Options") != "nosniff" || hdr.Get("X-Request-Id") == "" {
 		t.Fatalf("health/headers failed: %d %v", code, hdr)
-	}
-	code, _, _ = e.req(t, "POST", "/api/v1/auth/login", map[string]any{"username": "admin", "password": "bad"}, "", nil)
-	if code != 401 {
-		t.Fatalf("expected 401, got %d", code)
-	}
-	admin := login(t, e, "admin", "admin123")
-	viewer := login(t, e, "viewer", "viewer123")
-	code, data, _ := e.req(t, "GET", "/api/v1/auth/me", nil, admin, nil)
-	if code != 200 || data["user"].(map[string]any)["role"] != "admin" {
-		t.Fatalf("me: %d %v", code, data)
-	}
-	code, _, _ = e.req(t, "POST", "/api/v1/users", map[string]any{"username": "u1", "password": "pass1234", "role": "operator"}, viewer, nil)
-	if code != 403 {
-		t.Fatalf("viewer should be forbidden: %d", code)
-	}
-	code, data, _ = e.req(t, "POST", "/api/v1/users", map[string]any{"username": "alice", "password": "alice123", "role": "operator"}, admin, nil)
-	if code != 201 {
-		t.Fatalf("create user: %d %v", code, data)
-	}
-	uid := int(data["id"].(float64))
-	code, _, _ = e.req(t, "PUT", "/api/v1/users/"+itoa(uid), map[string]any{"role": "viewer", "status": "disabled"}, admin, nil)
-	if code != 200 {
-		t.Fatalf("update user: %d", code)
-	}
-	code, _, _ = e.req(t, "POST", "/api/v1/auth/login", map[string]any{"username": "alice", "password": "alice123"}, "", nil)
-	if code != 401 {
-		t.Fatalf("disabled user should not login: %d", code)
-	}
-	code, _, _ = e.req(t, "DELETE", "/api/v1/users/"+itoa(uid), nil, admin, nil)
-	if code != 200 {
-		t.Fatalf("delete user: %d", code)
-	}
-	code, data, _ = e.req(t, "POST", "/api/v1/users", map[string]any{"username": "x", "password": "pass1234", "role": "viewer"}, admin, nil)
-	if code != 400 {
-		t.Fatalf("bad username should be 400: %d %v", code, data)
 	}
 }
 
@@ -361,6 +296,195 @@ func TestServiceProtectionProcessKillConfig(t *testing.T) {
 	if len(cfgs) != 1 || cfgs[0].(map[string]any)["status"] != "applied" {
 		t.Fatalf("config status: %v", cfgs)
 	}
+}
+
+func TestConfigGovernanceFeatures(t *testing.T) {
+	e := newTestEnv(t, nil)
+	admin := login(t, e, "admin", "admin123")
+	nodeID := createNode(t, e, admin, "pi-cfg-01", true)
+	if code, data := heartbeat(t, e, nodeID, 20, 0, ""); code != 200 {
+		t.Fatalf("heartbeat: %d %v", code, data)
+	}
+	// 心跳上报 allowed_roots 并透出到节点详情
+	code, hb, _ := e.req(t, "POST", "/api/v1/agent/heartbeat", map[string]any{
+		"node_id": nodeID, "agent_version": "0.3.0",
+		"metrics":       map[string]any{"cpu_pct": 10.0, "mem_pct": 20.0, "disk_pct": 30.0},
+		"allowed_roots": []any{"/etc/default", "/etc/hwm/conf"},
+	}, "", nil)
+	if code != 200 {
+		t.Fatalf("heartbeat roots: %d %v", code, hb)
+	}
+	code, detail, _ := e.req(t, "GET", "/api/v1/nodes/"+nodeID, nil, admin, nil)
+	roots, _ := detail["node"].(map[string]any)["allowed_roots"].([]any)
+	if code != 200 || len(roots) != 2 || roots[0] != "/etc/default" {
+		t.Fatalf("node allowed_roots: %d %v", code, detail)
+	}
+
+	// 档案：vision 对应实机 unit vision.service（服务名 vision）
+	code, profs, _ := e.req(t, "GET", "/api/v1/service-profiles", nil, admin, nil)
+	if code != 200 {
+		t.Fatalf("profiles: %d", code)
+	}
+	foundVision := false
+	for _, raw := range profs["profiles"].([]any) {
+		p := raw.(map[string]any)
+		if p["id"] == "vision" {
+			foundVision = p["service"] == "vision"
+		}
+	}
+	if !foundVision {
+		t.Fatalf("vision profile should use service vision: %v", profs)
+	}
+
+	// 配置读取（语义只读）
+	code, data, _ := e.req(t, "POST", "/api/v1/nodes/"+nodeID+"/configs/read", map[string]any{"path": "/etc/default/vision"}, admin, nil)
+	if code != 202 || data["task_id"] == nil {
+		t.Fatalf("read config: %d %v", code, data)
+	}
+	readTaskID := int(data["task_id"].(float64))
+
+	// 读取结果落库为基线快照
+	code, _, _ = e.req(t, "POST", "/api/v1/agent/task-result", map[string]any{
+		"node_id": nodeID, "task_id": readTaskID, "status": "succeeded",
+		"detail": `{"path":"/etc/default/vision","content":"UAV_A_GROUP=239.255.42.22\nUAV_A_PORT=57008\n","size":44}`,
+	}, "", nil)
+	if code != 200 {
+		t.Fatalf("task result read: %d", code)
+	}
+	// tasks.result 不应长期保存全文正文（正文落在 config_observed），任务详情查询时按需回填 (INT-06)
+	var storedResult string
+	if err := e.store.DB.QueryRow(`SELECT result FROM tasks WHERE id=$1`, readTaskID).Scan(&storedResult); err != nil {
+		t.Fatalf("query task result: %v", err)
+	}
+	if strings.Contains(storedResult, "UAV_A_PORT") || !strings.Contains(storedResult, "content_omitted") {
+		t.Fatalf("tasks.result should omit content: %s", storedResult)
+	}
+	code, taskResp, _ := e.req(t, "GET", "/api/v1/tasks/"+itoa(readTaskID), nil, admin, nil)
+	taskResultText := fmt.Sprint(taskResp["task"].(map[string]any)["result"])
+	if code != 200 || !strings.Contains(taskResultText, "UAV_A_PORT") {
+		t.Fatalf("task detail should hydrate content from observed: %d %v", code, taskResp)
+	}
+	code, list, _ := e.req(t, "GET", "/api/v1/configs?node_id="+nodeID, nil, admin, nil)
+	if code != 200 {
+		t.Fatalf("configs list: %d %v", code, list)
+	}
+	var visionRec map[string]any
+	for _, raw := range list["configs"].([]any) {
+		rec := raw.(map[string]any)
+		if rec["path"] == "/etc/default/vision" {
+			visionRec = rec
+		}
+	}
+	if visionRec == nil || visionRec["has_observed"] != true || visionRec["status"] != "observed" {
+		t.Fatalf("observed baseline missing: %v", list)
+	}
+	observedSha, _ := visionRec["observed_sha256"].(string)
+	if len(observedSha) != 64 {
+		t.Fatalf("observed sha invalid: %v", visionRec)
+	}
+	code, snap, _ := e.req(t, "GET", "/api/v1/configs/observed?node_id="+nodeID+"&path="+urlQueryEscape("/etc/default/vision"), nil, admin, nil)
+	obs, _ := snap["observed"].(map[string]any)
+	if code != 200 || !strings.Contains(fmt.Sprint(obs["content"]), "UAV_A_PORT=57008") {
+		t.Fatalf("observed snapshot: %d %v", code, snap)
+	}
+
+	// 先下发一份 srt-relay 配置（v1），完成后再验证关联告警与冲突
+	relayPath := "/etc/default/srt-relay"
+	relayV1 := "SRT_SRC_GROUP=239.255.42.99\nSRT_SRC_PORT=57008\nSRT_DST_URL=srt://127.0.0.1:8890\n"
+	code, data, _ = e.req(t, "POST", "/api/v1/nodes/"+nodeID+"/configs", map[string]any{
+		"path": relayPath, "content": relayV1,
+	}, admin, nil)
+	if code != 202 {
+		t.Fatalf("apply relay: %d %v", code, data)
+	}
+	_, _ = e.store.DB.Exec(`UPDATE tasks SET status='succeeded' WHERE node_id=$1 AND kind='config_apply'`, nodeID)
+
+	// 旧基线冲突（base_sha256 不匹配）应 409 CONFIG_CONFLICT
+	code, data, _ = e.req(t, "POST", "/api/v1/nodes/"+nodeID+"/configs", map[string]any{
+		"path": relayPath, "content": "SRT_SRC_GROUP=239.255.42.22\n", "base_sha256": strings.Repeat("a", 64),
+	}, admin, nil)
+	if code != 409 || data["code"] != "CONFIG_CONFLICT" {
+		t.Fatalf("expected CONFIG_CONFLICT, got %d %v", code, data)
+	}
+
+	// 关联校验 + 联动告警：视觉配置与 srt-relay 不一致、鉴权来源/令牌为空
+	code, data, _ = e.req(t, "POST", "/api/v1/nodes/"+nodeID+"/configs", map[string]any{
+		"path":        "/etc/default/vision",
+		"content":     "UAV_A_GROUP=239.255.42.22\nUAV_A_PORT=57008\nUAV_REQUIRE_AUTH=1\n",
+		"base_sha256": observedSha,
+	}, admin, nil)
+	if code != 202 {
+		t.Fatalf("apply vision: %d %v", code, data)
+	}
+	warningsRaw, _ := data["warnings"].([]any)
+	joined := fmt.Sprint(warningsRaw)
+	if !strings.Contains(joined, "SRT_SRC_GROUP") || !strings.Contains(joined, "8765") {
+		t.Fatalf("expected link + auth warnings, got %v", data["warnings"])
+	}
+	// 同一路径在途任务未完成时再次下发应 409 CONFIG_BUSY
+	code, data, _ = e.req(t, "POST", "/api/v1/nodes/"+nodeID+"/configs", map[string]any{
+		"path": "/etc/default/vision", "content": "UAV_A_PORT=57009\n",
+	}, admin, nil)
+	if code != 409 || data["code"] != "CONFIG_BUSY" {
+		t.Fatalf("expected CONFIG_BUSY, got %d %v", code, data)
+	}
+
+	// 危险路径（systemd 单元）：本地信任模式按管理员能力放行，任务携带 allow_system_files
+	unitPath := "/etc/systemd/system/vision.service"
+	code, data, _ = e.req(t, "POST", "/api/v1/nodes/"+nodeID+"/configs", map[string]any{
+		"path": unitPath, "content": "[Service]\nRestart=always\n", "restart_service": "vision",
+	}, admin, nil)
+	if code != 202 {
+		t.Fatalf("dangerous path apply: %d %v", code, data)
+	}
+	code, tasks, _ := e.req(t, "GET", "/api/v1/agent/tasks?node_id="+nodeID, nil, "", nil)
+	if code != 200 {
+		t.Fatalf("agent tasks: %d %v", code, tasks)
+	}
+	allowFlag := false
+	for _, raw := range tasks["tasks"].([]any) {
+		task := raw.(map[string]any)
+		payload, _ := task["payload"].(map[string]any)
+		if payload["path"] == unitPath && payload["allow_system_files"] == true {
+			allowFlag = true
+		}
+	}
+	if !allowFlag {
+		t.Fatalf("admin system unit task should carry allow_system_files: %v", tasks)
+	}
+
+	// 版本详情 + 回滚
+	code, data, _ = e.req(t, "POST", "/api/v1/nodes/"+nodeID+"/configs", map[string]any{
+		"path": relayPath, "content": relayV1 + "SRT_LATENCY=80\n",
+	}, admin, nil)
+	if code != 202 {
+		// 注意上一轮 relay 任务已完成，这里应生成 v2
+		t.Fatalf("apply relay v2: %d %v", code, data)
+	}
+	_, _ = e.store.DB.Exec(`UPDATE tasks SET status='succeeded' WHERE node_id=$1 AND kind='config_apply'`, nodeID)
+	code, verData, _ := e.req(t, "GET", "/api/v1/configs/versions/content?node_id="+nodeID+"&path="+urlQueryEscape(relayPath)+"&version=1", nil, admin, nil)
+	if code != 200 || !strings.Contains(fmt.Sprint(verData["content"]), "SRT_DST_URL") {
+		t.Fatalf("version content: %d %v", code, verData)
+	}
+	code, rb, _ := e.req(t, "POST", "/api/v1/configs/rollback", map[string]any{
+		"node_id": nodeID, "path": relayPath, "version": 1,
+	}, admin, nil)
+	if code != 200 || rb["task_id"] == nil {
+		t.Fatalf("rollback: %d %v", code, rb)
+	}
+	// 漂移：观察到内容与下发内容不一致时应标记 drift
+	_, _ = e.store.DB.Exec(`UPDATE tasks SET status='succeeded' WHERE node_id=$1 AND kind='config_apply'`, nodeID)
+	_, _ = e.store.DB.Exec(`UPDATE config_files SET status='applied' WHERE node_id=$1 AND path=$2`, nodeID, relayPath)
+	code, _, _ = e.req(t, "POST", "/api/v1/agent/config-report", map[string]any{
+		"node_id": nodeID, "path": relayPath, "status": "rolled_back",
+	}, "", nil)
+	if code != 200 {
+		t.Fatalf("rolled_back status should be accepted: %d", code)
+	}
+}
+
+func urlQueryEscape(s string) string {
+	return strings.ReplaceAll(s, "/", "%2F")
 }
 
 func TestPolicyLockAlertsAndDownlink(t *testing.T) {
@@ -544,26 +668,22 @@ func TestTrustedProxyAndAgentRateLimit(t *testing.T) {
 	})
 	xffA := map[string]string{"X-Forwarded-For": "203.0.113.10"}
 	for i := 0; i < 100; i++ {
-		code, _, _ := e.req(t, "GET", "/api/v1/overview", nil, "invalid-token", xffA)
-		if code != 401 {
-			t.Fatalf("expected 401 at %d, got %d", i, code)
+		code, _, _ := e.req(t, "GET", "/api/v1/overview", nil, "", xffA)
+		if code != 200 {
+			t.Fatalf("expected 200 at %d, got %d", i, code)
 		}
 	}
-	code, _, _ := e.req(t, "GET", "/api/v1/overview", nil, "invalid-token", xffA)
+	code, _, _ := e.req(t, "GET", "/api/v1/overview", nil, "", xffA)
 	if code != 429 {
 		t.Fatalf("expected 429 for client A after limit, got %d", code)
 	}
-	code, _, _ = e.req(t, "GET", "/api/v1/overview", nil, "invalid-token", map[string]string{"X-Forwarded-For": "203.0.113.20"})
-	if code != 401 {
+	code, _, _ = e.req(t, "GET", "/api/v1/overview", nil, "", map[string]string{"X-Forwarded-For": "203.0.113.20"})
+	if code != 200 {
 		t.Fatalf("client B should have a separate rate bucket, got %d", code)
 	}
 
 	adminHeaders := map[string]string{"X-Forwarded-For": "203.0.113.30"}
-	code, loginResp, _ := e.req(t, "POST", "/api/v1/auth/login", map[string]any{"username": "admin", "password": "admin123"}, "", adminHeaders)
-	if code != 200 {
-		t.Fatalf("admin login via proxy header: %d %v", code, loginResp)
-	}
-	admin := loginResp["token"].(string)
+	admin := login(t, e, "admin", "admin123")
 	code, tok, _ := e.req(t, "POST", "/api/v1/enrollment-tokens", map[string]any{
 		"group": "测试组", "node_type": "host", "ttl_minutes": 10, "auto_approve": true,
 	}, admin, adminHeaders)
@@ -638,11 +758,10 @@ func TestNodePolicyDownlinkConfig(t *testing.T) {
 
 func TestHardeningErrorsAndRateLimit(t *testing.T) {
 	e := newTestEnv(t, func(c *Config) {
-		c.LoginMaxFail = 3
 		c.RateLimit = 100
 	})
 	// invalid JSON
-	req, _ := http.NewRequest("POST", e.ts.URL+"/api/v1/auth/login", strings.NewReader("{bad"))
+	req, _ := http.NewRequest("POST", e.ts.URL+"/api/v1/commands", strings.NewReader("{bad"))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := e.client.Do(req)
 	if err != nil {
@@ -657,17 +776,6 @@ func TestHardeningErrorsAndRateLimit(t *testing.T) {
 	code, data, _ := e.req(t, "GET", "/api/v1/does-not-exist", nil, admin, nil)
 	if code != 404 || data["code"] != "NOT_FOUND" {
 		t.Fatalf("404: %d %v", code, data)
-	}
-	// login lockout
-	for i := 0; i < 3; i++ {
-		code, _, _ = e.req(t, "POST", "/api/v1/auth/login", map[string]any{"username": "operator", "password": "wrong"}, "", nil)
-		if code != 401 {
-			t.Fatalf("expected 401, got %d", code)
-		}
-	}
-	code, data, _ = e.req(t, "POST", "/api/v1/auth/login", map[string]any{"username": "operator", "password": "operator123"}, "", nil)
-	if code != 429 {
-		t.Fatalf("expected 429 lockout, got %d %v", code, data)
 	}
 	// metrics
 	req, _ = http.NewRequest("GET", e.ts.URL+"/metrics", nil)
@@ -685,6 +793,13 @@ func TestHardeningErrorsAndRateLimit(t *testing.T) {
 func TestAuditTamperAndExport(t *testing.T) {
 	e := newTestEnv(t, nil)
 	admin := login(t, e, "admin", "admin123")
+	// 先产生一条审计记录（创建注册令牌会写审计）
+	code, tok, _ := e.req(t, "POST", "/api/v1/enrollment-tokens", map[string]any{
+		"group": "审计", "node_type": "host", "ttl_minutes": 10, "auto_approve": true,
+	}, admin, nil)
+	if code != 201 {
+		t.Fatalf("create token: %d %v", code, tok)
+	}
 	code, verify, _ := e.req(t, "GET", "/api/v1/audit-logs/verify", nil, admin, nil)
 	if code != 200 || verify["ok"] != true {
 		t.Fatalf("verify: %d %v", code, verify)
@@ -694,7 +809,7 @@ func TestAuditTamperAndExport(t *testing.T) {
 		t.Fatalf("export status: %d", code)
 	}
 	_ = data
-	if _, err := e.store.DB.Exec(`UPDATE audit_logs SET detail='tampered' WHERE id=1`); err != nil {
+	if _, err := e.store.DB.Exec(`UPDATE audit_logs SET detail='tampered' WHERE id=(SELECT MIN(id) FROM audit_logs)`); err != nil {
 		t.Fatalf("tamper: %v", err)
 	}
 	code, verify, _ = e.req(t, "GET", "/api/v1/audit-logs/verify", nil, admin, nil)

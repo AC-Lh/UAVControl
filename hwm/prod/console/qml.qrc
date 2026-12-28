@@ -7,6 +7,8 @@
         <file>qml/HwmField.qml</file>
         <file>qml/HwmCombo.qml</file>
         <file>qml/HwmStatusDot.qml</file>
+        <file>qml/HwmBadge.qml</file>
+        <file>qml/js/ConfigUtils.js</file>
         <file>qml/HwmEmptyState.qml</file>
     </qresource>
 </RCC>

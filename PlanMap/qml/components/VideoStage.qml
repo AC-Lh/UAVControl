@@ -62,8 +62,12 @@ Rectangle {
 
     // 悬浮几何（仅悬浮/归位动画期消费）。起拖时由 undockVideo() 按地图区
     // 比例给初值——停靠槽位只有 ~200px 高，拖出去那么小没有观察价值。
+    // 2026-12-28 用户需求：悬浮态可自由缩放，故 floatW/H 同时是缩放真相；
+    // 最小尺寸防缩到读不出画面，触摸档随 uiScale 放宽手柄操作空间。
     property real floatW: 480
     property real floatH: 270
+    readonly property real minFloatW: Math.round(240 * (touchMode ? Math.max(1.0, uiScale) : 1))
+    readonly property real minFloatH: Math.round(160 * (touchMode ? Math.max(1.0, uiScale) : 1))
 
     // 拖出右栏：按画幅比给悬浮尺寸（无流回退 16:9），中心对准原停靠位。
     // 注意先读停靠几何再置 videoFloating（换父后 parent.width 语义已变）。
@@ -80,10 +84,39 @@ Rectangle {
         x = Math.round(cx - w / 2); y = Math.round(cy - h / 2)
         clampFloatPos()
     }
-    // 钳制在窗口范围内（悬浮态 parent 是 contentItem，坐标即窗口内容区）
+    // 钳制在窗口范围内（悬浮态 parent 是 contentItem，坐标即窗口内容区）。
+    // 缩窗时同步收窄浮窗尺寸，避免窗口比浮窗小导致浮窗越出可视区。
     function clampFloatPos() {
+        if (!videoDocking) {
+            floatW = Math.max(Math.min(minFloatW, host.width),
+                              Math.min(floatW, host.width))
+            floatH = Math.max(Math.min(minFloatH, host.height),
+                              Math.min(floatH, host.height))
+        }
         x = Math.max(0, Math.min(x, host.width - width))
         y = Math.max(0, Math.min(y, host.height - height))
+    }
+    // 悬浮窗口自由缩放（2026-12-28 用户需求）：宽高各自独立，固定对边/对角，
+    // 不锁视频画幅比——画面仍由 Image.PreserveAspectFit 等比适配留暗底，
+    // 不拉伸变形。dx/dy 为相对按下点的位移，sx/sy/sw/sh 为按下瞬间几何。
+    function resizeFloat(edges, dx, dy, sx, sy, sw, sh) {
+        if (!videoFloating || videoDocking) return
+        var nx = sx, ny = sy
+        var nw = sw, nh = sh
+        if (edges.indexOf("w") >= 0 || edges.indexOf("e") >= 0) {
+            nw = Math.max(minFloatW, sw + (edges.indexOf("e") >= 0 ? dx : -dx))
+            if (edges.indexOf("e") >= 0) nw = Math.min(nw, host.width - sx)
+            else { nw = Math.min(nw, sx + sw); nx = sx + sw - nw }
+        }
+        if (edges.indexOf("n") >= 0 || edges.indexOf("s") >= 0) {
+            nh = Math.max(minFloatH, sh + (edges.indexOf("s") >= 0 ? dy : -dy))
+            if (edges.indexOf("s") >= 0) nh = Math.min(nh, host.height - sy)
+            else { nh = Math.min(nh, sy + sh); ny = sy + sh - nh }
+        }
+        floatW = Math.round(Math.min(nw, host.width))
+        floatH = Math.round(Math.min(nh, host.height))
+        x = Math.round(Math.max(0, Math.min(nx, host.width - floatW)))
+        y = Math.round(Math.max(0, Math.min(ny, host.height - floatH)))
     }
     // 画面中心是否落在 item 边界内（松手判定/投放高亮共用）
     function centerInRect(item) {
@@ -199,6 +232,104 @@ Rectangle {
             // 已用同一做法。provider 端持有最新帧，重取不产生额外解码。
             cache: false
             visible: source != "" }
+
+    // ============ 悬浮窗口缩放手柄（2026-12-28 用户需求）============
+    // 六向：四边中点 + 底部两角。顶部两角让位左上预设与右上质量/录像 chip
+    //（本块声明在 chip 之前，chip 优先拿点击，互不抢事件）；宽高各自独立
+    // 自由调节，画面由 Image.PreserveAspectFit 等比适配留暗底、不拉伸。
+    // 视觉克制且与空态取景括号同族：常显 overlayBorder 细线/L 形角标，
+    // hover 或缩放中切 accent，无装饰动画。
+    Item {
+        id: resizeHandles
+        anchors.fill: parent
+        visible: videoFloating && !videoDocking && !videoCollapsed
+        readonly property real edge: touchMode ? 16 : 10
+        readonly property real corner: touchMode ? 28 : 18
+        property string activeEdges: ""
+
+        Repeater {
+            model: [
+                { edges: "n",  isCorner: false },
+                { edges: "s",  isCorner: false },
+                { edges: "w",  isCorner: false },
+                { edges: "e",  isCorner: false },
+                { edges: "sw", isCorner: true  },
+                { edges: "se", isCorner: true  }
+            ]
+            MouseArea {
+                id: handle
+                readonly property string edges: modelData.edges
+                readonly property bool isCorner: modelData.isCorner
+                readonly property real hw: isCorner ? resizeHandles.corner : resizeHandles.edge
+                readonly property real hh: isCorner ? resizeHandles.corner : resizeHandles.edge
+                readonly property bool active: resizeHandles.activeEdges === edges
+                x: edges.indexOf("w") >= 0 ? 0
+                 : edges.indexOf("e") >= 0 ? resizeHandles.width - hw
+                 : (resizeHandles.width - hw) / 2
+                y: edges.indexOf("n") >= 0 ? 0
+                 : edges.indexOf("s") >= 0 ? resizeHandles.height - hh
+                 : (resizeHandles.height - hh) / 2
+                width: (edges === "n" || edges === "s")
+                       ? Math.max(24, Math.min(resizeHandles.width / 2, 48)) : hw
+                height: (edges === "e" || edges === "w")
+                        ? Math.max(24, Math.min(resizeHandles.height / 2, 48)) : hh
+                hoverEnabled: true
+                preventStealing: true
+                cursorShape: edges === "n" || edges === "s" ? Qt.SizeVerCursor
+                           : edges === "e" || edges === "w" ? Qt.SizeHorCursor
+                           : Qt.SizeBDiagonalCursor
+                property point startScene
+                property real startX: 0
+                property real startY: 0
+                property real startW: 0
+                property real startH: 0
+
+                onPressed: {
+                    startScene = mapToItem(host.contentItem, mouse.x, mouse.y)
+                    startX = videoContainer.x; startY = videoContainer.y
+                    startW = floatW; startH = floatH
+                    resizeHandles.activeEdges = edges
+                }
+                onPositionChanged: {
+                    if (!pressed) return
+                    var cur = mapToItem(host.contentItem, mouse.x, mouse.y)
+                    videoContainer.resizeFloat(edges, cur.x - startScene.x,
+                                               cur.y - startScene.y,
+                                               startX, startY, startW, startH)
+                }
+                onReleased: resizeHandles.activeEdges = ""
+                onCanceled: resizeHandles.activeEdges = ""
+
+                // 四边中点：细短线；四角：细 L 形角标
+                Rectangle {
+                    visible: !handle.isCorner
+                    anchors.centerIn: parent
+                    width: handle.edges === "e" || handle.edges === "w" ? 2 : 20
+                    height: handle.edges === "e" || handle.edges === "w" ? 20 : 2
+                    color: handle.active || handle.containsMouse
+                           ? Theme.accent : Theme.overlayBorder
+                }
+                Item {
+                    anchors.fill: parent
+                    visible: handle.isCorner
+                    Rectangle {
+                        width: 12; height: 2
+                        x: handle.edges.indexOf("w") >= 0 ? 0 : parent.width - width
+                        y: handle.edges.indexOf("n") >= 0 ? 0 : parent.height - height
+                        color: handle.active || handle.containsMouse
+                               ? Theme.accent : Theme.overlayBorder
+                    }
+                    Rectangle {
+                        width: 2; height: 12
+                        x: handle.edges.indexOf("w") >= 0 ? 0 : parent.width - width
+                        y: handle.edges.indexOf("n") >= 0 ? 0 : parent.height - height
+                        color: handle.active || handle.containsMouse
+                               ? Theme.accent : Theme.overlayBorder
+                    }
+                }
+            }
+        }
+    }
 
     // 空占位角标：无流时标识"这是什么区"；有流后画面本身即身份，
     // 常驻角标盖在画面上是纯噪音（P-distill 减法）。视频全屏时同样
@@ -357,11 +488,12 @@ Rectangle {
         anchors.margins: Theme.spaceXS
         spacing: Theme.spaceXS
 
-        // 链路/图传质量常显（G5，2026-12-03）：RTT（数传往返）、解码
-        // 帧率、端到端延迟三项压在画面角上，飞行中不必切「链路」页签。
-        // 数值全部来自 C++ 单一真相（linkManager.rttMs /
-        // videoStream.decodeFps / videoStream.latencyMs）；无数据显示
-        // "—"，不伪装 0。实测延迟不加 "≈"（估测口径在链路页）。
+        // 链路/图传质量常显（G5，2026-12-03；2026-12-28 删减）：
+        // 解码帧率 + 端到端延迟两项。原三项里的 RTT 是数传链路读数，
+        // 压在图传画面上语义错位且加宽顶条——链路页签已有完整展示，
+        // 此处移除（不丢功能）。数值全部来自 C++ 单一真相
+        //（videoStream.decodeFps / videoStream.latencyMs）；无数据
+        // 显示 "—"，不伪装 0。实测延迟不加 "≈"（估测口径在链路页）。
         Rectangle {
             id: videoQualityChip
             visible: !videoCollapsed
@@ -372,8 +504,7 @@ Rectangle {
             // V5 口径说明：悬浮提示区分实测/估算，与链路页同源
             ToolTip.visible: videoQualityHover.containsMouse
             ToolTip.delay: 400
-            ToolTip.text: "RTT：数传链路往返时延（ICMP 实测）\n"
-                          + "帧率：图传解码帧率\n"
+            ToolTip.text: "帧率：图传解码帧率\n"
                           + "延迟：Pi 采集 → 地面解码（时钟同步实测）\n"
                           + "— = 暂无数据"
 
@@ -381,50 +512,6 @@ Rectangle {
                 id: videoQualityRow
                 anchors.centerIn: parent
                 spacing: Theme.spacePill
-                // UX-MI-04：RTT 跳变（×3 且 >200ms）单次闪，恢复也闪
-                // （success）——读数背景 120ms 淡出，不循环、不加音效。
-                Item {
-                    id: rttReadout
-                    anchors.verticalCenter: parent.verticalCenter
-                    implicitWidth: rttText.implicitWidth + 4
-                    implicitHeight: rttText.implicitHeight
-                    property int lastRtt: -1
-
-                    ValueFlash {
-                        id: rttFlash
-                        anchors.fill: parent
-                    }
-                    Text {
-                        id: rttText
-                        anchors.centerIn: parent
-                        text: "RTT " + (linkManager.rttMs >= 0
-                                        ? linkManager.rttMs + "ms" : "—")
-                        font.pixelSize: Theme.fontCaption
-                        font.family: Theme.fontFamilyMono
-                        color: Theme.overlayText
-                    }
-                    Connections {
-                        target: linkManager
-                        onRttChanged: {
-                            var v = linkManager.rttMs
-                            if (v >= 0 && rttReadout.lastRtt > 200
-                                    && v > 200 && v > rttReadout.lastRtt * 3
-                                    && rttFlash)
-                                rttFlash.flash(Theme.warning)
-                            else if (v >= 0 && rttReadout.lastRtt > 200
-                                     && v * 3 < rttReadout.lastRtt && rttFlash)
-                                rttFlash.flash(Theme.success)
-                            if (v >= 0)
-                                rttReadout.lastRtt = v
-                        }
-                    }
-                }
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "·"
-                    font.pixelSize: Theme.fontCaption
-                    color: Theme.overlayBorder
-                }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
                     text: videoStream.streaming

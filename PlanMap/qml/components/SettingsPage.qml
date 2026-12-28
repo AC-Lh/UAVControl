@@ -114,8 +114,6 @@ Rectangle {
     signal setMapSourceRequested(string source)
     // 请求打开离线包对话框（对话框本体在 main.qml）
     signal requestOfflinePack()
-    // UX-PS-02：场景预设（由 main.qml 统一套用既有设置键/入口）
-    signal scenePresetRequested(string key)
     signal backRequested()
 
     // 缓存占用（MB）：打开设置页/清缓存/下载完成后手动刷新，
@@ -137,19 +135,19 @@ Rectangle {
             recorder.budgetMb = store.videoRecordBudgetMb
             store.videoRecordBudgetMb = recorder.budgetMb
         }
-        loadRecentCategories()
     }
 
     // categoryKey（可选）：按分类 key 直达（如 "video" 图传）——主界面
     // 图传状态 chip / 首次连接等入口统一跳这里（2026-11-13 图传配置
     // 统一收进设置页）；缺省仍回「通用」。
     function openPage(categoryKey) {
+        var wantShortcut = (categoryKey === "shortcut")
+        if (wantShortcut) categoryKey = "about"
         refreshCacheSize()
         refreshRecordings()   // 回放列表：进设置页时按当前录像目录刷新
         refreshFlights()      // 飞行数据回放列表：进页时按当前 tlog 目录刷新
         flightSyncNotice = ""
         refreshChartProfiles()  // 曲线方案存档：进页重载（Q_INVOKABLE 不自动刷新）
-        loadRecentCategories()  // 最近访问（UX-EF-07）：进页重载持久化值
         lastDeletedRecording = ""   // 撤销条只服务本次进页的删除动作
         visible = true
         var idx = 0
@@ -159,8 +157,7 @@ Rectangle {
             }
         }
         categoryList.currentIndex = idx
-        // 直达分类也要计入"最近"（currentIndex 未变化时信号不触发）
-        if (categories[idx]) recordRecentCategory(categories[idx].key)
+        aboutPage.viewIndex = wantShortcut ? 1 : 0
         categoryList.forceActiveFocus()
     }
 
@@ -296,7 +293,7 @@ Rectangle {
     property Item settingsSearchHit: null
     function categoryKeywords(key) {
         switch (key) {
-        case "general":  return "主题 外观 字体 缩放 密度 告警 声音 单位 语言"
+        case "general":  return "主题 外观 字体 缩放 密度 告警 声音"
         case "map":      return "地图 底图 瓦片 缓存 离线 卫星 路网"
         case "video":    return "图传 rtsp srt 推流 视觉 伴飞 地址 码流"
         case "flight":   return "飞行 回放 tlog 数据 记录 导出 遥测"
@@ -305,13 +302,13 @@ Rectangle {
         case "params":   return "参数 读写 备份 恢复 范围"
         case "fcInfo":   return "固件 硬件 ekf 健康 版本"
         case "chart":    return "曲线 遥测 序列 时间窗 方案"
-        case "shortcut": return "快捷键 键位 命令面板"
-        case "about":    return "关于 版本 部署 诊断 日志"
+        case "about":    return "关于 版本 部署 诊断 日志 快捷键 键位 命令面板"
         default:         return ""
         }
     }
     function searchCategories(query) {
         var q = String(query === undefined ? "" : query).trim().toLowerCase()
+        var goShortcut = q.length >= 2 && ("快捷键 键位 命令面板").indexOf(q) >= 0
         settingsSearchFound = true
         settingsSearchHit = null
         if (q === "") return
@@ -321,6 +318,7 @@ Rectangle {
             var hay = (c.name + " " + c.desc + " " + c.group + " "
                        + categoryKeywords(c.key)).toLowerCase()
             if (hay.indexOf(q) >= 0) {
+                if (c.key === "about") aboutPage.viewIndex = goShortcut ? 1 : 0
                 categoryList.currentIndex = i
                 searchControlInPage(i, q)
                 return
@@ -328,6 +326,8 @@ Rectangle {
         }
         // ② 控件级兜底：按页序扫全部分类（contentStack 子序 == categories 序）
         for (var j = 0; j < contentStack.children.length; ++j) {
+            if (j < categories.length && categories[j].key === "about")
+                aboutPage.viewIndex = goShortcut ? 1 : 0
             if (searchControlInPage(j, q)) {
                 categoryList.currentIndex = j
                 return
@@ -338,6 +338,7 @@ Rectangle {
     // 在指定分类页内找首个文案命中的控件，命中则滚动 + 高亮，返回是否命中
     function searchControlInPage(index, q) {
         var page = contentStack.children[index]
+        if (page && page.searchPage) page = page.searchPage
         if (!page || !page.contentItem) return false
         var hit = findTextItem(page.contentItem, q, 0)
         if (!hit) return false
@@ -366,50 +367,6 @@ Rectangle {
         return null
     }
 
-    // ---- 最近访问分类（UX-EF-07）：侧栏顶部最多 3 个快捷入口 ----
-    // 只记录 key 数组并持久化（store.settingsRecentCategoriesJson），不重排
-    // 主列表——contentStack 的页序与 categories 索引一一对应，重排会让
-    // currentIndex 指向错误页面。坏 JSON 静默回空（不卡设置页）。
-    property var recentCategories: []
-    function categoryIndexByKey(key) {
-        for (var i = 0; i < categories.length; ++i)
-            if (categories[i].key === key) return i
-        return -1
-    }
-    function categoryNameByKey(key) {
-        var i = categoryIndexByKey(key)
-        return i >= 0 ? categories[i].name : key
-    }
-    function loadRecentCategories() {
-        recentCategories = []
-        if (!store) return
-        var raw = store.settingsRecentCategoriesJson
-        if (!raw) return
-        try {
-            var arr = JSON.parse(raw)
-            if (!Array.isArray(arr)) return
-            var out = []
-            for (var i = 0; i < arr.length && out.length < 3; ++i) {
-                var k = String(arr[i])
-                if (categoryIndexByKey(k) >= 0 && out.indexOf(k) < 0)
-                    out.push(k)
-            }
-            recentCategories = out
-        } catch (e) {
-            recentCategories = []
-        }
-    }
-    function recordRecentCategory(key) {
-        if (!store || categoryIndexByKey(key) < 0) return
-        var list = recentCategories.slice()
-        var i = list.indexOf(key)
-        if (i >= 0) list.splice(i, 1)
-        list.unshift(key)
-        if (list.length > 3) list = list.slice(0, 3)
-        recentCategories = list
-        store.settingsRecentCategoriesJson = JSON.stringify(list)
-    }
-
     // 主题应用：与 main.qml 启动逻辑同一套语义（手动档直用含柔雾，
     // 跟随系统档读注册表探测、只映射深/浅）。放本页一份薄实现而非
     // 回调注入：几行逻辑不值得为 DRY 引入双向依赖。
@@ -420,28 +377,16 @@ Rectangle {
                         && systemTheme.appUsesDarkTheme ? 0 : 1))
     }
 
-    // UX-EM-05：低光模式一键 = 柔雾主题 + 减少动效；退出恢复进入前状态。
-    function toggleLowLightMode() {
-        if (!store) return
-        if (!store.lowLightMode) {
-            store.lowLightPrevTheme = store.themeMode
-            store.lowLightPrevReduceMotion = store.reduceMotion
-            store.lowLightMode = true
-            root.applyThemeMode(2)
-            store.reduceMotion = true
-        } else {
-            store.lowLightMode = false
-            root.applyThemeMode(store.lowLightPrevTheme)
-            store.reduceMotion = store.lowLightPrevReduceMotion
-        }
-    }
-
     // 链路卡状态文案（2026-10-26 路线 B 多链路：按 linksSnapshot 的 state
     // 刻度 0 未连接/1 监听中/2 已连接/3 丢失；与 main.qml activeDroneLink
     // 同语义，独立实现因为本页按"每条链路"呈现而非聚合）
-    function linkStateText(state) {
+    function linkStateText(state, transport) {
         switch (state) {
-        case 1: return "监听中"
+        case 1:
+            // Bound 语义按传输类型区分（2026-12-28 死锁修复配套）：
+            // UDP 无 peer 时 GCS 心跳在广播喊话，操作员应当看见
+            // "系统在等对端"而不是笼统的未连接；串口为监听语义
+            return transport === "udp" ? "等待对端（心跳广播中）" : "监听中"
         case 2: return "已连接"
         case 3: return "链路丢失"
         default: return "未连接"
@@ -486,33 +431,24 @@ Rectangle {
     // desc 长度以侧栏「大字」字号档为准：侧栏宽 200×screenScale 扣内边距
     // 后约 160px，dataScale 1.25 下中文 15px/字——控制在 8 个汉字当量内，
     // 否则 elide 截断（用户实测反馈的溢出源）
+    readonly property string currentCategoryKey:
+        categoryList.currentIndex >= 0 && categoryList.currentIndex < categories.length
+        ? categories[categoryList.currentIndex].key : ""
+
     readonly property var categories: [
-        { key: "general", name: "通用",   desc: "外观与显示", group: "常规设置" },
-        { key: "map",     name: "地图",   desc: "底图与缓存", group: "常规设置" },
-        { key: "video",   name: "图传",   desc: "RTSP/SRT 接入", group: "常规设置" },
-        { key: "flight",  name: "飞行回放", desc: "数据与回放", group: "常规设置" },
-        { key: "link",    name: "数传链路", desc: "UDP/串口链路", group: "飞行配置" },
-        { key: "sensor",  name: "传感器", desc: "罗盘与校准", group: "飞行配置" },
-        { key: "params",  name: "飞控参数", desc: "参数读写", group: "飞行配置" },
-        // 飞控信息（2026-11-13）：原主界面详情「飞控核心」卡迁入——固件/
-        // 硬件/EKF 融合/运行计时/EKF 矩阵属地面诊断信息，不参与飞行扫读；
-        // 恒为 "—" 的占位行（CPU/RAM/温度/黑匣子）随卡退役。
-        { key: "fcInfo",  name: "飞控信息", desc: "固件与 EKF", group: "飞行配置" },
-        // 遥测曲线（2026-11-13 页签减负）：时间窗/序列轴/方案存档迁入——
-        // 曲线页只留看图，配置属低频操作
-        { key: "chart",   name: "遥测曲线", desc: "窗口与序列", group: "飞行配置" },
-        // 快捷键一览（2026-11-05）：全库 11 组全局快捷键此前没有任何
-        // 界面入口，操作员只能靠记忆或翻文档。只读展示——改键位要动
-        // main.qml 的 Shortcut 声明，超出设置页职责。
-        { key: "shortcut", name: "快捷键", desc: "键位一览", group: "系统" },
-        { key: "about",   name: "关于",   desc: "版本与部署", group: "系统" }
+        { key: "general", name: "通用",   desc: "界面与告警", group: "常规" },
+        { key: "map",     name: "地图",   desc: "底图与缓存", group: "常规" },
+        { key: "video",   name: "图传",   desc: "视频与设备", group: "常规" },
+        { key: "link",    name: "数传链路", desc: "UDP 与串口", group: "常规" },
+        { key: "sensor",  name: "传感器", desc: "罗盘与自检", group: "飞控" },
+        { key: "params",  name: "飞控参数", desc: "参数读写", group: "飞控" },
+        { key: "fcInfo",  name: "飞控信息", desc: "固件与状态", group: "飞控" },
+        { key: "flight",  name: "飞行回放", desc: "记录与回放", group: "工具与诊断" },
+        { key: "chart",   name: "遥测曲线", desc: "窗口与序列", group: "工具与诊断" },
+        { key: "about",   name: "关于",   desc: "版本与快捷键", group: "系统" }
     ]
 
-    // ============ 头部：返回 + 标题 ============
-    // G-chrome 分层：设置页是全屏覆盖层，headerBar 与主界面顶栏同属
-    // "chrome 层"（全局导航），borderStrong 分隔线与工作区（surface）
-    // 一眼分层。2026-11-27 去 AI 味：与顶栏同步改平色 chromeSurface
-    //（原微渐变删除，见 Theme.qml 平色限档）。
+    // ============ 头部：返回 + 标题 + 搜索 ============
     Rectangle {
         id: headerBar
         anchors { top: parent.top; left: parent.left; right: parent.right }
@@ -528,15 +464,16 @@ Rectangle {
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: Theme.spaceMD; anchors.rightMargin: Theme.spaceMD
-            spacing: Theme.spaceMD
+            spacing: Theme.spaceSM
 
             ActionButton {
                 id: backButton
+                font.bold: false
                 text: "‹ 返回"
                 implicitHeight: Math.round(28 * Theme.screenScale)
                 font.pixelSize: Theme.fontBody
                 Layout.preferredWidth: Math.round(68 * Theme.screenScale)
-                baseColor: Theme.border; pressedColor: Theme.surfacePressed
+                baseColor: Theme.surfaceRaised; pressedColor: Theme.surfacePressed
                 onClicked: root.backRequested()
             }
             Text {
@@ -544,20 +481,18 @@ Rectangle {
                 font.pixelSize: Theme.fontHeading; font.bold: true
                 color: Theme.textPrimary
             }
+            Item { Layout.fillWidth: true }
             Text {
-                // 当前分类的补充说明，帮助建立"在哪改什么"的心智地图
-                text: root.categories[categoryList.currentIndex]
-                      ? root.categories[categoryList.currentIndex].desc : ""
-                font.pixelSize: Theme.fontBody
-                color: Theme.textSecondary
+                visible: settingsSearchField.text.trim() !== ""
+                         && !root.settingsSearchFound
+                text: "无匹配 — 试 图传/罗盘/剩余电量"
+                font.pixelSize: Theme.fontLabel
+                color: Theme.warning
             }
-            // UX-EF-07 / U8：输入分类名或控件名直达（如“图传”“罗盘”“剩余电量”）
             ThemeField {
                 id: settingsSearchField
-                Layout.preferredWidth: Math.round(160 * Theme.screenScale)
+                Layout.preferredWidth: Math.round(200 * Theme.screenScale)
                 placeholderText: "搜索设置（分类或选项）"
-                // 控件级搜索要遍历当前分类的控件树，逐字触发太浪费；
-                // 空串立即复位（无结果提示要马上消失），其余 220ms 防抖。
                 onTextChanged: {
                     searchDebounce.query = text
                     if (text.trim() === "") {
@@ -574,35 +509,6 @@ Rectangle {
                 property string query: ""
                 onTriggered: root.searchCategories(query)
             }
-            // UX-EM-06：搜索无结果要立刻说清楚（不能静默无反应）
-            Text {
-                visible: settingsSearchField.text.trim() !== ""
-                         && !root.settingsSearchFound
-                text: "无匹配 — 试 图传/罗盘/剩余电量"
-                font.pixelSize: Theme.fontLabel
-                color: Theme.warning
-            }
-            Item { Layout.fillWidth: true }
-            // UX-MI-07（G8）：设置项无“应用”按钮，必须让“已即时保存”可感知；
-            // “跟随系统主题”等少数项需重启，说明文字在对应分节内单独标注。
-            Text {
-                id: autoSaveHint
-                // 窄窗（<1200）让位给搜索框与分类说明；自动保存语义仍成立
-                visible: root.width >= 1200
-                text: "✓ 改动即时生效并自动保存"
-                font.pixelSize: Theme.fontLabel
-                color: Theme.success
-                ToolTip.visible: autoSaveHover.containsMouse
-                ToolTip.delay: 400
-                ToolTip.text: "本页没有“确定/应用”按钮：改动立即生效并写入配置。\n"
-                              + "标注“需重启”的少数项（如跟随系统主题）例外。"
-                MouseArea {
-                    id: autoSaveHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    acceptedButtons: Qt.NoButton
-                }
-            }
         }
     }
 
@@ -610,11 +516,6 @@ Rectangle {
     Rectangle {
         id: sidebar
         anchors { top: headerBar.bottom; left: parent.left; bottom: parent.bottom }
-        // 宽度随 screenScale 缩放：4K 下内容整体放大时侧栏同比例，
-        // 否则内容/侧栏字号比例失衡（原 190 固定值）。
-        // 200（4pt 网格）：190 下最长描述「RTSP/SRT 接入」在「大字」
-        // 数据字号档（dataScale 1.25）会被 elide 截断——侧栏须容得下
-        // 字号档的最大档，而不是只按标准档定宽
         width: Math.round(200 * Theme.screenScale)
         color: Theme.surface
 
@@ -624,111 +525,58 @@ Rectangle {
             color: Theme.border
         }
 
-        // 最近访问（UX-EF-07）：不重排主列表（contentStack 页序与索引一一
-        // 对应），在侧栏顶部给最多 3 个快捷入口；Flow 在 200px 侧栏内自动
-        // 折行，长分类名不会把侧栏撑破。
-        Flow {
-            id: recentCategoryRow
-            anchors { top: parent.top; left: parent.left; right: parent.right
-                      margins: Theme.spaceSM }
-            spacing: Theme.spacePill
-            visible: root.recentCategories.length > 0
-            height: visible ? implicitHeight : 0
-            Text {
-                text: "最近"
-                font.pixelSize: Theme.fontCaption
-                color: Theme.textSecondary
-                height: Math.round(22 * Theme.screenScale)
-                verticalAlignment: Text.AlignVCenter
-            }
-            Repeater {
-                model: root.recentCategories
-                delegate: ActionButton {
-                    text: root.categoryNameByKey(modelData)
-                    implicitHeight: Math.round(22 * Theme.screenScale)
-                    font.pixelSize: Theme.fontCaption
-                    baseColor: Theme.border
-                    pressedColor: Theme.surfacePressed
-                    Accessible.name: "最近访问：" + root.categoryNameByKey(modelData)
-                    onClicked: categoryList.currentIndex =
-                        root.categoryIndexByKey(modelData)
-                }
-            }
-        }
-
         ListView {
             id: categoryList
-            anchors { top: recentCategoryRow.visible ? recentCategoryRow.bottom
-                                                      : parent.top
-                      left: parent.left; right: parent.right; bottom: parent.bottom
-                      margins: Theme.spaceSM }
-            anchors.topMargin: recentCategoryRow.visible
-                              ? Theme.spaceXS : Theme.spaceSM
+            anchors { top: parent.top; left: parent.left; right: parent.right
+                      bottom: autoSaveHint.top }
+            anchors.topMargin: Theme.spaceXS
             model: root.categories
             currentIndex: 0
             spacing: Theme.spaceTight
             clip: true
-            // 键盘上下键切换分类（QGC 设置中心同款键盘路径）
             keyNavigationEnabled: true
             boundsBehavior: Flickable.StopAtBounds
-            // 分类切换（鼠标/键盘/搜索直达）都计入"最近访问"
-            onCurrentIndexChanged: if (visible && root.categories[currentIndex])
-                root.recordRecentCategory(root.categories[currentIndex].key)
 
             delegate: ItemDelegate {
                 id: categoryDelegate
                 width: categoryList.width
-                // 组头（2026-11-13 侧栏分组）：与本类前一项 group 不同时（含
-                // 首项）在项顶显示分组标签。组头是 delegate 的一部分而非独立
-                // 项——ListView 的 index 语义不变，键盘导航与 contentStack 的
-                // currentIndex 直取（契约锚定）零影响。
+                height: groupHeaderH + rowH
                 readonly property bool isGroupStart: index === 0
                     || modelData.group !== root.categories[index - 1].group
-                // 高度不固定，由 contentItem 撑开（AbstractButton 的
-                // implicitHeight = contentItem.implicitHeight + padding）。
-                // 固定行高是溢出根源：名称/描述字号受 dataScale 影响，
-                // 「大字」档 caption 涨 25%，48/64 的定高档必然裁字；
-                // 且组头行比普通行多一行，两档本身高度就不同。
-                padding: Theme.spaceSM
-                leftPadding: Theme.spaceMD
-                // 右侧留出滚动条覆盖带（overlay 滚动条压在内容右缘）
-                rightPadding: Theme.spaceMD
+                readonly property real groupHeaderH: isGroupStart
+                    ? Math.round(32 * Theme.screenScale) : 0
+                readonly property real rowH: Math.round(34 * Theme.screenScale)
+                padding: 0
                 highlighted: ListView.isCurrentItem
                 hoverEnabled: true
 
-                background: Rectangle {
-                    radius: Theme.radiusControl
-                    color: ListView.isCurrentItem ? Theme.surfaceRaised
-                         : categoryDelegate.hovered ? Theme.border
-                         : "transparent"
-                    border.width: ListView.isCurrentItem ? 1 : 0
-                    border.color: Theme.border
-                    Behavior on color { ColorAnimation { duration: 90 } }
-
-                    // 左缘 accent 竖条：桌面导航惯例的"当前位置"海锚
-                    //（底色变化之外的一眼可辨指示，3px 平色，军标克制）。
-                    // 上下缩进 radiusControl 避开圆角弧线。
+                background: Item {
                     Rectangle {
-                        visible: categoryDelegate.ListView.isCurrentItem
-                        x: Theme.spaceXS
-                        y: Theme.radiusControl
-                        width: 3
-                        height: parent.height - 2 * Theme.radiusControl
-                        radius: 1
-                        color: Theme.accent
+                        anchors { left: parent.left; right: parent.right; top: parent.top
+                                  bottom: parent.bottom }
+                        anchors.topMargin: categoryDelegate.groupHeaderH
+                        color: ListView.isCurrentItem ? Theme.selection : categoryDelegate.hovered ? Theme.surfaceRaised : "transparent"
+
+                        Rectangle {
+                            visible: categoryDelegate.ListView.isCurrentItem
+                            anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+                            width: 3
+                            color: Theme.accent
+                        }
                     }
                 }
 
-                contentItem: ColumnLayout {
-                    spacing: Theme.spaceTight
+                contentItem: Item {
                     Text {
                         visible: categoryDelegate.isGroupStart
                         text: modelData.group
                         font.pixelSize: Theme.fontCaption
                         color: Theme.textSecondary
-                        Layout.fillWidth: true
+                        anchors { left: parent.left; right: parent.right; top: parent.top
+                                  leftMargin: Theme.spaceMD; rightMargin: Theme.spaceMD }
+                        height: Math.max(0, categoryDelegate.groupHeaderH - Theme.spaceXS)
+                        verticalAlignment: Text.AlignBottom
                         elide: Text.ElideRight
-                        Layout.bottomMargin: Theme.spaceXS
                     }
                     Text {
                         text: modelData.name
@@ -736,14 +584,11 @@ Rectangle {
                         font.bold: categoryDelegate.ListView.isCurrentItem
                         color: categoryDelegate.ListView.isCurrentItem
                                ? Theme.textPrimary : Theme.textSoft
-                        Layout.fillWidth: true
-                        elide: Text.ElideRight
-                    }
-                    Text {
-                        text: modelData.desc
-                        font.pixelSize: Theme.fontCaption
-                        color: Theme.textSecondary
-                        Layout.fillWidth: true
+                        anchors { left: parent.left; right: parent.right; top: parent.top
+                                  topMargin: categoryDelegate.groupHeaderH
+                                  leftMargin: Theme.spaceMD; rightMargin: Theme.spaceMD }
+                        height: categoryDelegate.rowH
+                        verticalAlignment: Text.AlignVCenter
                         elide: Text.ElideRight
                     }
                 }
@@ -754,6 +599,18 @@ Rectangle {
             }
 
             ScrollBar.vertical: ScrollBar { }
+        }
+
+        Text {
+            id: autoSaveHint
+            anchors { left: parent.left; right: parent.right; bottom: parent.bottom
+                      leftMargin: Theme.spaceMD; rightMargin: Theme.spaceMD
+                      bottomMargin: Theme.spaceSM }
+            height: Math.round(24 * Theme.screenScale)
+            text: "修改自动保存"
+            font.pixelSize: Theme.fontCaption
+            color: Theme.textSecondary
+            verticalAlignment: Text.AlignVCenter
         }
     }
 
@@ -810,587 +667,337 @@ Rectangle {
             Flickable {
                 clip: true
                 contentWidth: width
-                contentHeight: generalCol.implicitHeight
+                contentHeight: generalGrid.implicitHeight
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar { }
 
-                ColumnLayout {
-                    id: generalCol
-                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
-                    spacing: Theme.spaceXL
+                GridLayout {
+                    id: generalGrid
+                    width: parent.width
+                    columns: width >= Math.round(980 * Theme.screenScale) ? 2 : 1
+                    columnSpacing: Math.round(40 * Theme.screenScale)
+                    rowSpacing: Theme.spaceXL
 
-                    // ---- 外观 ----
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: Theme.spaceSM
+                        Layout.alignment: Qt.AlignTop
+                        spacing: Theme.spaceXL
 
-                        Text { text: "外观"; font.pixelSize: Theme.fontHeading; font.bold: true
-                               color: Theme.textPrimary }
-                        RowLayout {
+                        ColumnLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSM
-                            Text { text: "主题"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+
+                            Text { text: "外观"; font.pixelSize: Theme.fontHeading; font.bold: true
+                                   color: Theme.textPrimary }
                             RowLayout {
-                                spacing: Theme.spacePill
-                                Repeater {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+                                Text { text: "主题"; font.pixelSize: Theme.fontBody
+                                       color: Theme.textPrimary
+                                       Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
+                                ThemeSegmented {
                                     model: [
-                                        { label: "跟随系统", value: -1 },
                                         { label: "深色", value: 0 },
                                         { label: "浅色", value: 1 },
+                                        { label: "跟随系统", value: -1 },
                                         { label: "柔雾", value: 2 }
                                     ]
-                                    delegate: ActionButton {
-                                        text: modelData.label
-                                        implicitHeight: Math.round(28 * Theme.screenScale)
-                                        font.pixelSize: Theme.fontBody
-                                        Layout.preferredWidth: Math.round((modelData.label.length > 2 ? 84 : 60)
-                                                                          * Theme.screenScale)
-                                        checked: store ? store.themeMode === modelData.value : false
-                                        baseColor: Theme.border; pressedColor: Theme.surfacePressed
-                                        checkedColor: Theme.accentDeep
-                                        onClicked: root.applyThemeMode(modelData.value)
-                                    }
+                                    currentValue: store ? store.themeMode : 0
+                                    onActivated: root.applyThemeMode(value)
                                 }
+                                Item { Layout.fillWidth: true }
                             }
-                            Item { Layout.fillWidth: true }
-                        }
-                        Text {
-                            text: "「跟随系统」按启动时 Windows 的深浅色决定（运行中改系统主题需重启生效）；「柔雾」为低对比暗色板（Catppuccin Frappé）。四档改动立即生效并持久化，下次启动恢复所选档。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            Text { text: "低光模式"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            ActionButton {
-                                text: store && store.lowLightMode ? "已开启 · 点击退出" : "一键切换"
-                                implicitHeight: Math.round(28 * Theme.screenScale)
-                                font.pixelSize: Theme.fontBody
-                                baseColor: Theme.border; pressedColor: Theme.surfacePressed
-                                checked: store ? store.lowLightMode : false
-                                checkedColor: Theme.accentDeep
-                                onClicked: root.toggleLowLightMode()
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
-                        Text {
-                            text: "低光模式 = 柔雾主题 + 减少动效，适合夜间/车内作业；退出时恢复进入前的主题与动效档。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                    }
-
-                    // ---- 显示 ----
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.spaceSM
-
-                        Text { text: "显示"; font.pixelSize: Theme.fontHeading; font.bold: true
-                               color: Theme.textPrimary }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            Text { text: "触摸模式"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
                             RowLayout {
-                                spacing: Theme.spacePill
-                                Repeater {
-                                    model: [
-                                        { label: "自动", value: -1 },
-                                        { label: "开启", value: 1 },
-                                        { label: "关闭", value: 0 }
-                                    ]
-                                    delegate: ActionButton {
-                                        text: modelData.label
-                                        implicitHeight: Math.round(28 * Theme.screenScale)
-                                        font.pixelSize: Theme.fontBody
-                                        Layout.preferredWidth: Math.round(60 * Theme.screenScale)
-                                        checked: store ? store.touchModeOverride === modelData.value : false
-                                        baseColor: Theme.border; pressedColor: Theme.surfacePressed
-                                        checkedColor: Theme.accentDeep
-                                        onClicked: store.touchModeOverride = modelData.value
-                                    }
-                                }
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
-                        Text {
-                            text: "自动档按屏幕尺寸判定：2K/4K（界面缩放 ≥ 1.2）或触摸屏自动开启，主要操作区热区抬升到 44px（顶栏受 32px 高度约束保持紧凑，命中区仍为 28px 桌面下限）；手动开启/关闭将永久压过自动判定。当前界面缩放 "
-                                  + (uiScaleValue >= 1.2
-                                     ? uiScaleValue + "，触摸档已自动开启"
-                                     : uiScaleValue + "，未达触摸档阈值") + "。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                        // 数据字号档（P-typeset）：作用于全部数据面板文字
-                        //（遥测行/关键遥测/告警条/徽章/看板），三档即时生效。
-                        // 大字档面向强光/低视力——野外操作员可读性的文字侧冗余通道。
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            Text { text: "数据字号"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            RowLayout {
-                                spacing: Theme.spacePill
-                                Repeater {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+                                Text { text: "数据字号"; font.pixelSize: Theme.fontBody
+                                       color: Theme.textPrimary
+                                       Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
+                                ThemeSegmented {
                                     model: [
                                         { label: "紧凑", value: 0 },
                                         { label: "标准", value: 1 },
                                         { label: "大字", value: 2 }
                                     ]
-                                    delegate: ActionButton {
-                                        text: modelData.label
-                                        implicitHeight: Math.round(28 * Theme.screenScale)
-                                        font.pixelSize: Theme.fontBody
-                                        Layout.preferredWidth: Math.round(60 * Theme.screenScale)
-                                        checked: store ? store.dataTextScale === modelData.value : false
-                                        baseColor: Theme.border; pressedColor: Theme.surfacePressed
-                                        checkedColor: Theme.accentDeep
-                                        onClicked: store.dataTextScale = modelData.value
-                                    }
+                                    currentValue: store ? store.dataTextScale : 1
+                                    onActivated: store.dataTextScale = value
                                 }
+                                Item { Layout.fillWidth: true }
                             }
-                            Item { Layout.fillWidth: true }
-                        }
-                        Text {
-                            text: "紧凑档省出约 10% 空间；大字档面向强光/低视力场景，关键遥测与告警 13px→15px，随屏幕缩放叠加。改动立即生效并持久化。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                        // 布局密度档（UX-PS-01）：只压缩/放大右栏三行区间距与
-                        // 航点表行高（Theme.densityGap 消费点），不改字号——
-                        // 字号有上一档独立控制；设置页/对话框保持标准节律。
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            Text { text: "布局密度"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
                             RowLayout {
-                                spacing: Theme.spacePill
-                                Repeater {
-                                    model: [
-                                        { label: "紧凑", value: 0 },
-                                        { label: "标准", value: 1 },
-                                        { label: "舒适", value: 2 }
-                                    ]
-                                    delegate: ActionButton {
-                                        text: modelData.label
-                                        implicitHeight: Math.round(28 * Theme.screenScale)
-                                        font.pixelSize: Theme.fontBody
-                                        Layout.preferredWidth: Math.round(60 * Theme.screenScale)
-                                        checked: store ? store.uiDensity === modelData.value : false
-                                        baseColor: Theme.border; pressedColor: Theme.surfacePressed
-                                        checkedColor: Theme.accentDeep
-                                        onClicked: store.uiDensity = modelData.value
-                                    }
-                                }
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
-                        Text {
-                            text: "紧凑档收窄右栏三行区间距并压低航点表行高（小屏同屏多约 1 行遥测），舒适档加大呼吸；两者都不改变字号。改动立即生效并持久化。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                        // 场景预设（UX-PS-02）：一键套用既有设置键（底图/图传
-                        // 角色/曲线时间窗/主题/字号），应用后仍可逐项手改——
-                        // 预设是起点不是锁，不引入第二套配置模型。
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            Text { text: "场景预设"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            Repeater {
-                                model: [
-                                    { label: "巡检", key: "inspect" },
-                                    { label: "测绘", key: "survey" },
-                                    { label: "演示", key: "demo" }
-                                ]
-                                delegate: ActionButton {
-                                    text: modelData.label
-                                    implicitHeight: Math.round(28 * Theme.screenScale)
-                                    font.pixelSize: Theme.fontBody
-                                    Layout.preferredWidth: Math.round(60 * Theme.screenScale)
-                                    baseColor: Theme.border
-                                    pressedColor: Theme.surfacePressed
-                                    Accessible.name: "应用" + modelData.label + "场景预设"
-                                    onClicked: root.scenePresetRequested(modelData.key)
-                                }
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
-                        Text {
-                            text: "巡检 = 卫星底图 + 5 分钟曲线窗；测绘 = 路网底图 + 原始 A + 15 分钟窗；演示 = 深色 + 大字 + 完整动效。只改既有设置，应用后仍可手动调整。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                        // 减少动效（无障碍）：关闭入场/切换/抽屉/归位过渡，
-                        // 告警呼吸、仪表平滑与颜色反馈保留（状态传达不可去）。
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            Text { text: "减少动效"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            ActionButton {
-                                text: store && store.reduceMotion ? "已开启" : "已关闭"
-                                checkable: true
-                                checked: store ? store.reduceMotion : false
-                                implicitHeight: Math.round(28 * Theme.screenScale)
-                                font.pixelSize: Theme.fontBody
-                                Layout.preferredWidth: Math.round(84 * Theme.screenScale)
-                                baseColor: Theme.border; pressedColor: Theme.surfacePressed
-                                checkedColor: Theme.accentDeep
-                                onToggled: store.reduceMotion = checked
-                                Accessible.name: "减少动效"
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
-                        Text {
-                            text: "开启后页面入场、页签切换、视频归位瞬时完成；告警呼吸、仪表平滑等状态提示仍保留。弱性能设备或对动效敏感时建议开启。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                        // 窗口分辨率档（2026-10-16）：写入 store.windowResolution
-                        // 即落盘；main.qml 的 onWindowResolutionChanged 立即把
-                        // 尺寸应用到窗口——与触摸模式/字号档同一条
-                        // "改动即时生效 + 即时持久化"惯例（本页头注释第 3 条）。
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            Text { text: "窗口分辨率"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            RowLayout {
-                                spacing: Theme.spacePill
-                                Repeater {
-                                    model: [
-                                        { label: "自适应", value: 0 },
-                                        { label: "1280×720", value: 1 },
-                                        { label: "1600×900", value: 2 },
-                                        { label: "1920×1080", value: 3 },
-                                        { label: "铺满", value: 4 }
-                                    ]
-                                    delegate: ActionButton {
-                                        text: modelData.label
-                                        implicitHeight: Math.round(28 * Theme.screenScale)
-                                        font.pixelSize: Theme.fontBody
-                                        Layout.preferredWidth: Math.round(88 * Theme.screenScale)
-                                        checked: store ? store.windowResolution === modelData.value : false
-                                        baseColor: Theme.border; pressedColor: Theme.surfacePressed
-                                        checkedColor: Theme.accentDeep
-                                        onClicked: store.windowResolution = modelData.value
-                                    }
-                                }
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
-                        Text {
-                            text: "选择后窗口大小立即改变并记住（重启保持）。固定分辨率档会同时下调界面缩放避免组件溢出；「自适应/铺满」按屏幕分辨率自动缩放。屏幕小于所选分辨率时自动收缩，不会超出桌面。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                        // ---- 地图占屏比例（2026-11-05 布局可配）----
-                        // 三档即时生效并持久化：main.qml 两列宽度直接读
-                        // appSettings.mapWidthRatio，改这里即全局重排。
-                        // 默认「对半」= 2026-10-15 机群改版的定稿行为不变。
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            Text { text: "地图占比"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            RowLayout {
-                                spacing: Theme.spacePill
-                                Repeater {
-                                    model: [
-                                        { label: "对半", value: 0.5 },
-                                        { label: "地图略大", value: 0.6 },
-                                        { label: "地图优先", value: 0.66 }
-                                    ]
-                                    delegate: ActionButton {
-                                        text: modelData.label
-                                        implicitHeight: Math.round(28 * Theme.screenScale)
-                                        font.pixelSize: Theme.fontBody
-                                        Layout.preferredWidth: Math.round(88 * Theme.screenScale)
-                                        // real 值比较留 0.001 容差，避免
-                                        // QSettings 往返的浮点误差导致无选中态
-                                        checked: store
-                                                 ? Math.abs(store.mapWidthRatio - modelData.value) < 0.001
-                                                 : false
-                                        baseColor: Theme.border; pressedColor: Theme.surfacePressed
-                                        checkedColor: Theme.accentDeep
-                                        onClicked: store.mapWidthRatio = modelData.value
-                                    }
-                                }
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
-                        Text {
-                            text: "地图与右侧工作区的宽度分配。地图放大后右栏变窄，详情区四卡会自动回流成两列（需上下滚动才能看全）；宽屏建议「地图略大」以上。全屏与互换态各自独占，不受本项影响。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                        // ---- 详情页模块显示（P-distill 迁移模块的可见性偏好）----
-                        // 关闭 = 模块不渲染（省 Canvas/图表开销），非仅视觉隐藏。
-                        // 药丸即时生效并持久化；数据本体仍在详情页，这里只管
-                        // "要不要显示"。机队列表开关已退役（2026-10-20）；EKF
-                        // 矩阵开关随飞控核心卡迁入本页「飞控信息」而退役
-                        //（2026-11-13：设置页是诊断场景，矩阵恒显示）。
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            Text { text: "详情页模块"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale)
-                                   Layout.alignment: Qt.AlignTop }
-                            ColumnLayout {
                                 Layout.fillWidth: true
-                                spacing: Theme.spacePill
-                                Flow {
-                                    spacing: Theme.spacePill
-                                    Repeater {
-                                        model: [
-                                            { label: "电池对比条", key: "showBatteryBars" }
-                                        ]
-                                        delegate: ActionButton {
-                                            text: modelData.label
-                                            checkable: true
-                                            implicitHeight: Math.round(28 * Theme.screenScale)
-                                            font.pixelSize: Theme.fontBody
-                                            // Flow 非 Layout：Layout.* 附加属性无效，
-                                            // 定宽用显式 width（药丸等宽对齐）
-                                            width: Math.round(96 * Theme.screenScale)
-                                            checked: store ? store[modelData.key] : true
-                                            baseColor: Theme.border; pressedColor: Theme.surfacePressed
-                                            checkedColor: Theme.accentDeep
-                                            onClicked: store[modelData.key] = checked
-                                        }
-                                    }
+                                spacing: Theme.spaceSM
+                                Text { text: "减少动效"; font.pixelSize: Theme.fontBody
+                                       color: Theme.textPrimary
+                                       Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
+                                ThemeCheckBox {
+                                    text: "关闭入场与切换动画"
+                                    checked: store.reduceMotion
+                                    onToggled: store.reduceMotion = checked
                                 }
-                                Text {
-                                    text: "关闭的模块从详情页移除渲染（数据采集不受影响）；电池对比条还需 ≥2 块电池才会出现。"
-                                    font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                                    wrapMode: Text.WordWrap
-                                    Layout.fillWidth: true
-                                }
+                                Item { Layout.fillWidth: true }
                             }
-                            Item { Layout.fillWidth: true }
-                        }
-                    }
-
-                    // ---- 低电告警阈值（2026-11-12 自「机群」分类迁入）----
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.spaceSM
-
-                        Text { text: "低电告警阈值"; font.pixelSize: Theme.fontHeading; font.bold: true
-                               color: Theme.textPrimary }
-
-                        Text {
-                            text: "剩余电量低于该值时触发「电池剩余电量低」致命告警，"
-                                  + "电池余量盘同步转红。飞控未上报剩余电量时不告警（没有数据不推结论）。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
+                            Text {
+                                text: "「跟随系统」重启后生效；「柔雾」为低刺激暗色板。"
+                                font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
                         }
 
-                        RowLayout {
+                        ColumnLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSM
-                            Text { text: "阈值"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            ThemeField {
-                                Layout.preferredWidth: Math.round(100 * Theme.screenScale)
-                                validator: IntValidator { bottom: 10; top: 40 }
-                                font.family: Theme.fontFamilyMono
-                                horizontalAlignment: TextInput.AlignHCenter
-                                text: store ? store.fleetLowBatteryPct : 20
-                                onEditingFinished: {
-                                    if (!store) return
-                                    var v = parseInt(text, 10)
-                                    if (!(v >= 10 && v <= 40)) {
-                                        // 仅在非法输入时还原为持久值；合法输入
-                                        // 不回写控件（S-24：回写会摘掉与 store
-                                        // 的绑定，外部改值后界面停在旧数字）
-                                        text = store.fleetLowBatteryPct
-                                        return
-                                    }
-                                    store.fleetLowBatteryPct = v
-                                }
-                            }
-                            Text { text: "%（10~40）"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textSecondary }
-                            Item { Layout.fillWidth: true }
-                        }
-                    }
 
-                    // ---- 告警阈值（UX-PS-04）----
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.spaceSM
-
-                        Text { text: "告警阈值"; font.pixelSize: Theme.fontHeading; font.bold: true
-                               color: Theme.textPrimary }
-                        Text {
-                            text: "默认值与原有硬编码一致；越界输入不改写，飞控仍是最终权威。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            Text { text: "硬着陆下降率"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(120 * Theme.screenScale) }
-                            ThemeField {
-                                Layout.preferredWidth: Math.round(100 * Theme.screenScale)
-                                validator: DoubleValidator { bottom: 0.5; top: 10.0; decimals: 1 }
-                                font.family: Theme.fontFamilyMono
-                                horizontalAlignment: TextInput.AlignHCenter
-                                text: store ? store.alarmDescentRateMps : 2.0
-                                onEditingFinished: {
-                                    if (!store) return
-                                    var v = parseFloat(text)
-                                    if (!(v >= 0.5 && v <= 10.0)) {
-                                        text = store.alarmDescentRateMps
-                                        return
-                                    }
-                                    store.alarmDescentRateMps = v
-                                }
-                            }
-                            Text { text: "m/s（0.5~10）"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textSecondary }
-                            Item { Layout.fillWidth: true }
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            Text { text: "低空判定高度"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(120 * Theme.screenScale) }
-                            ThemeField {
-                                Layout.preferredWidth: Math.round(100 * Theme.screenScale)
-                                validator: IntValidator { bottom: 1; top: 100 }
-                                font.family: Theme.fontFamilyMono
-                                horizontalAlignment: TextInput.AlignHCenter
-                                text: store ? store.alarmLowAltM : 15
-                                onEditingFinished: {
-                                    if (!store) return
-                                    var v = parseInt(text, 10)
-                                    if (!(v >= 1 && v <= 100)) {
-                                        text = store.alarmLowAltM
-                                        return
-                                    }
-                                    store.alarmLowAltM = v
-                                }
-                            }
-                            Text { text: "m（1~100）"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textSecondary }
-                            Item { Layout.fillWidth: true }
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            Text { text: "Home 距离提醒"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(120 * Theme.screenScale) }
-                            ThemeField {
-                                Layout.preferredWidth: Math.round(100 * Theme.screenScale)
-                                validator: IntValidator { bottom: 0; top: 5000 }
-                                font.family: Theme.fontFamilyMono
-                                horizontalAlignment: TextInput.AlignHCenter
-                                text: store ? store.alarmHomeDistM : 0
-                                onEditingFinished: {
-                                    if (!store) return
-                                    var v = parseInt(text, 10)
-                                    if (!(v >= 0 && v <= 5000)) {
-                                        text = store.alarmHomeDistM
-                                        return
-                                    }
-                                    store.alarmHomeDistM = v
-                                }
-                            }
-                            Text { text: "m（0 = 关闭）"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textSecondary }
-                            Item { Layout.fillWidth: true }
-                        }
-
-                        // ---- 声音提示（UX-EM-04，默认仅致命）----
-                        // 系统提示音（AlertSound/MessageBeep），不引入音频资源；
-                        // 同一告警 30s 内最多响一次（main.qml noteAlarmSound）。
-                        // "关闭"允许长期静默：夜间/隐蔽作业是真实场景。
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            Text { text: "声音提示"; font.pixelSize: Theme.fontBody
-                                   color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(120 * Theme.screenScale) }
+                            Text { text: "告警与声音"; font.pixelSize: Theme.fontHeading; font.bold: true
+                                   color: Theme.textPrimary }
                             RowLayout {
-                                spacing: Theme.spacePill
-                                Repeater {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+                                Text { text: "低电告警阈值"; font.pixelSize: Theme.fontBody
+                                       color: Theme.textPrimary
+                                       Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
+                                ThemeField {
+                                    Layout.preferredWidth: Math.round(90 * Theme.screenScale)
+                                    validator: IntValidator { bottom: 10; top: 40 }
+                                    font.family: Theme.fontFamilyMono
+                                    horizontalAlignment: TextInput.AlignHCenter
+                                    text: store ? store.fleetLowBatteryPct : 20
+                                    onEditingFinished: {
+                                        if (!store) return
+                                        var v = parseInt(text, 10)
+                                        if (!(v >= 10 && v <= 40)) {
+                                            text = store.fleetLowBatteryPct
+                                            return
+                                        }
+                                        store.fleetLowBatteryPct = v
+                                    }
+                                }
+                                Text { text: "%（10~40）"; font.pixelSize: Theme.fontBody
+                                       color: Theme.textSecondary }
+                                Item { Layout.fillWidth: true }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+                                Text { text: "硬着陆下降率"; font.pixelSize: Theme.fontBody
+                                       color: Theme.textPrimary
+                                       Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
+                                ThemeField {
+                                    Layout.preferredWidth: Math.round(90 * Theme.screenScale)
+                                    validator: DoubleValidator { bottom: 0.5; top: 10.0; decimals: 1 }
+                                    font.family: Theme.fontFamilyMono
+                                    horizontalAlignment: TextInput.AlignHCenter
+                                    text: store ? store.alarmDescentRateMps : 2.0
+                                    onEditingFinished: {
+                                        if (!store) return
+                                        var v = parseFloat(text)
+                                        if (!(v >= 0.5 && v <= 10.0)) {
+                                            text = store.alarmDescentRateMps
+                                            return
+                                        }
+                                        store.alarmDescentRateMps = v
+                                    }
+                                }
+                                Text { text: "m/s（0.5~10）"; font.pixelSize: Theme.fontBody
+                                       color: Theme.textSecondary }
+                                Item { Layout.fillWidth: true }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+                                Text { text: "低空判定高度"; font.pixelSize: Theme.fontBody
+                                       color: Theme.textPrimary
+                                       Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
+                                ThemeField {
+                                    Layout.preferredWidth: Math.round(90 * Theme.screenScale)
+                                    validator: IntValidator { bottom: 1; top: 100 }
+                                    font.family: Theme.fontFamilyMono
+                                    horizontalAlignment: TextInput.AlignHCenter
+                                    text: store ? store.alarmLowAltM : 15
+                                    onEditingFinished: {
+                                        if (!store) return
+                                        var v = parseInt(text, 10)
+                                        if (!(v >= 1 && v <= 100)) {
+                                            text = store.alarmLowAltM
+                                            return
+                                        }
+                                        store.alarmLowAltM = v
+                                    }
+                                }
+                                Text { text: "m（1~100）"; font.pixelSize: Theme.fontBody
+                                       color: Theme.textSecondary }
+                                Item { Layout.fillWidth: true }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+                                Text { text: "Home 距离提醒"; font.pixelSize: Theme.fontBody
+                                       color: Theme.textPrimary
+                                       Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
+                                ThemeField {
+                                    Layout.preferredWidth: Math.round(90 * Theme.screenScale)
+                                    validator: IntValidator { bottom: 0; top: 5000 }
+                                    font.family: Theme.fontFamilyMono
+                                    horizontalAlignment: TextInput.AlignHCenter
+                                    text: store ? store.alarmHomeDistM : 0
+                                    onEditingFinished: {
+                                        if (!store) return
+                                        var v = parseInt(text, 10)
+                                        if (!(v >= 0 && v <= 5000)) {
+                                            text = store.alarmHomeDistM
+                                            return
+                                        }
+                                        store.alarmHomeDistM = v
+                                    }
+                                }
+                                Text { text: "m（0 为关闭）"; font.pixelSize: Theme.fontBody
+                                       color: Theme.textSecondary }
+                                Item { Layout.fillWidth: true }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+                                Text { text: "声音提示"; font.pixelSize: Theme.fontBody
+                                       color: Theme.textPrimary
+                                       Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
+                                ThemeSegmented {
                                     model: [
                                         { label: "关闭", value: 0 },
                                         { label: "仅致命", value: 1 },
                                         { label: "全部", value: 2 }
                                     ]
-                                    delegate: ActionButton {
-                                        text: modelData.label
-                                        implicitHeight: Math.round(28 * Theme.screenScale)
-                                        font.pixelSize: Theme.fontBody
-                                        Layout.preferredWidth: Math.round(72 * Theme.screenScale)
-                                        checked: store ? store.soundAlerts === modelData.value : false
-                                        baseColor: Theme.border; pressedColor: Theme.surfacePressed
-                                        checkedColor: Theme.accentDeep
-                                        onClicked: {
-                                            if (store)
-                                                store.soundAlerts = modelData.value
-                                        }
-                                    }
+                                    currentValue: store ? store.soundAlerts : 1
+                                    onActivated: store.soundAlerts = value
                                 }
+                                ActionButton {
+                                    font.bold: false
+                                    text: "试听"
+                                    implicitHeight: Math.round(28 * Theme.screenScale)
+                                    font.pixelSize: Theme.fontBody
+                                    Layout.preferredWidth: Math.round(64 * Theme.screenScale)
+                                    baseColor: Theme.surfaceRaised
+                                    pressedColor: Theme.surfacePressed
+                                    enabled: !!previewAlertSound
+                                    onClicked: if (previewAlertSound) previewAlertSound()
+                                }
+                                Item { Layout.fillWidth: true }
                             }
-                            ActionButton {
-                                text: "试听"
-                                implicitHeight: Math.round(28 * Theme.screenScale)
-                                font.pixelSize: Theme.fontCaption
-                                Layout.preferredWidth: Math.round(56 * Theme.screenScale)
-                                baseColor: Theme.border
-                                pressedColor: Theme.surfacePressed
-                                enabled: !!previewAlertSound
-                                onClicked: if (previewAlertSound) previewAlertSound()
+                            Text {
+                                text: "同一告警 30 秒内最多响一次。"
+                                font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
                             }
-                            Item { Layout.fillWidth: true }
-                        }
-                        Text {
-                            text: "致命告警双响、告诫单响；同一告警 30 秒内最多响一次。"
-                                  + "伴飞端阶段播报不发声（步骤条已单独呈现）。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
                         }
                     }
 
-                    Item { Layout.fillHeight: true }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignTop
+                        spacing: Theme.spaceXL
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+
+                            Text { text: "显示"; font.pixelSize: Theme.fontHeading; font.bold: true
+                                   color: Theme.textPrimary }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+                                Text { text: "触摸模式"; font.pixelSize: Theme.fontBody
+                                       color: Theme.textPrimary
+                                       Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
+                                ThemeSegmented {
+                                    model: [
+                                        { label: "自动", value: -1 },
+                                        { label: "开启", value: 1 },
+                                        { label: "关闭", value: 0 }
+                                    ]
+                                    currentValue: store ? store.touchModeOverride : -1
+                                    onActivated: store.touchModeOverride = value
+                                }
+                                Item { Layout.fillWidth: true }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+                                Text { text: "布局密度"; font.pixelSize: Theme.fontBody
+                                       color: Theme.textPrimary
+                                       Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
+                                ThemeSegmented {
+                                    model: [
+                                        { label: "紧凑", value: 0 },
+                                        { label: "标准", value: 1 },
+                                        { label: "舒适", value: 2 }
+                                    ]
+                                    currentValue: store ? store.uiDensity : 1
+                                    onActivated: store.uiDensity = value
+                                }
+                                Item { Layout.fillWidth: true }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+                                Text { text: "详情页模块"; font.pixelSize: Theme.fontBody
+                                       color: Theme.textPrimary
+                                       Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
+                                ThemeCheckBox {
+                                    text: "显示电池对比条"
+                                    checked: store.showBatteryBars
+                                    onToggled: store.showBatteryBars = checked
+                                }
+                                Item { Layout.fillWidth: true }
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+
+                            Text { text: "窗口与地图"; font.pixelSize: Theme.fontHeading; font.bold: true
+                                   color: Theme.textPrimary }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+                                Text { text: "窗口分辨率"; font.pixelSize: Theme.fontBody
+                                       color: Theme.textPrimary
+                                       Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
+                                ThemeComboBox {
+                                    id: windowResolutionBox
+                                    model: ["自适应", "1280×720", "1600×900", "1920×1080", "铺满"]
+                                    currentIndex: store ? store.windowResolution : 0
+                                    Layout.preferredWidth: Math.round(160 * Theme.screenScale)
+                                    onActivated: store.windowResolution = index
+                                }
+                                Item { Layout.fillWidth: true }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+                                Text { text: "地图占比"; font.pixelSize: Theme.fontBody
+                                       color: Theme.textPrimary
+                                       Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
+                                ThemeSegmented {
+                                    model: [
+                                        { label: "对半", value: 0.5 },
+                                        { label: "地图略大", value: 0.6 },
+                                        { label: "地图优先", value: 0.66 }
+                                    ]
+                                    currentValue: store ? store.mapWidthRatio : 0.5
+                                    onActivated: store.mapWidthRatio = value
+                                }
+                                Item { Layout.fillWidth: true }
+                            }
+                            Text {
+                                text: "地图占比只影响常规双栏布局。"
+                                font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1404,7 +1011,7 @@ Rectangle {
 
                 ColumnLayout {
                     id: mapCol
-                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
+                    width: parent.width
                     spacing: Theme.spaceXL
 
                     // ---- 底图 ----
@@ -1419,7 +1026,7 @@ Rectangle {
                             spacing: Theme.spaceSM
                             Text { text: "图源"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                                   Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
                             // 三种源下拉（2026-11-16 用户决策）：完整组合有六种
                             // （源 × 图层），但本页只选瓦片后端；路网/卫星由地图
                             // 工具列「图层」按钮在当前源内切换——切源保持当前图层
@@ -1442,8 +1049,9 @@ Rectangle {
                             Item { Layout.fillWidth: true }
                         }
                         Text {
-                            text: "启动时恢复上次使用的图源与图层。地图工具列「图层」按钮在当前图源的路网/卫星间切换（S 键已移除）。高德为 GCJ-02 瓦片（由投影边界自动换算）；Bing、Google 为 WGS84 瓦片，与飞控遥测同基准，航点无偏移。Bing 中国节点境内一般直连可用；Google 境内通常需代理网络。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            text: "Google、Bing 瓦片坐标与飞控一致；Google 境内通常需代理。"
+                            font.pixelSize: Theme.fontLabel
+                            color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
@@ -1474,56 +1082,26 @@ Rectangle {
                             spacing: Theme.spaceSM
                             Text { text: "记住地图位置"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            // 用 checkable 药丸而非 CheckBox：CheckBox 的内部
-                            // setChecked 会打破 checked 绑定（BND-2），而药丸的
-                            // checked 绑定只读 store、点击只写 store——
-                            // 显示态与持久态始终同源。文字同时明示当前态。
-                            ActionButton {
-                                text: store && store.rememberMapView ? "已开启" : "已关闭"
-                                checkable: true
-                                checked: store ? store.rememberMapView : true
-                                implicitHeight: Math.round(28 * Theme.screenScale)
-                                font.pixelSize: Theme.fontBody
-                                Layout.preferredWidth: Math.round(84 * Theme.screenScale)
-                                baseColor: Theme.border; pressedColor: Theme.surfacePressed
-                                checkedColor: Theme.accentDeep
+                                   Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
+                            ThemeCheckBox {
+                                text: "恢复上次地图中心与缩放"
+                                checked: store.rememberMapView
                                 onToggled: store.rememberMapView = checked
-                                Accessible.name: "记住地图位置"
                             }
                             Item { Layout.fillWidth: true }
-                        }
-                        Text {
-                            text: "开启后启动时恢复上次的地图中心与缩放级别（操作中持续记忆，拖动/跟随/缩放都算）；关闭则每次启动回到默认视野（北京）。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
                         }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSM
                             Text { text: "记住最后视图"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
-                            ActionButton {
-                                text: store && store.rememberLastView ? "已开启" : "已关闭"
-                                checkable: true
-                                checked: store ? store.rememberLastView : true
-                                implicitHeight: Math.round(28 * Theme.screenScale)
-                                font.pixelSize: Theme.fontBody
-                                Layout.preferredWidth: Math.round(84 * Theme.screenScale)
-                                baseColor: Theme.border; pressedColor: Theme.surfacePressed
-                                checkedColor: Theme.accentDeep
+                                   Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
+                            ThemeCheckBox {
+                                text: "恢复上次布局与页签"
+                                checked: store.rememberLastView
                                 onToggled: store.rememberLastView = checked
-                                Accessible.name: "记住最后视图"
                             }
                             Item { Layout.fillWidth: true }
-                        }
-                        Text {
-                            text: "开启后重启恢复上次的布局互换（地图/视频左右）与详情页签；关闭则回到默认布局与「详情」页签。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
                         }
                     }
 
@@ -1547,8 +1125,8 @@ Rectangle {
                             Layout.fillWidth: true
                         }
                         Text {
-                            text: "占用 " + root.cacheSizeMb + " MB（上限 "
-                                  + root.cacheLimitMb + " MB，超出后最旧瓦片自动淘汰）"
+                            text: "占用 " + root.cacheSizeMb + " MB / 上限 "
+                                  + root.cacheLimitMb + " MB"
                             font.pixelSize: Theme.fontBody; color: Theme.textPrimary
                             Layout.fillWidth: true
                         }
@@ -1556,6 +1134,7 @@ Rectangle {
                         //（≥75% 转警示色，与"最旧瓦片自动淘汰"的说明互为冗余）
                         Rectangle {
                             Layout.fillWidth: true
+                            Layout.maximumWidth: Math.round(420 * Theme.screenScale)
                             Layout.preferredHeight: 4
                             radius: 2
                             color: Theme.border
@@ -1581,37 +1160,38 @@ Rectangle {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSM
                             ActionButton {
+                                font.bold: false
                                 text: "清空瓦片缓存"
                                 implicitHeight: Math.round(30 * Theme.screenScale)
                                 font.pixelSize: Theme.fontBody
                                 Layout.preferredWidth: Math.round(120 * Theme.screenScale)
                                 enabled: !tileDownloader.downloading && root.cacheSizeMb > 0
-                                baseColor: Theme.border; pressedColor: Theme.alarmBorder
+                                baseColor: Theme.surfaceRaised; pressedColor: Theme.alarmBorder
                                 onClicked: {
                                     tileDownloader.clearTileCache()
                                     root.refreshCacheSize()
                                 }
                             }
                             ActionButton {
+                                font.bold: false
                                 text: "离线包预下载…"
                                 implicitHeight: Math.round(30 * Theme.screenScale)
                                 font.pixelSize: Theme.fontBody
                                 Layout.preferredWidth: Math.round(130 * Theme.screenScale)
                                 enabled: !tileDownloader.downloading
-                                baseColor: Theme.border
+                                baseColor: Theme.surfaceRaised
                                 onClicked: root.requestOfflinePack()
                             }
                             Item { Layout.fillWidth: true }
                         }
                         Text {
-                            text: "已浏览的瓦片自动落盘，断网后仍可浏览；离线包可把指定区域整层预下载。清空后所有区域需重新联网加载。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            text: "清空后需重新联网下载瓦片。"
+                            font.pixelSize: Theme.fontLabel
+                            color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
                     }
-
-                    Item { Layout.fillHeight: true }
                 }
             }
 
@@ -1625,16 +1205,13 @@ Rectangle {
 
                 ColumnLayout {
                     id: videoCol
-                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
+                    width: parent.width
                     spacing: Theme.spaceXL
 
                     Text {
-                        // 页面级说明：协议格式与预设入口（两节共用）
-                        text: "流地址支持三种协议：srt://主机:端口/路径（抗丢包，推荐无线链路）、"
-                              + "rtsp://用户:密码@主机:端口/路径（端口缺省 554，传输模式选 tcp/udp），"
-                              + "或 udp://@:端口（直收裸 UDP MPEG-TS，仿真推流用）。"
-                              + "也可用环境变量 PLANMAP_VIDEO_URL 预配置。"
-                        font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                        text: "支持 SRT、RTSP、UDP 流地址；预设可用 {host} 代表设备地址。"
+                        font.pixelSize: Theme.fontLabel
+                        color: Theme.textSecondary
                         wrapMode: Text.WordWrap
                         Layout.fillWidth: true
                     }
@@ -1653,10 +1230,11 @@ Rectangle {
                             spacing: Theme.spaceSM
                             Text { text: "设备地址"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                                   Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
                             ThemeField {
                                 id: deviceHostInput
                                 Layout.fillWidth: true
+                                Layout.maximumWidth: Math.round(300 * Theme.screenScale)
                                 text: (store && store.deviceHost) ? store.deviceHost : ""
                                 placeholderText: "192.168.1.20（树莓派 / 设备 IP）"
                                 onEditingFinished: {
@@ -1671,10 +1249,24 @@ Rectangle {
                                 color: Theme.textSecondary
                             }
                         }
+                        // 设备地址即时探针（2026-12-28 防错）：IPv4 格式
+                        // 输入时就反馈，不等到连接失败。ok=false 是提醒
+                        // 不是阻断（主机名在 SRT/RTSP 下仍可解析）
                         Text {
-                            text: "视频 SRT/RTSP、视觉伴飞端（8765）与图传延迟时钟共用此地址；"
-                                  + "换 IP 只改这里。组播/仿真预设不受影响。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            readonly property var probeInfo:
+                                VideoSource.deviceHostProbe(deviceHostInput.text)
+                            visible: probeInfo.hint !== ""
+                            text: probeInfo.hint
+                            font.pixelSize: Theme.fontLabel
+                            color: probeInfo.ok ? Theme.textSecondary
+                                                : Theme.warning
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                        Text {
+                            text: "图传与视觉伴飞端共用此设备地址。"
+                            font.pixelSize: Theme.fontLabel
+                            color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
@@ -1692,22 +1284,42 @@ Rectangle {
                             spacing: Theme.spaceSM
                             Text { text: "流地址"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                                   Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
                             ThemeField {
                                 id: videoUrlInput
                                 Layout.fillWidth: true
+                                Layout.maximumWidth: Math.round(560 * Theme.screenScale)
                                 text: videoStream.sourceUrl !== ""
                                       ? videoStream.sourceUrl
                                       : (store ? store.videoLastUrl : "")
                                 placeholderText: "srt://<主机IP>:8890/stream、rtsp://<主机IP>:8554/stream 或 udp://@:5000"
+                                // 即时探针（2026-12-28 防错）：协议徽标随
+                                // 输入实时变化（见下方 live 行），同时联动
+                                // 传输模式下拉——srt:// 由地址前缀决定，
+                                // 下拉锁定为 srt 并禁用（修复前手输 srt
+                                // 不联动，UI 显示误导性 tcp）
+                                onTextChanged: {
+                                    var p = VideoSource.probe(text)
+                                    if (p.scheme === "srt") {
+                                        videoTransportBox.currentIndex = 2
+                                        videoTransportBox.enabled = false
+                                    } else {
+                                        videoTransportBox.enabled = true
+                                    }
+                                }
                             }
                             // 预设并入地址行（2026-12-03）：选中只填充地址，
-                            // 连接仍手动点；{host} 展开为设备根地址
+                            // 连接仍手动点；{host} 展开为设备根地址。
+                            // 2026-12-28：model 换对象数组 + textRole，
+                            // 下拉行尾显示协议标签（tagRole="url"）
                             ThemeComboBox {
                                 id: videoPresetBox
                                 model: videoPresets.map(function(p) {
-                                    return (p && p.name) ? p.name : ""
+                                    return { name: (p && p.name) ? p.name : "",
+                                             url: (p && p.url) ? p.url : "" }
                                 })
+                                textRole: "name"
+                                tagRole: "url"
                                 currentIndex: -1
                                 displayText: (videoPresetBox.count === 0
                                               || videoPresetBox.currentIndex < 0)
@@ -1741,12 +1353,56 @@ Rectangle {
                                 }
                             }
                         }
+                        // 流地址即时探针行（2026-12-28 防错）：协议徽标 +
+                        // 格式反馈，输入时就可见（徽标是颜色之外的类型
+                        // 通道；warning 色只在不可连接时出现）
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            // 与上方标签同宽对齐（表单列对齐扫视惯例）
+                            Item { Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
+                            Rectangle {
+                                readonly property var probeInfo:
+                                    VideoSource.probe(videoUrlInput.text)
+                                visible: videoUrlInput.text !== ""
+                                implicitWidth: probeText.implicitWidth + Theme.spaceSM
+                                implicitHeight: Math.round(16 * Theme.screenScale)
+                                radius: Theme.radiusChip
+                                color: probeInfo.ok && probeInfo.scheme !== ""
+                                       ? Theme.accentDeep : Theme.surfaceRaised
+                                border.width: 1
+                                border.color: probeInfo.ok && probeInfo.scheme !== ""
+                                              ? Theme.accent : Theme.borderStrong
+                                Text {
+                                    id: probeText
+                                    anchors.centerIn: parent
+                                    text: VideoSource.schemeLabel(parent.probeInfo.scheme)
+                                    font.pixelSize: Theme.fontCaption
+                                    font.family: Theme.fontFamilyMono
+                                    color: parent.probeInfo.ok && parent.probeInfo.scheme !== ""
+                                           ? Theme.overlayForeground : Theme.textSecondary
+                                }
+                            }
+                            Text {
+                                readonly property var probeInfo:
+                                    VideoSource.probe(videoUrlInput.text)
+                                visible: videoUrlInput.text !== ""
+                                         && probeInfo.hint !== ""
+                                text: probeInfo.hint
+                                font.pixelSize: Theme.fontLabel
+                                color: probeInfo.ok ? Theme.textSecondary
+                                                    : Theme.warning
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSM
                             Text { text: "传输模式"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                                   Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
                             ThemeComboBox {
                                 id: videoTransportBox
                                 model: ["tcp", "udp", "srt"]
@@ -1767,10 +1423,31 @@ Rectangle {
                                 text: videoStream.statusText
                                 font.pixelSize: Theme.fontBody
                                 color: videoStream.streaming ? Theme.success : Theme.textSecondary
-                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
+                            // 组播实际生效网卡（2026-12-28 状态可见性）：
+                            // C++ 按设备地址自动选网卡后 localaddr 已写进
+                            // sourceUrl——展示出来，让"自动选择"对操作员
+                            // 可见可核对（地面站估算透明化）
+                            Text {
+                                visible: {
+                                    var u = String(videoStream.sourceUrl).toLowerCase()
+                                    return videoStream.streaming
+                                           && u.indexOf("udp://") === 0
+                                           && u.indexOf("localaddr=") >= 0
+                                }
+                                text: {
+                                    var m = String(videoStream.sourceUrl)
+                                            .match(/localaddr=([^&]+)/)
+                                    return m ? "组播经 " + m[1] + " 接收" : ""
+                                }
+                                font.pixelSize: Theme.fontLabel
+                                font.family: Theme.fontFamilyMono
+                                color: Theme.textSecondary
                                 elide: Text.ElideRight
                             }
                             ActionButton {
+                                font.bold: false
                                 text: videoStream.streaming ? "断开" : "连接"
                                 implicitHeight: Math.round(30 * Theme.screenScale)
                                 font.pixelSize: Theme.fontBody
@@ -1807,6 +1484,7 @@ Rectangle {
                                     videoStream.start(url)
                                 }
                             }
+                            Item { Layout.fillWidth: true }
                         }
                         Text {
                             id: videoHint
@@ -1839,7 +1517,7 @@ Rectangle {
                             spacing: Theme.spaceSM
                             Text { text: "控制地址"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                                   Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
                             Text {
                                 // 2026-12-03 合并：控制地址 = 设备地址 + 固定 8765，
                                 // 不再单独编辑（换 IP 只改上方「设备地址」）
@@ -1848,7 +1526,7 @@ Rectangle {
                                 font.pixelSize: Theme.fontBody
                                 font.family: Theme.fontFamilyMono
                                 color: Theme.textSecondary
-                                Layout.fillWidth: true
+                                Layout.preferredWidth: Math.round(200 * Theme.screenScale)
                                 elide: Text.ElideRight
                             }
                             // 状态点：颜色之外的图形通道，与状态文字互为冗余
@@ -1864,724 +1542,16 @@ Rectangle {
                                 color: visionConnected ? Theme.success
                                                        : Theme.textSecondary
                             }
-                        }
-                        Text {
-                            text: "控制地址随「设备地址」自动生成（固定 8765）。视觉降落/返航入槽的"
-                                  + "阶段、用码与入槽结论在主界面「控制 → 飞行状态」显示，任务开关在"
-                                  + "「控制操作」。图传地址另填（SRT/RTSP 各自独立）。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                    }
-
-                    Item { Layout.fillHeight: true }
-                }
-            }
-
-            // ================= 飞行数据回放 =================
-            // tlog 原始报文流回放：按时间戳原样重放，让地面站重走遥测解算
-            // 路径——看到的就是当时飞行时的真实数据（不经过舍入/抽样）。
-            Flickable {
-                id: flightFlickable
-                clip: true
-                contentWidth: width
-                contentHeight: flightCol.implicitHeight
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar { }
-
-                ColumnLayout {
-                    id: flightCol
-                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
-                    spacing: Theme.spaceXL
-
-                    // ---- 内嵌复盘播放器（2026-12-14）----
-                    // 与独立 PlanMapPlayer.exe 共用 SessionPlayer 引擎：
-                    // 视频 + 遥测 + 25 帧同步，地面站设置页内即可完整复盘。
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        visible: sessionPlayer ? sessionPlayer.open : false
-                        spacing: Theme.spaceSM
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Text {
-                                text: "正在回放：" + (sessionPlayer ? sessionPlayer.sessionName : "")
-                                font.pixelSize: Theme.fontEmphasis
-                                font.bold: true
-                                color: Theme.textPrimary
-                                Layout.fillWidth: true
-                                elide: Text.ElideRight
-                            }
-                            ActionButton {
-                                text: "关闭"
-                                implicitHeight: Math.round(28 * Theme.screenScale)
-                                font.pixelSize: Theme.fontBody
-                                Layout.preferredWidth: Math.round(64 * Theme.screenScale)
-                                baseColor: Theme.border
-                                pressedColor: Theme.surfacePressed
-                                onClicked: if (sessionPlayer) sessionPlayer.close()
-                            }
-                        }
-
-                        // 视频画面（无视频时显示占位提示）
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: Math.round(300 * Theme.screenScale)
-                            color: "#0a0e13"
-                            radius: Theme.radiusControl
-                            border.width: 1
-                            border.color: Theme.borderStrong
-
-                            Image {
-                                anchors.fill: parent
-                                anchors.margins: 6
-                                fillMode: Image.PreserveAspectFit
-                                cache: false
-                                source: (sessionPlayer && sessionPlayer.hasVideo
-                                         && sessionPlayer.frameId > 0
-                                         && sessionPlayer.hasFrame)
-                                        ? ("image://session/" + sessionPlayer.frameId) : ""
-                            }
-                            Text {
-                                anchors.centerIn: parent
-                                visible: sessionPlayer && !sessionPlayer.hasVideo
-                                text: "本次飞行没有视频，仅回放数据"
-                                color: Theme.textSecondary
-                                font.pixelSize: Theme.fontBody
-                            }
-                            Text {
-                                anchors.centerIn: parent
-                                visible: sessionPlayer && sessionPlayer.open
-                                         && sessionPlayer.hasVideo
-                                         && sessionPlayer.videoEnded
-                                text: "视频已结束（数据继续回放）"
-                                color: Theme.textSecondary
-                                font.pixelSize: Theme.fontBody
-                            }
-                            // 状态条：打开失败/播放结束等提示（不再藏在页面底部）
-                            Rectangle {
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                height: sessStatus.implicitHeight + 12
-                                color: "#cc000000"
-                                visible: sessionPlayer && sessionPlayer.statusText !== ""
-                                Text {
-                                    id: sessStatus
-                                    anchors.fill: parent
-                                    anchors.margins: 6
-                                    text: sessionPlayer ? sessionPlayer.statusText : ""
-                                    color: "#e8eef6"
-                                    font.pixelSize: Theme.fontCaption
-                                    elide: Text.ElideRight
-                                    verticalAlignment: Text.AlignVCenter
-                                }
-                            }
-                        }
-
-                        // 遥测面板：12 项，index 驱动绑定（属性一变即刷新）
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: Math.round(104 * Theme.screenScale)
-                            color: Theme.surface
-                            radius: Theme.radiusControl
-                            border.width: 1
-                            border.color: Theme.borderStrong
-
-                            GridLayout {
-                                anchors.fill: parent
-                                anchors.margins: Theme.spaceMD
-                                columns: 6
-                                columnSpacing: Theme.spaceSM
-                                rowSpacing: 6
-
-                                Repeater {
-                                    model: 12
-                                    delegate: Column {
-                                        property var veh: sessionPlayer ? sessionPlayer.currentVehicle : null
-                                        Layout.fillWidth: true
-                                        spacing: 0
-                                        Text {
-                                            text: ["飞行模式", "解锁", "滚转", "俯仰", "偏航", "航向",
-                                                   "高度", "地速", "纬度", "经度", "系统号", "帧率"][index]
-                                            font.pixelSize: Theme.fontCaption
-                                            color: Theme.textSecondary
-                                        }
-                                        Text {
-                                            font.pixelSize: Theme.fontBody
-                                            font.bold: true
-                                            color: Theme.textPrimary
-                                            elide: Text.ElideRight
-                                            text: {
-                                                if (index === 11)
-                                                    return Math.round(sessionPlayer.fps) + " fps"
-                                                // 真实状态优先：无数据/超时断档显示“—”，
-                                                // 不把默认 0 值或旧读数伪装成真实遥测
-                                                if (!veh
-                                                        || (sessionPlayer
-                                                            && sessionPlayer.dataStale))
-                                                    return "—"
-                                                switch (index) {
-                                                case 0: return veh.heartbeatValid ? veh.flightMode : "—"
-                                                case 1: return veh.heartbeatValid
-                                                               ? (veh.armed ? "已解锁" : "未解锁") : "—"
-                                                case 2: return veh.attitudeValid
-                                                               ? Number(veh.roll).toFixed(1) + "°" : "—"
-                                                case 3: return veh.attitudeValid
-                                                               ? Number(veh.pitch).toFixed(1) + "°" : "—"
-                                                case 4: return veh.attitudeValid
-                                                               ? Number(veh.yaw).toFixed(1) + "°" : "—"
-                                                case 5: return veh.navigationValid
-                                                               ? Number(veh.heading).toFixed(0) + "°" : "—"
-                                                case 6: return veh.navigationValid
-                                                               ? Number(veh.altitude).toFixed(1) + " m" : "—"
-                                                case 7: return veh.navigationValid
-                                                               ? Number(veh.groundSpeed).toFixed(1) + " m/s" : "—"
-                                                case 8: return veh.positionValid
-                                                               ? Number(veh.lat).toFixed(6) : "—"
-                                                case 9: return veh.positionValid
-                                                               ? Number(veh.lon).toFixed(6) : "—"
-                                                case 10: return String(veh.sysid)
-                                                default: return "—"
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 播放头 + 进度
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-
-                            ActionButton {
-                                text: sessionPlayer && sessionPlayer.playing ? "暂停" : "播放"
-                                implicitHeight: Math.round(30 * Theme.screenScale)
-                                font.pixelSize: Theme.fontBody
-                                Layout.preferredWidth: Math.round(64 * Theme.screenScale)
-                                baseColor: Theme.accentDeep
-                                enabled: Boolean(sessionPlayer && sessionPlayer.open)
-                                onClicked: if (sessionPlayer) sessionPlayer.togglePlayPause()
-                            }
-
-                            Text {
-                                text: fmtMs(sessionPlayer ? sessionPlayer.positionMs : 0)
-                                font.pixelSize: Theme.fontCaption
-                                font.family: Theme.fontFamilyMono
-                                color: Theme.textPrimary
-                            }
-
-                            Slider {
-                                id: sessSlider
-                                Layout.fillWidth: true
-                                from: 0
-                                to: sessionPlayer && sessionPlayer.durationMs > 0
-                                    ? sessionPlayer.durationMs : 1
-                                value: 0
-                                enabled: Boolean(sessionPlayer && sessionPlayer.open)
-                                Connections {
-                                    target: sessionPlayer
-                                    onPositionChanged: {
-                                        if (!sessSlider.pressed && sessionPlayer)
-                                            sessSlider.value = sessionPlayer.positionMs
-                                    }
-                                }
-                                onMoved: if (!pressed && sessionPlayer)
-                                             sessionPlayer.seekMs(value)
-                                onPressedChanged: if (!pressed && sessionPlayer)
-                                                      sessionPlayer.seekMs(value)
-                            }
-
-                            Text {
-                                text: fmtMs(sessionPlayer ? sessionPlayer.durationMs : 0)
-                                font.pixelSize: Theme.fontCaption
-                                font.family: Theme.fontFamilyMono
-                                color: Theme.textSecondary
-                            }
-                        }
-
-                        // 帧率（老师要求的一秒 25 帧）+ 倍速
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-
-                            Text {
-                                text: "帧率"
-                                font.pixelSize: Theme.fontBody
-                                color: Theme.textPrimary
-                            }
-                            Repeater {
-                                model: [15, 25, 30]
-                                delegate: ActionButton {
-                                    text: modelData + " fps"
-                                    implicitHeight: Math.round(28 * Theme.screenScale)
-                                    font.pixelSize: Theme.fontBody
-                                    Layout.preferredWidth: Math.round(64 * Theme.screenScale)
-                                    baseColor: sessionPlayer
-                                               && Math.abs(sessionPlayer.fps - modelData) < 0.5
-                                               ? Theme.accent : Theme.border
-                                    pressedColor: sessionPlayer
-                                                  && Math.abs(sessionPlayer.fps - modelData) < 0.5
-                                                  ? Theme.accentBright : Theme.surfacePressed
-                                    onClicked: if (sessionPlayer) sessionPlayer.fps = modelData
-                                }
-                            }
-                            Item { Layout.preferredWidth: Theme.spaceMD }
-                            Text {
-                                text: "倍速"
-                                font.pixelSize: Theme.fontBody
-                                color: Theme.textPrimary
-                            }
-                            Repeater {
-                                model: [0.5, 1.0, 2.0, 4.0]
-                                delegate: ActionButton {
-                                    text: modelData + "x"
-                                    implicitHeight: Math.round(28 * Theme.screenScale)
-                                    font.pixelSize: Theme.fontBody
-                                    Layout.preferredWidth: Math.round(56 * Theme.screenScale)
-                                    baseColor: sessionPlayer
-                                               && Math.abs(sessionPlayer.speed - modelData) < 0.01
-                                               ? Theme.accent : Theme.border
-                                    pressedColor: sessionPlayer
-                                                  && Math.abs(sessionPlayer.speed - modelData) < 0.01
-                                                  ? Theme.accentBright : Theme.surfacePressed
-                                    onClicked: if (sessionPlayer) sessionPlayer.speed = modelData
-                                }
-                            }
                             Item { Layout.fillWidth: true }
                         }
-                    }
-
-
-                    // ---- 记录存储 ----
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.spaceSM
-
                         Text {
-                            text: "飞行数据存储"
-                            font.pixelSize: Theme.fontHeading; font.bold: true
-                            color: Theme.textPrimary
-                        }
-                        TextEdit {
-                            text: "目录：" + (flightsRootText !== ""
-                                               ? flightsRootText : "—")
-                            readOnly: true
-                            selectByMouse: true
-                            font.pixelSize: Theme.fontLabel
-                            font.family: Theme.fontFamilyMono
-                            color: Theme.textSecondary
-                            wrapMode: TextEdit.WrapAnywhere
-                            Layout.fillWidth: true
-                        }
-                        Text {
-                            text: "共 " + flightModel.count + " 段 · 预算 "
-                                  + (flightRecorder ? flightRecorder.budgetMb : 1024)
-                                  + " MB（每次起录前自动清理最旧记录）"
-                            font.pixelSize: Theme.fontBody
-                            color: Theme.textSecondary
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            ActionButton {
-                                text: "打开目录"
-                                implicitHeight: Math.round(30 * Theme.screenScale)
-                                font.pixelSize: Theme.fontBody
-                                Layout.preferredWidth: Math.round(96 * Theme.screenScale)
-                                baseColor: Theme.border
-                                pressedColor: Theme.surfacePressed
-                                enabled: flightsRootText !== ""
-                                onClicked: if (flightsRootText !== "")
-                                    Qt.openUrlExternally(
-                                        encodeURI("file:///" + flightsRootText))
-                            }
-                            ActionButton {
-                                text: flightRecorder && flightRecorder.paused
-                                      ? "继续录制" : "暂停录制"
-                                implicitHeight: Math.round(30 * Theme.screenScale)
-                                font.pixelSize: Theme.fontBody
-                                Layout.preferredWidth: Math.round(96 * Theme.screenScale)
-                                baseColor: flightRecorder && flightRecorder.paused
-                                           ? Theme.accentDeep : Theme.border
-                                pressedColor: flightRecorder && flightRecorder.paused
-                                              ? Theme.accentDeepPressed : Theme.surfacePressed
-                                enabled: Boolean(flightRecorder
-                                                 && flightRecorder.recording)
-                                onClicked: if (flightRecorder) flightRecorder.togglePause()
-                            }
-                            ActionButton {
-                                text: "按预算清理"
-                                implicitHeight: Math.round(30 * Theme.screenScale)
-                                font.pixelSize: Theme.fontBody
-                                Layout.preferredWidth: Math.round(110 * Theme.screenScale)
-                                baseColor: Theme.cautionDeep
-                                pressedColor: Theme.cautionDeepPressed
-                                enabled: Boolean(flightRecorder)
-                                onClicked: {
-                                    if (!flightRecorder) return
-                                    var n = flightRecorder.pruneFlights(
-                                        flightRecorder.budgetMb * 1024 * 1024)
-                                    flightCleanupNotice = n > 0
-                                        ? "已清理 " + n + " 个旧记录"
-                                        : "未超出预算，无需清理"
-                                    refreshFlights()
-                                }
-                            }
-                            Text {
-                                visible: flightCleanupNotice !== ""
-                                text: flightCleanupNotice
-                                font.pixelSize: Theme.fontBody
-                                color: Theme.textSecondary
-                                Layout.fillWidth: true
-                                elide: Text.ElideRight
-                            }
-                        }
-                    }
-
-                    // ---- 记录文件列表 ----
-                    ColumnLayout {
-                        id: flightListSection
-                        Layout.fillWidth: true
-                        spacing: Theme.spaceSM
-
-                        Text {
-                            text: "飞行记录"
-                            font.pixelSize: Theme.fontHeading; font.bold: true
-                            color: Theme.textPrimary
-                            Layout.fillWidth: true
-                        }
-                        Text {
-                            text: "连接飞控即自动记录（标准 tlog），断链后 5 秒自动封口。"
-                                  + "回放按原始报文与时间戳重走遥测解算，"
-                                  + "导出后可用 Mission Planner / QGC 交叉验证。"
+                            text: "控制地址随设备地址自动变化；任务开关在主界面控制栏。"
                             font.pixelSize: Theme.fontLabel
                             color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
-                        Text {
-                            visible: flightSyncNotice !== ""
-                            text: flightSyncNotice
-                            font.pixelSize: Theme.fontBody
-                            color: Theme.textSecondary
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Text {
-                            visible: flightModel.count === 0
-                            text: "暂无飞行记录 —— 连接飞控后自动开始记录"
-                            font.pixelSize: Theme.fontBody
-                            color: Theme.textSecondary
-                            Layout.fillWidth: true
-                        }
-
-                        Repeater {
-                            model: flightModel
-                            delegate: RowLayout {
-                                Layout.fillWidth: true
-                                spacing: Theme.spaceSM
-
-                                ColumnLayout {
-                                    spacing: 0
-                                    Layout.fillWidth: true
-                                    Text {
-                                        text: model.name
-                                        font.pixelSize: Theme.fontBody
-                                        font.family: Theme.fontFamilyMono
-                                        color: Theme.textPrimary
-                                        elide: Text.ElideMiddle
-                                        Layout.fillWidth: true
-                                    }
-                                    Text {
-                                        text: model.sizeText + " · " + model.modifiedText
-                                              + (model.recording
-                                                 ? " · 录制中"
-                                                 : (model.hasVideo ? " · 含视频" : " · 仅数据"))
-                                        font.pixelSize: Theme.fontCaption
-                                        color: model.recording ? Theme.warning
-                                                               : Theme.textSecondary
-                                    }
-                                }
-                                ActionButton {
-                                    text: "播放器"
-                                    implicitHeight: Math.round(28 * Theme.screenScale)
-                                    font.pixelSize: Theme.fontBody
-                                    Layout.preferredWidth: Math.round(72 * Theme.screenScale)
-                                    baseColor: Theme.accentDeep
-                                    pressedColor: Theme.accentDeepPressed
-                                    enabled: Boolean(flightRecorder) && !model.recording
-                                    onClicked: {
-                                        if (!flightRecorder) return
-                                        // 2026-12-14：数据+视频的完整回放交给独立
-                                        // 播放器（同一会话、25 帧同步），地面站不再
-                                        // 内嵌一套重复的播放界面。
-                                        if (flightRecorder.openInPlayer(model.name))
-                                            showFlightNotice("已在独立播放器中打开：" + model.name)
-                                        else
-                                            showFlightNotice("无法打开：未找到 PlanMapPlayer.exe 或该记录不可用")
-                                    }
-                                }
-                                ActionButton {
-                                    text: "回放"
-                                    implicitHeight: Math.round(28 * Theme.screenScale)
-                                    font.pixelSize: Theme.fontBody
-                                    Layout.preferredWidth: Math.round(64 * Theme.screenScale)
-                                    baseColor: Theme.border
-                                    pressedColor: Theme.surfacePressed
-                                    enabled: Boolean(sessionPlayer) && !model.recording
-                                    onClicked: {
-                                        // 2026-12-14：地面站内直接用内嵌播放器打开
-                                        // （视频 + 遥测 + 25 帧），与独立程序一致。
-                                        if (!sessionPlayer) return
-                                        if (sessionPlayer.openSession(model.name)) {
-                                            flightSyncNotice = ""
-                                            // 内嵌播放器在列表上方：自动滚回顶部，
-                                            // 避免点击后看不到播放器误以为无反应
-                                            flightFlickable.contentY = 0
-                                        } else {
-                                            showFlightNotice("回放失败："
-                                                    + (sessionPlayer.statusText !== ""
-                                                       ? sessionPlayer.statusText
-                                                       : model.name))
-                                        }
-                                    }
-                                }
-                                ActionButton {
-                                    text: "导出"
-                                    implicitHeight: Math.round(28 * Theme.screenScale)
-                                    font.pixelSize: Theme.fontBody
-                                    Layout.preferredWidth: Math.round(64 * Theme.screenScale)
-                                    baseColor: Theme.border
-                                    pressedColor: Theme.surfacePressed
-                                    enabled: !model.recording
-                                    onClicked: {
-                                        if (!flightRecorder) return
-                                        var dst = flightRecorder.exportFlight(model.name)
-                                        flightCleanupNotice = dst !== ""
-                                            ? "已导出：" + dst : "导出失败"
-                                        refreshFlights()
-                                    }
-                                }
-                                ActionButton {
-                                    text: "删除"
-                                    implicitHeight: Math.round(28 * Theme.screenScale)
-                                    font.pixelSize: Theme.fontBody
-                                    Layout.preferredWidth: Math.round(64 * Theme.screenScale)
-                                    baseColor: Theme.dangerDeep
-                                    pressedColor: Theme.dangerDeepPressed
-                                    enabled: !model.recording
-                                    onClicked: {
-                                        if (!flightRecorder) return
-                                        if (flightRecorder.removeFlight(model.name)) {
-                                            // 正在回放该会话：关闭内嵌播放器（实际回放走
-                                            // sessionPlayer，原先只查 replayEngine 会漏）
-                                            if (sessionPlayer && sessionPlayer.open
-                                                    && sessionPlayer.sessionName === model.name)
-                                                sessionPlayer.close()
-                                            if (replayEngine
-                                                    && replayEngine.open
-                                                    && replayEngine.fileName === model.name)
-                                                replayEngine.close()
-                                            flightSyncNotice = ""
-                                            refreshFlights()
-                                        } else {
-                                            showFlightNotice("删除失败：该记录可能正在录制或文件被占用")
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
-
-                    // ---- 录像存储（2026-12-15 恢复）----
-                    // f8f7264 引入飞行数据回放时整体删除了「视频回放」分类，
-                    // 连带丢失录像文件管理（目录/预算/清理/删除/撤销）——
-                    // 回放已交 SessionPlayer，这里只保留文件与容量运维。
-                    ColumnLayout {
-                        id: recordingSection
-                        Layout.fillWidth: true
-                        spacing: Theme.spaceSM
-
-                        Text {
-                            text: "录像存储"
-                            font.pixelSize: Theme.fontHeading; font.bold: true
-                            color: Theme.textPrimary
-                            Layout.fillWidth: true
-                        }
-                        Text {
-                            Layout.fillWidth: true
-                            text: "目录：" + (recordingsRootText !== ""
-                                             ? recordingsRootText : "—")
-                                  + " · 已用 " + recordingsTotalMb.toFixed(1) + " MB"
-                            font.pixelSize: Theme.fontLabel
-                            color: Theme.textSecondary
-                            elide: Text.ElideMiddle
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            Text {
-                                text: "容量预算"
-                                font.pixelSize: Theme.fontBody
-                                color: Theme.textPrimary
-                                Layout.preferredWidth: Math.round(90 * Theme.screenScale)
-                            }
-                            ThemeField {
-                                Layout.preferredWidth: Math.round(100 * Theme.screenScale)
-                                validator: IntValidator { bottom: 256; top: 8192 }
-                                font.family: Theme.fontFamilyMono
-                                horizontalAlignment: TextInput.AlignHCenter
-                                text: store ? store.videoRecordBudgetMb : 2048
-                                onEditingFinished: {
-                                    if (!store) return
-                                    var v = parseInt(text, 10)
-                                    if (!(v >= 256 && v <= 8192)) {
-                                        text = store.videoRecordBudgetMb
-                                        return
-                                    }
-                                    store.videoRecordBudgetMb = v
-                                }
-                            }
-                            Text {
-                                text: "MB（256~8192）：每次起录前自动清理最旧录像"
-                                font.pixelSize: Theme.fontBody
-                                color: Theme.textSecondary
-                                Layout.fillWidth: true
-                                elide: Text.ElideRight
-                            }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceSM
-                            ActionButton {
-                                text: "打开目录"
-                                implicitHeight: Math.round(30 * Theme.screenScale)
-                                font.pixelSize: Theme.fontBody
-                                Layout.preferredWidth: Math.round(96 * Theme.screenScale)
-                                baseColor: Theme.border
-                                pressedColor: Theme.surfacePressed
-                                enabled: recordingsRootText !== ""
-                                onClicked: if (recordingsRootText !== "")
-                                    Qt.openUrlExternally(
-                                        encodeURI("file:///" + recordingsRootText))
-                            }
-                            ActionButton {
-                                text: "按预算清理旧录像"
-                                implicitHeight: Math.round(30 * Theme.screenScale)
-                                font.pixelSize: Theme.fontBody
-                                Layout.preferredWidth: Math.round(140 * Theme.screenScale)
-                                baseColor: Theme.cautionDeep
-                                pressedColor: Theme.cautionDeepPressed
-                                enabled: Boolean(recorder)
-                                onClicked: {
-                                    if (!recorder || !store) return
-                                    var n = recorder.pruneRecordings(
-                                        store.videoRecordBudgetMb * 1024 * 1024)
-                                    recordCleanupNotice = n > 0
-                                        ? "已清理 " + n + " 个旧录像"
-                                        : "未超出预算，无需清理"
-                                    refreshRecordings()
-                                }
-                            }
-                            Text {
-                                visible: recordCleanupNotice !== ""
-                                text: recordCleanupNotice
-                                font.pixelSize: Theme.fontBody
-                                color: Theme.textSecondary
-                                Layout.fillWidth: true
-                                elide: Text.ElideRight
-                            }
-                        }
-
-                        // UX-ER-07：删除撤销（回收站保留 7 天，惰性清理）
-                        RowLayout {
-                            Layout.fillWidth: true
-                            visible: lastDeletedRecording !== ""
-                            spacing: Theme.spaceSM
-                            Text {
-                                text: "已删除 " + lastDeletedRecording
-                                font.pixelSize: Theme.fontBody
-                                color: Theme.textSecondary
-                                Layout.fillWidth: true
-                                elide: Text.ElideMiddle
-                            }
-                            ActionButton {
-                                text: "撤销删除"
-                                implicitHeight: Math.round(28 * Theme.screenScale)
-                                font.pixelSize: Theme.fontBody
-                                Layout.preferredWidth: Math.round(88 * Theme.screenScale)
-                                baseColor: Theme.border
-                                pressedColor: Theme.surfacePressed
-                                enabled: Boolean(recorder)
-                                onClicked: {
-                                    if (!recorder) return
-                                    if (recorder.restoreRecording(lastDeletedRecording)) {
-                                        lastDeletedRecording = ""
-                                        refreshRecordings()
-                                    }
-                                }
-                            }
-                        }
-
-                        Text {
-                            visible: recordingModel.count === 0
-                            text: "暂无录像 —— 连接图传后点视频区右上「录制」开始"
-                            font.pixelSize: Theme.fontBody
-                            color: Theme.textSecondary
-                            Layout.fillWidth: true
-                        }
-
-                        Repeater {
-                            model: recordingModel
-                            delegate: RowLayout {
-                                Layout.fillWidth: true
-                                spacing: Theme.spaceSM
-                                ColumnLayout {
-                                    spacing: 0
-                                    Layout.fillWidth: true
-                                    Text {
-                                        text: model.name
-                                        font.pixelSize: Theme.fontBody
-                                        font.family: Theme.fontFamilyMono
-                                        color: Theme.textPrimary
-                                        elide: Text.ElideMiddle
-                                        Layout.fillWidth: true
-                                    }
-                                    Text {
-                                        text: model.sizeText + " · " + model.modifiedText
-                                        font.pixelSize: Theme.fontCaption
-                                        color: Theme.textSecondary
-                                    }
-                                }
-                                ActionButton {
-                                    text: "删除"
-                                    implicitHeight: Math.round(28 * Theme.screenScale)
-                                    font.pixelSize: Theme.fontBody
-                                    Layout.preferredWidth: Math.round(64 * Theme.screenScale)
-                                    baseColor: Theme.dangerDeep
-                                    pressedColor: Theme.dangerDeepPressed
-                                    enabled: Boolean(recorder)
-                                    onClicked: {
-                                        if (!recorder) return
-                                        if (recorder.removeRecording(model.name)) {
-                                            lastDeletedRecording = model.name
-                                            refreshRecordings()
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Item { Layout.fillHeight: true }
                 }
             }
 
@@ -2595,7 +1565,7 @@ Rectangle {
 
                 ColumnLayout {
                     id: linkCol
-                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
+                    width: parent.width
                     spacing: Theme.spaceXL
 
                     ColumnLayout {
@@ -2736,7 +1706,8 @@ Rectangle {
                                         }
                                         Item { Layout.fillWidth: true }
                                         Text {
-                                            text: linkStateText(modelData.state)
+                                            text: linkStateText(modelData.state,
+                                                                modelData.transport)
                                             font.pixelSize: Theme.fontBody
                                             color: modelData.state === 2 ? Theme.success
                                                  : modelData.state === 3 ? Theme.danger
@@ -2744,6 +1715,7 @@ Rectangle {
                                         }
                                         // 断开：主链路不显示
                                         ActionButton {
+                                            font.bold: false
                                             visible: !modelData.primary
                                             text: "断开"
                                             implicitHeight: Math.round(26 * Theme.screenScale)
@@ -2764,11 +1736,31 @@ Rectangle {
                                         color: Theme.textSecondary
                                     }
                                     Text {
-                                        text: "收包 " + Number(modelData.packetsReceived)
-                                              + " · 丢包 " + Number(modelData.packetsDropped)
+                                        // UDP 监听端口：MAVLINK_PORT 覆盖值
+                                        // 会反映在 id（udp:<端口>）里——只读
+                                        // 展示，让"地面站收哪个口"可核对
+                                        visible: modelData.transport === "udp"
+                                        text: "监听 0.0.0.0:"
+                                              + String(modelData.id).slice(
+                                                    String(modelData.id).indexOf(":") + 1)
                                         font.pixelSize: Theme.fontLabel
                                         font.family: Theme.fontFamilyMono
                                         color: Theme.textSecondary
+                                    }
+                                    Text {
+                                        text: "收包 " + Number(modelData.packetsReceived)
+                                              + " · 丢包 " + Number(modelData.packetsDropped)
+                                              + (Number(modelData.packetsRejected) > 0
+                                                 ? " · 拒收 " + Number(modelData.packetsRejected)
+                                                 : "")
+                                        // 拒收 > 0：白名单/锁定把外来包挡掉——
+                                        // 诊断伪造心跳与配置失配的关键读数，
+                                        // 用 warning 色提醒（数字本身也承载信息，
+                                        // 不只靠颜色）
+                                        color: Number(modelData.packetsRejected) > 0
+                                               ? Theme.warning : Theme.textSecondary
+                                        font.pixelSize: Theme.fontLabel
+                                        font.family: Theme.fontFamilyMono
                                     }
                                 }
                             }
@@ -2803,14 +1795,16 @@ Rectangle {
 
                             Text { text: "来源白名单"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                                   Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
                             ThemeField {
                                 id: whitelistInput
                                 Layout.fillWidth: true
+                                Layout.maximumWidth: Math.round(420 * Theme.screenScale)
                                 placeholderText: "如 192.168.1.20，逗号分隔，留空不限制"
                                 font.family: Theme.fontFamilyMono
                             }
                             ActionButton {
+                                font.bold: false
                                 text: "应用"
                                 implicitHeight: Math.round(30 * Theme.screenScale)
                                 font.pixelSize: Theme.fontBody
@@ -2854,7 +1848,7 @@ Rectangle {
 
                             Text { text: "串口端口"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                                   Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
                             ThemeComboBox {
                                 id: serialNameBox
                                 model: linkSection.serialPortList.map(function(p) {
@@ -2883,7 +1877,7 @@ Rectangle {
                             // 行业惯例：列对齐扫视）
                             Text { text: "波特率"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                                   Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
                             ThemeComboBox {
                                 id: baudBox
                                 model: linkSection.baudRates.map(function(b) {
@@ -2897,6 +1891,7 @@ Rectangle {
                                 Layout.preferredWidth: Math.round(110 * Theme.screenScale)
                             }
                             ActionButton {
+                                font.bold: false
                                 text: "连接"
                                 implicitHeight: Math.round(30 * Theme.screenScale)
                                 font.pixelSize: Theme.fontBody
@@ -2957,14 +1952,13 @@ Rectangle {
                             Layout.fillWidth: true
                         }
                         Text {
-                            text: "UDP：飞控/数传把心跳发往本机端口即建立链路（常规端口 14550），主链路常驻。串口：数传电台/机载电脑直连，固定 8N1 无流控，与 UDP 并存。来源白名单：限定哪些主机有资格与本站建立 UDP 链路（多来源/中继场景填多个，逗号分隔），留空不限制；环境变量 MAVLINK_PEER 的单源锁定优先于白名单。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            text: "串口与 UDP 可同时连接；白名单留空则不限制来源。"
+                            font.pixelSize: Theme.fontLabel
+                            color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
                     }
-
-                    Item { Layout.fillHeight: true }
                 }
             }
 
@@ -2978,7 +1972,7 @@ Rectangle {
 
                 ColumnLayout {
                     id: sensorCol
-                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
+                    width: parent.width
                     spacing: Theme.spaceXL
 
                     ColumnLayout {
@@ -3046,6 +2040,7 @@ Rectangle {
                             spacing: Theme.spaceSM
 
                             ActionButton {
+                                font.bold: false
                                 text: compassCal.calibrating ? "校准中…" : "开始校准"
                                 implicitHeight: Math.round(30 * Theme.screenScale)
                                 font.pixelSize: Theme.fontBody
@@ -3059,6 +2054,7 @@ Rectangle {
                                 onClicked: compassCal.startCalibration()
                             }
                             ActionButton {
+                                font.bold: false
                                 text: "接受结果"
                                 implicitHeight: Math.round(30 * Theme.screenScale)
                                 font.pixelSize: Theme.fontBody
@@ -3068,6 +2064,7 @@ Rectangle {
                                 onClicked: compassCal.acceptCalibration()
                             }
                             ActionButton {
+                                font.bold: false
                                 text: "取消校准"
                                 implicitHeight: Math.round(30 * Theme.screenScale)
                                 font.pixelSize: Theme.fontBody
@@ -3084,8 +2081,9 @@ Rectangle {
                         }
 
                         Text {
-                            text: "校准期间请按提示旋转飞机各轴；校准成功后会显示质量系数（越小越好，通常 < 0.5）。校准结果需点击「接受结果」写入飞控，否则重启后丢失。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            text: "按提示旋转飞机完成校准；需点「接受结果」才会写入飞控。"
+                            font.pixelSize: Theme.fontLabel
+                            color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
@@ -3145,20 +2143,15 @@ Rectangle {
                         }
 
                         Text {
-                            text: "显示飞控通过 MAVLink SYS_STATUS 上报的传感器安装/启用/健康状态：「故障」表示飞控自检未通过，「未安装」表示飞控未配置该传感器，「未启用」表示已安装但被当前固件配置停用。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            text: "状态来自飞控自检；「未安装」「未启用」不等于故障。"
+                            font.pixelSize: Theme.fontLabel
+                            color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
                     }
-
-                    Item { Layout.fillHeight: true }
                 }
             }
-
-            // ================= 机群 =================
-            // 机群分类整节已随恒单机化删除（2026-11-12）：呼号表/轮询间隔/
-            // 面板字段开关随多机 UI 退役；低电告警阈值迁入「通用」分类。
 
             // ================= 飞控参数 =================
             // ParamPanel 自管滚动（内部 ListView）+ 填满内容区；
@@ -3181,7 +2174,7 @@ Rectangle {
 
                 ColumnLayout {
                     id: fcInfoCol
-                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
+                    width: parent.width
                     spacing: Theme.spaceXL
 
                     Text {
@@ -3206,7 +2199,7 @@ Rectangle {
                             spacing: Theme.spaceSM
                             Text { text: "固件版本"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                                   Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
                             Text {
                                 // AUTOPILOT_VERSION（注册沿主动索取）：版本 + git hash
                                 text: currentVehicle && currentVehicle.firmwareValid
@@ -3226,7 +2219,7 @@ Rectangle {
                             spacing: Theme.spaceSM
                             Text { text: "硬件板卡"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                                   Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
                             Text {
                                 text: currentVehicle && currentVehicle.firmwareValid
                                       ? currentVehicle.boardVersion : "—"
@@ -3251,7 +2244,7 @@ Rectangle {
                             spacing: Theme.spaceSM
                             Text { text: "EKF3 融合状态"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                                   Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
                             Text {
                                 // 核心健康位（姿态/速度/位置估计，bit0-6）任一缺失
                                 // 即"未收敛"——错误状态不能伪装（PRODUCT.md 红线）
@@ -3278,7 +2271,7 @@ Rectangle {
                             spacing: Theme.spaceSM
                             Text { text: "系统运行计时"; font.pixelSize: Theme.fontBody
                                    color: Theme.textPrimary
-                                   Layout.preferredWidth: Math.round(90 * Theme.screenScale) }
+                                   Layout.preferredWidth: Math.round(112 * Theme.screenScale) }
                             Text {
                                 text: currentVehicle && currentVehicle.flightTimeValid
                                       ? TimeFmt.hms(currentVehicle.flightTimeSeconds) : "—"
@@ -3289,8 +2282,9 @@ Rectangle {
                             }
                         }
                         Text {
-                            text: "运行计时无飞控起飞基准时，由地面站从解锁沿开始计时。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            text: "无起飞基准时从解锁时刻开始计时。"
+                            font.pixelSize: Theme.fontLabel
+                            color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
@@ -3304,9 +2298,9 @@ Rectangle {
                         Text { text: "EKF 状态矩阵"; font.pixelSize: Theme.fontHeading; font.bold: true
                                color: Theme.textPrimary }
                         Text {
-                            text: "EKF_STATUS_FLAGS 逐位展开：绿=该估计器健康，红=异常，灰=无数据"
-                                  + "（bit7 CONST_POS_MODE 是模式指示，非健康位，不列入）。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            text: "绿：正常，红：异常，灰：无数据"
+                            font.pixelSize: Theme.fontLabel
+                            color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
@@ -3318,8 +2312,721 @@ Rectangle {
                             cells: root.ekfCells
                         }
                     }
+                }
+            }
 
-                    Item { Layout.fillHeight: true }
+            // ================= 飞行数据回放 =================
+            // tlog 原始报文流回放：按时间戳原样重放，让地面站重走遥测解算
+            // 路径——看到的就是当时飞行时的真实数据（不经过舍入/抽样）。
+            Flickable {
+                id: flightFlickable
+                clip: true
+                contentWidth: width
+                contentHeight: flightCol.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { }
+
+                ColumnLayout {
+                    id: flightCol
+                    width: parent.width
+                    spacing: Theme.spaceXL
+
+                    // ---- 内嵌复盘播放器（2026-12-14）----
+                    // 与独立 PlanMapPlayer.exe 共用 SessionPlayer 引擎：
+                    // 视频 + 遥测 + 25 帧同步，地面站设置页内即可完整复盘。
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: sessionPlayer ? sessionPlayer.open : false
+                        spacing: Theme.spaceSM
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                text: "正在回放：" + (sessionPlayer ? sessionPlayer.sessionName : "")
+                                font.pixelSize: Theme.fontEmphasis
+                                font.bold: true
+                                color: Theme.textPrimary
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
+                            ActionButton {
+                                font.bold: false
+                                text: "关闭"
+                                implicitHeight: Math.round(28 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(64 * Theme.screenScale)
+                                baseColor: Theme.surfaceRaised
+                                pressedColor: Theme.surfacePressed
+                                onClicked: if (sessionPlayer) sessionPlayer.close()
+                            }
+                        }
+
+                        // 视频画面（无视频时显示占位提示）
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.round(300 * Theme.screenScale)
+                            color: "#0a0e13"
+                            radius: Theme.radiusControl
+                            border.width: 1
+                            border.color: Theme.borderStrong
+
+                            Image {
+                                anchors.fill: parent
+                                anchors.margins: 6
+                                fillMode: Image.PreserveAspectFit
+                                cache: false
+                                source: (sessionPlayer && sessionPlayer.hasVideo
+                                         && sessionPlayer.frameId > 0
+                                         && sessionPlayer.hasFrame)
+                                        ? ("image://session/" + sessionPlayer.frameId) : ""
+                            }
+                            Text {
+                                anchors.centerIn: parent
+                                visible: sessionPlayer && !sessionPlayer.hasVideo
+                                text: "本次飞行没有视频，仅回放数据"
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontBody
+                            }
+                            Text {
+                                anchors.centerIn: parent
+                                visible: sessionPlayer && sessionPlayer.open
+                                         && sessionPlayer.hasVideo
+                                         && sessionPlayer.videoEnded
+                                text: "视频已结束（数据继续回放）"
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontBody
+                            }
+                            // 状态条：打开失败/播放结束等提示（不再藏在页面底部）
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                height: sessStatus.implicitHeight + 12
+                                color: "#cc000000"
+                                visible: sessionPlayer && sessionPlayer.statusText !== ""
+                                Text {
+                                    id: sessStatus
+                                    anchors.fill: parent
+                                    anchors.margins: 6
+                                    text: sessionPlayer ? sessionPlayer.statusText : ""
+                                    color: "#e8eef6"
+                                    font.pixelSize: Theme.fontCaption
+                                    elide: Text.ElideRight
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+                        }
+
+                        // 遥测面板：12 项，index 驱动绑定（属性一变即刷新）
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.round(104 * Theme.screenScale)
+                            color: Theme.surface
+                            radius: Theme.radiusControl
+                            border.width: 1
+                            border.color: Theme.borderStrong
+
+                            GridLayout {
+                                anchors.fill: parent
+                                anchors.margins: Theme.spaceMD
+                                columns: 6
+                                columnSpacing: Theme.spaceSM
+                                rowSpacing: 6
+
+                                Repeater {
+                                    model: 12
+                                    delegate: Column {
+                                        property var veh: sessionPlayer ? sessionPlayer.currentVehicle : null
+                                        Layout.fillWidth: true
+                                        spacing: 0
+                                        Text {
+                                            text: ["飞行模式", "解锁", "滚转", "俯仰", "偏航", "航向",
+                                                   "高度", "地速", "纬度", "经度", "系统号", "帧率"][index]
+                                            font.pixelSize: Theme.fontCaption
+                                            color: Theme.textSecondary
+                                        }
+                                        Text {
+                                            font.pixelSize: Theme.fontBody
+                                            font.bold: true
+                                            color: Theme.textPrimary
+                                            elide: Text.ElideRight
+                                            text: {
+                                                if (index === 11)
+                                                    return Math.round(sessionPlayer.fps) + " fps"
+                                                // 真实状态优先：无数据/超时断档显示“—”，
+                                                // 不把默认 0 值或旧读数伪装成真实遥测
+                                                if (!veh
+                                                        || (sessionPlayer
+                                                            && sessionPlayer.dataStale))
+                                                    return "—"
+                                                switch (index) {
+                                                case 0: return veh.heartbeatValid ? veh.flightMode : "—"
+                                                case 1: return veh.heartbeatValid
+                                                               ? (veh.armed ? "已解锁" : "未解锁") : "—"
+                                                case 2: return veh.attitudeValid
+                                                               ? Number(veh.roll).toFixed(1) + "°" : "—"
+                                                case 3: return veh.attitudeValid
+                                                               ? Number(veh.pitch).toFixed(1) + "°" : "—"
+                                                case 4: return veh.attitudeValid
+                                                               ? Number(veh.yaw).toFixed(1) + "°" : "—"
+                                                case 5: return veh.navigationValid
+                                                               ? Number(veh.heading).toFixed(0) + "°" : "—"
+                                                case 6: return veh.navigationValid
+                                                               ? Number(veh.altitude).toFixed(1) + " m" : "—"
+                                                case 7: return veh.navigationValid
+                                                               ? Number(veh.groundSpeed).toFixed(1) + " m/s" : "—"
+                                                case 8: return veh.positionValid
+                                                               ? Number(veh.lat).toFixed(6) : "—"
+                                                case 9: return veh.positionValid
+                                                               ? Number(veh.lon).toFixed(6) : "—"
+                                                case 10: return String(veh.sysid)
+                                                default: return "—"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 播放头 + 进度
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+
+                            ActionButton {
+                                font.bold: false
+                                text: sessionPlayer && sessionPlayer.playing ? "暂停" : "播放"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(64 * Theme.screenScale)
+                                baseColor: Theme.accentDeep
+                                enabled: Boolean(sessionPlayer && sessionPlayer.open)
+                                onClicked: if (sessionPlayer) sessionPlayer.togglePlayPause()
+                            }
+
+                            Text {
+                                text: fmtMs(sessionPlayer ? sessionPlayer.positionMs : 0)
+                                font.pixelSize: Theme.fontCaption
+                                font.family: Theme.fontFamilyMono
+                                color: Theme.textPrimary
+                            }
+
+                            Slider {
+                                id: sessSlider
+                                Layout.fillWidth: true
+                                from: 0
+                                to: sessionPlayer && sessionPlayer.durationMs > 0
+                                    ? sessionPlayer.durationMs : 1
+                                value: 0
+                                enabled: Boolean(sessionPlayer && sessionPlayer.open)
+                                Connections {
+                                    target: sessionPlayer
+                                    onPositionChanged: {
+                                        if (!sessSlider.pressed && sessionPlayer)
+                                            sessSlider.value = sessionPlayer.positionMs
+                                    }
+                                }
+                                onMoved: if (!pressed && sessionPlayer)
+                                             sessionPlayer.seekMs(value)
+                                onPressedChanged: if (!pressed && sessionPlayer)
+                                                      sessionPlayer.seekMs(value)
+                            }
+
+                            Text {
+                                text: fmtMs(sessionPlayer ? sessionPlayer.durationMs : 0)
+                                font.pixelSize: Theme.fontCaption
+                                font.family: Theme.fontFamilyMono
+                                color: Theme.textSecondary
+                            }
+                        }
+
+                        // 帧率（老师要求的一秒 25 帧）+ 倍速
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+
+                            Text {
+                                text: "帧率"
+                                font.pixelSize: Theme.fontBody
+                                color: Theme.textPrimary
+                            }
+                            Repeater {
+                                model: [15, 25, 30]
+                                delegate: ActionButton {
+                                    text: modelData + " fps"
+                                    implicitHeight: Math.round(28 * Theme.screenScale)
+                                    font.pixelSize: Theme.fontBody
+                                    Layout.preferredWidth: Math.round(64 * Theme.screenScale)
+                                    baseColor: sessionPlayer
+                                               && Math.abs(sessionPlayer.fps - modelData) < 0.5
+                                               ? Theme.accent : Theme.border
+                                    pressedColor: sessionPlayer
+                                                  && Math.abs(sessionPlayer.fps - modelData) < 0.5
+                                                  ? Theme.accentBright : Theme.surfacePressed
+                                    onClicked: if (sessionPlayer) sessionPlayer.fps = modelData
+                                }
+                            }
+                            Item { Layout.preferredWidth: Theme.spaceMD }
+                            Text {
+                                text: "倍速"
+                                font.pixelSize: Theme.fontBody
+                                color: Theme.textPrimary
+                            }
+                            Repeater {
+                                model: [0.5, 1.0, 2.0, 4.0]
+                                delegate: ActionButton {
+                                    text: modelData + "x"
+                                    implicitHeight: Math.round(28 * Theme.screenScale)
+                                    font.pixelSize: Theme.fontBody
+                                    Layout.preferredWidth: Math.round(56 * Theme.screenScale)
+                                    baseColor: sessionPlayer
+                                               && Math.abs(sessionPlayer.speed - modelData) < 0.01
+                                               ? Theme.accent : Theme.border
+                                    pressedColor: sessionPlayer
+                                                  && Math.abs(sessionPlayer.speed - modelData) < 0.01
+                                                  ? Theme.accentBright : Theme.surfacePressed
+                                    onClicked: if (sessionPlayer) sessionPlayer.speed = modelData
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                    }
+
+
+                    // ---- 记录存储 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text {
+                            text: "飞行数据存储"
+                            font.pixelSize: Theme.fontHeading; font.bold: true
+                            color: Theme.textPrimary
+                        }
+                        TextEdit {
+                            text: "目录：" + (flightsRootText !== ""
+                                               ? flightsRootText : "—")
+                            readOnly: true
+                            selectByMouse: true
+                            font.pixelSize: Theme.fontLabel
+                            font.family: Theme.fontFamilyMono
+                            color: Theme.textSecondary
+                            wrapMode: TextEdit.WrapAnywhere
+                            Layout.fillWidth: true
+                        }
+                        Text {
+                            text: "共 " + flightModel.count + " 段 · 预算 "
+                                  + (flightRecorder ? flightRecorder.budgetMb : 1024)
+                                  + " MB 预算"
+                            font.pixelSize: Theme.fontBody
+                            color: Theme.textSecondary
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            ActionButton {
+                                font.bold: false
+                                text: "打开目录"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(96 * Theme.screenScale)
+                                baseColor: Theme.surfaceRaised
+                                pressedColor: Theme.surfacePressed
+                                enabled: flightsRootText !== ""
+                                onClicked: if (flightsRootText !== "")
+                                    Qt.openUrlExternally(
+                                        encodeURI("file:///" + flightsRootText))
+                            }
+                            ActionButton {
+                                font.bold: false
+                                text: flightRecorder && flightRecorder.paused
+                                      ? "继续录制" : "暂停录制"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(96 * Theme.screenScale)
+                                baseColor: flightRecorder && flightRecorder.paused
+                                           ? Theme.accentDeep : Theme.border
+                                pressedColor: flightRecorder && flightRecorder.paused
+                                              ? Theme.accentDeepPressed : Theme.surfacePressed
+                                enabled: Boolean(flightRecorder
+                                                 && flightRecorder.recording)
+                                onClicked: if (flightRecorder) flightRecorder.togglePause()
+                            }
+                            ActionButton {
+                                font.bold: false
+                                text: "按预算清理"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(110 * Theme.screenScale)
+                                baseColor: Theme.cautionDeep
+                                pressedColor: Theme.cautionDeepPressed
+                                enabled: Boolean(flightRecorder)
+                                onClicked: {
+                                    if (!flightRecorder) return
+                                    var n = flightRecorder.pruneFlights(
+                                        flightRecorder.budgetMb * 1024 * 1024)
+                                    flightCleanupNotice = n > 0
+                                        ? "已清理 " + n + " 个旧记录"
+                                        : "未超出预算，无需清理"
+                                    refreshFlights()
+                                }
+                            }
+                            Text {
+                                visible: flightCleanupNotice !== ""
+                                text: flightCleanupNotice
+                                font.pixelSize: Theme.fontBody
+                                color: Theme.textSecondary
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+
+                    // ---- 记录文件列表 ----
+                    ColumnLayout {
+                        id: flightListSection
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text {
+                            text: "飞行记录"
+                            font.pixelSize: Theme.fontHeading; font.bold: true
+                            color: Theme.textPrimary
+                            Layout.fillWidth: true
+                        }
+                        Text {
+                            text: "连接飞控后自动记录，断链 5 秒后保存。"
+                            font.pixelSize: Theme.fontLabel
+                            color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                        Text {
+                            visible: flightSyncNotice !== ""
+                            text: flightSyncNotice
+                            font.pixelSize: Theme.fontBody
+                            color: Theme.textSecondary
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                        }
+                        Text {
+                            visible: flightModel.count === 0
+                            text: "暂无飞行记录，连接后自动记录"
+                            font.pixelSize: Theme.fontBody
+                            color: Theme.textSecondary
+                            Layout.fillWidth: true
+                        }
+
+                        Repeater {
+                            model: flightModel
+                            delegate: RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+
+                                ColumnLayout {
+                                    spacing: 0
+                                    Layout.fillWidth: true
+                                    Text {
+                                        text: model.name
+                                        font.pixelSize: Theme.fontBody
+                                        font.family: Theme.fontFamilyMono
+                                        color: Theme.textPrimary
+                                        elide: Text.ElideMiddle
+                                        Layout.fillWidth: true
+                                    }
+                                    Text {
+                                        text: model.sizeText + " · " + model.modifiedText
+                                              + (model.recording
+                                                 ? " · 录制中"
+                                                 : (model.hasVideo ? " · 含视频" : " · 仅数据"))
+                                        font.pixelSize: Theme.fontCaption
+                                        color: model.recording ? Theme.warning
+                                                               : Theme.textSecondary
+                                    }
+                                }
+                                ActionButton {
+                                    font.bold: false
+                                    text: "播放器"
+                                    implicitHeight: Math.round(28 * Theme.screenScale)
+                                    font.pixelSize: Theme.fontBody
+                                    Layout.preferredWidth: Math.round(72 * Theme.screenScale)
+                                    baseColor: Theme.accentDeep
+                                    pressedColor: Theme.accentDeepPressed
+                                    enabled: Boolean(flightRecorder) && !model.recording
+                                    onClicked: {
+                                        if (!flightRecorder) return
+                                        // 2026-12-14：数据+视频的完整回放交给独立
+                                        // 播放器（同一会话、25 帧同步），地面站不再
+                                        // 内嵌一套重复的播放界面。
+                                        if (flightRecorder.openInPlayer(model.name))
+                                            showFlightNotice("已在独立播放器中打开：" + model.name)
+                                        else
+                                            showFlightNotice("无法打开：未找到 PlanMapPlayer.exe 或该记录不可用")
+                                    }
+                                }
+                                ActionButton {
+                                    font.bold: false
+                                    text: "回放"
+                                    implicitHeight: Math.round(28 * Theme.screenScale)
+                                    font.pixelSize: Theme.fontBody
+                                    Layout.preferredWidth: Math.round(64 * Theme.screenScale)
+                                    baseColor: Theme.surfaceRaised
+                                    pressedColor: Theme.surfacePressed
+                                    enabled: Boolean(sessionPlayer) && !model.recording
+                                    onClicked: {
+                                        // 2026-12-14：地面站内直接用内嵌播放器打开
+                                        // （视频 + 遥测 + 25 帧），与独立程序一致。
+                                        if (!sessionPlayer) return
+                                        if (sessionPlayer.openSession(model.name)) {
+                                            flightSyncNotice = ""
+                                            // 内嵌播放器在列表上方：自动滚回顶部，
+                                            // 避免点击后看不到播放器误以为无反应
+                                            flightFlickable.contentY = 0
+                                        } else {
+                                            showFlightNotice("回放失败："
+                                                    + (sessionPlayer.statusText !== ""
+                                                       ? sessionPlayer.statusText
+                                                       : model.name))
+                                        }
+                                    }
+                                }
+                                ActionButton {
+                                    font.bold: false
+                                    text: "导出"
+                                    implicitHeight: Math.round(28 * Theme.screenScale)
+                                    font.pixelSize: Theme.fontBody
+                                    Layout.preferredWidth: Math.round(64 * Theme.screenScale)
+                                    baseColor: Theme.surfaceRaised
+                                    pressedColor: Theme.surfacePressed
+                                    enabled: !model.recording
+                                    onClicked: {
+                                        if (!flightRecorder) return
+                                        var dst = flightRecorder.exportFlight(model.name)
+                                        flightCleanupNotice = dst !== ""
+                                            ? "已导出：" + dst : "导出失败"
+                                        refreshFlights()
+                                    }
+                                }
+                                ActionButton {
+                                    font.bold: false
+                                    text: "删除"
+                                    implicitHeight: Math.round(28 * Theme.screenScale)
+                                    font.pixelSize: Theme.fontBody
+                                    Layout.preferredWidth: Math.round(64 * Theme.screenScale)
+                                    baseColor: Theme.dangerDeep
+                                    pressedColor: Theme.dangerDeepPressed
+                                    enabled: !model.recording
+                                    onClicked: {
+                                        if (!flightRecorder) return
+                                        if (flightRecorder.removeFlight(model.name)) {
+                                            // 正在回放该会话：关闭内嵌播放器（实际回放走
+                                            // sessionPlayer，原先只查 replayEngine 会漏）
+                                            if (sessionPlayer && sessionPlayer.open
+                                                    && sessionPlayer.sessionName === model.name)
+                                                sessionPlayer.close()
+                                            if (replayEngine
+                                                    && replayEngine.open
+                                                    && replayEngine.fileName === model.name)
+                                                replayEngine.close()
+                                            flightSyncNotice = ""
+                                            refreshFlights()
+                                        } else {
+                                            showFlightNotice("删除失败：该记录可能正在录制或文件被占用")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ---- 录像存储（2026-12-15 恢复）----
+                    // f8f7264 引入飞行数据回放时整体删除了「视频回放」分类，
+                    // 连带丢失录像文件管理（目录/预算/清理/删除/撤销）——
+                    // 回放已交 SessionPlayer，这里只保留文件与容量运维。
+                    ColumnLayout {
+                        id: recordingSection
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSM
+
+                        Text {
+                            text: "录像存储"
+                            font.pixelSize: Theme.fontHeading; font.bold: true
+                            color: Theme.textPrimary
+                            Layout.fillWidth: true
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "目录：" + (recordingsRootText !== ""
+                                             ? recordingsRootText : "—")
+                                  + " · 已用 " + recordingsTotalMb.toFixed(1) + " MB"
+                            font.pixelSize: Theme.fontLabel
+                            color: Theme.textSecondary
+                            elide: Text.ElideMiddle
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            Text {
+                                text: "容量预算"
+                                font.pixelSize: Theme.fontBody
+                                color: Theme.textPrimary
+                                Layout.preferredWidth: Math.round(112 * Theme.screenScale)
+                            }
+                            ThemeField {
+                                Layout.preferredWidth: Math.round(100 * Theme.screenScale)
+                                validator: IntValidator { bottom: 256; top: 8192 }
+                                font.family: Theme.fontFamilyMono
+                                horizontalAlignment: TextInput.AlignHCenter
+                                text: store ? store.videoRecordBudgetMb : 2048
+                                onEditingFinished: {
+                                    if (!store) return
+                                    var v = parseInt(text, 10)
+                                    if (!(v >= 256 && v <= 8192)) {
+                                        text = store.videoRecordBudgetMb
+                                        return
+                                    }
+                                    store.videoRecordBudgetMb = v
+                                }
+                            }
+                            Text {
+                                text: "MB（256~8192）"
+                                font.pixelSize: Theme.fontBody
+                                color: Theme.textSecondary
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSM
+                            ActionButton {
+                                font.bold: false
+                                text: "打开目录"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(96 * Theme.screenScale)
+                                baseColor: Theme.surfaceRaised
+                                pressedColor: Theme.surfacePressed
+                                enabled: recordingsRootText !== ""
+                                onClicked: if (recordingsRootText !== "")
+                                    Qt.openUrlExternally(
+                                        encodeURI("file:///" + recordingsRootText))
+                            }
+                            ActionButton {
+                                font.bold: false
+                                text: "按预算清理旧录像"
+                                implicitHeight: Math.round(30 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(140 * Theme.screenScale)
+                                baseColor: Theme.cautionDeep
+                                pressedColor: Theme.cautionDeepPressed
+                                enabled: Boolean(recorder)
+                                onClicked: {
+                                    if (!recorder || !store) return
+                                    var n = recorder.pruneRecordings(
+                                        store.videoRecordBudgetMb * 1024 * 1024)
+                                    recordCleanupNotice = n > 0
+                                        ? "已清理 " + n + " 个旧录像"
+                                        : "未超出预算，无需清理"
+                                    refreshRecordings()
+                                }
+                            }
+                            Text {
+                                visible: recordCleanupNotice !== ""
+                                text: recordCleanupNotice
+                                font.pixelSize: Theme.fontBody
+                                color: Theme.textSecondary
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        // UX-ER-07：删除撤销（回收站保留 7 天，惰性清理）
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: lastDeletedRecording !== ""
+                            spacing: Theme.spaceSM
+                            Text {
+                                text: "已删除 " + lastDeletedRecording
+                                font.pixelSize: Theme.fontBody
+                                color: Theme.textSecondary
+                                Layout.fillWidth: true
+                                elide: Text.ElideMiddle
+                            }
+                            ActionButton {
+                                font.bold: false
+                                text: "撤销删除"
+                                implicitHeight: Math.round(28 * Theme.screenScale)
+                                font.pixelSize: Theme.fontBody
+                                Layout.preferredWidth: Math.round(88 * Theme.screenScale)
+                                baseColor: Theme.surfaceRaised
+                                pressedColor: Theme.surfacePressed
+                                enabled: Boolean(recorder)
+                                onClicked: {
+                                    if (!recorder) return
+                                    if (recorder.restoreRecording(lastDeletedRecording)) {
+                                        lastDeletedRecording = ""
+                                        refreshRecordings()
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            visible: recordingModel.count === 0
+                            text: "暂无录像，连接图传后可录制"
+                            font.pixelSize: Theme.fontBody
+                            color: Theme.textSecondary
+                            Layout.fillWidth: true
+                        }
+
+                        Repeater {
+                            model: recordingModel
+                            delegate: RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+                                ColumnLayout {
+                                    spacing: 0
+                                    Layout.fillWidth: true
+                                    Text {
+                                        text: model.name
+                                        font.pixelSize: Theme.fontBody
+                                        font.family: Theme.fontFamilyMono
+                                        color: Theme.textPrimary
+                                        elide: Text.ElideMiddle
+                                        Layout.fillWidth: true
+                                    }
+                                    Text {
+                                        text: model.sizeText + " · " + model.modifiedText
+                                        font.pixelSize: Theme.fontCaption
+                                        color: Theme.textSecondary
+                                    }
+                                }
+                                ActionButton {
+                                    font.bold: false
+                                    text: "删除"
+                                    implicitHeight: Math.round(28 * Theme.screenScale)
+                                    font.pixelSize: Theme.fontBody
+                                    Layout.preferredWidth: Math.round(64 * Theme.screenScale)
+                                    baseColor: Theme.dangerDeep
+                                    pressedColor: Theme.dangerDeepPressed
+                                    enabled: Boolean(recorder)
+                                    onClicked: {
+                                        if (!recorder) return
+                                        if (recorder.removeRecording(model.name)) {
+                                            lastDeletedRecording = model.name
+                                            refreshRecordings()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -3336,7 +3043,7 @@ Rectangle {
 
                 ColumnLayout {
                     id: chartCol
-                    width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
+                    width: parent.width
                     spacing: Theme.spaceXL
 
                     // ---- 时间窗 ----
@@ -3348,28 +3055,22 @@ Rectangle {
                                color: Theme.textPrimary }
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: Theme.spacePill
-                            Repeater {
-                                model: [{ sec: 60,  label: "1 分钟" },
-                                        { sec: 300, label: "5 分钟" },
-                                        { sec: 900, label: "15 分钟" }]
-                                delegate: ActionButton {
-                                    text: modelData.label
-                                    implicitHeight: Math.round(28 * Theme.screenScale)
-                                    font.pixelSize: Theme.fontBody
-                                    Layout.preferredWidth: Math.round(80 * Theme.screenScale)
-                                    checked: root.chartWindowSec === modelData.sec
-                                    baseColor: Theme.border; pressedColor: Theme.surfacePressed
-                                    checkedColor: Theme.accentDeep
-                                    onClicked: if (applyChartWindowSec)
-                                                   applyChartWindowSec(modelData.sec)
-                                }
+                            spacing: Theme.spaceSM
+                            ThemeSegmented {
+                                model: [
+                                    { label: "1 分钟", value: 60 },
+                                    { label: "5 分钟", value: 300 },
+                                    { label: "15 分钟", value: 900 }
+                                ]
+                                currentValue: root.chartWindowSec
+                                onActivated: if (applyChartWindowSec) applyChartWindowSec(value)
                             }
                             Item { Layout.fillWidth: true }
                         }
                         Text {
-                            text: "采样缓冲 1800 点（2Hz，满窗 15 分钟）；时间窗只决定曲线展示时长，不改变采样。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
+                            text: "时间窗只改变显示范围，不改变采样。"
+                            font.pixelSize: Theme.fontLabel
+                            color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
@@ -3382,14 +3083,6 @@ Rectangle {
 
                         Text { text: "序列配置"; font.pixelSize: Theme.fontHeading; font.bold: true
                                color: Theme.textPrimary }
-                        Text {
-                            text: "每条序列可选 左轴 / 右轴 / 关闭；配置自动记忆，重启恢复。"
-                                  + "曲线图内的图例色块仍可直接开关序列。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-
                         Repeater {
                             model: [
                                 { key: "alt",  title: "相对高度 / 地速" },
@@ -3419,8 +3112,6 @@ Rectangle {
                                         readonly property var def:
                                             root.chartDefOf(chartGroupWrap.groupKey, index)
                                         readonly property bool off: !def || def.enabled === false
-                                        readonly property bool onL: !off && def.axis === "l"
-                                        readonly property bool onR: !off && def.axis === "r"
                                         Layout.fillWidth: true
                                         spacing: Theme.spacePill
 
@@ -3443,47 +3134,30 @@ Rectangle {
                                             text: def ? def.name + "（" + def.unit + "）" : ""
                                             font.pixelSize: Theme.fontBody
                                             color: Theme.textPrimary
-                                            Layout.preferredWidth: Math.round(120 * Theme.screenScale)
+                                            Layout.preferredWidth: Math.round(112 * Theme.screenScale)
                                             elide: Text.ElideRight
                                         }
-                                        ActionButton {
-                                            text: "左轴"
-                                            implicitHeight: Math.round(24 * Theme.screenScale)
-                                            font.pixelSize: Theme.fontCaption
-                                            Layout.preferredWidth: Math.round(56 * Theme.screenScale)
-                                            baseColor: onL ? Theme.accent : Theme.border
-                                            onClicked: root.setChartAxis(
-                                                           chartGroupWrap.groupKey, index, "l")
-                                        }
-                                        ActionButton {
-                                            text: "右轴"
-                                            implicitHeight: Math.round(24 * Theme.screenScale)
-                                            font.pixelSize: Theme.fontCaption
-                                            Layout.preferredWidth: Math.round(56 * Theme.screenScale)
-                                            baseColor: onR ? Theme.accent : Theme.border
-                                            onClicked: root.setChartAxis(
-                                                           chartGroupWrap.groupKey, index, "r")
-                                        }
-                                        ActionButton {
-                                            text: "关闭"
-                                            implicitHeight: Math.round(24 * Theme.screenScale)
-                                            font.pixelSize: Theme.fontCaption
-                                            Layout.preferredWidth: Math.round(56 * Theme.screenScale)
-                                            baseColor: off ? Theme.dangerDeep : Theme.border
-                                            onClicked: root.setChartAxis(
-                                                           chartGroupWrap.groupKey, index,
-                                                           off ? (def && def.axis === "l" ? "l" : "r")
-                                                               : "off")
+                                        ThemeSegmented {
+                                            Layout.preferredWidth: Math.round(180 * Theme.screenScale)
+                                            model: [
+                                                { label: "左轴", value: "l" },
+                                                { label: "右轴", value: "r" },
+                                                { label: "关闭", value: "off" }
+                                            ]
+                                            currentValue: off ? "off" : (def ? def.axis : "off")
+                                            onActivated: root.setChartAxis(
+                                                             chartGroupWrap.groupKey, index, value)
                                         }
                                         Item { Layout.fillWidth: true }
                                     }
                                 }
                                 ActionButton {
+                                    font.bold: false
                                     text: "恢复默认"
                                     implicitHeight: Math.round(24 * Theme.screenScale)
                                     font.pixelSize: Theme.fontCaption
                                     Layout.preferredWidth: Math.round(84 * Theme.screenScale)
-                                    baseColor: Theme.border
+                                    baseColor: Theme.surfaceRaised
                                     pressedColor: Theme.surfacePressed
                                     onClicked: if (root.resetChartFields)
                                                    root.resetChartFields(chartGroupWrap.groupKey)
@@ -3499,22 +3173,17 @@ Rectangle {
 
                         Text { text: "方案存档"; font.pixelSize: Theme.fontHeading; font.bold: true
                                color: Theme.textPrimary }
-                        Text {
-                            text: "把当前时间窗与序列配置保存为命名方案；分享时把"
-                                  + " 文档/PlanMap 下的对应 .json 文件发给对方即可。"
-                            font.pixelSize: Theme.fontLabel; color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: Theme.spacePill
                             ThemeField {
                                 id: chartProfileName
                                 Layout.fillWidth: true
+                                Layout.maximumWidth: Math.round(360 * Theme.screenScale)
                                 placeholderText: "存档名（中文/字母/数字/连字符）"
                             }
                             ActionButton {
+                                font.bold: false
                                 text: "保存当前配置"
                                 implicitHeight: Math.round(28 * Theme.screenScale)
                                 font.pixelSize: Theme.fontBody
@@ -3557,6 +3226,7 @@ Rectangle {
                                         }
                                     }
                                     ActionButton {
+                                        font.bold: false
                                         text: "载入"
                                         implicitHeight: Math.round(24 * Theme.screenScale)
                                         font.pixelSize: Theme.fontCaption
@@ -3570,11 +3240,12 @@ Rectangle {
                                         }
                                     }
                                     ActionButton {
+                                        font.bold: false
                                         text: "删除"
                                         implicitHeight: Math.round(24 * Theme.screenScale)
                                         font.pixelSize: Theme.fontCaption
                                         Layout.preferredWidth: Math.round(56 * Theme.screenScale)
-                                        baseColor: Theme.border
+                                        baseColor: Theme.surfaceRaised
                                         pressedColor: Theme.surfacePressed
                                         onClicked: {
                                             if (!chartExporter) return
@@ -3586,7 +3257,7 @@ Rectangle {
                             }
                             Text {
                                 visible: chartProfiles.length === 0
-                                text: "暂无存档 — 输入名字后点「保存当前配置」"
+                                text: "暂无存档"
                                 font.pixelSize: Theme.fontLabel
                                 color: Theme.textSecondary
                                 Layout.fillWidth: true
@@ -3605,15 +3276,12 @@ Rectangle {
                             }
                         }
                     }
-
-                    Item { Layout.fillHeight: true }
                 }
             }
 
-            SettingsShortcutPage { }
-
             // ================= 关于 =================
             SettingsAboutPage {
+                id: aboutPage
                 rerunOnboarding: root.rerunOnboarding
                 exportDiagnostics: root.exportDiagnostics
             }
@@ -3629,6 +3297,7 @@ Rectangle {
         x: Math.round((parent.width - width) / 2)
         y: Math.round((parent.height - height) / 2)
         width: Math.round(360 * Theme.screenScale)
+        implicitHeight: Math.round(200 * Theme.screenScale)
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
         contentItem: ColumnLayout {
@@ -3651,6 +3320,7 @@ Rectangle {
                 spacing: Theme.spaceSM
                 Item { Layout.fillWidth: true }
                 ActionButton {
+                    font.bold: false
                     text: "取消"
                     implicitHeight: Math.round(30 * Theme.screenScale)
                     font.pixelSize: Theme.fontBody
@@ -3659,6 +3329,7 @@ Rectangle {
                     onClicked: videoPresetNewNameDialog.close()
                 }
                 ActionButton {
+                    font.bold: false
                     text: "保存"
                     implicitHeight: Math.round(30 * Theme.screenScale)
                     font.pixelSize: Theme.fontBody

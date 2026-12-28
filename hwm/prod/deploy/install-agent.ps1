@@ -10,9 +10,10 @@ param(
     [string]$InstallDir = "",
     [string]$BinSource = "",
     [string]$DownlinkSource = "",
-    [switch]$Background
+    [switch]$Background,
+    [switch]$AllowInsecureHttp
 )
-# 安装 HWM 节点 Agent（Windows）。
+# 安装 HWM 节点 Agent（Windows）。-Server 指向服务端【Agent 口】（默认 18443；Nginx TLS 终止时为 https://域名），不是管理口 18444。
 # 默认：安装为当前用户的系统托盘程序（开机自启、普通权限；服务控制需右键托盘图标“以管理员身份重启”手动 UAC 授权）。
 # 可选：-Background 安装为 SYSTEM 后台计划任务（无托盘，需要管理员）。
 $ErrorActionPreference = "Stop"
@@ -53,6 +54,7 @@ if (Test-Path $DownlinkSource) {
     Write-Host "未找到 hwm-downlink.exe（$DownlinkSource），跳过；可在策略中填写自定义 start_command/stop_command。"
 }
 
+$insecureFlag = if ($AllowInsecureHttp) { "1" } else { "0" }
 $envFile = "$InstallDir\etc\hwm-agent.env"
 @"
 HWM_SERVER=$Server
@@ -63,6 +65,7 @@ HWM_AGENT_GROUP=$Group
 HWM_AGENT_LABELS=$Labels
 HWM_AGENT_DATA_DIR=$InstallDir\data
 HWM_ALLOWED_ROOTS=$AllowedRoots
+HWM_AGENT_ALLOW_INSECURE_HTTP=$insecureFlag
 HWM_CA_CERT=$CaCert
 HWM_AGENT_LOG=$InstallDir\logs\hwm-agent.log
 HWM_LOG_LEVEL=INFO

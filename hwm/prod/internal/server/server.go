@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,11 +32,12 @@ type Config struct {
 	TLSKey         string
 	MaxBodyBytes   int64
 	RateLimit      int
-	LoginMaxFail   int
-	LoginLockSec   int
 	CORSOrigin     string
-	SessionTTL     time.Duration
 	TrustedProxies []string
+	// MgmtToken 非空时管理口要求 Bearer 令牌；留空则仅限本机回环免登录使用。
+	MgmtToken string
+	// AuthMode: "optional"（默认，兼容本机免登录）或 "required"（强制用户会话与权限点校验）。
+	AuthMode string
 }
 
 type Server struct {
@@ -44,16 +46,13 @@ type Server struct {
 	logger  *slog.Logger
 	started time.Time
 
-	mu             sync.Mutex
-	rateBuckets    map[string][]time.Time
-	loginFails     map[string][]time.Time
-	loginLockUntil map[string]time.Time
-	loginStreak    map[string]int
-	metrics        map[string]float64
-	metricsMutex   sync.Mutex
-	tlsEnabled     bool
-	trustedIPs     map[string]bool
-	trustedNets    []*net.IPNet
+	mu           sync.Mutex
+	rateBuckets  map[string][]time.Time
+	metrics      map[string]float64
+	metricsMutex sync.Mutex
+	tlsEnabled   bool
+	trustedIPs   map[string]bool
+	trustedNets  []*net.IPNet
 }
 
 func New(cfg Config, st *store.Store, logger *slog.Logger) *Server {
@@ -77,13 +76,10 @@ func New(cfg Config, st *store.Store, logger *slog.Logger) *Server {
 	}
 	return &Server{
 		cfg: cfg, store: st, logger: logger, started: time.Now(),
-		rateBuckets:    map[string][]time.Time{},
-		loginFails:     map[string][]time.Time{},
-		loginLockUntil: map[string]time.Time{},
-		loginStreak:    map[string]int{},
-		metrics:        map[string]float64{},
-		trustedIPs:     trustedIPs,
-		trustedNets:    trustedNets,
+		rateBuckets: map[string][]time.Time{},
+		metrics:     map[string]float64{},
+		trustedIPs:  trustedIPs,
+		trustedNets: trustedNets,
 	}
 }
 
@@ -183,105 +179,6 @@ func (s *Server) allowKey(key string, limit int) bool {
 	return true
 }
 
-func loginKeys(ip, username string) []string {
-	u := strings.ToLower(strings.TrimSpace(username))
-	keys := []string{ip + "|" + u}
-	if u != "" {
-		// 按用户名全局计数：反代/多 IP 轮换仍无法绕过，防单 IP 绕过锁定
-		keys = append(keys, "u|"+u)
-	}
-	return keys
-}
-
-func (s *Server) loginFailLimit(key string) int {
-	limit := s.cfg.LoginMaxFail
-	if limit < 1 {
-		limit = 10
-	}
-	if strings.HasPrefix(key, "u|") {
-		// 全局用户名阈值放宽一倍，降低被恶意锁死管理员的 DoS 影响
-		return limit * 2
-	}
-	return limit
-}
-
-func (s *Server) loginBackoffLocked(key string) time.Duration {
-	base := s.cfg.LoginLockSec
-	if base < 1 {
-		base = 300
-	}
-	extra := s.loginStreak[key] - 1
-	if extra < 0 {
-		extra = 0
-	}
-	if extra > 4 {
-		extra = 4 // 最多 16 倍，避免长期锁死
-	}
-	return time.Duration(base) * time.Second << extra
-}
-
-func (s *Server) loginLocked(ip, username string) bool {
-	now := time.Now()
-	cutoff := now.Add(-time.Duration(s.cfg.LoginLockSec) * time.Second)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, key := range loginKeys(ip, username) {
-		if until, ok := s.loginLockUntil[key]; ok {
-			if now.Before(until) {
-				return true
-			}
-			delete(s.loginLockUntil, key)
-		}
-		kept := s.loginFails[key][:0]
-		for _, t := range s.loginFails[key] {
-			if t.After(cutoff) {
-				kept = append(kept, t)
-			}
-		}
-		s.loginFails[key] = kept
-		if len(kept) >= s.loginFailLimit(key) {
-			s.loginStreak[key]++
-			s.loginLockUntil[key] = now.Add(s.loginBackoffLocked(key))
-			return true
-		}
-	}
-	return false
-}
-
-func (s *Server) recordLoginFail(ip, username string) bool {
-	now := time.Now()
-	cutoff := now.Add(-time.Duration(s.cfg.LoginLockSec) * time.Second)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	locked := false
-	for _, key := range loginKeys(ip, username) {
-		kept := []time.Time{}
-		for _, t := range s.loginFails[key] {
-			if t.After(cutoff) {
-				kept = append(kept, t)
-			}
-		}
-		kept = append(kept, now)
-		s.loginFails[key] = kept
-		if len(kept) >= s.loginFailLimit(key) {
-			s.loginStreak[key]++
-			s.loginLockUntil[key] = now.Add(s.loginBackoffLocked(key))
-			locked = true
-		}
-	}
-	return locked
-}
-
-func (s *Server) clearLoginFail(ip, username string) {
-	s.mu.Lock()
-	for _, key := range loginKeys(ip, username) {
-		delete(s.loginFails, key)
-		delete(s.loginLockUntil, key)
-		delete(s.loginStreak, key)
-	}
-	s.mu.Unlock()
-}
-
 type statusWriter struct {
 	http.ResponseWriter
 	status int
@@ -332,7 +229,8 @@ func writeErr(w http.ResponseWriter, err error, reqID string) {
 			"current": conflict.Current, "request_id": reqID})
 		return
 	}
-	writeJSON(w, 500, map[string]any{"code": "INTERNAL", "message": "服务内部错误", "request_id": reqID})
+	slog.Error("request failed", "request_id", reqID, "err", err)
+	writeJSON(w, 500, map[string]any{"code": "INTERNAL", "message": "服务内部错误", "error": err.Error(), "request_id": reqID})
 }
 
 func (s *Server) decodeBody(r *http.Request) (map[string]any, error) {
@@ -363,7 +261,28 @@ func bearerToken(r *http.Request) string {
 	return ""
 }
 
+// 监听模式：ServeHTTP 按路径分发（兼容单端口测试），ManagementHandler / AgentHandler 用于双端口监听。
+type serveMode int
+
+const (
+	modeAuto serveMode = iota
+	modeManagement
+	modeAgent
+)
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.serve(w, r, modeAuto)
+}
+
+func (s *Server) ManagementHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, modeManagement) })
+}
+
+func (s *Server) AgentHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, modeAgent) })
+}
+
+func (s *Server) serve(w http.ResponseWriter, r *http.Request, mode serveMode) {
 	start := time.Now()
 	reqID := fmt.Sprintf("%x", time.Now().UnixNano())[:16]
 	sw := &statusWriter{ResponseWriter: w}
@@ -381,7 +300,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if rec := recover(); rec != nil {
 			s.logger.Error("panic recovered", "request_id", reqID, "method", r.Method, "path", path, "panic", fmt.Sprint(rec))
 			if sw.status == 0 {
-				writeJSON(sw, 500, map[string]any{"code": "INTERNAL", "message": "服务内部错误", "request_id": reqID})
+				writeJSON(sw, 500, map[string]any{"code": "INTERNAL", "message": "服务内部错误", "error": fmt.Sprint(rec), "request_id": reqID})
 			}
 		}
 		status := sw.status
@@ -399,18 +318,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	ip := s.clientIP(r)
 	isAgentPath := strings.HasPrefix(path, "/api/v1/agent/")
-	// 登录与注册使用独立低限额桶：防口令爆破与令牌枚举（H4/H14）
-	if path == "/api/v1/auth/login" && r.Method == http.MethodPost {
-		loginLimit := s.cfg.RateLimit / 10
-		if loginLimit < 20 {
-			loginLimit = 20
-		}
-		if !s.allowKey("login|"+ip, loginLimit) {
-			s.bumpMetric("rate_limited", 1)
-			writeJSON(sw, 429, map[string]any{"code": "RATE_LIMITED", "message": "登录请求过于频繁，请稍后重试", "request_id": reqID})
-			return
-		}
-	}
 	if path == "/api/v1/agent/enroll" {
 		if !s.allowKey("enroll|"+ip, 30) {
 			s.bumpMetric("rate_limited", 1)
@@ -419,7 +326,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if path != "/healthz" && path != "/readyz" && path != "/metrics" &&
-		path != "/api/v1/auth/login" && path != "/api/v1/agent/enroll" &&
+		path != "/api/v1/agent/enroll" &&
 		!(isAgentPath && path != "/api/v1/agent/enroll") {
 		if !s.allowRequest(ip) {
 			s.bumpMetric("rate_limited", 1)
@@ -431,38 +338,56 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleHealth(sw, reqID)
 		return
 	}
-	if path == "/metrics" && r.Method == http.MethodGet {
-		s.handleMetrics(sw)
-		return
-	}
-	if path == "/api/v1/auth/login" && r.Method == http.MethodPost {
-		s.handleLogin(sw, r, ip, reqID)
-		return
-	}
-	if strings.HasPrefix(path, "/api/v1/agent/") {
+	// 端口隔离：Agent 口只提供 /api/v1/agent/* 与健康检查；管理口不提供 /api/v1/agent/*。
+	if mode == modeAgent {
+		if !isAgentPath {
+			writeJSON(sw, 404, map[string]any{"code": "NOT_FOUND", "message": "该端口不提供此接口", "request_id": reqID})
+			return
+		}
 		if err := s.handleAgent(sw, r, path); err != nil {
 			writeErr(sw, err, reqID)
 		}
 		return
 	}
-	user, err := s.store.Authenticate(bearerToken(r))
-	if err != nil {
-		s.logger.Error("auth lookup error", "err", err)
-		writeErr(sw, store.Err(503, "DB_UNAVAILABLE", "数据库暂时不可用"), reqID)
+	if isAgentPath {
+		if mode == modeManagement {
+			writeJSON(sw, 404, map[string]any{"code": "NOT_FOUND", "message": "该端口不提供 Agent 接口", "request_id": reqID})
+			return
+		}
+		if err := s.handleAgent(sw, r, path); err != nil {
+			writeErr(sw, err, reqID)
+		}
 		return
 	}
-	if user == nil {
-		writeJSON(sw, 401, map[string]any{"code": "UNAUTHORIZED", "message": "未登录或会话已过期", "request_id": reqID})
+	if s.cfg.MgmtToken != "" && path != "/api/v1/auth/login" {
+		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if got == r.Header.Get("Authorization") || subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.MgmtToken)) != 1 {
+			// required 模式下，有效的用户会话令牌可替代共享管理令牌
+			sessionOK := false
+			if s.cfg.AuthMode == "required" {
+				if u, err := s.store.ValidateSession(got); err == nil && u != nil {
+					sessionOK = true
+				}
+			}
+			if !sessionOK {
+				writeJSON(sw, 401, map[string]any{"code": "MGMT_UNAUTHORIZED", "message": "管理接口令牌无效", "request_id": reqID})
+				return
+			}
+		}
+	}
+	// /metrics 含节点/请求/审计计数，与管理口共享令牌保护；管理口仅绑回环时仍免登录。
+	if path == "/metrics" && r.Method == http.MethodGet {
+		s.handleMetrics(sw)
 		return
 	}
-	userName = fmt.Sprint(user["username"])
-	role := fmt.Sprint(user["role"])
-	isAdmin := role == "admin"
-	canWrite := isAdmin || role == "operator"
+	if !s.authenticateManagement(sw, r, path) {
+		return
+	}
+	userName = principalFromContext(r.Context()).Username
 
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 
-	if err := s.routeManagement(sw, r, path, parts, user, isAdmin, canWrite, reqID); err != nil {
+	if err := s.routeManagement(sw, r, path, parts, reqID); err != nil {
 		writeErr(sw, err, reqID)
 	}
 }
@@ -494,8 +419,6 @@ func (s *Server) handleMetrics(w http.ResponseWriter) {
 		"# TYPE hwm_requests_total counter",
 		fmt.Sprintf("hwm_requests_total %.0f", counters["requests_total"]),
 		fmt.Sprintf("hwm_request_errors_total %.0f", counters["requests_errors"]),
-		fmt.Sprintf("hwm_auth_failures_total %.0f", counters["auth_failures"]),
-		fmt.Sprintf("hwm_login_locked_total %.0f", counters["login_locked"]),
 		fmt.Sprintf("hwm_rate_limited_total %.0f", counters["rate_limited"]),
 		fmt.Sprintf("hwm_commands_created_total %.0f", counters["commands_created"]),
 		fmt.Sprintf("hwm_configs_applied_total %.0f", counters["configs_applied"]),
@@ -503,39 +426,12 @@ func (s *Server) handleMetrics(w http.ResponseWriter) {
 		fmt.Sprintf("hwm_nodes_online %.0f", summary["nodes_online"]),
 		fmt.Sprintf("hwm_nodes_total %.0f", summary["nodes_total"]),
 		fmt.Sprintf("hwm_alerts_firing %.0f", summary["alerts_firing"]),
-		fmt.Sprintf("hwm_sessions_active %.0f", summary["sessions_active"]),
 		fmt.Sprintf("hwm_audit_records %.0f", summary["audit_records"]),
 		fmt.Sprintf("hwm_uptime_seconds %.1f", time.Since(s.started).Seconds()),
 	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.WriteHeader(200)
 	_, _ = w.Write([]byte(strings.Join(lines, "\n") + "\n"))
-}
-
-func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request, ip, reqID string) {
-	body, err := s.decodeBody(r)
-	if err != nil {
-		writeErr(w, err, reqID)
-		return
-	}
-	username := fmt.Sprint(body["username"])
-	if s.loginLocked(ip, username) {
-		s.bumpMetric("login_locked", 1)
-		writeJSON(w, 429, map[string]any{"code": "LOGIN_LOCKED", "message": "登录失败次数过多，请稍后重试", "request_id": reqID})
-		return
-	}
-	resp, err := s.store.Login(username, fmt.Sprint(body["password"]))
-	if err != nil {
-		s.bumpMetric("auth_failures", 1)
-		if s.recordLoginFail(ip, username) {
-			s.bumpMetric("login_locked", 1)
-		}
-		writeErr(w, err, reqID)
-		return
-	}
-	s.clearLoginFail(ip, username)
-	resp["request_id"] = reqID
-	writeJSON(w, 200, resp)
 }
 
 func (s *Server) handleAgent(w http.ResponseWriter, r *http.Request, path string) error {
@@ -657,46 +553,19 @@ func (s *Server) handleAgent(w http.ResponseWriter, r *http.Request, path string
 	}
 }
 
-func (s *Server) routeManagement(w http.ResponseWriter, r *http.Request, path string, parts []string, user map[string]any, isAdmin, canWrite bool, reqID string) error {
+func (s *Server) routeManagement(w http.ResponseWriter, r *http.Request, path string, parts []string, reqID string) error {
 	method := r.Method
-	if method == http.MethodPost || method == http.MethodPut || method == http.MethodDelete {
-		adminOnly := strings.HasPrefix(path, "/api/v1/users") ||
-			strings.HasPrefix(path, "/api/v1/enrollment-tokens") ||
-			(len(parts) == 5 && len(parts) >= 3 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "nodes" &&
-				(parts[4] == "approve" || parts[4] == "reject" || parts[4] == "disable" || parts[4] == "enable")) ||
-			(len(parts) == 4 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "nodes" && (method == "PUT" || method == "DELETE")) ||
-			(len(parts) == 5 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "policies" && (method == "PUT" || method == "DELETE")) ||
-			(len(parts) == 6 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "policies" && parts[5] == "rollback")
-		if adminOnly && !isAdmin {
-			return store.Err(403, "FORBIDDEN", "需要管理员权限")
-		}
-		if !canWrite && !isAdmin && !strings.HasPrefix(path, "/api/v1/auth/") {
-			return store.Err(403, "FORBIDDEN", "只读角色禁止写操作")
-		}
+	p := principalFromContext(r.Context())
+	username := p.Username
+	if handled, err := s.handleAuthAPI(w, r, path, p); handled {
+		return err
 	}
-	username := fmt.Sprint(user["username"])
-	userID := user["id"]
+	if perm := requiredPermission(method, path); perm != "" && !p.Can(perm) {
+		s.store.AuditBestEffort(username, "auth.denied", path, "denied", "need="+perm)
+		return store.Err(403, "PERMISSION_DENIED", "权限不足: "+perm)
+	}
 
 	switch {
-	case path == "/api/v1/auth/logout" && method == "POST":
-		if err := s.store.Logout(bearerToken(r), username); err != nil {
-			return err
-		}
-		writeJSON(w, 200, map[string]any{"ok": true})
-		return nil
-	case path == "/api/v1/auth/me" && method == "GET":
-		writeJSON(w, 200, map[string]any{"user": user})
-		return nil
-	case path == "/api/v1/auth/change-password" && method == "POST":
-		body, err := s.decodeBody(r)
-		if err != nil {
-			return err
-		}
-		if err := s.store.ChangePassword(userID, username, fmt.Sprint(body["old_password"]), fmt.Sprint(body["new_password"])); err != nil {
-			return err
-		}
-		writeJSON(w, 200, map[string]any{"ok": true, "message": "口令已修改，请重新登录"})
-		return nil
 	case path == "/api/v1/system/version" && method == "GET":
 		writeJSON(w, 200, map[string]any{"server_version": Version, "protocol_version": 1,
 			"policy_schema_version": store.PolicySchemaVersion, "console_latest": Version})
@@ -807,7 +676,7 @@ func (s *Server) routeManagement(w http.ResponseWriter, r *http.Request, path st
 			if err != nil {
 				return err
 			}
-			resp, err := s.store.ConfigApply(nodeID, body, username)
+			resp, err := s.store.ConfigApply(nodeID, body, username, p.Role == "admin")
 			if err != nil {
 				return err
 			}
@@ -848,7 +717,9 @@ func (s *Server) routeManagement(w http.ResponseWriter, r *http.Request, path st
 		if err != nil {
 			return err
 		}
-		resp, status, err := s.store.CreateCommand(body, user, r.Header.Get("Idempotency-Key"))
+		confirmDanger, _ := body["confirm_danger"].(bool)
+		dangerConfirmed := p.Can("cmd.exec_danger") && confirmDanger
+		resp, status, err := s.store.CreateCommandWithPolicy(body, map[string]any{"username": username}, r.Header.Get("Idempotency-Key"), dangerConfirmed)
 		if err != nil {
 			return err
 		}
@@ -895,6 +766,26 @@ func (s *Server) routeManagement(w http.ResponseWriter, r *http.Request, path st
 		}
 		writeJSON(w, 200, resp)
 		return nil
+	case path == "/api/v1/configs/versions/content" && method == "GET":
+		q := r.URL.Query()
+		ver, err := strconv.Atoi(q.Get("version"))
+		if err != nil || ver < 1 {
+			return store.Err(400, "BAD_VERSION", "version 必须是正整数")
+		}
+		resp, err := s.store.ConfigVersionGet(q.Get("node_id"), q.Get("path"), ver)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, 200, resp)
+		return nil
+	case path == "/api/v1/configs/observed" && method == "GET":
+		q := r.URL.Query()
+		resp, err := s.store.ConfigObservedGet(q.Get("node_id"), q.Get("path"))
+		if err != nil {
+			return err
+		}
+		writeJSON(w, 200, resp)
+		return nil
 	case path == "/api/v1/configs/rollback" && method == "POST":
 		body, err := s.decodeBody(r)
 		if err != nil {
@@ -903,10 +794,12 @@ func (s *Server) routeManagement(w http.ResponseWriter, r *http.Request, path st
 		nodeID, _ := body["node_id"].(string)
 		cfgPath, _ := body["path"].(string)
 		ver := intFromAny(body["version"])
-		resp, err := s.store.ConfigRollback(nodeID, cfgPath, ver, username)
+		restartSvc, _ := body["restart_service"].(string)
+		resp, err := s.store.ConfigRollback(nodeID, cfgPath, ver, restartSvc, username, p.Role == "admin")
 		if err != nil {
 			return err
 		}
+		s.bumpMetric("configs_applied", 1)
 		writeJSON(w, 200, resp)
 		return nil
 	case path == "/api/v1/service-profiles" && method == "GET":
@@ -1041,48 +934,6 @@ func (s *Server) routeManagement(w http.ResponseWriter, r *http.Request, path st
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return nil
-	case path == "/api/v1/users" && method == "GET":
-		resp, err := s.store.UsersList()
-		if err != nil {
-			return err
-		}
-		writeJSON(w, 200, resp)
-		return nil
-	case path == "/api/v1/users" && method == "POST":
-		body, err := s.decodeBody(r)
-		if err != nil {
-			return err
-		}
-		resp, err := s.store.UserCreate(strVal(body["username"]), strVal(body["password"]), strVal(body["role"]), username)
-		if err != nil {
-			return err
-		}
-		writeJSON(w, 201, resp)
-		return nil
-	case len(parts) == 4 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "users" && method == "PUT":
-		uid, err := strconv.ParseInt(parts[3], 10, 64)
-		if err != nil {
-			return store.Err(400, "BAD_ID", "用户 id 必须是整数")
-		}
-		body, err := s.decodeBody(r)
-		if err != nil {
-			return err
-		}
-		if err := s.store.UserUpdate(uid, strVal(body["role"]), strVal(body["status"]), strVal(body["password"]), username); err != nil {
-			return err
-		}
-		writeJSON(w, 200, map[string]any{"ok": true})
-		return nil
-	case len(parts) == 4 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "users" && method == "DELETE":
-		uid, err := strconv.ParseInt(parts[3], 10, 64)
-		if err != nil {
-			return store.Err(400, "BAD_ID", "用户 id 必须是整数")
-		}
-		if err := s.store.UserDelete(uid, userID, username); err != nil {
-			return err
-		}
-		writeJSON(w, 200, map[string]any{"ok": true})
-		return nil
 	}
 	return store.Err(404, "NOT_FOUND", "接口不存在")
 }
@@ -1122,6 +973,7 @@ func strVal(v any) string {
 	return ""
 }
 
+// isConfigReadRequest 判断是否为「读取节点配置」请求：语义为只读，允许 viewer 调用。
 func urlPathUnescape(s string) (string, error) {
 	if !strings.Contains(s, "%") {
 		return s, nil
@@ -1163,6 +1015,24 @@ func RunBackground(ctx context.Context, s *Server) {
 			case <-ticker.C:
 				if err := s.store.WriteAnchor(); err != nil {
 					s.logger.Error("audit anchor failed", "err", err)
+				}
+			}
+		}
+	}()
+	// 每小时清理一次过期任务记录，防止 tasks 表无限增长 (INT-06)
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				n, err := s.store.PruneTasks(7 * 24 * time.Hour)
+				if err != nil {
+					s.logger.Warn("prune tasks failed", "err", err)
+				} else if n > 0 {
+					s.logger.Info("pruned old tasks", "count", n)
 				}
 			}
 		}

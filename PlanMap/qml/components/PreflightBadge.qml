@@ -52,7 +52,7 @@ Rectangle {
     readonly property bool advisory: dataReady && requiredFailCount === 0
                                        && optionalFailCount > 0
 
-    // 就绪聚合 chip 点击入口（EM-01）：与徽章共用同一清单
+    // 展开完整检查清单（顶栏徽章点击 / 命令面板经 TopBar.openPreflightList() 转发）
     function openList() {
         preflightPopup.open()
     }

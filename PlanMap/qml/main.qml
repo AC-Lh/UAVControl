@@ -1534,8 +1534,9 @@ ApplicationWindow {
         return ready
     }
 
-    // UX-EM-01：起飞前“就绪”聚合（只读呈现，不新增门禁）。
-    // 数传/图传/视觉三路 + 预检必需项，缺口逐项列出。
+    // 诊断包导出的缺口清单（数传/图传/视觉三路 + 预检必需项，只读，不新增门禁）。
+    // 2026-12-28 删减就绪聚合 chip 后仅服务 exportDiagnostics() 的 preflightGaps 字段，
+    // 顶栏呈现统一由 preflightChecks() 驱动的安全检测徽章承担。
     function missionReadyGaps() {
         var gaps = []
         if (linkManager.linkState !== 2) gaps.push("数传链路")
@@ -1546,7 +1547,6 @@ ApplicationWindow {
             if (checks[i].required && !checks[i].ok) gaps.push(checks[i].name)
         return gaps
     }
-    readonly property bool missionReady: missionReadyGaps().length === 0
 
     // UX-EF-02：命令面板动作注册表（单一清单；执行仍走既有门禁函数）。
     property var commandRecentIds: []
@@ -1616,7 +1616,7 @@ ApplicationWindow {
               run: function() { root.exportChartCsv() } },
             { id: "preflight.list", name: "查看起飞前检查清单", keys: "",
               enabled: true,
-              run: function() { preflightBadge.openList() } },
+              run: function() { topBar.openPreflightList() } },
             { id: "vision.focus", name: "聚焦视觉任务控制区", keys: "",
               enabled: true,
               run: function() { root.focusControlArea() } },
@@ -1739,27 +1739,6 @@ ApplicationWindow {
     // 纯动作，不是配置层：地址/预设的增删改仍在「系统设置 → 图传」。
     // 不写 appSettings.videoLastUrl（"上次连接"口径由设置页保存维护），
     // 只把实际地址记到当前飞机名下（切机自动接入沿用同一记忆）。
-    // ---- 场景预设（UX-PS-02）----
-    // 只写既有设置键 / 走既有入口，不新增第二套配置模型；应用后全部仍可
-    // 手动改（预设是起点不是锁）。图传只切已有 A/B 角色预设，找不到就
-    // 保持当前流（不造地址）。
-    function applyScenePreset(key) {
-        if (key === "inspect") {            // 巡检：卫星底图 + 5 分钟窗（视频沿用当前带框主流）
-            root.switchMapSource("gaode_sat")
-            root.applyChartWindowSec(300)
-        } else if (key === "survey") {      // 测绘：路网底图 + 原始 A + 15 分钟窗
-            root.switchMapSource("gaode_road")
-            root.applyChartWindowSec(900)
-            var aUrl = root.videoPresetUrlForRole("A")
-            if (aUrl !== "") root.switchVideoPreset(aUrl)
-        } else if (key === "demo") {        // 演示：深色 + 大字 + 完整动效
-            appSettings.themeMode = 0
-            Theme.setPalette(0)
-            appSettings.dataTextScale = 2
-            appSettings.reduceMotion = false
-        }
-    }
-
     function switchVideoPreset(presetUrl) {
         if (!presetUrl) return
         const url = root.expandVideoUrl(presetUrl)
@@ -3224,9 +3203,6 @@ ApplicationWindow {
             visionConnected: visionLink.connected
             visionPhase: visionLink.phase
             videoLatencyMs: videoStream.latencyMs
-            // UX-EM-01：起飞前就绪聚合（只读，缺口清单与预检同源）
-            missionReady: root.missionReady
-            missionReadyGaps: root.missionReadyGaps()
             onControlFocusRequested: root.focusControlArea()
             onConnectionCenterRequested: root.openConnectionCenter()
             // U7（2026-12-15）：数据记录角标点击 → 飞行回放页（只读状态，
@@ -3720,7 +3696,6 @@ ApplicationWindow {
         replayEngine: root.replayEngineRef
         // 运行态归 main.qml：设置页只发请求（回显经上两行绑定回流）
         onSetMapSourceRequested: root.switchMapSource(source)
-        onScenePresetRequested: root.applyScenePreset(key)
         onRequestOfflinePack: {
             offlinePackRadiusKm = 10
             offlinePackZoomMax = Math.max(15, Math.min(18, mapZoom + 1))

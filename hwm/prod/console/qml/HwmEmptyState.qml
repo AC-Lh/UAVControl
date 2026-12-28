@@ -11,8 +11,8 @@ Item {
 
     Column {
         anchors.centerIn: parent
-        width: Math.min(parent.width - 32, 420)
-        spacing: 6
+        width: Math.min(parent.width - 32, 440)
+        spacing: Theme.space2
 
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -20,7 +20,7 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             text: root.title
             color: Theme.textDim
-            font.pixelSize: Theme.fontBody
+            font.pixelSize: Theme.fontSubtitle
             font.weight: Font.DemiBold
         }
 

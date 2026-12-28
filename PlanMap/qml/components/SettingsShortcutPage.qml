@@ -18,7 +18,7 @@ Flickable {
 
     ColumnLayout {
         id: shortcutCol
-        width: Math.min(parent.width, Math.round(640 * Theme.screenScale))
+        width: parent.width
         spacing: Theme.spaceXL
 
         Repeater {

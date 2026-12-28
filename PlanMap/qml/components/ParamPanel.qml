@@ -250,13 +250,14 @@ ColumnLayout {
 
             // ---- 主操作：读取（本页最高频动作，显式主色）----
             ActionButton {
+                font.bold: false
                 // bulkState: 0 Idle / 1 Reading / 2 Ok / 3 Fail
                 text: parameterControl.bulkState === 1
                       ? "读取中 " + parameterControl.progressReceived + " 项…"
                       : "读取全部参数"
                 implicitHeight: root._btnHeight
-                font.pixelSize: Theme.fontEmphasis
-                Layout.fillWidth: true
+                font.pixelSize: Theme.fontBody
+                Layout.preferredWidth: Math.round(150 * Theme.screenScale)
                 enabled: parameterControl.canControl
                 baseColor: Theme.accentDeep
                 pressedColor: Theme.accent
@@ -323,6 +324,7 @@ ColumnLayout {
                 ThemeField {
                     id: paramFilterField
                     Layout.fillWidth: true
+                    Layout.maximumWidth: Math.round(420 * Theme.screenScale)
                     placeholderText: "按名称过滤（大小写不敏感）"
                     onTextChanged: root.refreshParams()
                 }
@@ -334,6 +336,7 @@ ColumnLayout {
                         root.refreshParams()
                     }
                 }
+                Item { Layout.fillWidth: true }
             }
 
             // ---- 数据管理：低频且含写飞控的危险动作，细线分出独立组 ----
@@ -345,26 +348,28 @@ ColumnLayout {
             }
             RowLayout {
                 Layout.fillWidth: true
-                spacing: Theme.spacePill
+                spacing: Theme.spaceSM
                 ActionButton {
+                    font.bold: false
                     text: "导出到文件"
                     implicitHeight: root._btnHeight
-                    font.pixelSize: Theme.fontEmphasis
-                    Layout.fillWidth: true
+                    font.pixelSize: Theme.fontBody
+                    Layout.preferredWidth: Math.round(120 * Theme.screenScale)
                     enabled: parameterControl.paramCount > 0
-                    baseColor: Theme.border
+                    baseColor: Theme.surfaceRaised
                     pressedColor: Theme.surfacePressed
                     Accessible.name: "把当前参数缓存导出为文本备份（不写飞控）"
                     onClicked: exportDialog.open()
                 }
                 ActionButton {
+                    font.bold: false
                     text: "从文件恢复"
                     implicitHeight: root._btnHeight
-                    font.pixelSize: Theme.fontEmphasis
-                    Layout.fillWidth: true
+                    font.pixelSize: Theme.fontBody
+                    Layout.preferredWidth: Math.round(120 * Theme.screenScale)
                     enabled: parameterControl.canControl
                               && parameterControl.paramCount > 0
-                    baseColor: Theme.border
+                    baseColor: Theme.surfaceRaised
                     pressedColor: Theme.surfacePressed
                     Accessible.name: "从备份文件恢复参数到飞控，会逐条写入并回读确认"
                     onClicked: {
@@ -372,6 +377,7 @@ ColumnLayout {
                         restoreDialog.open()
                     }
                 }
+                Item { Layout.fillWidth: true }
             }
         }
     }
@@ -402,7 +408,7 @@ ColumnLayout {
                 color: Theme.textPrimary
             }
             Text {
-                text: "保存为文本文件（每行 NAME,VALUE），目录："
+                text: "文本导出目录（每行 NAME,VALUE）："
                       + parameterControl.paramsRoot()
                 font.pixelSize: Theme.fontLabel
                 color: Theme.textSecondary
@@ -419,15 +425,17 @@ ColumnLayout {
                 spacing: Theme.spaceSM
                 Item { Layout.fillWidth: true }
                 ActionButton {
+                    font.bold: false
                     text: "取消"
                     implicitHeight: root._btnHeight
                     font.pixelSize: Theme.fontBody
                     Layout.preferredWidth: Math.round(80 * Theme.screenScale)
-                    baseColor: Theme.border
+                    baseColor: Theme.surfaceRaised
                     pressedColor: Theme.surfacePressed
                     onClicked: exportDialog.close()
                 }
                 ActionButton {
+                    font.bold: false
                     text: "导出"
                     implicitHeight: root._btnHeight
                     font.pixelSize: Theme.fontBody
@@ -468,8 +476,7 @@ ColumnLayout {
                 color: Theme.textPrimary
             }
             Text {
-                text: "逐条写入飞控并等待回读确认；与飞控现值一致或不在参数表中的行会跳过。"
-                      + "中途失败会立即停下并显示已写入数量。"
+                text: "仅写入修改项并等待回读确认，失败即停。"
                 font.pixelSize: Theme.fontLabel
                 color: Theme.textSecondary
                 wrapMode: Text.WordWrap
@@ -509,6 +516,7 @@ ColumnLayout {
                         color: Theme.textSecondary
                     }
                     ActionButton {
+                        font.bold: false
                         text: "恢复"
                         implicitHeight: root._szSmall
                         font.pixelSize: Theme.fontCaption
@@ -529,11 +537,12 @@ ColumnLayout {
                 spacing: Theme.spaceSM
                 Item { Layout.fillWidth: true }
                 ActionButton {
+                    font.bold: false
                     text: "关闭"
                     implicitHeight: root._btnHeight
                     font.pixelSize: Theme.fontBody
                     Layout.preferredWidth: Math.round(80 * Theme.screenScale)
-                    baseColor: Theme.border
+                    baseColor: Theme.surfaceRaised
                     pressedColor: Theme.surfacePressed
                     onClicked: restoreDialog.close()
                 }
@@ -674,6 +683,7 @@ ColumnLayout {
                         ToolTip.text: String(modelData.value)
                     }
                     ActionButton {
+                        font.bold: false
                         text: "写入"
                         implicitHeight: root.touchMode ? 44 : root._szSmall
                         // 2 汉字 + 16px 内边距：宽度复用按钮高数值，不截字

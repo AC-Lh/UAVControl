@@ -21,4 +21,8 @@ private slots:
     void registryBindingFollowsSourceLink();
     // P-1：ICMP 探测超时有上界，且非 IPv4 字面量快速返回
     void rttProbeTimeoutIsBounded();
+    // 冷启动死锁破除：无 peer 时 GCS 心跳照样发出（修复前被门禁 skip）
+    void heartbeatGoesOutWithoutPeer();
+    // 仅 IP 锁定（无端口）同样发心跳；自身回环不产生 peer 学习与状态跃迁
+    void lockedIpWithoutPortStillSendsHeartbeat();
 };

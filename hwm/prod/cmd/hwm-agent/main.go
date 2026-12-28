@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
@@ -12,6 +13,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 
 	"hwm/internal/agent"
 )
@@ -44,7 +48,7 @@ func loadEnvFile(path string) {
 	if err != nil {
 		return
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	for _, line := range strings.Split(decodeEnvText(data), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -61,6 +65,19 @@ func loadEnvFile(path string) {
 			}
 		}
 	}
+}
+
+// decodeEnvText 兼容不同来源的配置文件编码：UTF-8（含 BOM）直接使用；
+// 否则按 GBK 解码（中文 Windows 记事本、Inno Setup 安装器的 ANSI 输出）。
+func decodeEnvText(data []byte) string {
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
+	if utf8.Valid(data) {
+		return string(data)
+	}
+	if dec, err := simplifiedchinese.GBK.NewDecoder().Bytes(data); err == nil {
+		return string(dec)
+	}
+	return string(data)
 }
 
 func main() {

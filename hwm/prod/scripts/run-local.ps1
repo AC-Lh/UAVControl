@@ -1,6 +1,7 @@
 param(
-    [int]$Port = 18445,
-    [string]$DatabaseUrl = "host=127.0.0.1 port=55432 user=postgres dbname=hwm sslmode=disable",
+    [int]$Port = 18443,
+    [int]$MgmtPort = 18444,
+    [string]$DatabaseUrl = "hwm.db",
     [string]$QtDir = "D:\Qt6\6.8.3\mingw_64",
     [string]$TlsCert = "",
     [string]$TlsKey = "",
@@ -26,11 +27,9 @@ try {
     $env:HWM_DATABASE_URL = $DatabaseUrl
     $env:HWM_HOST = "127.0.0.1"
     $env:HWM_PORT = "$Port"
-    # 本地联调显式设定测试口令（生产版未设置时随机生成）
-    $env:HWM_ADMIN_PASSWORD = "admin123"
-    $env:HWM_OPERATOR_PASSWORD = "operator123"
-    $env:HWM_VIEWER_PASSWORD = "viewer123"
-    $serverArgs = @("--host", "127.0.0.1", "--port", "$Port", "--log-file", (Join-Path $LogDir "hwm-server.log"))
+    $env:HWM_MGMT_HOST = "127.0.0.1"
+    $env:HWM_MGMT_PORT = "$MgmtPort"
+    $serverArgs = @("--host", "127.0.0.1", "--port", "$Port", "--mgmt-host", "127.0.0.1", "--mgmt-port", "$MgmtPort", "--log-file", (Join-Path $LogDir "hwm-server.log"))
     $useTls = ($TlsCert -ne "" -and $TlsKey -ne "")
     if ($useTls) {
         $serverArgs += @("--tls-cert", $TlsCert, "--tls-key", $TlsKey)
@@ -40,34 +39,35 @@ try {
         -WorkingDirectory $Root -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput (Join-Path $LogDir "hwm-server.out.log") `
         -RedirectStandardError (Join-Path $LogDir "hwm-server.err.log")
-    $api = if ($useTls) { "https://127.0.0.1:$Port" } else { "http://127.0.0.1:$Port" }
+    # 本机回环管理口始终为明文 HTTP 免登录；Agent 口按配置使用 HTTP/HTTPS
+    $mgmtApi = "http://127.0.0.1:$MgmtPort"
+    $agentApi = if ($useTls) { "https://127.0.0.1:$Port" } else { "http://127.0.0.1:$Port" }
     $skip = if ($useTls) { @{ SkipCertificateCheck = $true } } else { @{} }
     $ready = $false
     for ($i = 0; $i -lt 50; $i++) {
         try {
-            $h = Invoke-RestMethod -Uri "$api/healthz" -TimeoutSec 1 @skip
+            $h = Invoke-RestMethod -Uri "$mgmtApi/healthz" -TimeoutSec 1
             if ($h.status -eq "ok") { $ready = $true; break }
         } catch { Start-Sleep -Milliseconds 200 }
     }
     if (-not $ready) { throw "Go 服务端启动失败，查看 logs\hwm-server.err.log" }
 
-    $login = Invoke-RestMethod -Method Post -Uri "$api/api/v1/auth/login" -ContentType "application/json" @skip `
-        -Body (@{ username = "admin"; password = "admin123" } | ConvertTo-Json)
-    $auth = @{ Authorization = "Bearer $($login.token)" }
+    # 本地信任模式：管理接口无需登录
+    $auth = @{}
     $hostName = $env:COMPUTERNAME
     if (-not $hostName) { $hostName = "hwm-local" }
     # 本地重复运行：先清理同名旧节点，模拟重新纳管
-    $existing = Invoke-RestMethod -Uri "$api/api/v1/nodes" -Headers $auth @skip
+    $existing = Invoke-RestMethod -Uri "$mgmtApi/api/v1/nodes" -Headers $auth
     foreach ($n in $existing.nodes) {
         if ($n.name -eq $hostName) {
-            Invoke-RestMethod -Method Delete -Uri "$api/api/v1/nodes/$($n.id)" -Headers $auth @skip | Out-Null
+            Invoke-RestMethod -Method Delete -Uri "$mgmtApi/api/v1/nodes/$($n.id)" -Headers $auth | Out-Null
         }
     }
-    $tok = Invoke-RestMethod -Method Post -Uri "$api/api/v1/enrollment-tokens" -Headers $auth -ContentType "application/json" @skip `
+    $tok = Invoke-RestMethod -Method Post -Uri "$mgmtApi/api/v1/enrollment-tokens" -Headers $auth -ContentType "application/json" `
         -Body (@{ group = "本机"; node_type = "workstation"; ttl_minutes = 30; auto_approve = $true } | ConvertTo-Json)
     $allowed = Join-Path $Root "dev-files"
     $agentData = Join-Path $Root "dev-agent-data"
-    $agentArgs = @("--server", $api, "--token", $tok.token, "--name", $hostName, "--type", "workstation",
+    $agentArgs = @("--server", $agentApi, "--token", $tok.token, "--name", $hostName, "--type", "workstation",
                    "--group", "本机", "--labels", "os=Windows;role=local", "--allowed-root", $allowed,
                    "--data-dir", $agentData, "--interval", "2s", "--log-file", (Join-Path $LogDir "hwm-agent.log"),
                    "--no-tray")
@@ -77,12 +77,13 @@ try {
         -RedirectStandardOutput (Join-Path $LogDir "hwm-agent.out.log") `
         -RedirectStandardError (Join-Path $LogDir "hwm-agent.err.log")
     Start-Sleep -Seconds 2
-    Write-Host "Go 服务端：$api"
+    Write-Host "管理接口（仅本机）：$mgmtApi"
+    Write-Host "Agent 接口：$agentApi"
     Write-Host "本机 Go Agent：$hostName（允许配置根目录：$allowed）"
 
     if ($Smoke) {
-        $env:HWM_API_BASE = $api
-        $env:HWM_DEMO_API = $api
+        $env:HWM_API_BASE = $mgmtApi
+        $env:HWM_DEMO_API = $mgmtApi
         if ($CaCert -ne "") { $env:HWM_CA_CERT = $CaCert }
         $env:HWM_DEMO_AUTOCLOSE_MS = "13000"
         $env:HWM_DEMO_SMOKE = "1"
@@ -99,8 +100,8 @@ try {
         Write-Host "按 Ctrl+C 停止服务"
         while ($true) { Start-Sleep -Seconds 1 }
     } else {
-        $env:HWM_API_BASE = $api
-        $env:HWM_DEMO_API = $api
+        $env:HWM_API_BASE = $mgmtApi
+        $env:HWM_DEMO_API = $mgmtApi
         if ($CaCert -ne "") { $env:HWM_CA_CERT = $CaCert }
         $cp = Start-Process -FilePath (Join-Path $Root "console\build\hwm-console.exe") -PassThru -Wait
     }

@@ -28,9 +28,9 @@ Rectangle {
     property bool visionConnected: false
     property string visionPhase: "OFFLINE"
     property real videoLatencyMs: -1
-    // UX-EM-01：起飞前就绪聚合（只读；缺口清单由 main.qml 与预检同源生成）
-    property bool missionReady: false
-    property var missionReadyGaps: []
+    // UX-EM-01 就绪聚合 chip 已撤销（2026-12-28 删减）：
+    // "✓ 就绪/差 N 项"显示与点击语义统一由安全检测徽章
+    // （ready/blocked/advisory 三态 + 完整清单）承担，不再保留双入口。
 
     signal filterRequested(string key)
     signal clearRequested()
@@ -151,6 +151,12 @@ Rectangle {
     // 宽度变化（检查计数/告警条显隐/阶段文案变长）都必须重算，否则
     // 点击被拖动区吃掉。framelessHelper 由 main.cpp setContextProperty
     // 注入（测试环境没有，typeof 守卫静默跳过）。
+    // 展开完整起飞前检查清单（命令面板 Ctrl+K 经 main.qml 调用；
+    // PreflightBadge 实例 id 跨文件不可见，必须经本组件转发）
+    function openPreflightList() {
+        preflightBadge.openList()
+    }
+
     function syncAlarmBarCaptionExclude() {
         if (typeof framelessHelper === "undefined") return
         // 右端累加（自右向左）：设置/退出组 108 + 分组细线 1 + 消息图标
@@ -160,9 +166,6 @@ Rectangle {
                     + Math.round(visionChip.width)
                     + Math.round(preflightBadge.width)
                     + Theme.spaceLG * 4
-        // 就绪 chip 窄窗隐藏（与视觉 chip 延迟后缀同一断点口径）
-        if (readyChip.visible)
-            width += Math.round(readyChip.width) + Theme.spaceLG
         // U7：数据记录角标（记录中/失败才显示，窄窗只在失败态出现）
         if (recChip.visible)
             width += Math.round(recChip.width) + Theme.spaceLG
@@ -485,55 +488,6 @@ Rectangle {
                 }
                 onFilterRequested: root.filterRequested(key)
                 onClearRequested: root.clearRequested()
-            }
-        }
-
-        // ============ 起飞前“就绪”聚合（UX-EM-01）============
-        // 只读聚合：数传在线 && 图传解码中 && 视觉在线 && 预检必需项全过；
-        // 未就绪显示缺口数，点击展开与预检徽章同一份清单。
-        Rectangle {
-            id: readyChip
-            Layout.alignment: Qt.AlignVCenter
-            // 1024 最小窗右端已排满，就绪 chip 在窄窗让位（清单仍可从预检徽章打开）
-            visible: root.windowWidth >= 1200
-            implicitHeight: 20
-            implicitWidth: readyChipText.implicitWidth + Theme.spaceMD * 2
-            radius: Theme.radiusChip
-            color: root.missionReady ? Theme.surfaceRaised : Theme.alarmSurface
-            border.width: activeFocus ? 2 : 1
-            border.color: activeFocus ? Theme.accent
-                        : (root.missionReady ? Theme.success : Theme.alarmBorder)
-            activeFocusOnTab: true
-            Keys.onReturnPressed: preflightBadge.openList()
-            Keys.onEnterPressed: preflightBadge.openList()
-            Keys.onSpacePressed: preflightBadge.openList()
-            Accessible.role: Accessible.Button
-            Accessible.name: root.missionReady
-                             ? "起飞前就绪，点击查看检查清单"
-                             : "起飞前还差 " + root.missionReadyGaps.length + " 项，点击查看"
-            Accessible.onPressAction: preflightBadge.openList()
-            onWidthChanged: root.syncAlarmBarCaptionExclude()
-            ToolTip.visible: readyChipHover.containsMouse
-            ToolTip.delay: 400
-            ToolTip.text: root.missionReady
-                          ? "数传 / 图传 / 视觉与预检必需项全部就绪"
-                          : "缺口：" + root.missionReadyGaps.join("、")
-            Text {
-                id: readyChipText
-                anchors.centerIn: parent
-                text: root.missionReady
-                      ? "✓ 就绪"
-                      : "差 " + root.missionReadyGaps.length + " 项"
-                font.pixelSize: Theme.fontCaption
-                font.family: Theme.fontFamilyMono
-                color: root.missionReady ? Theme.success : Theme.alarmText
-            }
-            MouseArea {
-                id: readyChipHover
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: preflightBadge.openList()
             }
         }
 

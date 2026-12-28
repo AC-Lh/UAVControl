@@ -4,5 +4,5 @@ CONFIG -= debug_and_release debug_and_release_target
 TARGET = hwm-console
 TEMPLATE = app
 SOURCES += main.cpp
-HEADERS += themesettings.h
+HEADERS += themesettings.h serversidecar.h
 RESOURCES += qml.qrc

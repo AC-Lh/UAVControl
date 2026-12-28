@@ -61,3 +61,62 @@ function migrateLegacy(url) {
 function isRetiredB(url) {
     return !!url && String(url).indexOf("225.0.0.23:7009") >= 0
 }
+
+// 即时格式探针（2026-12-28 防错）：输入时就反馈地址形态，不等连接失败。
+// 返回 { scheme, ok, hint }；scheme ∈ "srt"|"rtsp"|"udp"|""（未知）。
+// 空输入视为未开始（ok=true 无提示——占位符已给出三种示例）。
+// 缺省端口只提示不拦截：SrtReceiver/RTSP 客户端 C++ 侧都有缺省端口。
+function probe(raw) {
+    var url = (raw || "").trim()
+    var lower = url.toLowerCase()
+    if (url === "") {
+        return { scheme: "", ok: true, hint: "" }
+    }
+    if (lower.indexOf("rtsp://") === 0) {
+        var rtspHost = url.slice(7).split("/")[0]
+        if (rtspHost === "") {
+            return { scheme: "rtsp", ok: false, hint: "缺主机地址" }
+        }
+        return { scheme: "rtsp", ok: true,
+                 hint: rtspHost.indexOf(":") < 0 ? "端口缺省 554" : "" }
+    }
+    if (lower.indexOf("srt://") === 0) {
+        var srtHost = url.slice(6).split("/")[0].split("?")[0]
+        if (srtHost === "") {
+            return { scheme: "srt", ok: false, hint: "缺主机地址" }
+        }
+        return { scheme: "srt", ok: true,
+                 hint: srtHost.indexOf(":") < 0 ? "端口缺省 8890" : "" }
+    }
+    if (lower.indexOf("udp://") === 0) {
+        // 组播缺 localaddr 时 C++ 按设备地址自动选同网段网卡（真实状态
+        // 优先：连接后状态行显示实际生效网卡）
+        return { scheme: "udp", ok: true, hint: "" }
+    }
+    return { scheme: "", ok: false,
+             hint: "地址需以 rtsp://、srt:// 或 udp:// 开头" }
+}
+
+// 协议徽标文案（等宽小标签用）
+function schemeLabel(scheme) {
+    return scheme === "" ? "?" : String(scheme).toUpperCase()
+}
+
+// 设备地址探针：IPv4 即可；留空 = 仿真回 127.0.0.1；其余按主机名尝试。
+// 返回 { ok, hint }——ok=false 是提醒不是阻断（SRT/RTSP 主机名可解析）。
+function deviceHostProbe(text) {
+    var t = (text || "").trim()
+    if (t === "") {
+        return { ok: true, hint: "留空按 127.0.0.1（仿真）" }
+    }
+    var m = t.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+    if (m) {
+        for (var i = 1; i <= 4; ++i) {
+            if (parseInt(m[i], 10) > 255) {
+                return { ok: false, hint: "IPv4 段越界（" + m[i] + " > 255）" }
+            }
+        }
+        return { ok: true, hint: "" }
+    }
+    return { ok: false, hint: "不是标准 IPv4；连接时将按主机名尝试" }
+}

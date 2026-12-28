@@ -144,14 +144,14 @@ QtObject {
     readonly property string fontMono: "Consolas"
 
     // ---------- 字号阶梯 ----------
-    readonly property int fontMicro: 10
-    readonly property int fontSmall: 11
-    readonly property int fontBody: 12
-    readonly property int fontSubtitle: 13
-    readonly property int fontCardTitle: 14
-    readonly property int fontSection: 16
-    readonly property int fontTitle: 20
-    readonly property int fontMetric: 20
+    readonly property int fontMicro: 12
+    readonly property int fontSmall: 13
+    readonly property int fontBody: 14
+    readonly property int fontSubtitle: 15
+    readonly property int fontCardTitle: 16
+    readonly property int fontSection: 18
+    readonly property int fontTitle: 22
+    readonly property int fontMetric: 22
 
     // ---------- 间距（4px 基准） ----------
     readonly property int space1: 4
@@ -161,17 +161,33 @@ QtObject {
     readonly property int space6: 24
 
     // ---------- 控件与布局尺寸 ----------
-    readonly property int controlHeightSm: 26
-    readonly property int controlHeight: 32
-    readonly property int controlHeightLg: 34
-    readonly property int topBarHeight: 48
-    readonly property int sideBarWidth: 184
-    readonly property int statusBarHeight: 28
-    readonly property int panelHeaderHeight: 36
-    readonly property int tableHeaderHeight: 28
-    readonly property int rowHeightCompact: 28
-    readonly property int rowHeight: 32
-    readonly property int rowHeightRelaxed: 34
+    readonly property int controlHeightSm: 28
+    readonly property int controlHeight: 34
+    readonly property int controlHeightLg: 38
+    readonly property int controlHeightXl: 42
+    readonly property int topBarHeight: 52
+    readonly property int sideBarWidth: 196
+    readonly property int statusBarHeight: 30
+    readonly property int panelHeaderHeight: 38
+    readonly property int tableHeaderHeight: 30
+    readonly property int rowHeightCompact: 30
+    readonly property int rowHeight: 34
+    readonly property int rowHeightRelaxed: 38
+    readonly property int pageHeaderHeight: 38
+    readonly property int formGroupHeight: 34
+    readonly property int formFieldHeight: 46
+    readonly property int formLabelWidth: 170
+    readonly property int inlineLabelWidth: 84
+    readonly property int inlineLabelWidthWide: 104
+    readonly property int configEditorMinHeight: 140
+    readonly property int badgeHeight: 24
+    readonly property int diffRowHeight: 22
+    readonly property int configPanelMinWidth: 360
+    readonly property int configPanelMaxWidth: 480
+    readonly property real configPanelWidthRatio: 0.34
+    readonly property int subPanelMinHeight: 180
+    readonly property int subPanelMaxHeight: 280
+    readonly property real subPanelHeightRatio: 0.28
     readonly property int radiusSm: 6
     readonly property int radiusMd: 8
     readonly property int radiusLg: 12

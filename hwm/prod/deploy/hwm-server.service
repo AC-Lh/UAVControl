@@ -1,12 +1,13 @@
 [Unit]
-Description=HWM Management Server
-After=network-online.target postgresql.service
+Description=HWM Management Server (SQLite, dual-port)
+After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 User=hwm
 Group=hwm
+WorkingDirectory=/var/lib/hwm
 EnvironmentFile=/etc/hwm/hwm-server.env
 ExecStart=/opt/hwm/bin/hwm-server --env-file /etc/hwm/hwm-server.env
 Restart=always
@@ -16,6 +17,7 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+# SQLite 库文件（含 -wal/-shm）与日志只允许写这两个目录
 ReadWritePaths=/var/lib/hwm /var/log/hwm
 StandardOutput=journal
 StandardError=journal

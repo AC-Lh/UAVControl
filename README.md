@@ -160,6 +160,13 @@ pwsh -NoProfile -File tools\deploy.ps1 -SkipLaunchCheck # 跳过启动自检
 顶栏链路状态即主链路状态：Connected 即"已连接"；曾连上后心跳丢失才报
 "链路丢失"。
 
+**冷启动死锁破除（2026-12-28）**：mavlink-router gcs-radio（UDP Client 出口）
+等地面站先发包锁定单播目标，地面站等首包学习 peer——双方互等导致重启后遥测
+零数据（2026-12-24 现场实测）。现无 peer 时 GCS 心跳改为喊话发出：仅 IP 锁定
+定向 `ip:<本链路端口>`，完全无 peer 受限广播 `255.255.255.255:<本链路端口>`
+（不跨网段，QGC 同款做法）；已学习 peer 仍单播。自身回环按"源端口==监听端口
+且来源为本机"双条件过滤，不学习不冒充状态。见 tst_linkmanager 两个新用例。
+
 MavlinkLink 支持串口传输后端（`HAVE_SERIALPORT` 条件编译，`.pro` 自动探测
 Qt SerialPort 模块），参数固定 **8N1 无流控**；两条后端共用字节→报文解析
 循环与心跳状态机，业务层不感知传输类型。

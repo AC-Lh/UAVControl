@@ -1,49 +1,42 @@
-version: "3.9"
-
+# HWM 服务端 Docker Compose（SQLite 内嵌，无需数据库容器；无用户登录体系）。
+# 使用前：cp ../.env.example .env 并修改 .env 中的 HWM_MGMT_TOKEN。
+# 容器内两个端口都绑定 0.0.0.0（否则宿主机端口映射无法到达），宿主机默认只映射到 127.0.0.1。
 services:
-  postgres:
-    image: postgres:16-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: hwm
-      POSTGRES_USER: hwm
-      POSTGRES_PASSWORD: ${HWM_DB_PASSWORD:?必须设置 HWM_DB_PASSWORD}
-    volumes:
-      - hwm_pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U hwm -d hwm"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-
   hwm-server:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
     restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
     environment:
+      # SQLite 数据文件放在挂载卷 /data 中
+      HWM_DATABASE_URL: /data/hwm.db
+      # Agent 接口：只提供 /api/v1/agent/*，校验节点令牌
       HWM_HOST: "0.0.0.0"
       HWM_PORT: "18443"
-      HWM_DATABASE_URL: "postgres://hwm:${HWM_DB_PASSWORD:?必须设置 HWM_DB_PASSWORD}@postgres:5432/hwm?sslmode=disable"
-      # 初始账号口令必填；未设置时服务端会随机生成并打印到日志
-      HWM_ADMIN_PASSWORD: ${HWM_ADMIN_PASSWORD:?必须设置 HWM_ADMIN_PASSWORD}
-      HWM_OPERATOR_PASSWORD: ${HWM_OPERATOR_PASSWORD:-}
-      HWM_VIEWER_PASSWORD: ${HWM_VIEWER_PASSWORD:-}
-      HWM_LOG_FILE: "/var/log/hwm/hwm-server.log"
+      # 管理接口：只提供管理 API，非回环监听强制要求 HWM_MGMT_TOKEN
+      HWM_MGMT_HOST: "0.0.0.0"
+      HWM_MGMT_PORT: "18444"
+      HWM_MGMT_TOKEN: ${HWM_MGMT_TOKEN:?必须设置 HWM_MGMT_TOKEN（容器内管理口非回环监听必需）}
+      # 容器内明文开关：默认 1 是因为宿主机只映射 127.0.0.1，明文不会出本机；
+      # 若把 Agent 口映射到局域网且未配 TLS，请务必先了解风险（任何拿到该端口者仍可推任务给已注册 Agent）。
+      HWM_ALLOW_PLAINTEXT: ${HWM_ALLOW_PLAINTEXT:-1}
       HWM_TLS_CERT: ${HWM_TLS_CERT:-}
       HWM_TLS_KEY: ${HWM_TLS_KEY:-}
-      # 未配置 TLS 时默认拒绝启动；仅内网调试可显式设为 1
-      HWM_ALLOW_PLAINTEXT: ${HWM_ALLOW_PLAINTEXT:-0}
-    # 默认只绑定本机回环，由 Nginx/反向代理对外提供 HTTPS
+      HWM_AUDIT_HMAC_KEY: ${HWM_AUDIT_HMAC_KEY:-}
+      HWM_LOG_FILE: /var/log/hwm/hwm-server.log
+      HWM_LOG_LEVEL: ${HWM_LOG_LEVEL:-INFO}
+      HWM_TRUSTED_PROXIES: ${HWM_TRUSTED_PROXIES:-}
     ports:
+      # 管理口：只给宿主机本机管理端用（Console 设 HWM_API_BASE=http://127.0.0.1:18444 与 HWM_API_TOKEN）
+      - "127.0.0.1:${HWM_MGMT_PORT:-18444}:18444"
+      # Agent 口：默认只映射本机回环，由宿主机 Nginx(443 TLS) 反代对外给远程 Agent；
+      # 若直连局域网 Agent，改为 "${HWM_PORT:-18443}:18443" 并配置 TLS。
       - "127.0.0.1:${HWM_PORT:-18443}:18443"
     volumes:
+      - hwm_data:/data
       - hwm_logs:/var/log/hwm
-      - ../certs:/certs:ro
+      - ${HWM_CERT_DIR:-../certs}:/certs:ro
 
 volumes:
-  hwm_pgdata:
+  hwm_data:
   hwm_logs:

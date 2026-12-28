@@ -264,4 +264,10 @@ private:
     // 本链会话是否已向飞控请求过遥测流（首次非 GCS 心跳即置位，
     // stop() 复位——重连后重新请求，幂等无害）
     bool m_streamsRequested = false;
+    // 冷启动死锁破除（2026-12-28）：无 peer 时心跳广播/定向喊话
+    void sendHeartbeatNoPeer(const mavlink_message_t &message);
+    // 本机 IPv4 地址集（吸收广播/定向心跳的回环包，防止自指 peer
+    // 与自身心跳冒充飞行状态）；bind 时刷新，空时惰性重建
+    void refreshLocalAddresses();
+    QVector<QHostAddress> m_localAddresses;
 };

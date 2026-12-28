@@ -5,8 +5,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# 注意：operator 角色可下发命令/服务操作，在 root 运行下等价于 root 权限，
-# 请仅授予可信人员 operator 角色并限制 HWM_ALLOWED_ROOTS（H5）
+# 注意：当前为本地信任管理模型（无用户角色体系），通过管理口下发命令/服务操作在 root 运行下等价于目标机 root 权限，
+# 因此必须保护服务端管理口不被外部访问（默认 127.0.0.1:18444），并用 HWM_ALLOWED_ROOTS 限制配置下发目录
 User=root
 EnvironmentFile=/etc/hwm/hwm-agent.env
 ExecStart=/opt/hwm/bin/hwm-agent

@@ -22,6 +22,8 @@ private slots:
     void frameBoundaryRules();
     // SDP sprop 参数集前置到首帧
     void spropPreludePrepended();
+    // 重连复用时 setFmtp 必须幂等重建（不得累积 SPS/PPS/AAC config）
+    void setFmtpIsIdempotentAcrossReconnect();
     // 跨包续片在无起始分片时丢弃并恢复
     void orphanFragmentRecovered();
     // FU 重组无结束位时缓冲封顶、报畸形并复位

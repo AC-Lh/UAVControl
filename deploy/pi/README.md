@@ -22,7 +22,7 @@
 | `etc/systemd/system/mavlink-router.service` | `/etc/systemd/system/mavlink-router.service` | `82b163dedb987204848b845d7ce61ebf8ada7d28fb30fc0dc4dc820334dc7553` |
 | `etc/systemd/system/vision.service.d/network-online.conf` | `/etc/systemd/system/vision.service.d/network-online.conf` | `80162e43e910e18038627941792bb266cebcf28178d5057eef0b2ad5d6f7cd72` |
 | `etc/systemd/system/mavlink-router.service.d/override.conf` | `/etc/systemd/system/mavlink-router.service.d/override.conf` | `2796d4e994088731c1a63adc84baa150a8fb1648bef01b6bef87209ba16fafae` |
-| `etc/mavlink-router/main.conf` | `/etc/mavlink-router/main.conf` | `22ee2ea3c660caaca96ac152790af1c91dfc3eb4de8e5b9b53e36e2202c1bb13` |
+| `etc/mavlink-router/main.conf` | `/etc/mavlink-router/main.conf` | `faaaf36a69b849cd7e08a5ad50958fbc5a209766c86f623ae00307423c4ddff8` |
 | `home/zf/mediamtx.yml` | `/home/zf/mediamtx.yml` | `d40d5f2acdef6ba9f3286f9280060e800b80e272e3e5b13a9f8b33a989e46376` |
 
 `vision.service` 不在此列，它的权威副本是 `pi/vision.service`，已与设备一致。
@@ -51,6 +51,9 @@ sudo systemctl restart vision srt-relay mediamtx mavlink-router
 
 ## 注意
 
+- 2026-12-24：`gcs-radio` 出口由广播 `192.168.1.255:14550` 改为固定单播 `192.168.1.100:14550`（地面站固定 IP）。
+  广播在当前地面站环境实测多次收不到；改固定单播后 router 无需学习对端/唤醒即可持续推送，树莓派重启后自动恢复遥测。
+  若地面站 IP 变更，需同步修改该项（见 `docs/链路基线-20261207.md` T-05）。
 - `/etc/default/vision` 含现场标定值（码板尺寸、相机偏移、网卡、白名单）。恢复会覆盖现有值，操作前先备份。
 - 本目录的 `vision` 是**配置**，不是代码；代码在 `pi/vision_service.py`。
 - 单元文件改动后必须 `daemon-reload`，否则仍按内存里的旧单元运行。

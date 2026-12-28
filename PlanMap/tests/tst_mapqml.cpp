@@ -770,8 +770,8 @@ void TestMapQml::visualizationShortTermContractsPresent()
         QStringLiteral(":/qml/components/SettingsPage.qml"));
     QVERIFY2(!settingsWin.isEmpty(), "SettingsPage.qml must be available");
     QVERIFY(!source.contains(QStringLiteral("baseColor: root.chartWindowSec === modelData.sec")));
-    QVERIFY(settingsWin.contains(QStringLiteral("checked: root.chartWindowSec === modelData.sec")));
-    QVERIFY(settingsWin.contains(QStringLiteral("applyChartWindowSec(modelData.sec)")));
+    QVERIFY(settingsWin.contains(QStringLiteral("currentValue: root.chartWindowSec")));
+    QVERIFY(settingsWin.contains(QStringLiteral("applyChartWindowSec(value)")));
     QVERIFY(source.contains(QStringLiteral("property var chartWindowedSamples")));
     // 曲线图 samples 必须绑定窗口切片（实例侧至少两处；曲线页随 B2
     // 迁入 views/ChartPage.qml，四图实例在组件内）
@@ -1165,6 +1165,36 @@ void TestMapQml::videoStreamContractIsPresent()
     // 图传预设快速选择：选中仅填充地址，连接仍手动点
     QVERIFY(settingsVideo.contains(QStringLiteral("id: videoPresetBox")));
 
+    // ---- 即时格式探针（2026-12-28 防错）：连接前就反馈协议与格式 ----
+    // 单一真相在 VideoSource.js：probe（流地址）/ deviceHostProbe（设备地址）
+    QVERIFY(videoSourceJs.contains(QStringLiteral("function probe(raw)")));
+    QVERIFY(videoSourceJs.contains(
+        QStringLiteral("function deviceHostProbe(text)")));
+    QVERIFY(videoSourceJs.contains(QStringLiteral("function schemeLabel(scheme)")));
+    QVERIFY(settingsVideo.contains(QStringLiteral("VideoSource.probe(")));
+    QVERIFY(settingsVideo.contains(QStringLiteral("VideoSource.deviceHostProbe(")));
+    // srt:// 由地址前缀决定：下拉锁定禁用（修复手输 srt 不联动时
+    // UI 显示误导性 tcp 的不一致）
+    QVERIFY(settingsVideo.contains(
+        QStringLiteral("videoTransportBox.enabled = false")));
+    // 组播自动选网卡展示：C++ normalizeMulticastUrl 后的 localaddr
+    // 已含在 sourceUrl 里，设置页把它亮出来（地面站估算透明化）
+    QVERIFY(settingsVideo.contains(QStringLiteral("组播经 ")));
+
+    // ---- 链路卡诊断读数（2026-12-28）----
+    // 拒收计数（packetsRejected 在 linksSnapshot 里一直有，UI 此前未展示）
+    QVERIFY(settingsVideo.contains(QStringLiteral("拒收 ")));
+    // Bound 态按传输类型区分语义：UDP 无 peer 时心跳在广播喊话
+    QVERIFY(settingsVideo.contains(QStringLiteral("等待对端（心跳广播中）")));
+    // UDP 卡展示本机监听端口（MAVLINK_PORT 覆盖值可核对）
+    QVERIFY(settingsVideo.contains(QStringLiteral("监听 0.0.0.0:")));
+    // 预设协议标签：设置页下拉走 tagRole，快切弹层行内自算前缀
+    QVERIFY(settingsVideo.contains(QStringLiteral("tagRole: \"url\"")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/components/ThemeComboBox.qml"))
+            .contains(QStringLiteral("function schemeTagOf")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/components/VideoPresetPopup.qml"))
+            .contains(QStringLiteral("SRT")));
+
     // ---- 空态提示区分"可连接"与"解码库缺失" ----
     QVERIFY(source.contains(QStringLiteral("videoStream.decoderAvailable")));
     // 空态引导文案随视频舞台迁入 components/VideoStage.qml（2026-12-14 第七批）
@@ -1299,6 +1329,28 @@ void TestMapQml::videoFloatContractIsPresent()
         QStringLiteral("onWidthChanged: if (videoFloating) videoContainer.clampFloatPos()")));
     QVERIFY(source.contains(
         QStringLiteral("onHeightChanged: if (videoFloating) videoContainer.clampFloatPos()")));
+    QVERIFY(stage.contains(QStringLiteral("Math.min(floatW, host.width)")));
+
+    // ---- 悬浮窗口自由缩放（2026-12-28 用户需求）----
+    // 六向手柄（四边中点 + 底部两角），宽高各自独立调节、不锁画幅比；
+    // 画面仍 PreserveAspectFit 等比留黑边，最小尺寸与窗口边界钳制。
+    // 顶部两角不放手柄：让位左上预设与右上质量/录像 chip，chip 声明在
+    // 手柄之后优先拿点击。
+    QVERIFY(stage.contains(QStringLiteral("id: resizeHandles")));
+    QVERIFY(stage.contains(
+        QStringLiteral("visible: videoFloating && !videoDocking && !videoCollapsed")));
+    QVERIFY(stage.contains(
+        QStringLiteral("function resizeFloat(edges, dx, dy, sx, sy, sw, sh)")));
+    QVERIFY(stage.contains(QStringLiteral("readonly property real minFloatW:")));
+    QVERIFY(stage.contains(QStringLiteral("readonly property real minFloatH:")));
+    QVERIFY(stage.contains(QStringLiteral("videoContainer.resizeFloat(edges")));
+    QVERIFY(stage.contains(QStringLiteral("fillMode: Image.PreserveAspectFit")));
+    QVERIFY(stage.contains(QStringLiteral("{ edges: \"sw\", isCorner: true  }")));
+    QVERIFY(stage.contains(QStringLiteral("{ edges: \"se\", isCorner: true  }")));
+    QVERIFY2(!stage.contains(QStringLiteral("{ edges: \"nw\"")),
+             "top-left corner must stay free for preset chip");
+    QVERIFY2(!stage.contains(QStringLiteral("{ edges: \"ne\"")),
+             "top-right corner must stay free for quality chip");
 }
 
 // P2 双主题 + 柔雾第三主题：Theme 单例运行时验证。
@@ -1393,6 +1445,124 @@ void TestMapQml::themeSingletonLoadsAndSwitches()
 // 同时守护两个容易回退的设计决策：
 //   - 运行态（satelliteMode）经信号由 main.qml 修改，设置页不直写；
 //   - 视野记忆有防抖 Timer（逐帧写 QSettings 会拖垮拖动帧率）。
+void TestMapQml::settingsVisualDeAiContractIsPresent()
+{
+    const QString mainSrc = qmlSource(QStringLiteral(":/qml/main.qml"));
+    const QString storeSrc = qmlSource(QStringLiteral(":/qml/stores/Store.qml"));
+    const QString page = qmlSource(QStringLiteral(":/qml/components/SettingsPage.qml"));
+    const QString aboutPage = qmlSource(
+        QStringLiteral(":/qml/components/SettingsAboutPage.qml"));
+    const QString qmldir = qmlSource(QStringLiteral(":/qml/components/qmldir"));
+    QVERIFY(!page.isEmpty() && !aboutPage.isEmpty());
+
+    // 1. 选中态对比度与 QGC 深色默认：柔雾降为可选低刺激档，选中统一 accent 族
+    QVERIFY(storeSrc.contains(QStringLiteral("property int themeMode: 0")));
+    QVERIFY(!page.contains(QStringLiteral("checkedColor: Theme.accentDeep")));
+    QVERIFY(qmldir.contains(QStringLiteral("ThemeSegmented 1.0 ThemeSegmented.qml")));
+    const QString segSrc = qmlSource(
+        QStringLiteral(":/qml/components/ThemeSegmented.qml"));
+    QVERIFY2(!segSrc.isEmpty(), "ThemeSegmented.qml must be embedded");
+    QVERIFY(segSrc.contains(QStringLiteral("Theme.accent")));
+    QVERIFY(segSrc.contains(QStringLiteral("Theme.accentForeground")));
+    QVERIFY(segSrc.contains(QStringLiteral("font.bold: false")));
+
+    {
+        QQmlEngine engine;
+        const char *probe =
+            "import QtQml 2.12\n"
+            "import \"components\"\n"
+            "QtObject {\n"
+            "  property color selBg: Theme.accent\n"
+            "  property color selFg: Theme.accentForeground\n"
+            "  property color trackBg: Theme.fieldBg\n"
+            "  function selectTheme(i) { Theme.reduceMotion = true; Theme.setPalette(i) }\n"
+            "}\n";
+        QQmlComponent c(&engine);
+        c.setData(QByteArray(probe), QUrl(QStringLiteral("qrc:/qml/sel-contrast-probe.qml")));
+        QVERIFY2(c.isReady(), qPrintable(c.errorString()));
+        QScopedPointer<QObject> obj(c.create());
+        QVERIFY(obj != nullptr);
+        auto lum = [](const QColor &col) {
+            auto chan = [](qreal v) {
+                return v <= 0.03928 ? v / 12.92 : qPow((v + 0.055) / 1.055, 2.4);
+            };
+            return 0.2126 * chan(col.redF()) + 0.7152 * chan(col.greenF())
+                 + 0.0722 * chan(col.blueF());
+        };
+        auto contrast = [&](const QColor &a, const QColor &b) {
+            const qreal l1 = lum(a), l2 = lum(b);
+            return (qMax(l1, l2) + 0.05) / (qMin(l1, l2) + 0.05);
+        };
+        for (int i = 0; i < 3; ++i) {
+            QMetaObject::invokeMethod(obj.data(), "selectTheme",
+                                      Qt::DirectConnection,
+                                      QGenericArgument("int", &i));
+            const QColor bg = obj->property("selBg").value<QColor>();
+            const QColor fg = obj->property("selFg").value<QColor>();
+            const QColor track = obj->property("trackBg").value<QColor>();
+            QVERIFY2(contrast(bg, fg) >= 4.5,
+                     qPrintable(QStringLiteral("palette %1 selected fg/bg contrast %2 < 4.5")
+                                .arg(i).arg(contrast(bg, fg))));
+            QVERIFY2(contrast(bg, track) >= 2.0,
+                     qPrintable(QStringLiteral("palette %1 selected/track contrast %2 < 2.0")
+                                .arg(i).arg(contrast(bg, track))));
+        }
+    }
+
+    // 2. 表单控件类型：布尔走 ThemeCheckBox，多选一走 ThemeSegmented，5 档分辨率走下拉
+    QVERIFY(page.count(QStringLiteral("ThemeCheckBox {")) >= 5);
+    QVERIFY(page.count(QStringLiteral("ThemeSegmented {")) >= 7);
+    QVERIFY(!page.contains(QStringLiteral("baseColor: Theme.border")));
+    QVERIFY(page.contains(QStringLiteral("id: windowResolutionBox")));
+    QVERIFY(page.contains(QStringLiteral("store.windowResolution = index")));
+    QVERIFY(page.contains(QStringLiteral("checked: store.rememberMapView")));
+    QVERIFY(page.contains(QStringLiteral("store.rememberMapView = checked")));
+    QVERIFY(page.contains(QStringLiteral("checked: store.rememberLastView")));
+    QVERIFY(page.contains(QStringLiteral("store.rememberLastView = checked")));
+    QVERIFY(page.contains(QStringLiteral("store.reduceMotion = checked")));
+    QVERIFY(page.contains(QStringLiteral("store.showBatteryBars = checked")));
+
+    // 3. 骨架：无“最近”胶囊条、无侧栏副标题双行、无选中卡片描边、无顶栏重复副标题
+    QVERIFY(!page.contains(QStringLiteral("id: recentCategoryRow")));
+    QVERIFY(!page.contains(QStringLiteral("text: modelData.desc")));
+    QVERIFY(!page.contains(QStringLiteral("border.width: ListView.isCurrentItem ? 1 : 0")));
+    QVERIFY(!page.contains(QStringLiteral("root.categories[categoryList.currentIndex].desc")));
+    QVERIFY(page.contains(QStringLiteral("color: ListView.isCurrentItem ? Theme.selection")));
+    QVERIFY(page.contains(QStringLiteral("id: autoSaveHint")));
+    QVERIFY(page.contains(QStringLiteral("修改自动保存")));
+    QVERIFY(page.contains(QStringLiteral("id: settingsSearchField")));
+    QVERIFY(page.contains(QStringLiteral("backButton.mapToItem(null, backButton.width, 0).x")));
+    // 宽屏不再一刀切 640 窄列，通用页宽屏双列网格
+    QVERIFY(!page.contains(QStringLiteral("Math.round(640 * Theme.screenScale)")));
+    QVERIFY(page.contains(QStringLiteral("id: generalGrid")));
+    QVERIFY(page.contains(QStringLiteral("currentIndex: categoryList.currentIndex")));
+
+    // 4. 文案：可见字符串无“持久化/S 键已移除/像素约束/公式定义/环境变量优先级”
+    QVERIFY(!page.contains(QStringLiteral("S 键已移除")));
+    const QRegularExpression strRx(QStringLiteral("\"([^\"\\n]*)\""));
+    QRegularExpressionMatchIterator it = strRx.globalMatch(page);
+    while (it.hasNext()) {
+        const QString s = it.next().captured(1);
+        QVERIFY2(!s.contains(QStringLiteral("持久化"))
+                 && !s.contains(QStringLiteral("px"))
+                 && !s.contains(QStringLiteral(" = ")),
+                 qPrintable(QStringLiteral("verbose/dev string leaked: %1").arg(s)));
+    }
+
+    // 5. 去重与信息架构：快捷键并入关于、砍低光组合与场景预设入口（防复活）
+    QVERIFY(!page.contains(QStringLiteral("{ key: \"shortcut\"")));
+    QVERIFY(!page.contains(QStringLiteral("text: \"场景预设\"")));
+    QVERIFY(!page.contains(QStringLiteral("text: \"低光模式\"")));
+    QVERIFY(!page.contains(QStringLiteral("function toggleLowLightMode()")));
+    QVERIFY(!mainSrc.contains(QStringLiteral("function applyScenePreset(key)")));
+    QVERIFY(aboutPage.contains(QStringLiteral("SettingsShortcutPage {")));
+    QVERIFY(aboutPage.contains(QStringLiteral("id: shortcutPage")));
+    QVERIFY(aboutPage.contains(QStringLiteral("id: aboutViewSwitch")));
+    QVERIFY(page.contains(QStringLiteral("group: \"常规\"")));
+    QVERIFY(page.contains(QStringLiteral("group: \"工具与诊断\"")));
+    QVERIFY(page.contains(QStringLiteral("categoryKey === \"shortcut\"")));
+}
+
 void TestMapQml::settingsPageContractIsPresent()
 {
     const QString source = qmlSource(QStringLiteral(":/qml/main.qml"));
@@ -1588,7 +1758,6 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "    property bool rememberLastView: true\n"
         "    property bool lastContentSwapped: false\n"
         "    property int lastDetailTabIndex: 0\n"
-        "    property string settingsRecentCategoriesJson: \"\"\n"
         "    property string mavlinkSourceWhitelistJson: \"\"\n"
         "    property string mavlinkTransport: \"udp\"\n"
         "    property string mavlinkSerialName: \"\"\n"
@@ -1598,6 +1767,8 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "    property string videoLastTransport: \"tcp\"\n"
         "    property int dataTextScale: 1\n"
         "    property int uiDensity: 1\n"
+        "    property int windowResolution: 0\n"
+        "    property real mapWidthRatio: 0.5\n"
         "    property bool reduceMotion: false\n"
         "    property bool showBatteryBars: true\n"
         // 低电告警阈值（2026-11-12 自「机群」分类迁入「通用」）：键名保留
@@ -1770,6 +1941,8 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "  property bool pageOpened: false\n"
         "  property bool searchControlFound: false\n"
         "  property bool searchNothingFound: false\n"
+        "  property string keyAfterShortcutAlias: \"\"\n"
+        "  property string keyAfterShortcutSearch: \"\"\n"
         "  SettingsPage {\n"
         "    id: page\n"
         "    store: appSettings\n"
@@ -1804,6 +1977,11 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "    probe.searchControlFound = page.settingsSearchFound\n"
         "    page.searchCategories(\"不可能存在的选项zz\")\n"
         "    probe.searchNothingFound = !page.settingsSearchFound\n"
+        "    page.openPage(\"shortcut\")\n"
+        "    probe.keyAfterShortcutAlias = page.currentCategoryKey\n"
+        "    page.openPage(\"general\")\n"
+        "    page.searchCategories(\"快捷键\")\n"
+        "    probe.keyAfterShortcutSearch = page.currentCategoryKey\n"
         "  }\n"
         "}\n";
 
@@ -1847,6 +2025,11 @@ void TestMapQml::settingsPageLoadsAndApplies()
              "control-level search must find 数据字号 inside 通用");
     QVERIFY2(obj->property("searchNothingFound").toBool(),
              "unknown query must report no match");
+    // 快捷键并入「关于」后：旧 categoryKey 与「快捷键」搜索仍直达关于分类
+    QVERIFY2(obj->property("keyAfterShortcutAlias").toString() == "about",
+             "openPage(\"shortcut\") must route to about category");
+    QVERIFY2(obj->property("keyAfterShortcutSearch").toString() == "about",
+             "searching 快捷键 must route to about category");
     // 5. 全程零 QML 警告（绑定错误/未定义引用都会在这里现形）
     QVERIFY2(errors.isEmpty(),
              qPrintable(QStringLiteral("SettingsPage probe must load without "
@@ -1948,6 +2131,136 @@ void TestMapQml::newComponentsRuntimeProbe()
     QVERIFY(gpsBadge->setProperty("satellites", 12));
     QVERIFY(gpsBadge->setProperty("satellites", 6));   // 骤降 6 颗
     QCOMPARE(gpsBadge->property("lastSatellites").toInt(), 6);
+
+    // ---- VideoStage 悬浮缩放运行时探针（2026-12-28）----
+    // 真实例化悬浮态舞台：六向手柄绑定零警告，resizeFloat 宽高独立、
+    // 固定对边/对角、最小尺寸与窗口边界钳制均按预期生效。
+    QQmlComponent stageProbe(&engine);
+    stageProbe.setData(QByteArrayLiteral(R"(
+        import QtQuick 2.12
+        import "components"
+        Item {
+            id: rootProbe
+            width: 1280; height: 720
+            property var videoStream: QtObject {
+                property bool streaming: false
+                property int frameId: 0
+                property string statusText: "—"
+                property string failureKind: "none"
+                property string failureHint: ""
+                property bool decoderAvailable: true
+                property int decodeFps: -1
+                property real latencyMs: -1
+                property var recorder: QtObject { property bool recording: false }
+                signal statsChanged()
+                signal stateChanged()
+            }
+            property var host: QtObject {
+                property Item contentItem: rootProbe
+                property bool touchMode: false
+                property real uiScale: 1
+                property bool contentSwapped: false
+                property bool videoFullscreen: false
+                property bool videoFloating: true
+                property bool videoDocking: false
+                property bool videoDragOverDock: false
+                property int width: 1280
+                property int height: 720
+                property real streamAspect: 16 / 9
+                property string hudHeading: "—"
+                property string hudAltitude: "—"
+                property string hudSpeed: "—"
+                property var vehicle: null
+                function videoPresetName() { return "图传源" }
+                function lastUsedPresetName() { return "" }
+                function videoPresetsByMru() { return [] }
+                function switchVideoPreset(u) {}
+                function toggleVideoConnection() {}
+                function toggleVideoRecording() {}
+            }
+            VideoStage {
+                id: stage
+                host: rootProbe.host
+                floatW: 400; floatH: 225
+                x: 100; y: 100
+            }
+            function resize(args) {
+                stage.resizeFloat(args[0], args[1], args[2],
+                                  args[3], args[4], args[5], args[6])
+                return [stage.x, stage.y, stage.floatW, stage.floatH]
+            }
+        }
+    )"), QUrl(QStringLiteral("qrc:/qml/__video_stage_probe.qml")));
+    QVERIFY2(!stageProbe.isError(), qPrintable(stageProbe.errorString()));
+    QScopedPointer<QObject> stageObj(stageProbe.create());
+    QVERIFY2(stageObj, "VideoStage floating probe must instantiate");
+    auto resizeStage = [&stageObj](const QVariantList &args) -> QVariantList {
+        QVariant ret;
+        if (!QMetaObject::invokeMethod(stageObj.data(), "resize",
+                                       Q_RETURN_ARG(QVariant, ret),
+                                       Q_ARG(QVariant, args)))
+            return QVariantList();
+        return ret.toList();
+    };
+    QVariantList out;
+    out = resizeStage({QStringLiteral("e"), 100, 0, 100, 100, 400, 225});
+    QCOMPARE(out.size(), 4);
+    QCOMPARE(out.at(0).toInt(), 100);   // 右边拖动：左缘不动
+    QCOMPARE(out.at(2).toInt(), 500);   // 宽独立增大
+    QCOMPARE(out.at(3).toInt(), 225);   // 高不变
+    out = resizeStage({QStringLiteral("s"), 0, 50, 100, 100, 400, 225});
+    QCOMPARE(out.at(1).toInt(), 100);   // 下边拖动：上缘不动
+    QCOMPARE(out.at(2).toInt(), 400);
+    QCOMPARE(out.at(3).toInt(), 275);
+    out = resizeStage({QStringLiteral("w"), -50, 0, 100, 100, 400, 225});
+    QCOMPARE(out.at(0).toInt(), 50);    // 左边向左扩：右缘 500 固定
+    QCOMPARE(out.at(2).toInt(), 450);
+    out = resizeStage({QStringLiteral("n"), 0, -25, 100, 100, 400, 225});
+    QCOMPARE(out.at(1).toInt(), 75);    // 上边向上扩：下缘 325 固定
+    QCOMPARE(out.at(3).toInt(), 250);
+    out = resizeStage({QStringLiteral("se"), 60, 40, 100, 100, 400, 225});
+    QCOMPARE(out.at(2).toInt(), 460);   // 右下角：宽高同时调
+    QCOMPARE(out.at(3).toInt(), 265);
+    out = resizeStage({QStringLiteral("sw"), -30, 30, 100, 100, 400, 225});
+    QCOMPARE(out.at(0).toInt(), 70);
+    QCOMPARE(out.at(1).toInt(), 100);
+    QCOMPARE(out.at(2).toInt(), 430);
+    QCOMPARE(out.at(3).toInt(), 255);
+    out = resizeStage({QStringLiteral("e"), -9999, 0, 100, 100, 400, 225});
+    QCOMPARE(out.at(2).toInt(), 240);   // 最小宽钳制
+    out = resizeStage({QStringLiteral("e"), 9999, 0, 100, 100, 400, 225});
+    QCOMPARE(out.at(2).toInt(), 1180);  // 窗口右边界钳制（1280 - 100）
+
+    // ---- 顶栏加载探针（2026-12-28 readyChip 撤销）----
+    // 真实例化验证不再向不存在的 missionReady/missionReadyGaps 属性注入
+    // （Qt 5.12 会报 Cannot assign to non-existent property 并导致加载失败），
+    // 且命令面板所需的检查清单入口经 TopBar.openPreflightList() 转发可调用。
+    QQmlComponent mockComp(&engine);
+    mockComp.setData(QByteArrayLiteral(
+        "import QtQml 2.12\n"
+        "QtObject {\n"
+        "  property int linkState: 0\n"
+        "  property bool reconnectRecovered: false\n"
+        "  property int reconnectAttempt: 0\n"
+        "  property int reconnectCountdown: 0\n"
+        "  function restartAll() {}\n"
+        "}\n"), QUrl());
+    QScopedPointer<QObject> linkMock(mockComp.create());
+    QVERIFY2(linkMock, "linkManager mock must instantiate");
+    engine.rootContext()->setContextProperty(QStringLiteral("linkManager"), linkMock.data());
+    mockComp.setData(QByteArrayLiteral(
+        "import QtQml 2.12\n"
+        "QtObject { property int fleetLowBatteryPct: 20 }\n"), QUrl());
+    QScopedPointer<QObject> settingsMock(mockComp.create());
+    QVERIFY2(settingsMock, "appSettings mock must instantiate");
+    engine.rootContext()->setContextProperty(QStringLiteral("appSettings"), settingsMock.data());
+
+    QScopedPointer<QObject> topBar(
+        load(QStringLiteral("qrc:/qml/components/TopBar.qml")));
+    QVERIFY2(topBar, "TopBar must instantiate after readyChip removal");
+    // 只验证入口可元对象调用：实际打开 Popup 需要真实 QQuickWindow，
+    // 本探针构造的是无窗口 QQmlEngine，强行触发会产生无窗口告警。
+    QVERIFY(topBar->metaObject()->indexOfMethod("openPreflightList()") >= 0);
 
     QVERIFY2(warnings.isEmpty(),
              qPrintable(QStringLiteral("component probes must load without "
@@ -2115,16 +2428,18 @@ void TestMapQml::alarmFeedbackContractIsPresent()
     QVERIFY(flash.contains(QStringLiteral("property int flashCount")));
     QVERIFY(flash.contains(QStringLiteral("Theme.reduceMotion")));
     QVERIFY(flash.contains(QStringLiteral("duration: root.flashDuration")));
-    // 三处消费：电池跨档 / 星数 ±4 / RTT 与延迟 ×3 且超阈值
-    // （RTT/延迟两处在视频叠层质量 chip 内，2026-12-14 随视频舞台迁入组件）
+    // 消费方三处：电池跨档 / 星数 ±4 / 延迟 ×3 且超阈值。
+    // 2026-12-28 删减：RTT 跳变闪从视频叠层质量 chip 移除（RTT 是数传
+    // 链路读数，语义错位且加宽顶条；链路页签已有完整展示），芯片剩
+    // fps/延迟，latencyReadout 的闪仍在组件内
     const QString videoStageFlash = qmlSource(
         QStringLiteral(":/qml/components/VideoStage.qml"));
     QVERIFY(battery.contains(QStringLiteral("remainingFlash.flash(")));
     QVERIFY(battery.contains(QStringLiteral("Theme.batteryTier(remaining, lowPct)")));
     QVERIFY(gps.contains(QStringLiteral("satsFlash.flash(")));
     QVERIFY(gps.contains(QStringLiteral("satellites <= lastSatellites - 4")));
-    QVERIFY(videoStageFlash.contains(QStringLiteral("id: rttFlash")));
-    QVERIFY(videoStageFlash.contains(QStringLiteral("rttReadout.lastRtt * 3")));
+    QVERIFY2(!videoStageFlash.contains(QStringLiteral("id: rttFlash")),
+             "RTT 读数应已从图传质量 chip 移除（2026-12-28 删减）");
     QVERIFY(videoStageFlash.contains(QStringLiteral("id: latencyFlash")));
     QVERIFY(videoStageFlash.contains(QStringLiteral("latencyReadout.lastLatency * 3")));
     // 减少动效不闪（ValueFlash 内部分支）；动效预算仍是 120ms 单次
@@ -2143,7 +2458,8 @@ void TestMapQml::alarmFeedbackContractIsPresent()
     // 只在"新出现"的告警上触发（恢复不响）
     QVERIFY(mainSrc.contains(QStringLiteral("root.noteAlarmSound(currentKeys[aj],")));
     QVERIFY(settings.contains(QStringLiteral("previewAlertSound")));
-    QVERIFY(settings.contains(QStringLiteral("store.soundAlerts === modelData.value")));
+    QVERIFY(settings.contains(QStringLiteral("store.soundAlerts = value")));
+    QVERIFY(settings.contains(QStringLiteral("currentValue: store ? store.soundAlerts : 1")));
     QVERIFY(settings.contains(QStringLiteral("{ label: \"仅致命\", value: 1 }")));
     QVERIFY(settings.contains(QStringLiteral("text: \"试听\"")));
 }
@@ -2499,7 +2815,7 @@ void TestMapQml::typesetTokenContractIsPresent()
     QVERIFY(page.contains(QStringLiteral("{ label: \"紧凑\", value: 0 }")));
     QVERIFY(page.contains(QStringLiteral("{ label: \"标准\", value: 1 }")));
     QVERIFY(page.contains(QStringLiteral("{ label: \"大字\", value: 2 }")));
-    QVERIFY(page.contains(QStringLiteral("store.dataTextScale = modelData.value")));
+    QVERIFY(page.contains(QStringLiteral("store.dataTextScale = value")));
 
     // ---- UX-PS-01：布局密度三档（右栏行距 + 列表行高，不动字号）----
     QVERIFY(theme.contains(QStringLiteral("property int uiDensity: 1")));
@@ -2509,7 +2825,7 @@ void TestMapQml::typesetTokenContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("property: \"uiDensity\"")));
     QVERIFY(source.contains(QStringLiteral("spacing: Theme.densityGap(Theme.spaceXL)")));
     QVERIFY(page.contains(QStringLiteral("text: \"布局密度\"")));
-    QVERIFY(page.contains(QStringLiteral("store.uiDensity = modelData.value")));
+    QVERIFY(page.contains(QStringLiteral("store.uiDensity = value")));
     const QString wpPage = qmlSource(
         QStringLiteral(":/qml/components/WaypointPage.qml"));
     QVERIFY(wpPage.contains(QStringLiteral("Theme.densityGap(22)")));
@@ -2593,16 +2909,18 @@ void TestMapQml::fleetDrawerContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("root.width * appSettings.mapWidthRatio")));
     QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
             .contains(QStringLiteral("property real mapWidthRatio: 0.5")));
-    // 设置页三档药丸 + 与 store 同源（real 比较留容差，防浮点往返误差）
-    QVERIFY(page2.contains(QStringLiteral("store.mapWidthRatio = modelData.value")));
-    QVERIFY(page2.contains(QStringLiteral("Math.abs(store.mapWidthRatio - modelData.value) < 0.001")));
+    // 设置页分段单选 + 与 store 同源（real 比较留容差，防浮点往返误差）
+    QVERIFY(page2.contains(QStringLiteral("store.mapWidthRatio = value")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/components/ThemeSegmented.qml"))
+            .contains(QStringLiteral("Math.abs(a - b) < 0.001")));
 
     // ---- 快捷键一览分类（2026-11-05 设置完善）----
     // 全库 11 组快捷键此前无界面入口；本分类是唯一可发现性来源，
     // 键位文字必须与 main.qml 的 Shortcut 声明同步
-    QVERIFY(page2.contains(QStringLiteral("{ key: \"shortcut\", name: \"快捷键\"")));
-    // 快捷键页已拆为独立组件（S-44）：实例化与内容分处两文件
-    QVERIFY(page2.contains(QStringLiteral("SettingsShortcutPage { }")));
+    // 快捷键并入「关于」二级页（去除独立设置分类），键位内容组件继续复用
+    QVERIFY(!page2.contains(QStringLiteral("{ key: \"shortcut\"")));
+    QVERIFY(qmlSource(QStringLiteral(":/qml/components/SettingsAboutPage.qml"))
+            .contains(QStringLiteral("SettingsShortcutPage {")));
     const QString shortcutPage = qmlSource(
         QStringLiteral(":/qml/components/SettingsShortcutPage.qml"));
     QVERIFY2(!shortcutPage.isEmpty(),
@@ -2614,12 +2932,9 @@ void TestMapQml::fleetDrawerContractIsPresent()
     QVERIFY(shortcutPage.contains(QStringLiteral("Ctrl+R")));
     QVERIFY(shortcutPage.contains(QStringLiteral("Ctrl+M")));
     QVERIFY(shortcutPage.contains(QStringLiteral("Ctrl+K")));
-    // UX-MI-07（G8）：设置页必须明示“即时生效并自动保存”
+    // 即时生效语义保留轻量说明，置于侧栏底部而非顶栏绿色徽章
     QVERIFY(page2.contains(QStringLiteral("id: autoSaveHint")));
-    QVERIFY(page2.contains(QStringLiteral("改动即时生效并自动保存")));
-    // UX-EM-05：低光模式一键组合（柔雾 + 减少动效）
-    QVERIFY(page2.contains(QStringLiteral("function toggleLowLightMode()")));
-    QVERIFY(page2.contains(QStringLiteral("root.toggleLowLightMode()")));
+    QVERIFY(page2.contains(QStringLiteral("修改自动保存")));
     // UX-PS-04：告警阈值个性化，默认值与旧硬编码一致（声明随 B1 迁入 Store.qml）
     QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
             .contains(QStringLiteral("property real alarmDescentRateMps: 2.0")));
@@ -2628,15 +2943,11 @@ void TestMapQml::fleetDrawerContractIsPresent()
     QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml"))
             .contains(QStringLiteral("property int alarmHomeDistM: 0")));
     QVERIFY(page2.contains(QStringLiteral("store.alarmDescentRateMps = v")));
-    // UX-EF-07：设置分类搜索 + 最近 3 个分类快捷入口（持久化，不重排主列表）
+    // 设置搜索保留；“最近访问”胶囊条与主列表重复且折行，已退役防回潮
     QVERIFY(page2.contains(QStringLiteral("function searchCategories(query)")));
     QVERIFY(page2.contains(QStringLiteral("id: settingsSearchField")));
-    QVERIFY(qmlSource(QStringLiteral(":/qml/stores/Store.qml")).contains(
-        QStringLiteral("property string settingsRecentCategoriesJson: \"\"")));
-    QVERIFY(page2.contains(QStringLiteral("function recordRecentCategory(key)")));
-    QVERIFY(page2.contains(QStringLiteral("store.settingsRecentCategoriesJson")));
-    QVERIFY(page2.contains(QStringLiteral("id: recentCategoryRow")));
-    QVERIFY(page2.contains(QStringLiteral("if (list.length > 3) list = list.slice(0, 3)")));
+    QVERIFY(!page2.contains(QStringLiteral("id: recentCategoryRow")));
+    QVERIFY(!page2.contains(QStringLiteral("function recordRecentCategory(key)")));
     QVERIFY(page2.contains(QStringLiteral("settingsSearchFound")));
     QVERIFY(page2.contains(QStringLiteral("无匹配 — 试 图传/罗盘/剩余电量")));
     // U8（2026-12-15）：搜索从分类级扩到控件级——分类内按控件文案定位、
@@ -2659,13 +2970,11 @@ void TestMapQml::fleetDrawerContractIsPresent()
             .contains(QStringLiteral("无匹配项 — 换个关键词")));
     QVERIFY(qmlSource(QStringLiteral(":/qml/components/MessageCenterPopup.qml"))
             .contains(QStringLiteral("暂无消息 — 告警、飞控消息与操作结果")));
-    // UX-PS-02：场景预设（只写既有键，应用后仍可手改）
-    QVERIFY(source.contains(QStringLiteral("function applyScenePreset(key)")));
-    QVERIFY(page2.contains(QStringLiteral("signal scenePresetRequested(string key)")));
-    QVERIFY(page2.contains(QStringLiteral("text: \"场景预设\"")));
-    QVERIFY(page2.contains(QStringLiteral("root.scenePresetRequested(modelData.key)")));
-    QVERIFY(source.contains(QStringLiteral(
-        "onScenePresetRequested: root.applyScenePreset(key)")));
+    // 场景预设与低光一键组合已随设置去重退役（与主题/字号/减少动效重叠）
+    QVERIFY(!source.contains(QStringLiteral("function applyScenePreset(key)")));
+    QVERIFY(!page2.contains(QStringLiteral("scenePresetRequested")));
+    QVERIFY(!page2.contains(QStringLiteral("text: \"场景预设\"")));
+    QVERIFY(!page2.contains(QStringLiteral("text: \"低光模式\"")));
     // UX-EF-08：本次飞行分段（解锁→上锁），消息中心与录像列表同源筛选
     QVERIFY(source.contains(QStringLiteral("property double flightSessionStartMs: 0")));
     QVERIFY(source.contains(QStringLiteral("function trackFlightSession(armed)")));
@@ -2706,8 +3015,8 @@ void TestMapQml::fleetDrawerContractIsPresent()
 
     // ---- 低电告警阈值消费点保留（键名不迁移，Theme.batteryTier 唯一输入）----
     QVERIFY(source.contains(QStringLiteral("appSettings.fleetLowBatteryPct")));
-    // 低电阈值字段迁入「通用」分类（2026-11-12）
-    QVERIFY(page2.contains(QStringLiteral("// ---- 低电告警阈值")));
+    // 低电阈值字段在「通用 → 告警与声音」（键名与范围不变）
+    QVERIFY(page2.contains(QStringLiteral("text: \"低电告警阈值\"")));
     QVERIFY(page2.contains(QStringLiteral("store.fleetLowBatteryPct = v")));
 }
 
@@ -4568,8 +4877,9 @@ void TestMapQml::rcInputContractIsPresent()
 //   G1 视频区图传预设快切：选中即重建流（纯动作），配置仍在设置页；
 //   G4 顶栏视觉状态 chip：只读阶段 + 实测延迟，点击聚焦控制区，
 //      HTCAPTION 豁免带必须覆盖（否则点击被拖动区吞掉）；
-//   G5 图传画面质量角标：RTT / 解码帧率 / 端到端延迟三项常显，
-//      数值全部来自 C++ 单一真相（linkManager / videoStream）。
+//   G5 图传画面质量角标：解码帧率 / 端到端延迟两项常显（2026-12-28
+//      删减：RTT 为数传读数语义错位移出，链路页签已有），数值全部
+//      来自 C++ 单一真相（videoStream）。
 void TestMapQml::videoQuickSwitchContractIsPresent()
 {
     const QString mainSrc = qmlSource(QStringLiteral(":/qml/main.qml"));
@@ -4680,9 +4990,11 @@ void TestMapQml::videoQuickSwitchContractIsPresent()
     QVERIFY(qmlSource(QStringLiteral(":/qml/components/ControlPanel.qml"))
             .contains(QStringLiteral("state: host.controlButtonState(\"land\")")));
 
-    // ---- G5：质量角标三项（无数据显 "—"，不伪装 0；随视频舞台迁入组件）----
+    // ---- G5：质量角标两项（无数据显 "—"，不伪装 0；随视频舞台迁入组件；
+    //      2026-12-28 删减 RTT——数传读数归链路页签，VideoStage 不再消费 rttMs）----
     QVERIFY(videoStageSrc.contains(QStringLiteral("id: videoQualityChip")));
-    QVERIFY(videoStageSrc.contains(QStringLiteral("linkManager.rttMs")));
+    QVERIFY2(!videoStageSrc.contains(QStringLiteral("linkManager.rttMs")),
+             "RTT 读数应已移出图传叠层（链路页签承担）");
     QVERIFY(videoStageSrc.contains(QStringLiteral("videoStream.decodeFps")));
     QVERIFY(videoStageSrc.contains(QStringLiteral("videoStream.latencyMs")));
 
@@ -4700,11 +5012,16 @@ void TestMapQml::videoQuickSwitchContractIsPresent()
     // Ctrl+M 与顶栏图标共用同一弹层开关（不复制 opened 判定）
     QVERIFY(topBarSrc.contains(QStringLiteral("function toggleMessageCenter()")));
     QVERIFY(topBarSrc.contains(QStringLiteral("onClicked: root.toggleMessageCenter()")));
-    // UX-EM-01：就绪聚合 chip 与预检清单同源
-    QVERIFY(topBarSrc.contains(QStringLiteral("id: readyChip")));
-    QVERIFY(topBarSrc.contains(QStringLiteral("preflightBadge.openList()")));
+    // UX-EM-01：就绪聚合 chip 已撤销（2026-12-28 删减），双入口收敛为徽章
+    QVERIFY(!topBarSrc.contains(QStringLiteral("id: readyChip")));
+    QVERIFY(!topBarSrc.contains(QStringLiteral("root.missionReady")));
+    QVERIFY(!mainSrc.contains(QStringLiteral("missionReady: root.missionReady")));
+    QVERIFY(!mainSrc.contains(QStringLiteral("readonly property bool missionReady")));
+    QVERIFY(topBarSrc.contains(QStringLiteral("function openPreflightList()")));
+    QVERIFY(mainSrc.contains(QStringLiteral("topBar.openPreflightList()")));
+    // 三路 + 预检必需项缺口清单仍由诊断包导出（不随 UI chip 撤销而丢失）
     QVERIFY(mainSrc.contains(QStringLiteral("function missionReadyGaps()")));
-    QVERIFY(mainSrc.contains(QStringLiteral("missionReady: root.missionReady")));
+    QVERIFY(mainSrc.contains(QStringLiteral("preflightGaps: root.missionReadyGaps()")));
     // 豁免带：chip 宽度必须计入右端，否则点击被 HTCAPTION 拖动区吃掉
     QVERIFY(topBarSrc.contains(QStringLiteral("Math.round(visionChip.width)")));
     // 只读注入与聚焦动作接线（main.qml 侧）

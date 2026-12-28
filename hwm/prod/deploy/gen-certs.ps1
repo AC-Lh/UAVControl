@@ -57,8 +57,8 @@ extendedKeyUsage = serverAuth
         }
     }
     Write-Host "已生成: $OutDir\ca.crt, server.crt, server.key（私钥已限制 ACL）"
-    Write-Host "服务端配置 HWM_TLS_CERT=$OutDir\server.crt  HWM_TLS_KEY=$OutDir\server.key"
-    Write-Host "Agent/管理端配置 HWM_CA_CERT=$OutDir\ca.crt"
+    Write-Host "服务端 Agent 口（或 Nginx）配置 HWM_TLS_CERT=$OutDir\server.crt HWM_TLS_KEY=$OutDir\server.key"
+    Write-Host "Agent 连接 HTTPS 时配置 HWM_CA_CERT=$OutDir\ca.crt；管理端仅在远程 HTTPS 管理口时需要 HWM_CA_CERT"
 } finally {
     Pop-Location
 }

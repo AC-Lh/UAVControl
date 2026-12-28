@@ -2,12 +2,10 @@ package store
 
 import (
 	"crypto/hmac"
-	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"database/sql"
-	_ "embed"
+	"embed"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -16,27 +14,29 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
-
-	_ "github.com/lib/pq"
 )
 
 //go:embed schema.sql
 var schemaSQL string
 
-const PBKDF2Iter = 200000
+//go:embed migrations/*.sql
+var migrationFS embed.FS
 
 var (
-	usernameRe    = regexp.MustCompile(`^[A-Za-z0-9_.-]{3,32}$`)
 	nodeNameRe    = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 	serviceNameRe = regexp.MustCompile(`^[A-Za-z0-9_.@-]{1,128}$`)
 )
 
-var RoleNames = map[string]string{
-	"admin":    "超级管理员",
-	"operator": "运维操作员",
-	"viewer":   "只读观察员",
+// boolColumns 是存储为 SQLite INTEGER 0/1 的布尔列，扫描时还原为 Go bool。
+var boolColumns = map[string]bool{
+	"auto_approve":     true,
+	"revoked":          true,
+	"truncated":        true,
+	"cancel_requested": true,
+	"auto_reconcile":   true,
 }
 
 var ProtectedServices = map[string]bool{
@@ -62,26 +62,31 @@ func Err(status int, code, msg string) error {
 }
 
 type Store struct {
-	DB         *sql.DB
-	SessionTTL time.Duration
+	DB *sql.DB
 	// AuditKey 非空时审计链使用 HMAC-SHA256（防有 DB 权限者重算哈希链）；
 	// 为空时保留旧 SHA-256 链以兼容既有数据库。
 	AuditKey []byte
 }
 
 func Open(dsn string) (*Store, error) {
-	db, err := sql.Open("postgres", dsn)
+	if dsn == "" {
+		dsn = "hwm.db"
+	}
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") || strings.Contains(dsn, "host=") {
+		return nil, fmt.Errorf("数据库已迁移到 SQLite：请将 DSN 改为本地文件路径（如 hwm.db），不再支持 PostgreSQL: %s", dsn)
+	}
+	db, err := sql.Open("hwm-sqlite", sqliteURI(dsn))
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(25)
-	db.SetMaxIdleConns(10)
-	db.SetConnMaxLifetime(30 * time.Minute)
+	// SQLite 单写者：限制单连接，规避并发写锁竞争；本服务的写入频率下无吞吐影响
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	if err := db.Ping(); err != nil {
 		db.Close()
 		return nil, err
 	}
-	s := &Store{DB: db, SessionTTL: 12 * time.Hour}
+	s := &Store{DB: db}
 	if key := os.Getenv("HWM_AUDIT_HMAC_KEY"); key != "" {
 		s.AuditKey = []byte(key)
 	} else {
@@ -101,20 +106,82 @@ func Open(dsn string) (*Store, error) {
 func (s *Store) Close() error { return s.DB.Close() }
 
 func (s *Store) migrate() error {
+	// 编号迁移基线：schema_migrations 已存在，版本号按升序执行，禁止散落 ALTER。
+	if _, err := s.DB.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+		version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		return fmt.Errorf("migrate schema_migrations: %w", err)
+	}
+	// v1：基础表结构（CREATE IF NOT EXISTS 幂等，兼容已有库文件）
 	for _, stmt := range strings.Split(schemaSQL, ";") {
 		stmt = strings.TrimSpace(stmt)
 		if stmt == "" {
 			continue
 		}
 		if _, err := s.DB.Exec(stmt); err != nil {
-			return fmt.Errorf("migrate: %w", err)
+			return fmt.Errorf("migrate v1: %w", err)
 		}
 	}
-	if _, err := s.DB.Exec(`ALTER TABLE nodes ADD COLUMN IF NOT EXISTS agent_token_hash TEXT NOT NULL DEFAULT ''`); err != nil {
+	// 兼容旧库的两处历史列补齐（新库已内置，重复添加时忽略）
+	if _, err := s.DB.Exec(`ALTER TABLE nodes ADD COLUMN agent_token_hash TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return fmt.Errorf("migrate alter nodes: %w", err)
+	}
+	if _, err := s.DB.Exec(`ALTER TABLE nodes ADD COLUMN allowed_roots TEXT NOT NULL DEFAULT '[]'`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		return fmt.Errorf("migrate alter nodes allowed_roots: %w", err)
 	}
 	if _, err := s.DB.Exec(`CREATE INDEX IF NOT EXISTS idx_nodes_agent_token ON nodes(agent_token_hash)`); err != nil {
 		return fmt.Errorf("migrate index nodes: %w", err)
+	}
+	if _, err := s.DB.Exec(`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(1, now())`); err != nil {
+		return fmt.Errorf("migrate record v1: %w", err)
+	}
+	entries, err := migrationFS.ReadDir("migrations")
+	if err != nil {
+		return fmt.Errorf("migrate read dir: %w", err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		var version int
+		if _, err := fmt.Sscanf(name, "%d_", &version); err != nil || version <= 1 {
+			return fmt.Errorf("migrate invalid version filename %s", name)
+		}
+		var applied int
+		if err := s.DB.QueryRow(`SELECT COUNT(1) FROM schema_migrations WHERE version=$1`, version).Scan(&applied); err != nil {
+			return fmt.Errorf("migrate check version %d: %w", version, err)
+		}
+		if applied > 0 {
+			continue
+		}
+		data, err := migrationFS.ReadFile("migrations/" + name)
+		if err != nil {
+			return fmt.Errorf("migrate read %s: %w", name, err)
+		}
+		tx, err := s.DB.Begin()
+		if err != nil {
+			return err
+		}
+		for _, stmt := range strings.Split(string(data), ";") {
+			stmt = strings.TrimSpace(stmt)
+			if stmt == "" {
+				continue
+			}
+			if _, err := tx.Exec(stmt); err != nil {
+				_ = tx.Rollback()
+				return fmt.Errorf("migrate v%d (%s): %w", version, name, err)
+			}
+		}
+		if _, err := tx.Exec(`INSERT INTO schema_migrations(version, applied_at) VALUES($1, now())`, version); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("migrate record v%d: %w", version, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("migrate commit v%d: %w", version, err)
+		}
 	}
 	if err := s.cleanupLegacyPolicyServices(); err != nil {
 		return err
@@ -125,7 +192,7 @@ func (s *Store) migrate() error {
 // cleanupLegacyPolicyServices 清理旧版策略中残留的 services 段。
 // 受管服务已改为按节点独立配置，不再从策略继承，避免多台机器的服务清单互相混淆。
 func (s *Store) cleanupLegacyPolicyServices() error {
-	rows, err := s.DB.Query(`SELECT scope_type, scope_id, config FROM policies WHERE config::text LIKE '%"services"%'`)
+	rows, err := s.DB.Query(`SELECT scope_type, scope_id, config FROM policies WHERE config LIKE '%"services"%'`)
 	if err != nil {
 		return nil
 	}
@@ -160,53 +227,12 @@ func (s *Store) cleanupLegacyPolicyServices() error {
 }
 
 func (s *Store) Seed() error {
-	if _, err := s.DB.Exec(`INSERT INTO policies(scope_type,scope_id,schema_version,config,version,updated_by)
-		VALUES('global','global',$1,$2,1,'system') ON CONFLICT (scope_type,scope_id) DO NOTHING`,
+	if _, err := s.DB.Exec(`INSERT INTO policies(scope_type,scope_id,schema_version,config,version,updated_by,updated_at)
+		VALUES('global','global',$1,$2,1,'system',now()) ON CONFLICT (scope_type,scope_id) DO NOTHING`,
 		PolicySchemaVersion, mustJSON(DefaultPolicy)); err != nil {
 		return err
 	}
-	var userCount int
-	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&userCount); err != nil {
-		return err
-	}
-	if userCount == 0 {
-		// 2026-12-23 审查：不再内置 admin123 等固定默认口令。
-		// 未通过环境变量预设时生成随机口令，并只在首次初始化时打印一次。
-		defaults := []struct {
-			user, role, env string
-		}{
-			{"admin", "admin", "HWM_ADMIN_PASSWORD"},
-			{"operator", "operator", "HWM_OPERATOR_PASSWORD"},
-			{"viewer", "viewer", "HWM_VIEWER_PASSWORD"},
-		}
-		for _, d := range defaults {
-			pass := os.Getenv(d.env)
-			if pass == "" {
-				pass = randomInitialPassword()
-				fmt.Printf("[hwm-server] 未设置 %s，已为账号 %s 生成随机初始口令：%s （仅本次显示，请登录后立即修改）\n",
-					d.env, d.user, pass)
-			}
-			salt, hash, err := hashPassword(pass)
-			if err != nil {
-				return err
-			}
-			if _, err := s.DB.Exec(`INSERT INTO users(username,password_hash,salt,role,status)
-				VALUES($1,$2,$3,$4,'active') ON CONFLICT (username) DO NOTHING`, d.user, hash, salt, d.role); err != nil {
-				return err
-			}
-		}
-		s.auditBestEffort("system", "user.seed", "admin/operator/viewer", "ok", "初始账号")
-	}
 	return nil
-}
-
-// randomInitialPassword 生成 16 位十六进制随机初始口令（crypto/rand）。
-func randomInitialPassword() string {
-	raw := make([]byte, 8)
-	if _, err := rand.Read(raw); err != nil {
-		return fmt.Sprintf("hwm-%d", time.Now().UnixNano())
-	}
-	return hex.EncodeToString(raw)
 }
 
 func mustJSON(v any) string {
@@ -216,33 +242,6 @@ func mustJSON(v any) string {
 
 func nowEpoch() float64 {
 	return float64(time.Now().UnixNano()) / 1e9
-}
-
-func hashPassword(password string) (salt, hash string, err error) {
-	raw := make([]byte, 16)
-	if _, err = rand.Read(raw); err != nil {
-		return "", "", err
-	}
-	salt = hex.EncodeToString(raw)
-	saltBytes, _ := hex.DecodeString(salt)
-	dk, err := pbkdf2.Key(sha256.New, password, saltBytes, PBKDF2Iter, 32)
-	if err != nil {
-		return "", "", err
-	}
-	return salt, hex.EncodeToString(dk), nil
-}
-
-func verifyPassword(password, salt, expected string) bool {
-	saltBytes, err := hex.DecodeString(salt)
-	if err != nil {
-		return false
-	}
-	dk, err := pbkdf2.Key(sha256.New, password, saltBytes, PBKDF2Iter, 32)
-	if err != nil {
-		return false
-	}
-	got := hex.EncodeToString(dk)
-	return subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
 }
 
 func tokenHash(token string) string {
@@ -286,8 +285,21 @@ func queryMaps(rows *sql.Rows) ([]map[string]any, error) {
 				m[c] = string(v)
 			case time.Time:
 				m[c] = math.Round(float64(v.UnixNano())/1e6) / 1000
+			case string:
+				// SQLite 时间列以 dbTimeLayout TEXT 存储，解析回毫秒数保持 API JSON 形状不变
+				if t, ok := parseDBTime(v); ok {
+					m[c] = math.Round(float64(t.UnixNano())/1e6) / 1000
+				} else {
+					m[c] = v
+				}
 			default:
 				m[c] = v
+			}
+			// SQLite 无 BOOLEAN 类型：0/1 还原为布尔，保持 API JSON 形状不变
+			if boolColumns[c] {
+				if n, ok := m[c].(int64); ok {
+					m[c] = n == 1
+				}
 			}
 		}
 		out = append(out, m)
@@ -347,22 +359,22 @@ func asString(v any) string {
 
 // ---------------- 审计 ----------------
 func (s *Store) auditTx(tx *sql.Tx, actor, action, target, result, detail string) (string, error) {
-	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(77112233)`); err != nil {
-		return "", err
-	}
 	prev := "GENESIS"
 	var last sql.NullString
 	if err := tx.QueryRow(`SELECT record_hash FROM audit_logs ORDER BY id DESC LIMIT 1`).Scan(&last); err == nil && last.Valid {
 		prev = last.String
 	}
-	ts := math.Round(nowEpoch()*1000) / 1000
+	now := time.Now()
+	// 先取整到毫秒，哈希与存储文本都从同一取整值派生，保证 VerifyAudit 重算一致
+	tsMs := math.Round(float64(now.UnixNano()) / 1e6)
+	ts := tsMs / 1000
 	payload, _ := json.Marshal(map[string]any{
 		"ts": ts, "actor": actor, "action": action, "target": target, "result": result, "detail": detail,
 	})
 	recHash := s.auditHash(prev, payload)
 	if _, err := tx.Exec(`INSERT INTO audit_logs(ts,actor,action,target,result,detail,prev_hash,record_hash)
-		VALUES(to_timestamp($1),$2,$3,$4,$5,$6,$7,$8)`,
-		ts, actor, action, target, result, detail, prev, recHash); err != nil {
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+		time.UnixMilli(int64(tsMs)).UTC().Format(dbTimeLayout), actor, action, target, result, detail, prev, recHash); err != nil {
 		return "", err
 	}
 	return recHash, nil
@@ -380,11 +392,16 @@ func (s *Store) auditHash(prev string, payload []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// auditBestEffort 写审计失败时记录到 stderr，避免静默丢失（原 `_ = s.Audit`）。
-func (s *Store) auditBestEffort(actor, action, target, result, detail string) {
+// AuditBestEffort 写审计失败时记录到 stderr，避免静默丢失（鉴权/权限拦截等跨包调用入口）。
+func (s *Store) AuditBestEffort(actor, action, target, result, detail string) {
 	if err := s.Audit(actor, action, target, result, detail); err != nil {
 		fmt.Fprintf(os.Stderr, "[hwm-store] 审计写入失败 action=%s target=%s: %v\n", action, target, err)
 	}
+}
+
+// auditBestEffort 写审计失败时记录到 stderr，避免静默丢失（原 `_ = s.Audit`）。
+func (s *Store) auditBestEffort(actor, action, target, result, detail string) {
+	s.AuditBestEffort(actor, action, target, result, detail)
 }
 
 func (s *Store) Audit(actor, action, target, result, detail string) error {
@@ -410,10 +427,15 @@ func (s *Store) VerifyAudit() (map[string]any, error) {
 	count := 0
 	for rows.Next() {
 		var id any
-		var tsTime time.Time
+		var tsStr string
 		var actor, action, target, result, detail, prevHash, recordHash string
-		if err := rows.Scan(&id, &tsTime, &actor, &action, &target, &result, &detail, &prevHash, &recordHash); err != nil {
+		if err := rows.Scan(&id, &tsStr, &actor, &action, &target, &result, &detail, &prevHash, &recordHash); err != nil {
 			return nil, err
+		}
+		tsTime, ok := parseDBTime(tsStr)
+		if !ok {
+			return map[string]any{"ok": false, "count": count, "broken_id": id,
+				"expected": "", "actual": recordHash}, nil
 		}
 		ts := math.Round(float64(tsTime.UnixNano())/1e6) / 1000
 		count++
@@ -462,7 +484,7 @@ func (s *Store) WriteAnchor() error {
 	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM audit_logs`).Scan(&count); err != nil {
 		return err
 	}
-	_, err := s.DB.Exec(`INSERT INTO audit_anchors(head_hash,count) VALUES($1,$2)`, head, count)
+	_, err := s.DB.Exec(`INSERT INTO audit_anchors(ts,head_hash,count) VALUES(now(),$1,$2)`, head, count)
 	return err
 }
 
@@ -494,10 +516,14 @@ func (s *Store) AuditExport(format string) (string, string, error) {
 	first := true
 	for rows.Next() {
 		var id any
-		var tsTime time.Time
+		var tsStr string
 		var actor, action, target, result, detail, recordHash string
-		if err := rows.Scan(&id, &tsTime, &actor, &action, &target, &result, &detail, &recordHash); err != nil {
+		if err := rows.Scan(&id, &tsStr, &actor, &action, &target, &result, &detail, &recordHash); err != nil {
 			return "", "", err
+		}
+		tsTime, ok := parseDBTime(tsStr)
+		if !ok {
+			return "", "", fmt.Errorf("审计时间戳格式异常: %s", tsStr)
 		}
 		ts := math.Round(float64(tsTime.UnixNano())/1e6) / 1000
 		if isJSON {
@@ -538,195 +564,6 @@ func (s *Store) AuditExport(format string) (string, string, error) {
 	return "text/csv; charset=utf-8", b.String(), nil
 }
 
-// ---------------- 认证与用户 ----------------
-func (s *Store) Login(username, password string) (map[string]any, error) {
-	row, err := queryOneMap(s.DB, `SELECT id,username,password_hash,salt,role,status FROM users WHERE username=$1`, username)
-	if err != nil {
-		return nil, err
-	}
-	if row == nil || asString(row["status"]) != "active" ||
-		!verifyPassword(password, asString(row["salt"]), asString(row["password_hash"])) {
-		s.auditBestEffort(username, "auth.login", username, "denied", "用户名或口令错误")
-		return nil, Err(401, "AUTH_FAILED", "用户名或口令错误")
-	}
-	token := randomToken(32)
-	expires := time.Now().Add(s.SessionTTL)
-	if _, err := s.DB.Exec(`DELETE FROM sessions WHERE expires_at < now()`); err != nil {
-		return nil, err
-	}
-	if _, err := s.DB.Exec(`INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,$3)`,
-		tokenHash(token), row["id"], expires); err != nil {
-		return nil, err
-	}
-	_, _ = s.DB.Exec(`UPDATE users SET last_login=now() WHERE id=$1`, row["id"])
-	s.auditBestEffort(username, "auth.login", username, "ok", "role="+asString(row["role"]))
-	return map[string]any{
-		"token": token,
-		"user": map[string]any{
-			"id": row["id"], "username": row["username"], "role": row["role"],
-			"role_name": RoleNames[asString(row["role"])],
-		},
-	}, nil
-}
-
-func (s *Store) Authenticate(token string) (map[string]any, error) {
-	if token == "" {
-		return nil, nil
-	}
-	row, err := queryOneMap(s.DB, `SELECT u.id,u.username,u.role,u.status FROM sessions s
-		JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at > now()`, tokenHash(token))
-	if err != nil {
-		return nil, err
-	}
-	if row == nil || asString(row["status"]) != "active" {
-		return nil, nil
-	}
-	role := asString(row["role"])
-	return map[string]any{"id": row["id"], "username": row["username"], "role": role, "role_name": RoleNames[role]}, nil
-}
-
-func (s *Store) Logout(token, username string) error {
-	if _, err := s.DB.Exec(`DELETE FROM sessions WHERE token_hash=$1`, tokenHash(token)); err != nil {
-		return err
-	}
-	return s.Audit(username, "auth.logout", username, "ok", "")
-}
-
-func (s *Store) ChangePassword(userID any, username, oldPass, newPass string) error {
-	if len(newPass) < 8 || len(newPass) > 128 {
-		return Err(400, "WEAK_PASSWORD", "新口令长度需为 8–128 位")
-	}
-	row, err := queryOneMap(s.DB, `SELECT password_hash,salt FROM users WHERE id=$1`, userID)
-	if err != nil {
-		return err
-	}
-	if row == nil || !verifyPassword(oldPass, asString(row["salt"]), asString(row["password_hash"])) {
-		return Err(400, "BAD_PASSWORD", "原口令错误")
-	}
-	salt, hash, err := hashPassword(newPass)
-	if err != nil {
-		return err
-	}
-	if _, err := s.DB.Exec(`UPDATE users SET password_hash=$1,salt=$2 WHERE id=$3`, hash, salt, userID); err != nil {
-		return err
-	}
-	if _, err := s.DB.Exec(`DELETE FROM sessions WHERE user_id=$1`, userID); err != nil {
-		return err
-	}
-	return s.Audit(username, "user.change_password", username, "ok", "")
-}
-
-func (s *Store) UsersList() (map[string]any, error) {
-	rows, err := queryMapsDB(s.DB, `SELECT id,username,role,status,created_at,last_login FROM users ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	for _, u := range rows {
-		u["role_name"] = RoleNames[asString(u["role"])]
-	}
-	return map[string]any{"users": rows}, nil
-}
-
-func (s *Store) UserCreate(username, password, role, actor string) (map[string]any, error) {
-	if !usernameRe.MatchString(username) {
-		return nil, Err(400, "BAD_USERNAME", "用户名需为 3–32 位字母/数字/._-")
-	}
-	if len(password) < 8 || len(password) > 128 {
-		return nil, Err(400, "WEAK_PASSWORD", "口令长度需为 8–128 位")
-	}
-	if _, ok := RoleNames[role]; !ok {
-		return nil, Err(400, "BAD_ROLE", "角色必须是 admin/operator/viewer")
-	}
-	salt, hash, err := hashPassword(password)
-	if err != nil {
-		return nil, err
-	}
-	var id int64
-	err = s.DB.QueryRow(`INSERT INTO users(username,password_hash,salt,role,status)
-		VALUES($1,$2,$3,$4,'active') RETURNING id`, username, hash, salt, role).Scan(&id)
-	if err != nil {
-		if strings.Contains(err.Error(), "duplicate") {
-			return nil, Err(409, "USER_EXISTS", "用户名已存在")
-		}
-		return nil, err
-	}
-	s.auditBestEffort(actor, "user.create", username, "ok", "role="+role)
-	return map[string]any{"id": id, "username": username, "role": role, "role_name": RoleNames[role], "status": "active"}, nil
-}
-
-func (s *Store) UserUpdate(userID int64, role, status, password, actor string) error {
-	row, err := queryOneMap(s.DB, `SELECT username,role,status FROM users WHERE id=$1`, userID)
-	if err != nil {
-		return err
-	}
-	if row == nil {
-		return Err(404, "USER_NOT_FOUND", "用户不存在")
-	}
-	if role == "" {
-		role = asString(row["role"])
-	}
-	if status == "" {
-		status = asString(row["status"])
-	}
-	if _, ok := RoleNames[role]; !ok {
-		return Err(400, "BAD_ROLE", "非法角色")
-	}
-	if status != "active" && status != "disabled" {
-		return Err(400, "BAD_STATUS", "非法状态")
-	}
-	if asString(row["role"]) == "admin" && (role != "admin" || status != "active") {
-		var admins int
-		_ = s.DB.QueryRow(`SELECT COUNT(*) FROM users WHERE role='admin' AND status='active'`).Scan(&admins)
-		if admins <= 1 {
-			return Err(409, "LAST_ADMIN", "至少保留一个启用的管理员")
-		}
-	}
-	if _, err := s.DB.Exec(`UPDATE users SET role=$1,status=$2 WHERE id=$3`, role, status, userID); err != nil {
-		return err
-	}
-	if password != "" {
-		if len(password) < 8 || len(password) > 128 {
-			return Err(400, "WEAK_PASSWORD", "口令长度需为 8–128 位")
-		}
-		salt, hash, err := hashPassword(password)
-		if err != nil {
-			return err
-		}
-		if _, err := s.DB.Exec(`UPDATE users SET password_hash=$1,salt=$2 WHERE id=$3`, hash, salt, userID); err != nil {
-			return err
-		}
-		_, _ = s.DB.Exec(`DELETE FROM sessions WHERE user_id=$1`, userID)
-	}
-	if status == "disabled" {
-		_, _ = s.DB.Exec(`DELETE FROM sessions WHERE user_id=$1`, userID)
-	}
-	return s.Audit(actor, "user.update", asString(row["username"]), "ok", "role="+role+" status="+status)
-}
-
-func (s *Store) UserDelete(userID int64, actorID any, actor string) error {
-	row, err := queryOneMap(s.DB, `SELECT username,role FROM users WHERE id=$1`, userID)
-	if err != nil {
-		return err
-	}
-	if row == nil {
-		return Err(404, "USER_NOT_FOUND", "用户不存在")
-	}
-	if fmt.Sprint(actorID) == fmt.Sprint(userID) {
-		return Err(409, "SELF_DELETE", "不能删除当前登录用户")
-	}
-	if asString(row["role"]) == "admin" {
-		var admins int
-		_ = s.DB.QueryRow(`SELECT COUNT(*) FROM users WHERE role='admin' AND status='active'`).Scan(&admins)
-		if admins <= 1 {
-			return Err(409, "LAST_ADMIN", "至少保留一个启用的管理员")
-		}
-	}
-	if _, err := s.DB.Exec(`DELETE FROM users WHERE id=$1`, userID); err != nil {
-		return err
-	}
-	return s.Audit(actor, "user.delete", asString(row["username"]), "ok", "")
-}
-
 // ---------------- 注册令牌 ----------------
 func (s *Store) TokenCreate(group, nodeType, note string, ttlMinutes int, auto bool, actor string) (map[string]any, error) {
 	if ttlMinutes < 1 {
@@ -744,8 +581,8 @@ func (s *Store) TokenCreate(group, nodeType, note string, ttlMinutes int, auto b
 	plain := "enr-" + randomToken(24)
 	tid := randomID("tok", 5)
 	expires := time.Now().Add(time.Duration(ttlMinutes) * time.Minute)
-	if _, err := s.DB.Exec(`INSERT INTO enrollment_tokens(id,token_hash,group_name,node_type,note,auto_approve,created_by,expires_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, tid, tokenHash(plain), group, nodeType, note, auto, actor, expires); err != nil {
+	if _, err := s.DB.Exec(`INSERT INTO enrollment_tokens(id,token_hash,group_name,node_type,note,auto_approve,created_by,created_at,expires_at)
+		VALUES($1,$2,$3,$4,$5,$6,$7,now(),$8)`, tid, tokenHash(plain), group, nodeType, note, auto, actor, expires); err != nil {
 		return nil, err
 	}
 	s.auditBestEffort(actor, "enroll_token.create", tid, "ok", fmt.Sprintf("ttl=%dm auto=%v", ttlMinutes, auto))
@@ -783,15 +620,20 @@ func (s *Store) Enroll(body map[string]any) (map[string]any, error) {
 	labels := sanitizeText(asString(body["labels"]), 256)
 	groupReq := sanitizeText(asString(body["group"]), 64)
 	var tokID, tokGroup, tokType string
-	var auto, revoked bool
-	var usedAt sql.NullTime
-	var expires time.Time
+	var autoInt, revokedInt int64
+	var usedAtStr sql.NullString
+	var expiresStr string
 	err := s.DB.QueryRow(`SELECT id,group_name,node_type,auto_approve,revoked,used_at,expires_at
-		FROM enrollment_tokens WHERE token_hash=$1`, tokenHash(plain)).Scan(&tokID, &tokGroup, &tokType, &auto, &revoked, &usedAt, &expires)
-	if err != nil || revoked || usedAt.Valid || expires.Before(time.Now()) {
+		FROM enrollment_tokens WHERE token_hash=$1`, tokenHash(plain)).Scan(&tokID, &tokGroup, &tokType, &autoInt, &revokedInt, &usedAtStr, &expiresStr)
+	if err != nil || revokedInt == 1 || usedAtStr.Valid {
 		// 无效令牌不写审计：避免攻击者刷审计日志（H14，限流在 server 层）
 		return nil, Err(403, "ENROLL_DENIED", "注册令牌无效、已使用或已过期")
 	}
+	expires, expiresOK := parseDBTime(expiresStr)
+	if !expiresOK || expires.Before(time.Now()) {
+		return nil, Err(403, "ENROLL_DENIED", "注册令牌无效、已使用或已过期")
+	}
+	auto := autoInt == 1
 	var exists int
 	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM nodes WHERE name=$1`, name).Scan(&exists)
 	if exists > 0 {
@@ -839,10 +681,11 @@ func (s *Store) Enroll(body map[string]any) (map[string]any, error) {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, Err(403, "ENROLL_DENIED", "注册令牌无效、已使用或已过期")
 	}
-	if _, err := tx.Exec(`INSERT INTO nodes(id,name,type,group_name,labels,status,agent_version,os,ip,last_seen,approved_at,approved_by,agent_token_hash)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now(),$10,$11,$12)`,
+	if _, err := tx.Exec(`INSERT INTO nodes(id,name,type,group_name,labels,status,agent_version,os,ip,last_seen,enrolled_at,approved_at,approved_by,agent_token_hash)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now(),now(),$10,$11,$12)`,
 		nodeID, name, nodeType, group, labels, status, version, sanitizeText(asString(body["os"]), 64), ip, approvedAt, approvedBy, tokenHash(agentToken)); err != nil {
-		if strings.Contains(err.Error(), "duplicate") {
+		msg := strings.ToLower(err.Error())
+		if strings.Contains(msg, "duplicate") || strings.Contains(msg, "unique constraint") {
 			return nil, Err(409, "NODE_EXISTS", "节点名已存在")
 		}
 		return nil, err
@@ -852,7 +695,7 @@ func (s *Store) Enroll(body map[string]any) (map[string]any, error) {
 		services = []string{"HWM Agent", "PlanMap", "Spooler"}
 	}
 	for _, svc := range services {
-		_, _ = tx.Exec(`INSERT INTO services(node_id,name,status) VALUES($1,$2,'running') ON CONFLICT DO NOTHING`, nodeID, svc)
+		_, _ = tx.Exec(`INSERT INTO services(node_id,name,status,updated_at) VALUES($1,$2,'running',now()) ON CONFLICT DO NOTHING`, nodeID, svc)
 	}
 	if _, err := s.auditTx(tx, "agent:"+name, "node.enroll", nodeID, "ok", "group="+group+" status="+status); err != nil {
 		return nil, err
@@ -956,10 +799,9 @@ func (s *Store) NodesList() (map[string]any, error) {
 		SELECT n.id, n.name, n.type, n.group_name, n.labels, n.status, n.agent_version, n.os, n.ip,
 		       n.last_seen, n.enrolled_at, n.approved_at, n.approved_by, n.policy_version, n.policy_hash,
 		       m.cpu_pct, m.mem_pct, m.disk_pct, m.net_rx_bps, m.net_tx_bps, m.ts AS metric_ts
-		FROM nodes n LEFT JOIN LATERAL (
-			SELECT cpu_pct,mem_pct,disk_pct,net_rx_bps,net_tx_bps,ts FROM metrics
-			WHERE node_id=n.id ORDER BY ts DESC LIMIT 1
-		) m ON true ORDER BY n.name`)
+		FROM nodes n LEFT JOIN metrics m ON m.rowid = (
+			SELECT rowid FROM metrics WHERE node_id=n.id ORDER BY ts DESC LIMIT 1
+		) ORDER BY n.name`)
 	if err != nil {
 		return nil, err
 	}
@@ -976,7 +818,7 @@ func (s *Store) NodesList() (map[string]any, error) {
 
 func (s *Store) NodeDetail(nodeID string) (map[string]any, error) {
 	node, err := queryOneMap(s.DB, `SELECT id,name,type,group_name,labels,status,agent_version,os,ip,last_seen,
-		enrolled_at,approved_at,approved_by,policy_version,policy_hash FROM nodes WHERE id=$1`, nodeID)
+		enrolled_at,approved_at,approved_by,policy_version,policy_hash,allowed_roots FROM nodes WHERE id=$1`, nodeID)
 	if err != nil {
 		return nil, err
 	}
@@ -1016,6 +858,14 @@ func (s *Store) NodeDetail(nodeID string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	var allowedRoots []string
+	if rawRoots := asString(node["allowed_roots"]); rawRoots != "" {
+		_ = json.Unmarshal([]byte(rawRoots), &allowedRoots)
+	}
+	if allowedRoots == nil {
+		allowedRoots = []string{}
+	}
+	node["allowed_roots"] = allowedRoots
 	node["metrics"] = metrics
 	node["processes"] = procs
 	node["services"] = services

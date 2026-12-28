@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import "js/ConfigUtils.js" as ConfigUtils
 import "."
 
 ApplicationWindow {
@@ -13,15 +14,16 @@ ApplicationWindow {
     title: "HWM 主机与工作机管理端"
     color: Theme.bg
 
-    property string token: ""
-    property string userName: ""
-    property string userRole: ""
-    property string roleCode: ""
+    property string apiToken: typeof demoApiToken !== "undefined" ? demoApiToken : ""
+    property string sessionToken: ""
+    property var userPermissions: ({})
+    property bool authRequired: false
+    property string authError: ""
     property bool loggedIn: false
+    property string confirmDangerCmd: ""
     property string page: "overview"
 
     property list<var> enrollTokens: []
-    property list<var> users: []
     property list<var> configs: []
     property string newToken: ""
     property int confirmKillPid: -1
@@ -53,6 +55,61 @@ ApplicationWindow {
     property int cfgVersionConfirm: -1
     property bool cfgRollbackPending: false
     property bool svcEditHasProfile: false
+
+    property string cfgLoadedSha: ""
+    property string cfgReadNodeId: ""
+    property string cfgReadPath: ""
+    property string cfgApplyNodeId: ""
+    property string cfgApplyPath: ""
+    property string cfgApplyExpectSha: ""
+    property string cfgVerifyExpectSha: ""
+    property list<var> cfgWarnings: []
+    property string cfgProfileNote: ""
+    property string cfgProfileService: ""
+    property bool cfgProfileReadOnly: false
+    property string cfgProfileReadOnlyReason: ""
+    property bool cfgProfileAdminOnly: false
+    property list<var> cfgAllowedRoots: []
+    property list<var> cfgNodeRecords: []
+    property bool cfgRecordsAllNodes: false
+    property list<var> cfgRecentPaths: []
+    property string cfgPathError: ""
+    property bool cfgRecordDrift: false
+    property string cfgObservedInfo: ""
+    property bool cfgConfirmOpen: false
+    property string cfgConfirmMode: ""
+    property string cfgConfirmTitle: ""
+    property string cfgConfirmPath: ""
+    property string cfgConfirmService: ""
+    property int cfgConfirmVersion: 0
+    property string cfgConfirmContent: ""
+    property string cfgConfirmSummary: ""
+    property list<var> cfgConfirmDiffLines: []
+    property list<var> cfgConfirmWarnings: []
+    property string cfgConfirmNote: ""
+    property bool cfgConfirmCanRestart: false
+    property list<var> svcPickOptions: []
+    property string svcPickQuery: ""
+    property bool cfgReady: false
+
+    // UX-03/04/06/07 状态：持久结果与时间线、草稿暂存、右侧标签页、记录确认
+    property string cfgLastResultTitle: ""
+    property string cfgLastResultDetail: ""
+    property bool cfgLastResultOk: true
+    property string cfgLastResultTime: ""
+    property list<var> cfgTimeline: []
+    property string cfgRightTab: "records"
+    property var cfgDraftStash: ({})
+    property bool cfgDraftRestored: false
+    property string cfgDraftRestoreTime: ""
+    property string cfgPathPrev: ""
+    property var cfgPendingRecord: null
+    property bool cfgDiffWrap: true
+    // 请求去重与失败退避 (INT-02/03)
+    property var _pendingGets: ({})
+    property int apiFailStreak: 0
+    property int pollBackoffMs: 0
+    property var cfgRetryAction: null
 
     property list<var> nodes: []
     property string selectedNodeId: ""
@@ -122,7 +179,6 @@ ApplicationWindow {
     property int cmdExitCode: -999
     property string cmdError: ""
 
-    property string loginError: ""
     property string auditVerifyText: ""
     property bool auditVerifyOk: false
     property string toastText: ""
@@ -134,29 +190,123 @@ ApplicationWindow {
     Component.onCompleted: {
         if (typeof themeSettings !== "undefined")
             Theme.dark = themeSettings.dark;
+        root.cfgReady = true;
+        root.checkAuth();
         if (smokeMode)
             smokeTimer.start();
     }
 
-    function api(method, path, body, cb, idemKey) {
-        var xhr = new XMLHttpRequest();
-        xhr.open(method, demoApiBase + path, true);
-        xhr.setRequestHeader("Content-Type", "application/json");
-        if (root.token.length > 0)
-            xhr.setRequestHeader("Authorization", "Bearer " + root.token);
-        if (idemKey && idemKey.length > 0)
-            xhr.setRequestHeader("Idempotency-Key", idemKey);
-        xhr.onreadystatechange = function() {
-            if (xhr.readyState !== XMLHttpRequest.DONE)
-                return;
-            var data = {};
-            try {
-                data = JSON.parse(xhr.responseText);
-            } catch (e) {
-                data = { code: "BAD_RESPONSE", message: xhr.responseText || "网络错误" };
+    function can(perm) {
+        return !root.authRequired || root.userPermissions[perm] === true;
+    }
+
+    function navPerm(key) {
+        if (key === "enroll") return "enroll.write";
+        if (key === "policies") return "policy.read";
+        if (key === "audit") return "audit.read";
+        return "node.read";
+    }
+
+    function checkAuth() {
+        api("GET", "/api/v1/auth/me", {}, function(code, data) {
+            if (code === 200) {
+                root.authRequired = false;
+                root.loggedIn = true;
+                root.userPermissions = data.permissions || ({});
+                if (!root.can(root.navPerm(root.page)))
+                    root.page = "overview";
+                root.refreshAll();
+            } else if (code === 401) {
+                root.authRequired = true;
+                root.loggedIn = false;
+                loginPopup.open();
+            } else {
+                root.loggedIn = true;
+                root.refreshAll();
             }
-            if (xhr.status === 0) {
-                if (root.loggedIn && !root.networkDown) {
+        });
+    }
+
+    function doLogin() {
+        root.authError = "";
+        api("POST", "/api/v1/auth/login", {
+            username: loginUser.text.trim(),
+            password: loginPass.text
+        }, function(code, data) {
+            if (code === 200 && data.token) {
+                root.sessionToken = data.token;
+                root.userPermissions = data.permissions || ({});
+                root.authRequired = true;
+                root.loggedIn = true;
+                loginPopup.close();
+                if (!root.can(root.navPerm(root.page)))
+                    root.page = "overview";
+                root.refreshAll();
+            } else {
+                root.authError = data.message || "登录失败";
+            }
+        });
+    }
+
+    function doLogout() {
+        api("POST", "/api/v1/auth/logout", {}, function() {
+            root.sessionToken = "";
+            root.userPermissions = ({});
+            root.loggedIn = false;
+            root.authRequired = true;
+            loginPopup.open();
+        });
+    }
+
+    Shortcut {
+        sequences: ["Ctrl+Shift+L"]
+        onActivated: {
+            if (root.authRequired)
+                root.doLogout();
+        }
+    }
+
+    function api(method, path, body, cb, idemKey, timeoutMs) {
+        // GET 去重：同一路径上一请求尚未返回时跳过，避免慢网/卡顿时堆积请求 (INT-02/03)
+        if (method === "GET") {
+            if (root._pendingGets[path] === true)
+                return;
+            var pendingCopy = {};
+            for (var pk in root._pendingGets)
+                pendingCopy[pk] = root._pendingGets[pk];
+            pendingCopy[path] = true;
+            root._pendingGets = pendingCopy;
+        }
+        var xhr = new XMLHttpRequest();
+        var settled = false;
+        function releasePending() {
+            if (method !== "GET")
+                return;
+            var copy = {};
+            for (var k in root._pendingGets) {
+                if (k !== path)
+                    copy[k] = root._pendingGets[k];
+            }
+            root._pendingGets = copy;
+        }
+        function noteFailure(status) {
+            if (status === 0 || status >= 500) {
+                root.apiFailStreak = Math.min(root.apiFailStreak + 1, 6);
+                root.pollBackoffMs = Math.min(30000, Math.floor(1500 * Math.pow(2, root.apiFailStreak)));
+            } else {
+                root.apiFailStreak = 0;
+                if (root.pollBackoffMs !== 0)
+                    root.pollBackoffMs = 0;
+            }
+        }
+        function settle(status, parsed) {
+            if (settled)
+                return;
+            settled = true;
+            releasePending();
+            noteFailure(status);
+            if (status === 0) {
+                if (!root.networkDown) {
                     root.networkDown = true;
                     root.toast("服务端连接中断，正在自动重试…");
                 }
@@ -164,14 +314,38 @@ ApplicationWindow {
                 root.networkDown = false;
                 root.toast("服务端连接已恢复");
             }
-            if (xhr.status === 401 && root.loggedIn && path !== "/api/v1/auth/login") {
-                root.token = "";
-                root.loggedIn = false;
-                root.loginError = "会话已过期，请重新登录";
-                root.toast("会话已过期");
-            }
             if (cb)
-                cb(xhr.status, data);
+                cb(status, parsed);
+        }
+        try {
+            xhr.open(method, demoApiBase + path, true);
+        } catch (e) {
+            settle(0, { code: "BAD_REQUEST", message: "无法发起请求：" + e });
+            return;
+        }
+        xhr.timeout = timeoutMs && timeoutMs > 0 ? timeoutMs : 15000;
+        xhr.setRequestHeader("Content-Type", "application/json");
+        var authToken = root.sessionToken.length > 0 ? root.sessionToken : root.apiToken;
+        if (authToken.length > 0)
+            xhr.setRequestHeader("Authorization", "Bearer " + authToken);
+        if (idemKey && idemKey.length > 0)
+            xhr.setRequestHeader("Idempotency-Key", idemKey);
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState !== XMLHttpRequest.DONE || settled)
+                return;
+            var data = {};
+            try {
+                data = JSON.parse(xhr.responseText);
+            } catch (e) {
+                data = { code: "BAD_RESPONSE", message: xhr.responseText || (xhr.status === 0 ? "请求超时或网络不可达" : "响应解析失败") };
+            }
+            settle(xhr.status, data);
+        };
+        xhr.ontimeout = function() {
+            settle(0, { code: "TIMEOUT", message: "请求超时，请检查网络或服务端状态" });
+        };
+        xhr.onerror = function() {
+            settle(0, { code: "NETWORK_ERROR", message: "网络不可达" });
         };
         xhr.send(body ? JSON.stringify(body) : null);
     }
@@ -245,7 +419,7 @@ ApplicationWindow {
         var titles = {
             overview: "运行总览", nodes: "节点管理", enroll: "节点纳管",
             commands: "远程命令", configs: "配置下发", policies: "下行策略",
-            audit: "审计日志", alerts: "告警中心", users: "用户管理"
+            audit: "审计日志", alerts: "告警中心"
         };
         return titles[key] || "运行总览";
     }
@@ -272,13 +446,409 @@ ApplicationWindow {
         if (s === "drift") return "已漂移";
         if (s === "missing") return "缺失";
         if (s === "failed") return "失败";
+        if (s === "observed") return "已读取";
+        if (s === "rolled_back") return "已回滚";
         return s || "-";
     }
 
     function configStateColor(s) {
         if (s === "applied") return Theme.success;
-        if (s === "pending") return Theme.textDim;
+        if (s === "observed") return Theme.accent;
+        if (s === "drift") return Theme.warning;
+        if (s === "pending" || s === "rolled_back") return Theme.textDim;
         return Theme.danger;
+    }
+
+    function configTone(s) {
+        if (s === "applied" || s === "succeeded") return "success";
+        if (s === "observed" || s === "stopped") return "accent";
+        if (s === "drift" || s === "pending" || s === "dispatched") return "warning";
+        if (s === "failed" || s === "missing" || s === "timeout") return "danger";
+        return "muted";
+    }
+
+    function nodeStatusTone(s) {
+        if (s === "online" || s === "running") return "success";
+        if (s === "pending") return "warning";
+        if (s === "offline" || s === "stopped") return "muted";
+        return "danger";
+    }
+
+    function cfgCurrentNodeStatus() {
+        if (cfgNodeCombo.currentIndex >= 0 && cfgNodeCombo.currentIndex < root.nodes.length)
+            return String(root.nodes[cfgNodeCombo.currentIndex].status || "");
+        return "";
+    }
+
+    function cfgCurrentNodeTone() {
+        return root.nodeStatusTone(root.cfgCurrentNodeStatus());
+    }
+
+    // ---------------- 配置模块辅助函数 ----------------
+
+    // 本地信任模式：无角色体系，全部按最高权限处理
+    function canWriteConfig() {
+        return true;
+    }
+
+    function isAdminRole() {
+        return true;
+    }
+
+    function normalizeServiceName(name) {
+        var s = String(name || "").trim();
+        if (s.length > 8 && s.substring(s.length - 8) === ".service")
+            s = s.substring(0, s.length - 8);
+        return s;
+    }
+
+    function normalizePathText(p) {
+        return ConfigUtils.normalizePathText(p);
+    }
+
+    function validateConfigPath() {
+        return ConfigUtils.validateConfigPath(cfgPath ? cfgPath.text : "", root.cfgAllowedRoots);
+    }
+
+    function onCfgPathEdited() {
+        if (!root.cfgReady)
+            return;
+        var p = cfgPath ? cfgPath.text.trim() : "";
+        if (p !== root.cfgPathPrev) {
+            if (root.cfgIsDirty()) {
+                var oldPath = root.cfgPathPrev !== "" ? root.cfgPathPrev : root.cfgLoadedPath;
+                root.stashConfigDraft(root.cfgNodeId, oldPath);
+                root.resetLoadedConfig();
+            } else if (root.cfgLoadedPath !== "" && p !== root.cfgLoadedPath) {
+                root.resetLoadedConfig();
+            }
+            root.cfgPathPrev = p;
+            root.maybeRestoreConfigDraft();
+        }
+        root.cfgPathError = root.validateConfigPath();
+        root.updateCfgBaselineInfo();
+    }
+
+    function resetLoadedConfig() {
+        cfgReadTimer.stop();
+        cfgApplyTimer.stop();
+        root.cfgReadTaskId = "";
+        root.cfgApplyTaskId = "";
+        root.cfgBusy = false;
+        root.cfgStatusText = "";
+        root.cfgOriginal = "";
+        root.cfgLoadedSha = "";
+        root.cfgLoadedPath = "";
+        root.cfgFields = [];
+        root.cfgFormRows = [];
+        root.cfgFormMode = false;
+        root.cfgFormatLabel = "未解析";
+        root.cfgLineEnding = "\n";
+        root.cfgVersions = [];
+        root.cfgVersionConfirm = -1;
+        root.cfgValidationError = "";
+        root.cfgWarnings = [];
+        root.cfgDiffLines = [];
+        root.cfgDiffSummary = "无变更";
+        root.cfgRollbackPending = false;
+        root.cfgVerifyExpectSha = "";
+        root.cfgObservedInfo = "";
+        root.cfgRecordDrift = false;
+        root.cfgDraftRestored = false;
+        root.cfgDraftRestoreTime = "";
+        if (cfgContent && cfgContent.text !== "")
+            cfgContent.text = "";
+        root.updateCfgBaselineInfo();
+    }
+
+    function updateCfgNodeRecords() {
+        var list = [];
+        if (root.cfgNodeId !== "") {
+            for (var i = 0; i < root.configs.length; i++) {
+                if (root.configs[i].node_id === root.cfgNodeId)
+                    list.push(root.configs[i]);
+            }
+        }
+        root.cfgNodeRecords = list;
+    }
+
+    function cfgDriftCount() {
+        var list = root.cfgRecordsAllNodes ? root.configs : root.cfgNodeRecords;
+        var n = 0;
+        for (var i = 0; i < list.length; i++) {
+            if (list[i] && list[i].drift)
+                n++;
+        }
+        return n;
+    }
+
+    function findConfigRecord(nodeId, path) {
+        for (var i = 0; i < root.configs.length; i++) {
+            if (root.configs[i].node_id === nodeId && root.configs[i].path === path)
+                return root.configs[i];
+        }
+        return null;
+    }
+
+    function updateCfgBaselineInfo() {
+        var path = cfgPath ? cfgPath.text.trim() : "";
+        var rec = root.findConfigRecord(root.cfgNodeId, path);
+        root.cfgRecordDrift = !!(rec && rec.drift);
+        if (rec && (rec.has_observed || rec.has_applied)) {
+            var parts = [];
+            if (rec.has_applied)
+                parts.push("上次下发 v" + (rec.version || 0) + " sha=" + String(rec.sha256 || "").substring(0, 8));
+            if (rec.has_observed)
+                parts.push("节点现状 sha=" + String(rec.observed_sha256 || "").substring(0, 8) + "（" + root.fmtTime(rec.observed_at) + " 读取）");
+            if (rec.drift)
+                parts.push("已漂移");
+            root.cfgObservedInfo = parts.join(" · ");
+        } else {
+            root.cfgObservedInfo = "";
+        }
+    }
+
+    function addRecentPath(p) {
+        p = String(p || "").trim();
+        if (p === "")
+            return;
+        var list = [p];
+        for (var i = 0; i < root.cfgRecentPaths.length && list.length < 20; i++) {
+            if (root.cfgRecentPaths[i] !== p)
+                list.push(root.cfgRecentPaths[i]);
+        }
+        root.cfgRecentPaths = list;
+    }
+
+    function updateRecentPaths() {
+        var list = root.cfgRecentPaths.slice(0);
+        var seen = {};
+        for (var i = 0; i < list.length; i++)
+            seen[list[i]] = true;
+        for (var j = 0; j < root.configs.length && list.length < 20; j++) {
+            var p = root.configs[j].path;
+            if (p && !seen[p]) {
+                seen[p] = true;
+                list.push(p);
+            }
+        }
+        root.cfgRecentPaths = list;
+    }
+
+    function cfgAllowedRootsHint() {
+        if (root.cfgAllowedRoots.length === 0)
+            return "Agent 仅允许读写启动参数 --allowed-root 内路径；保存前自动备份旧版本。";
+        var list = [];
+        for (var i = 0; i < root.cfgAllowedRoots.length; i++)
+            list.push(root.cfgAllowedRoots[i]);
+        return "节点允许根目录：" + list.join("、") + "；保存前自动备份旧版本。";
+    }
+
+    function cfgRestartHint() {
+        if (root.cfgProfileService === "")
+            return "";
+        var svc = cfgRestartService ? cfgRestartService.text.trim() : "";
+        if (svc === "")
+            return "该配置模板修改后需重启 " + root.cfgProfileService + " 才生效；当前留空，保存后不会自动重启";
+        if (root.normalizeServiceName(svc) !== root.normalizeServiceName(root.cfgProfileService))
+            return "提示：该档案推荐重启 " + root.cfgProfileService + "，当前填写为 " + svc;
+        return "保存后将重启 " + root.cfgProfileService + " 并校验运行状态，失败自动回滚";
+    }
+
+    function cfgRestartBannerText() {
+        var svc = cfgRestartService ? cfgRestartService.text.trim() : "";
+        if (svc !== "") {
+            var extra = "";
+            if (root.cfgProfileService !== "" &&
+                    root.normalizeServiceName(svc) !== root.normalizeServiceName(root.cfgProfileService))
+                extra = "（与模板推荐服务 " + root.cfgProfileService + " 不同）";
+            return "保存后将重启服务：" + svc + extra + "；重启失败将自动回滚到旧配置并恢复服务";
+        }
+        if (root.cfgProfileService !== "")
+            return "未填写重启服务：保存后仅写入文件，不会重启 " + root.cfgProfileService + "，新配置不会立即生效";
+        return "";
+    }
+
+    function cfgConfigUnchanged() {
+        if (root.cfgOriginal === "" || root.cfgLoadedPath === "")
+            return false;
+        return cfgPath.text.trim() === root.cfgLoadedPath && cfgContent.text === root.cfgOriginal;
+    }
+
+    function nowTimeText() {
+        var d = new Date();
+        function p(n) { return n < 10 ? "0" + n : "" + n; }
+        return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+    }
+
+    // 持久化操作结果与时间线：失败详情完整保留，不再截断在 toast 中 (UX-03)
+    function cfgLogResult(ok, title, detail) {
+        var t = root.nowTimeText();
+        var entry = { time: t, ok: !!ok, title: String(title || ""), detail: String(detail || "") };
+        var list = [entry];
+        for (var i = 0; i < root.cfgTimeline.length && i < 19; i++)
+            list.push(root.cfgTimeline[i]);
+        root.cfgTimeline = list;
+        root.cfgLastResultOk = !!ok;
+        root.cfgLastResultTitle = entry.title;
+        root.cfgLastResultDetail = entry.detail;
+        root.cfgLastResultTime = t;
+    }
+
+    // 未保存草稿检测与自动暂存/恢复 (UX-04)
+    function cfgIsDirty() {
+        if (!cfgContent || cfgContent.text.length === 0)
+            return false;
+        if (root.cfgOriginal !== "" && cfgContent.text === root.cfgOriginal &&
+                cfgPath.text.trim() === root.cfgLoadedPath)
+            return false;
+        return true;
+    }
+
+    function cfgDraftKeyFor(nodeId, p) {
+        return String(nodeId || "") + "|" + String(p || "").trim();
+    }
+
+    function stashConfigDraft(nodeId, p) {
+        if (!root.cfgIsDirty())
+            return;
+        var targetPath = String(p || "").trim();
+        if (targetPath === "")
+            targetPath = cfgPath.text.trim();
+        var key = root.cfgDraftKeyFor(nodeId, targetPath);
+        if (key === "|")
+            return;
+        var copy = {};
+        for (var k in root.cfgDraftStash) {
+            if (k !== key)
+                copy[k] = root.cfgDraftStash[k];
+        }
+        copy[key] = {
+            content: cfgContent.text,
+            original: root.cfgOriginal,
+            loadedPath: root.cfgLoadedPath,
+            loadedSha: root.cfgLoadedSha,
+            profileId: root.cfgProfileId,
+            service: cfgRestartService.text,
+            nodeId: nodeId,
+            path: targetPath,
+            time: root.nowTimeText()
+        };
+        root.cfgDraftStash = copy;
+        root.cfgDraftRestored = false;
+        root.toast("已自动暂存未保存的草稿");
+    }
+
+    function dropConfigDraft(nodeId, p) {
+        var key = root.cfgDraftKeyFor(nodeId, p);
+        var copy = {};
+        var changed = false;
+        for (var k in root.cfgDraftStash) {
+            if (k !== key)
+                copy[k] = root.cfgDraftStash[k];
+            else
+                changed = true;
+        }
+        if (changed) {
+            root.cfgDraftStash = copy;
+            root.cfgDraftRestored = false;
+        }
+    }
+
+    function maybeRestoreConfigDraft() {
+        if (!cfgContent || cfgContent.text.length > 0)
+            return;
+        var key = root.cfgDraftKeyFor(root.cfgNodeId, cfgPath.text.trim());
+        var d = root.cfgDraftStash[key];
+        if (!d || !d.content || d.content.length === 0)
+            return;
+        root.cfgOriginal = d.original || "";
+        root.cfgLoadedPath = d.loadedPath || "";
+        root.cfgLoadedSha = d.loadedSha || "";
+        cfgContent.text = d.content;
+        root.parseConfigStructure();
+        root.cfgFormMode = root.cfgFields.length > 0;
+        root.updateConfigDiff();
+        root.cfgDraftRestored = true;
+        root.cfgDraftRestoreTime = d.time || "";
+        root.cfgWarnings = [];
+        root.cfgStatusText = "已恢复未保存草稿（" + (d.time || "") + " 暂存）";
+    }
+
+    function discardConfigDraft() {
+        root.dropConfigDraft(root.cfgNodeId, cfgPath.text.trim());
+        root.cfgDraftRestored = false;
+        root.resetLoadedConfig();
+        root.updateCfgBaselineInfo();
+    }
+
+    // 远程命令页节点选择辅助 (UX-01)
+    function cmdSelectedNode() {
+        if (root.nodes.length === 0 || cmdNodeCombo.currentIndex < 0 || cmdNodeCombo.currentIndex >= root.nodes.length)
+            return null;
+        return root.nodes[cmdNodeCombo.currentIndex];
+    }
+
+    function cmdSelectedNodeOnline() {
+        var n = root.cmdSelectedNode();
+        return !!(n && String(n.status || "") === "online");
+    }
+
+    function ensureCommandNodeSelection() {
+        if (root.nodes.length === 0) {
+            root.cmdNodeId = "";
+            return;
+        }
+        var idx = root.preferredOnlineNodeIndex(root.cmdNodeId);
+        if (idx < 0)
+            return;
+        if (cmdNodeCombo.currentIndex !== idx)
+            cmdNodeCombo.currentIndex = idx;
+        if (root.cmdNodeId !== root.nodes[idx].id) {
+            root.cmdNodeId = root.nodes[idx].id;
+            root.loadNodePolicy(root.cmdNodeId);
+        }
+        var n = root.nodes[idx];
+        var osName = String(n.os || "").toLowerCase();
+        var isWin = osName.indexOf("windows") >= 0 || (osName === "" && n.type === "workstation");
+        cmdShell.currentIndex = isWin ? 1 : 0;
+    }
+
+    function refreshServicePick() {
+        var q = String(root.svcPickQuery || "").trim().toLowerCase();
+        var out = [];
+        for (var i = 0; i < root.cfgServiceOptions.length; i++) {
+            var opt = root.cfgServiceOptions[i];
+            var label = String(opt.label || opt.name || "");
+            var name = String(opt.name || "");
+            if (q === "" || label.toLowerCase().indexOf(q) >= 0 || name.toLowerCase().indexOf(q) >= 0)
+                out.push(opt);
+        }
+        root.svcPickOptions = out;
+    }
+
+    function openServicePicker() {
+        if (!root.canWriteConfig())
+            return;
+        root.svcPickQuery = "";
+        root.refreshServicePick();
+        svcPickPopup.open();
+    }
+
+    function collectConfigWarnings() {
+        var list = [];
+        if (root.cfgProfileId === "vision") {
+            var vals = {};
+            for (var i = 0; i < root.cfgFields.length; i++)
+                vals[root.cfgFields[i].path] = String(root.cfgFields[i].value || "").trim();
+            if (vals["UAV_REQUIRE_AUTH"] === "1" && vals["UAV_CTRL_ALLOW"] === "" && vals["UAV_CTRL_TOKEN"] === "")
+                list.push("UAV_REQUIRE_AUTH=1 但 UAV_CTRL_ALLOW 与 UAV_CTRL_TOKEN 均为空，控制通道 8765 可能不监听");
+        }
+        if (cfgRestartService.text.trim() === "" && root.cfgProfileService !== "")
+            list.push("未指定重启服务：该配置模板修改后需重启 " + root.cfgProfileService + " 才生效");
+        if (root.cfgRecordDrift)
+            list.push("节点现状与上次下发不一致（已漂移），保存将覆盖节点上的当前文件");
+        return list;
     }
 
     function toggleTheme() {
@@ -287,30 +857,6 @@ ApplicationWindow {
             themeSettings.dark = Theme.dark;
         if (chart)
             chart.requestPaint();
-    }
-
-    function login() {
-        root.loginError = "";
-        api("POST", "/api/v1/auth/login", {
-            username: loginUser.text,
-            password: loginPass.text
-        }, function(code, data) {
-            if (code === 200 && data.token) {
-                root.token = data.token;
-                root.userName = data.user.username;
-                root.roleCode = data.user.role;
-                root.userRole = data.user.role_name || data.user.role;
-                root.loggedIn = true;
-                root.page = "overview";
-                root.refreshAll();
-                root.refreshAudit();
-                root.loadPolicies();
-                root.loadServiceProfiles();
-                root.toast("已登录：" + root.userRole);
-            } else {
-                root.loginError = data.message || "登录失败";
-            }
-        });
     }
 
     function clearSelectedNode() {
@@ -335,56 +881,6 @@ ApplicationWindow {
         root.ovRecentAudit = [];
     }
 
-    function logout() {
-        if (root.token.length > 0)
-            api("POST", "/api/v1/auth/logout", {}, function() {});
-        root.token = "";
-        root.loggedIn = false;
-        root.userName = "";
-        root.userRole = "";
-        root.roleCode = "";
-        root.selectedNodeId = "";
-        root.clearSelectedNode();
-        root.nodes = [];
-        root.alerts = [];
-        root.auditLogs = [];
-        root.resetOverview();
-        root.policyVersions = [];
-        root.commands = [];
-        root.enrollTokens = [];
-        root.users = [];
-        root.configs = [];
-        root.newToken = "";
-        root.activeCommandId = "";
-        root.cmdOutput = "";
-        root.cmdStatus = "";
-        root.cfgOriginal = "";
-        root.cfgLoadedPath = "";
-        root.cfgDiffLines = [];
-        root.cfgDiffSummary = "无变更";
-        root.cfgStatusText = "";
-        root.cfgBusy = false;
-        root.cfgReadTaskId = "";
-        root.cfgApplyTaskId = "";
-        root.cfgServices = [];
-        root.cfgServiceOptions = [{ name: "", label: "不重启服务" }];
-        root.cfgFormMode = false;
-        root.cfgFormatLabel = "未解析";
-        root.cfgLineEnding = "\n";
-        root.cfgFields = [];
-        root.cfgFormRows = [];
-        root.cfgProfileId = "";
-        root.cfgProfileFields = [];
-        root.cfgValidationError = "";
-        root.cfgVersions = [];
-        root.cfgVersionConfirm = -1;
-        root.cfgRollbackPending = false;
-        cfgReadTimer.stop();
-        cfgApplyTimer.stop();
-        cfgContent.text = "";
-        root.page = "overview";
-    }
-
     function refreshAll() {
         refreshOverview();
         refreshNodes();
@@ -392,7 +888,6 @@ ApplicationWindow {
         refreshCommands();
         refreshConfigs();
         refreshEnrollTokens();
-        refreshUsers();
     }
 
     function refreshOverview() {
@@ -411,7 +906,13 @@ ApplicationWindow {
     function refreshNodes() {
         api("GET", "/api/v1/nodes", null, function(code, data) {
             if (code === 200) {
-                root.nodes = data.nodes || [];
+                var list = data.nodes || [];
+                for (var ni = 0; ni < list.length; ni++) {
+                    var nst = root.statusText(list[ni].status);
+                    list[ni].display_name = String(list[ni].name || list[ni].id) +
+                        (nst && nst !== "-" ? "（" + nst + "）" : "");
+                }
+                root.nodes = list;
                 if (root.selectedNodeId !== "") {
                     var found = false;
                     for (var i = 0; i < root.nodes.length; i++) {
@@ -441,6 +942,8 @@ ApplicationWindow {
                             root.refreshCommandNodePolicy();
                     }
                 }
+                if (root.page === "commands" && root.loggedIn)
+                    root.ensureCommandNodeSelection();
                 if (root.page === "policies" && root.policyData && !root.policyDirty)
                     root.loadPolicies();
             }
@@ -463,9 +966,85 @@ ApplicationWindow {
 
     function refreshConfigs() {
         api("GET", "/api/v1/configs", null, function(code, data) {
-            if (code === 200)
+            if (code === 200) {
                 root.configs = data.configs || [];
+                root.updateCfgNodeRecords();
+                root.updateRecentPaths();
+                root.updateCfgBaselineInfo();
+            }
         });
+    }
+
+    // 统一节点默认选择：优先当前节点（需在线），否则首个在线节点，否则首个节点 (INT-10)
+    function preferredOnlineNodeIndex(preferId) {
+        if (root.nodes.length === 0)
+            return -1;
+        if (preferId && preferId !== "") {
+            for (var i = 0; i < root.nodes.length; i++) {
+                if (root.nodes[i].id === preferId) {
+                    if (String(root.nodes[i].status || "") === "online")
+                        return i;
+                    return root.preferredOnlineNodeIndex("");
+                }
+            }
+        }
+        for (var k = 0; k < root.nodes.length; k++) {
+            if (String(root.nodes[k].status || "") === "online")
+                return k;
+        }
+        return 0;
+    }
+
+    // 按页面订阅轮询：避免全局每 1.5s/3s 拉取全部接口 (INT-02)
+    function refreshLightForPage() {
+        if (!root.loggedIn)
+            return;
+        root.refreshNodes();
+        if (root.page === "overview") {
+            root.refreshOverview();
+            root.refreshAlerts();
+        } else if (root.page === "alerts") {
+            root.refreshAlerts();
+        }
+    }
+
+    function refreshHeavyForPage() {
+        if (!root.loggedIn)
+            return;
+        if (root.page === "policies")
+            root.loadPolicies();
+        else if (root.page === "audit")
+            root.refreshAudit();
+        else if (root.page === "commands")
+            root.refreshCommands();
+        else if (root.page === "enroll")
+            root.refreshEnrollTokens();
+        else if (root.page === "configs")
+            root.refreshConfigs();
+    }
+
+    function onPageEntered() {
+        if (!root.loggedIn)
+            return;
+        if (root.page === "overview") {
+            root.refreshOverview();
+            root.refreshNodes();
+            root.refreshAlerts();
+        } else if (root.page === "nodes") {
+            root.refreshNodes();
+        } else if (root.page === "commands") {
+            root.refreshCommands();
+        } else if (root.page === "policies") {
+            root.loadPolicies();
+        } else if (root.page === "audit") {
+            root.refreshAudit();
+        } else if (root.page === "alerts") {
+            root.refreshAlerts();
+        } else if (root.page === "enroll") {
+            root.refreshEnrollTokens();
+        } else if (root.page === "configs") {
+            root.refreshConfigs();
+        }
     }
 
     function loadServiceProfiles() {
@@ -476,7 +1055,12 @@ ApplicationWindow {
             var opts = [{ id: "", label: "自定义路径" }];
             for (var i = 0; i < root.serviceProfiles.length; i++) {
                 var p = root.serviceProfiles[i];
-                opts.push({ id: p.id, label: p.name + " · " + p.service });
+                var suffix = p.service ? (" · " + p.service) : "";
+                if (p.read_only)
+                    suffix += "（只读）";
+                else if (p.admin_only)
+                    suffix += "（仅管理员）";
+                opts.push({ id: p.id, label: p.name + suffix });
             }
             root.cfgProfileOptions = opts;
             if (root.cfgProfileId !== "")
@@ -485,8 +1069,11 @@ ApplicationWindow {
     }
 
     function serviceProfileFor(serviceName) {
+        var target = root.normalizeServiceName(serviceName);
+        if (target === "")
+            return null;
         for (var i = 0; i < root.serviceProfiles.length; i++) {
-            if (root.serviceProfiles[i].service === serviceName)
+            if (root.normalizeServiceName(root.serviceProfiles[i].service) === target)
                 return root.serviceProfiles[i];
         }
         return null;
@@ -494,9 +1081,16 @@ ApplicationWindow {
 
     function applyProfileSelection(profileId) {
         var id = profileId || "";
+        var oldId = root.cfgProfileId;
         root.cfgProfileId = id;
         root.cfgProfileFields = [];
+        root.cfgProfileNote = "";
+        root.cfgProfileService = "";
+        root.cfgProfileReadOnly = false;
+        root.cfgProfileReadOnlyReason = "";
+        root.cfgProfileAdminOnly = false;
         root.cfgValidationError = "";
+        root.cfgWarnings = [];
         root.cfgVersions = [];
         root.cfgVersionConfirm = -1;
         for (var i = 0; i < root.cfgProfileOptions.length; i++) {
@@ -507,6 +1101,8 @@ ApplicationWindow {
             }
         }
         if (id === "") {
+            if (oldId !== "")
+                root.resetLoadedConfig();
             if (root.cfgFields.length > 0)
                 root.rebuildFormRows();
             return;
@@ -515,9 +1111,25 @@ ApplicationWindow {
             var p = root.serviceProfiles[j];
             if (p.id === id) {
                 root.cfgProfileFields = p.fields || [];
-                cfgPath.text = p.path || "";
-                if (p.service && cfgRestartService.text.trim().length === 0)
-                    cfgRestartService.text = p.service;
+                root.cfgProfileNote = p.note || "";
+                root.cfgProfileService = p.service || "";
+                root.cfgProfileReadOnly = !!p.read_only;
+                root.cfgProfileReadOnlyReason = p.read_only_reason || "";
+                root.cfgProfileAdminOnly = !!p.admin_only;
+                var newPath = p.path || "";
+                // 切换档案时必须清空上一目标已读取的内容，避免旧内容覆盖新文件 (CFG-01)
+                if (oldId !== id || newPath !== cfgPath.text.trim()) {
+                    root.stashConfigDraft(root.cfgNodeId, cfgPath.text.trim());
+                    root.resetLoadedConfig();
+                }
+                if (cfgPath.text !== newPath)
+                    cfgPath.text = newPath;
+                var svcText = p.service || "";
+                if (cfgRestartService.text !== svcText)
+                    cfgRestartService.text = svcText;
+                root.cfgPathError = root.validateConfigPath();
+                root.updateCfgBaselineInfo();
+                root.maybeRestoreConfigDraft();
                 break;
             }
         }
@@ -536,6 +1148,17 @@ ApplicationWindow {
                 return root.cfgProfileFields[i];
         }
         return null;
+    }
+
+    function profileFieldHelp(pf) {
+        if (!pf)
+            return "";
+        var parts = [];
+        if (pf.help)
+            parts.push(String(pf.help));
+        if (pf.link_tip)
+            parts.push("关联：" + String(pf.link_tip));
+        return parts.join("；");
     }
 
     function validateProfileValue(pf, value) {
@@ -567,6 +1190,8 @@ ApplicationWindow {
 
     function validateConfigContent() {
         var text = cfgContent.text;
+        if (text.length > 1048576)
+            return "配置内容超过 1 MB 上限（当前 " + text.length + " 字节）";
         var trimmed = text.trim();
         if (trimmed.length === 0)
             return "配置内容为空";
@@ -577,6 +1202,16 @@ ApplicationWindow {
                 return "JSON 格式不合法，请修正后再保存";
             }
         }
+        var fmt = "";
+        for (var pi = 0; pi < root.serviceProfiles.length; pi++) {
+            if (root.serviceProfiles[pi].id === root.cfgProfileId) {
+                fmt = root.serviceProfiles[pi].format || "";
+                break;
+            }
+        }
+        var syntaxErr = root.validateTextSyntax(text, fmt);
+        if (syntaxErr !== "")
+            return syntaxErr;
         if (root.cfgProfileFields.length === 0)
             return "";
         if (!root.cfgFormMode)
@@ -590,6 +1225,10 @@ ApplicationWindow {
                 return err;
         }
         return "";
+    }
+
+    function validateTextSyntax(text, fmt) {
+        return ConfigUtils.validateTextSyntax(text, fmt);
     }
 
     function loadConfigVersions() {
@@ -609,36 +1248,96 @@ ApplicationWindow {
     function rollbackConfig(version) {
         if (root.cfgBusy)
             return;
+        if (!root.canWriteConfig()) {
+            root.cfgLogResult(false, "无权限回滚", "当前角色为只读，不能执行配置回滚");
+            root.toast("只读角色不能回滚配置");
+            return;
+        }
         var nodeId = root.cfgNodeId;
         var path = root.cfgLoadedPath || cfgPath.text.trim();
         if (nodeId === "" || path === "") {
             root.toast("请先读取配置文件");
             return;
         }
-        if (root.cfgVersionConfirm !== version) {
-            root.cfgVersionConfirm = version;
-            root.toast("再次点击确认回滚到 v" + version);
+        root.cfgStatusText = "正在加载历史版本 v" + version + "…";
+        api("GET", "/api/v1/configs/versions/content?node_id=" + encodeURIComponent(nodeId) +
+            "&path=" + encodeURIComponent(path) + "&version=" + encodeURIComponent(String(version)),
+            null, function(code, data) {
+                root.cfgStatusText = "";
+                if (code !== 200 || typeof data.content !== "string") {
+                    root.cfgLogResult(false, "加载历史版本失败", (data.message || "加载历史版本失败") + " · v" + version + " · " + path);
+                    root.toast(data.message || "加载历史版本失败");
+                    return;
+                }
+                var cur = cfgContent.text || "";
+                var diff = root.computeDiff(cur, data.content);
+                root.cfgConfirmMode = "rollback";
+                root.cfgConfirmTitle = "确认回滚到 v" + version + "？";
+                root.cfgConfirmPath = path;
+                root.cfgConfirmService = cfgRestartService.text.trim();
+                root.cfgConfirmVersion = version;
+                root.cfgConfirmContent = data.content;
+                root.cfgConfirmDiffLines = diff.lines;
+                root.cfgConfirmSummary = diff.summary;
+                root.cfgConfirmWarnings = [];
+                root.cfgConfirmNote = "回滚会用 v" + version + " 的完整内容覆盖写入目标文件（当前编辑内容将被替换）；" +
+                    "服务重启失败时 Agent 会自动回滚到回滚前内容。";
+                root.cfgConfirmCanRestart = true;
+                root.cfgConfirmOpen = true;
+                root.cfgRightTab = "result";
+            });
+    }
+
+    function doRollback() {
+        var version = root.cfgConfirmVersion;
+        var nodeId = root.cfgNodeId;
+        var path = root.cfgConfirmPath;
+        var svc = String(root.cfgConfirmService || "").trim();
+        if (svc.length > 0 && !/^[A-Za-z0-9_.@-]{1,128}$/.test(svc)) {
+            root.toast("服务名不合法");
             return;
         }
-        root.cfgVersionConfirm = -1;
+        root.cfgConfirmOpen = false;
         root.cfgBusy = true;
+        root.cfgRollbackPending = true;
+        root.cfgRetryAction = { kind: "rollback", nodeId: nodeId, path: path, version: version, service: svc };
         root.cfgStatusText = "正在回滚到 v" + version + "…";
-        api("POST", "/api/v1/configs/rollback", { node_id: nodeId, path: path, version: version }, function(code, data) {
+        api("POST", "/api/v1/configs/rollback", {
+            node_id: nodeId, path: path, version: version, restart_service: svc
+        }, function(code, data) {
+            if (root.cfgNodeId !== nodeId || cfgPath.text.trim() !== path) {
+                root.cfgBusy = false;
+                root.cfgRollbackPending = false;
+                root.cfgStatusText = "";
+                root.refreshConfigs();
+                root.toast(data.message || (code === 200 ? "回滚已下发（目标已切换）" : "回滚失败"));
+                return;
+            }
             if (code === 200) {
+                root.cfgWarnings = data.warnings || [];
+                root.cfgLogResult(true, "已下发回滚任务",
+                    "路径 " + path + " · 回滚到 v" + version + " · 新版本 v" + (data.version || "") +
+                    (svc !== "" ? " · 重启服务 " + svc : " · 不重启服务") +
+                    (root.cfgWarnings.length > 0 ? "\n告警：" + root.cfgWarnings.join("；") : ""));
                 root.toast("已下发回滚任务，等待节点应用");
                 root.refreshConfigs();
                 if (data.task_id) {
                     root.cfgApplyTaskId = String(data.task_id);
+                    root.cfgApplyNodeId = nodeId;
+                    root.cfgApplyPath = path;
+                    root.cfgApplyExpectSha = String(data.sha256 || "");
                     root.cfgApplyTries = 0;
-                    root.cfgRollbackPending = true;
                     cfgApplyTimer.restart();
                 } else {
                     root.cfgBusy = false;
                     root.cfgStatusText = "";
+                    root.cfgRollbackPending = false;
                 }
             } else {
                 root.cfgBusy = false;
+                root.cfgRollbackPending = false;
                 root.cfgStatusText = "";
+                root.cfgLogResult(false, "回滚下发失败", "路径 " + path + " · v" + version + "\n" + (data.message || "回滚失败"));
                 root.toast(data.message || "回滚失败");
             }
         });
@@ -663,7 +1362,6 @@ ApplicationWindow {
             root.onCfgNodeChanged(idx);
         }
         root.applyProfileSelection(profile.id);
-        cfgPath.text = profile.path || "";
         root.readConfig();
     }
 
@@ -671,13 +1369,6 @@ ApplicationWindow {
         api("GET", "/api/v1/enrollment-tokens", null, function(code, data) {
             if (code === 200)
                 root.enrollTokens = data.tokens || [];
-        });
-    }
-
-    function refreshUsers() {
-        api("GET", "/api/v1/users", null, function(code, data) {
-            if (code === 200)
-                root.users = data.users || [];
         });
     }
 
@@ -741,61 +1432,31 @@ ApplicationWindow {
         });
     }
 
-    function createUser() {
-        var uname = newUser.text.trim();
-        var pwd = newPass.text;
-        if (uname.length === 0 || pwd.length < 8) {
-            root.toast("用户名必填，口令至少 8 位");
-            return;
-        }
-        var roles = ["operator", "viewer", "admin"];
-        api("POST", "/api/v1/users", {
-            username: uname, password: pwd, role: roles[newRole.currentIndex]
-        }, function(code, data) {
-            if (code === 201) {
-                root.toast("用户已创建：" + uname);
-                newUser.text = "";
-                newPass.text = "";
-                root.refreshUsers();
-            } else {
-                root.toast(data.message || "创建失败");
-            }
-        });
-    }
-
-    function setUserStatus(u, status) {
-        api("PUT", "/api/v1/users/" + u.id, { role: u.role, status: status }, function(code, data) {
-            if (code === 200) {
-                root.toast("用户状态已更新");
-                root.refreshUsers();
-            } else {
-                root.toast(data.message || "更新失败");
-            }
-        });
-    }
-
-    function deleteUser(u) {
-        api("DELETE", "/api/v1/users/" + u.id, null, function(code, data) {
-            if (code === 200) {
-                root.toast("用户已删除");
-                root.refreshUsers();
-            } else {
-                root.toast(data.message || "删除失败");
-            }
-        });
-    }
-
     function onCfgNodeChanged(index) {
         if (index < 0 || index >= root.nodes.length) {
             root.cfgNodeId = "";
             root.cfgServices = [];
             root.cfgServiceOptions = [{ name: "", label: "不重启服务" }];
+            root.cfgAllowedRoots = [];
+            root.cfgNodeRecords = [];
+            root.resetLoadedConfig();
             return;
         }
         var id = root.nodes[index].id;
+        if (root.cfgNodeId !== id) {
+            // 切换节点前先暂存未保存草稿，再清空上一节点已读取的内容与在途任务 (CFG-01/CFG-12/UX-04)
+            root.stashConfigDraft(root.cfgNodeId, cfgPath.text.trim());
+            root.resetLoadedConfig();
+            root.cfgNodeId = id;
+            root.cfgAllowedRoots = [];
+            root.cfgNodeRecords = [];
+            root.updateCfgNodeRecords();
+            root.updateCfgBaselineInfo();
+            root.maybeRestoreConfigDraft();
+        }
         root.cfgNodeId = id;
         api("GET", "/api/v1/nodes/" + encodeURIComponent(id), null, function(code, data) {
-            if (code === 200 && data.node) {
+            if (code === 200 && data.node && root.cfgNodeId === id) {
                 var svcs = data.node.services || [];
                 root.cfgServices = svcs;
                 var opts = [{ name: "", label: "不重启服务" }];
@@ -806,13 +1467,13 @@ ApplicationWindow {
                     }
                 }
                 root.cfgServiceOptions = opts;
-                if (cfgServiceCombo.currentIndex >= opts.length)
-                    cfgServiceCombo.currentIndex = 0;
+                root.cfgAllowedRoots = data.node.allowed_roots || [];
+                root.cfgPathError = root.validateConfigPath();
             }
         });
     }
 
-    function readConfig() {
+    function readConfig(verify, expectSha) {
         if (root.cfgBusy)
             return;
         if (cfgNodeCombo.currentIndex < 0 || cfgNodeCombo.currentIndex >= root.nodes.length) {
@@ -820,21 +1481,34 @@ ApplicationWindow {
             return;
         }
         var path = cfgPath.text.trim();
-        if (path.length === 0) {
-            root.toast("请输入目标路径");
+        var perr = root.validateConfigPath();
+        root.cfgPathError = perr;
+        if (perr !== "") {
+            root.toast(perr);
             return;
         }
-        if (path.length > 512) {
-            root.toast("路径过长");
+        var node = root.nodes[cfgNodeCombo.currentIndex];
+        if (node && String(node.status || "") !== "online") {
+            root.toast("目标节点 " + (node.name || "") + " 不在线，可在文件清单中加载最近快照");
             return;
         }
-        var nodeId = root.nodes[cfgNodeCombo.currentIndex].id;
+        var nodeId = node.id;
+        var checkSha = (verify === true) ? String(expectSha || "") : "";
+        if (checkSha === "")
+            root.stashConfigDraft(nodeId, path);
+        root.resetLoadedConfig();
         root.cfgNodeId = nodeId;
-        root.cfgVersions = [];
-        root.cfgVersionConfirm = -1;
+        root.cfgReadNodeId = nodeId;
+        root.cfgReadPath = path;
+        root.cfgVerifyExpectSha = checkSha;
+        root.updateCfgNodeRecords();
         root.cfgBusy = true;
-        root.cfgStatusText = "正在读取现有配置…";
+        root.cfgRetryAction = { kind: "read", nodeId: nodeId, path: path };
+        root.cfgStatusText = checkSha !== "" ? "正在回读校验配置…" : "正在读取现有配置…";
         api("POST", "/api/v1/nodes/" + encodeURIComponent(nodeId) + "/configs/read", { path: path }, function(code, data) {
+            // 上下文已切换则丢弃响应 (CFG-12)
+            if (root.cfgNodeId !== nodeId || cfgPath.text.trim() !== path)
+                return;
             if (code === 202 && data.task_id) {
                 root.cfgReadTaskId = String(data.task_id);
                 root.cfgReadTries = 0;
@@ -843,6 +1517,8 @@ ApplicationWindow {
             } else {
                 root.cfgBusy = false;
                 root.cfgStatusText = "";
+                root.cfgLogResult(false, "读取配置失败", (data.message || "读取配置失败") + " · 路径 " + path);
+                root.maybeRestoreConfigDraft();
                 root.toast(data.message || "读取配置失败");
             }
         });
@@ -857,11 +1533,28 @@ ApplicationWindow {
             root.cfgReadTaskId = "";
             root.cfgBusy = false;
             root.cfgStatusText = "";
+            root.cfgLogResult(false, "读取配置超时", "等待节点返回超时（路径 " + root.cfgReadPath + "），请确认节点在线与网络状态");
             root.toast("读取配置超时，请确认节点在线");
             return;
         }
         var taskId = root.cfgReadTaskId;
+        var reqNodeId = root.cfgReadNodeId;
+        var reqPath = root.cfgReadPath;
         api("GET", "/api/v1/tasks/" + encodeURIComponent(taskId), null, function(code, data) {
+            if (root.cfgReadTaskId !== taskId)
+                return;
+            // 发起任务后切换了节点/路径：丢弃旧任务结果 (CFG-12)
+            if (root.cfgNodeId !== reqNodeId || cfgPath.text.trim() !== reqPath) {
+                cfgReadTimer.stop();
+                root.cfgReadTaskId = "";
+                root.cfgBusy = false;
+                root.cfgStatusText = "";
+                return;
+            }
+            if (code === 0) {
+                root.cfgStatusText = "查询读取任务超时，正在重试（第 " + root.cfgReadTries + " 次）…";
+                return;
+            }
             if (code !== 200 || !data.task)
                 return;
             var t = data.task;
@@ -880,23 +1573,91 @@ ApplicationWindow {
                 }
                 if (parsed && typeof parsed.content === "string") {
                     root.cfgOriginal = parsed.content;
-                    root.cfgLoadedPath = parsed.path || cfgPath.text.trim();
+                    root.cfgLoadedPath = parsed.path || reqPath;
+                    root.cfgLoadedSha = String(parsed.sha256 || "");
                     cfgContent.text = parsed.content;
                     root.parseConfigStructure();
                     root.cfgFormMode = root.cfgFields.length > 0;
                     root.updateConfigDiff();
+                    root.addRecentPath(root.cfgLoadedPath);
                     root.cfgStatusText = "已读取现有配置（" + (parsed.size || parsed.content.length) + " 字节）";
+                    root.cfgRetryAction = null;
                     root.loadConfigVersions();
-                    root.toast("已读取现有配置");
+                    root.dropConfigDraft(reqNodeId, root.cfgLoadedPath);
+                    root.cfgDraftRestored = false;
+                    if (root.cfgVerifyExpectSha !== "") {
+                        var expect = root.cfgVerifyExpectSha;
+                        root.cfgVerifyExpectSha = "";
+                        if (root.cfgLoadedSha === expect) {
+                            root.cfgStatusText = "已回读校验：节点实际内容与本次下发一致";
+                            root.cfgLogResult(true, "回读校验一致", "节点 " + reqNodeId + " · 路径 " + root.cfgLoadedPath + " · sha256=" + root.cfgLoadedSha);
+                            root.toast("配置已生效，回读校验一致");
+                        } else {
+                            root.cfgStatusText = "回读校验不一致：节点实际内容与本次下发不一致，请检查";
+                            root.cfgLogResult(false, "回读校验不一致",
+                                "路径 " + root.cfgLoadedPath + "\n期望 sha256=" + expect + "\n实际 sha256=" + root.cfgLoadedSha);
+                            root.toast("回读校验不一致，请检查节点状态");
+                        }
+                    } else {
+                        root.cfgLogResult(true, "读取配置成功",
+                            "节点 " + reqNodeId + " · 路径 " + root.cfgLoadedPath + "\n大小 " + (parsed.size || parsed.content.length) + " 字节 · sha256=" + root.cfgLoadedSha);
+                        root.toast("已读取现有配置");
+                    }
+                    root.refreshConfigs();
                 } else {
                     root.cfgStatusText = "";
+                    root.cfgLogResult(false, "读取结果解析失败", "节点返回内容无法解析为配置详情（任务 " + taskId + "）");
                     root.toast("读取结果解析失败");
                 }
             } else {
                 root.cfgStatusText = "";
-                root.toast("读取失败：" + (t.result || "未知错误"));
+                var readErr = String(t.result || "未知错误");
+                root.cfgLogResult(false, "读取配置失败", "路径 " + reqPath + "\n" + readErr);
+                root.toast("读取失败：" + readErr);
             }
         });
+    }
+
+    function loadObservedSnapshot(nodeId, path) {
+        if (nodeId === "" || path === "")
+            return;
+        api("GET", "/api/v1/configs/observed?node_id=" + encodeURIComponent(nodeId) +
+            "&path=" + encodeURIComponent(path), null, function(code, data) {
+                if (code !== 200 || !data.observed) {
+                    root.toast("节点不在线，且暂无该文件的读取快照");
+                    return;
+                }
+                var obs = data.observed;
+                for (var i = 0; i < root.nodes.length; i++) {
+                    if (root.nodes[i].id === nodeId) {
+                        cfgNodeCombo.currentIndex = i;
+                        root.onCfgNodeChanged(i);
+                        break;
+                    }
+                }
+                root.resetLoadedConfig();
+                if (cfgPath.text !== path)
+                    cfgPath.text = path;
+                root.dropConfigDraft(nodeId, path);
+                root.cfgOriginal = obs.content || "";
+                root.cfgLoadedPath = path;
+                root.cfgLoadedSha = String(obs.sha256 || "");
+                cfgContent.text = obs.content || "";
+                root.parseConfigStructure();
+                root.cfgFormMode = root.cfgFields.length > 0;
+                root.updateConfigDiff();
+                root.cfgStatusText = "已加载最近读取快照（" + root.fmtTime(obs.observed_at) + "，" +
+                    (obs.size || 0) + " 字节，节点离线）";
+                root.loadConfigVersions();
+                root.updateCfgBaselineInfo();
+                root.cfgLogResult(true, "加载读取快照", "节点 " + nodeId + " · 路径 " + path + "\n读取时间 " +
+                    root.fmtTime(obs.observed_at) + " · sha256=" + root.cfgLoadedSha);
+                root.toast("已加载最近一次读取的快照");
+            });
+    }
+
+    function computeDiff(origText, curText) {
+        return ConfigUtils.computeDiff(origText, curText);
     }
 
     function updateConfigDiff() {
@@ -907,237 +1668,20 @@ ApplicationWindow {
             root.cfgDiffSummary = "无变更";
             return;
         }
-        var a = orig.split(/\r?\n/);
-        var b = cur.split(/\r?\n/);
-        var n = a.length;
-        var m = b.length;
-        var lines = [];
-        var addCount = 0;
-        var delCount = 0;
-        if (n * m > 160000) {
-            var pre = 0;
-            while (pre < n && pre < m && a[pre] === b[pre])
-                pre++;
-            var suf = 0;
-            while (suf < n - pre && suf < m - pre && a[n - 1 - suf] === b[m - 1 - suf])
-                suf++;
-            for (var i = 0; i < pre; i++)
-                lines.push({ type: "same", text: a[i], oldNo: i + 1, newNo: i + 1 });
-            for (var i2 = pre; i2 < n - suf; i2++) {
-                lines.push({ type: "del", text: a[i2], oldNo: i2 + 1, newNo: 0 });
-                delCount++;
-            }
-            for (var i3 = pre; i3 < m - suf; i3++) {
-                lines.push({ type: "add", text: b[i3], oldNo: 0, newNo: i3 + 1 });
-                addCount++;
-            }
-            for (var i4 = n - suf; i4 < n; i4++)
-                lines.push({ type: "same", text: a[i4], oldNo: i4 + 1, newNo: m - suf + (i4 - (n - suf)) + 1 });
-        } else {
-            var dp = [];
-            for (var r = 0; r <= n; r++) {
-                dp.push(new Array(m + 1));
-                dp[r][0] = 0;
-            }
-            for (var c = 0; c <= m; c++)
-                dp[0][c] = 0;
-            for (var i5 = 1; i5 <= n; i5++) {
-                for (var j = 1; j <= m; j++) {
-                    if (a[i5 - 1] === b[j - 1])
-                        dp[i5][j] = dp[i5 - 1][j - 1] + 1;
-                    else
-                        dp[i5][j] = dp[i5 - 1][j] >= dp[i5][j - 1] ? dp[i5 - 1][j] : dp[i5][j - 1];
-                }
-            }
-            var x = n;
-            var y = m;
-            var rev = [];
-            while (x > 0 || y > 0) {
-                if (x > 0 && y > 0 && a[x - 1] === b[y - 1]) {
-                    rev.push({ type: "same", text: a[x - 1], oldNo: x, newNo: y });
-                    x--;
-                    y--;
-                } else if (y > 0 && (x === 0 || dp[x][y - 1] >= dp[x - 1][y])) {
-                    rev.push({ type: "add", text: b[y - 1], oldNo: 0, newNo: y });
-                    addCount++;
-                    y--;
-                } else {
-                    rev.push({ type: "del", text: a[x - 1], oldNo: x, newNo: 0 });
-                    delCount++;
-                    x--;
-                }
-            }
-            lines = rev.reverse();
-        }
-        root.cfgDiffLines = lines;
-        var parts = [];
-        if (addCount > 0)
-            parts.push("+" + addCount + " 行");
-        if (delCount > 0)
-            parts.push("-" + delCount + " 行");
-        root.cfgDiffSummary = parts.length > 0 ? parts.join(" / ") : "有修改";
+        var diff = root.computeDiff(orig, cur);
+        root.cfgDiffLines = diff.lines;
+        root.cfgDiffSummary = diff.summary;
     }
 
     function parseConfigStructure() {
         var text = cfgContent ? cfgContent.text : "";
-        root.cfgFields = [];
+        var parsed = ConfigUtils.parseConfigStructure(text);
+        root.cfgFields = parsed.fields || [];
+        root.cfgFormatLabel = parsed.formatLabel || "未解析";
+        root.cfgLineEnding = parsed.lineEnding || "\n";
         root.cfgFormRows = [];
-        root.cfgFormatLabel = "未解析";
-        var trimmed = text.trim();
-        if (trimmed.length === 0) {
-            root.cfgFormatLabel = "空内容";
-            return;
-        }
-        if (trimmed.charAt(0) === "{" || trimmed.charAt(0) === "[") {
-            var obj = null;
-            try {
-                obj = JSON.parse(text);
-            } catch (e) {
-                obj = null;
-            }
-            if (obj !== null) {
-                var fields = [];
-                root.flattenJsonFields(obj, "", fields);
-                root.cfgFields = fields;
-                root.cfgFormatLabel = "JSON";
-                root.rebuildFormRows();
-            } else {
-                root.cfgFormatLabel = "JSON 解析失败";
-            }
-            return;
-        }
-        root.parseLineFields(text);
-    }
-
-    function flattenJsonFields(obj, prefix, out) {
-        var group = "顶层";
-        var label = prefix;
-        var dot = prefix.lastIndexOf(".");
-        if (dot >= 0) {
-            group = prefix.substring(0, dot);
-            label = prefix.substring(dot + 1);
-        }
-        if (obj === null || typeof obj !== "object") {
-            var kind = typeof obj === "number" ? "number" : (typeof obj === "boolean" ? "boolean" : "string");
-            if (obj === null)
-                kind = "json";
-            out.push({ group: group, label: label.length > 0 ? label : "根值", path: prefix, value: obj === null ? "null" : String(obj), kind: kind });
-            return;
-        }
-        if (Array.isArray(obj)) {
-            out.push({ group: group, label: label.length > 0 ? label : "根数组", path: prefix, value: JSON.stringify(obj), kind: "json" });
-            return;
-        }
-        var keys = Object.keys(obj);
-        if (keys.length === 0) {
-            out.push({ group: group, label: label.length > 0 ? label : "空对象", path: prefix, value: "{}", kind: "json" });
-            return;
-        }
-        for (var i = 0; i < keys.length; i++) {
-            var k = keys[i];
-            root.flattenJsonFields(obj[k], prefix === "" ? k : prefix + "." + k, out);
-        }
-    }
-
-    function parseLineFields(text) {
-        var rawLines = text.split(/\r?\n/);
-        root.cfgLineEnding = text.indexOf("\r\n") >= 0 ? "\r\n" : "\n";
-        var fields = [];
-        var groupStack = [];
-        var currentSection = "";
-        var hasSection = false;
-        var hasYamlParent = false;
-        for (var i = 0; i < rawLines.length; i++) {
-            var line = rawLines[i];
-            var trimmedLine = line.trim();
-            if (trimmedLine === "" || trimmedLine.charAt(0) === "#" || trimmedLine.charAt(0) === ";" || trimmedLine.indexOf("//") === 0)
-                continue;
-            var secMatch = /^\s*\[([^\]]+)\]\s*(?:[#;].*)?$/.exec(line);
-            if (secMatch) {
-                currentSection = secMatch[1].trim();
-                groupStack = [];
-                hasSection = true;
-                continue;
-            }
-            var indent = line.match(/^\s*/)[0].length;
-            var m = /^(\s*)([A-Za-z0-9_.\-\[\]"']+)\s*(=|:)\s*(.*)$/.exec(line);
-            if (!m)
-                continue;
-            var key = m[2];
-            var sep = m[3];
-            var rest = m[4];
-            var valuePart = rest;
-            var suffix = "";
-            var quoteChar = "";
-            var inQuote = false;
-            var commentIdx = -1;
-            for (var c = 0; c < rest.length; c++) {
-                var ch = rest.charAt(c);
-                if (inQuote) {
-                    if (ch === quoteChar)
-                        inQuote = false;
-                    continue;
-                }
-                if (ch === '"' || ch === "'") {
-                    inQuote = true;
-                    quoteChar = ch;
-                    continue;
-                }
-                if ((ch === "#" || ch === ";") && (c === 0 || rest.charAt(c - 1) === " " || rest.charAt(c - 1) === "\t")) {
-                    commentIdx = c;
-                    break;
-                }
-            }
-            if (commentIdx >= 0) {
-                valuePart = rest.substring(0, commentIdx);
-                suffix = rest.substring(commentIdx);
-            }
-            var leading = valuePart.match(/^\s*/)[0];
-            var noTrail = valuePart.replace(/\s+$/, "");
-            var trailing = valuePart.substring(noTrail.length);
-            var core = noTrail.trim();
-            suffix = trailing + suffix;
-            if (sep === ":" && core === "") {
-                while (groupStack.length > 0 && indent <= groupStack[groupStack.length - 1].indent)
-                    groupStack.pop();
-                groupStack.push({ indent: indent, key: key });
-                hasYamlParent = true;
-                continue;
-            }
-            while (groupStack.length > 0 && indent <= groupStack[groupStack.length - 1].indent)
-                groupStack.pop();
-            var groupParts = [];
-            if (currentSection !== "")
-                groupParts.push(currentSection);
-            for (var g = 0; g < groupStack.length; g++)
-                groupParts.push(groupStack[g].key);
-            var group = groupParts.length > 0 ? groupParts.join(".") : "基础";
-            var valueStart = m[0].length - rest.length;
-            var prefix = line.substring(0, valueStart) + leading;
-            var quote = "";
-            var inner = core;
-            if (core.length >= 2 && ((core.charAt(0) === '"' && core.charAt(core.length - 1) === '"') || (core.charAt(0) === "'" && core.charAt(core.length - 1) === "'"))) {
-                quote = core.charAt(0);
-                inner = core.substring(1, core.length - 1);
-            }
-            var kind = "string";
-            if (quote === "" && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(inner))
-                kind = "number";
-            else if (quote === "" && (inner === "true" || inner === "false"))
-                kind = "boolean";
-            var fieldPath = group === "基础" ? key : group + "." + key;
-            fields.push({ group: group, label: key, line: i, prefix: prefix, suffix: suffix, quote: quote, value: inner, kind: kind, path: fieldPath });
-        }
-        root.cfgFields = fields;
-        if (fields.length === 0)
-            root.cfgFormatLabel = "未识别格式";
-        else if (hasSection)
-            root.cfgFormatLabel = "INI / TOML";
-        else if (hasYamlParent)
-            root.cfgFormatLabel = "YAML";
-        else
-            root.cfgFormatLabel = "键值对";
-        root.rebuildFormRows();
+        if (parsed.rebuild)
+            root.rebuildFormRows();
     }
 
     function rebuildFormRows() {
@@ -1168,7 +1712,7 @@ ApplicationWindow {
                 value: f.value, kind: f.kind,
                 profileType: pf ? pf.type : "",
                 enumModel: enumModel, enumIndex: enumIndex,
-                help: (pf && pf.help) ? pf.help : "",
+                help: root.profileFieldHelp(pf),
                 required: pf ? !!pf.required : false
             });
         }
@@ -1281,7 +1825,7 @@ ApplicationWindow {
             root.parseConfigStructure();
             if (root.cfgFields.length === 0) {
                 root.cfgFormMode = false;
-                root.toast(root.cfgFormatLabel === "JSON 解析失败" ? "JSON 解析失败，请检查文本" : "未识别到可编辑字段，请使用文本编辑");
+                root.toast(root.cfgFormatLabel === "JSON 解析失败" ? "内容不是合法 JSON，请切换到「文本编辑」检查" : "该文件暂不支持表单编辑，请切换到「文本编辑」直接修改");
                 return;
             }
         }
@@ -1291,23 +1835,37 @@ ApplicationWindow {
     function applyConfig() {
         if (root.cfgBusy)
             return;
+        if (!root.canWriteConfig()) {
+            root.toast("只读角色不能保存配置");
+            return;
+        }
+        if (root.cfgProfileReadOnly) {
+            root.toast(root.cfgProfileReadOnlyReason || "该配置模板为只读");
+            return;
+        }
+        if (root.cfgProfileAdminOnly && !root.isAdminRole()) {
+            root.toast("该配置模板属于系统敏感路径，仅管理员可保存");
+            return;
+        }
         if (root.nodes.length === 0 || cfgNodeCombo.currentIndex < 0) {
             root.toast("请先选择节点");
             return;
         }
-        var nodeId = root.nodes[cfgNodeCombo.currentIndex].id;
+        var node = root.nodes[cfgNodeCombo.currentIndex];
         var path = cfgPath.text.trim();
-        if (path.length === 0) {
-            root.toast("请输入目标路径");
-            return;
-        }
-        if (path.length > 512) {
-            root.toast("路径过长");
+        var perr = root.validateConfigPath();
+        root.cfgPathError = perr;
+        if (perr !== "") {
+            root.toast(perr);
             return;
         }
         var svc = cfgRestartService.text.trim();
         if (svc.length > 0 && !/^[A-Za-z0-9_.@-]{1,128}$/.test(svc)) {
             root.toast("服务名不合法");
+            return;
+        }
+        if (root.cfgConfigUnchanged()) {
+            root.toast("配置内容未修改，无需保存");
             return;
         }
         var verr = root.validateConfigContent();
@@ -1317,17 +1875,78 @@ ApplicationWindow {
             return;
         }
         root.cfgValidationError = "";
+        var warnings = root.collectConfigWarnings();
+        root.cfgWarnings = warnings;
+        var hasBaseline = root.cfgLoadedPath === path && root.cfgOriginal !== "";
+        var curText = hasBaseline ? root.cfgOriginal : "";
+        var diff = root.computeDiff(curText, cfgContent.text);
+        root.cfgConfirmMode = "apply";
+        root.cfgConfirmTitle = "确认下发配置？";
+        root.cfgConfirmPath = path;
+        root.cfgConfirmService = svc;
+        root.cfgConfirmVersion = 0;
+        root.cfgConfirmContent = cfgContent.text;
+        root.cfgConfirmDiffLines = hasBaseline ? diff.lines : [];
+        root.cfgConfirmSummary = hasBaseline ? diff.summary : "新建/覆盖写入（未读取原文件）";
+        root.cfgConfirmWarnings = warnings;
+        var note = "目标节点：" + (node.name || node.id) + " · 路径：" + path +
+            " · 内容 " + cfgContent.text.length + " 字节";
+        if (svc.length > 0)
+            note += "\n保存后重启服务：" + svc + "（重启失败 Agent 会自动回滚并恢复旧服务）";
+        else
+            note += "\n未指定重启服务：仅写入文件，不重启任何服务";
+        if (!hasBaseline)
+            note += "\n注意：当前未读取过目标文件，保存将直接覆盖/创建，无法做差异对比。";
+        if (root.cfgRecordDrift)
+            note += "\n警告：节点现状与上次下发不一致（已漂移），本次保存将覆盖节点当前文件。";
+        root.cfgConfirmNote = note;
+        root.cfgConfirmCanRestart = false;
+        root.cfgConfirmOpen = true;
+        root.cfgRightTab = "result";
+    }
+
+    function doApplyConfig() {
+        if (root.nodes.length === 0 || cfgNodeCombo.currentIndex < 0)
+            return;
+        var node = root.nodes[cfgNodeCombo.currentIndex];
+        var nodeId = node.id;
+        var path = cfgPath.text.trim();
+        var svc = cfgRestartService.text.trim();
+        var baseSha = (root.cfgLoadedPath === path) ? root.cfgLoadedSha : "";
+        root.cfgConfirmOpen = false;
         root.cfgBusy = true;
+        root.cfgRetryAction = { kind: "apply", nodeId: nodeId, path: path, service: svc, content: cfgContent.text };
         root.cfgStatusText = svc.length > 0 ? "正在下发配置并重启服务…" : "正在下发配置…";
         api("POST", "/api/v1/nodes/" + encodeURIComponent(nodeId) + "/configs", {
-            path: path, content: cfgContent.text, restart_service: svc
+            path: path, content: cfgContent.text, restart_service: svc, base_sha256: baseSha
         }, function(code, data) {
+            // 等待响应期间已切换节点/路径：不再把旧任务写入新界面 (CFG-12)
+            if (root.cfgNodeId !== nodeId || cfgPath.text.trim() !== path) {
+                if (code === 202) {
+                    root.refreshConfigs();
+                    root.toast("配置已下发（目标已切换）");
+                } else {
+                    root.toast(data.message || "下发失败");
+                }
+                return;
+            }
             if (code === 202) {
+                root.cfgWarnings = data.warnings || [];
+                root.dropConfigDraft(nodeId, path);
+                root.cfgDraftRestored = false;
+                root.cfgLogResult(true, "已下发配置",
+                    "节点 " + nodeId + " · 路径 " + path + " · v" + (data.version || "") +
+                    (svc !== "" ? " · 重启服务 " + svc : " · 不重启服务") +
+                    (root.cfgWarnings.length > 0 ? "\n告警：" + root.cfgWarnings.join("；") : ""));
                 root.toast(svc.length > 0 ? "配置已下发，等待应用并重启服务" : "配置已下发，等待节点应用");
                 root.refreshConfigs();
                 if (data.task_id) {
                     root.cfgApplyTaskId = String(data.task_id);
+                    root.cfgApplyNodeId = nodeId;
+                    root.cfgApplyPath = path;
+                    root.cfgApplyExpectSha = String(data.sha256 || "");
                     root.cfgApplyTries = 0;
+                    root.cfgRollbackPending = false;
                     cfgApplyTimer.restart();
                 } else {
                     root.cfgBusy = false;
@@ -1336,7 +1955,16 @@ ApplicationWindow {
             } else {
                 root.cfgBusy = false;
                 root.cfgStatusText = "";
-                root.toast(data.message || "下发失败");
+                if (code === 409) {
+                    root.cfgStatusText = "配置已被他人更新，请重新读取后再保存";
+                    root.cfgRetryAction = null;
+                    root.cfgLogResult(false, "下发冲突", "路径 " + path + "\n" + (data.message || "配置已被其他操作更新，请重新读取后再保存"));
+                    root.toast(data.message || "配置冲突，请重新读取");
+                    root.refreshConfigs();
+                } else {
+                    root.cfgLogResult(false, "下发失败", "路径 " + path + "\n" + (data.message || "下发失败"));
+                    root.toast(data.message || "下发失败");
+                }
             }
         });
     }
@@ -1351,11 +1979,20 @@ ApplicationWindow {
             root.cfgBusy = false;
             root.cfgStatusText = "";
             root.refreshConfigs();
-            root.toast("应用任务超时，请查看配置清单状态");
+            root.cfgLogResult(false, "应用任务超时", "路径 " + root.cfgApplyPath + " · 任务 " + root.cfgApplyTaskId + "\n请查看配置文件清单中的最新状态");
+            root.toast("应用任务超时，请查看配置文件状态");
             return;
         }
         var taskId = root.cfgApplyTaskId;
+        var reqNodeId = root.cfgApplyNodeId;
+        var reqPath = root.cfgApplyPath;
         api("GET", "/api/v1/tasks/" + encodeURIComponent(taskId), null, function(code, data) {
+            if (root.cfgApplyTaskId !== taskId)
+                return;
+            if (code === 0) {
+                root.cfgStatusText = "查询应用任务超时，正在重试（第 " + root.cfgApplyTries + " 次）…";
+                return;
+            }
             if (code !== 200 || !data.task)
                 return;
             var t = data.task;
@@ -1368,25 +2005,115 @@ ApplicationWindow {
             root.cfgStatusText = "";
             root.refreshConfigs();
             var detail = String(t.result || "");
+            var sameContext = root.cfgNodeId === reqNodeId && cfgPath.text.trim() === reqPath;
             if (st === "succeeded") {
+                var expectSha = root.cfgApplyExpectSha;
+                root.cfgRetryAction = null;
+                var okTitle = root.cfgRollbackPending ? "回滚应用成功" : "配置应用成功";
+                root.cfgLogResult(true, okTitle,
+                    "路径 " + reqPath + "\n" + (detail || "sha=" + expectSha) +
+                    "\n新 sha256=" + expectSha);
                 if (root.cfgRollbackPending) {
                     root.cfgRollbackPending = false;
-                    root.toast(detail.indexOf("服务已重启") >= 0 ? "回滚已应用，服务已重启" : "回滚已应用");
-                    root.readConfig();
-                } else {
+                    var rmsg = detail.indexOf("服务已重启") >= 0 ? "回滚已应用，服务已重启" : "回滚已应用";
+                    root.toast(rmsg);
+                    if (sameContext) {
+                        var rw = root.cfgWarnings;
+                        root.readConfig(true, expectSha);
+                        root.cfgWarnings = rw;
+                    }
+                } else if (sameContext) {
                     root.cfgOriginal = cfgContent.text;
+                    root.cfgLoadedSha = expectSha;
+                    root.cfgLoadedPath = reqPath;
                     root.updateConfigDiff();
                     root.loadConfigVersions();
+                    root.toast(detail.indexOf("服务已重启") >= 0 ? "配置已应用，服务已重启，正在回读校验" : "配置已应用，正在回读校验");
+                    var w = root.cfgWarnings;
+                    root.readConfig(true, expectSha);
+                    root.cfgWarnings = w;
+                } else {
                     root.toast(detail.indexOf("服务已重启") >= 0 ? "配置已应用，服务已重启" : "配置已应用");
                 }
             } else {
                 root.cfgRollbackPending = false;
-                root.toast("应用失败：" + (detail.length > 80 ? detail.substring(0, 80) + "…" : (detail || "未知错误")));
+                var failTitle = detail.indexOf("已回滚") >= 0 ? "应用失败（Agent 已自动回滚）" : "配置应用失败";
+                // 完整失败原因写入持久结果区，不再截断 (UX-03)
+                root.cfgLogResult(false, failTitle,
+                    "路径 " + reqPath + "\n" + (detail || "未知错误"));
+                root.cfgRightTab = "result";
+                if (detail.indexOf("已回滚") >= 0) {
+                    root.toast("应用失败，Agent 已自动回滚，详情见右侧「操作结果」");
+                } else {
+                    root.toast("应用失败，详情见右侧「操作结果」");
+                }
             }
         });
     }
 
-    function loadConfigRecord(c) {
+    function retryLastAction() {
+        var a = root.cfgRetryAction;
+        if (!a) {
+            root.toast("没有可重试的操作");
+            return;
+        }
+        if (a.kind === "read" || a.kind === "rollback") {
+            var idx = -1;
+            for (var i = 0; i < root.nodes.length; i++) {
+                if (root.nodes[i].id === a.nodeId) {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx < 0) {
+                root.toast("目标节点已不存在，无法重试");
+                return;
+            }
+            cfgNodeCombo.currentIndex = idx;
+            root.onCfgNodeChanged(idx);
+            if (cfgPath.text !== a.path) {
+                root.cfgPathPrev = a.path;
+                cfgPath.text = a.path;
+            }
+            if (a.kind === "read")
+                root.readConfig();
+            else
+                root.rollbackConfig(a.version);
+            return;
+        }
+        if (a.kind === "apply") {
+            if (root.cfgNodeId !== a.nodeId || cfgPath.text.trim() !== a.path || cfgContent.text.length === 0) {
+                root.toast("当前编辑上下文已变化，请重新读取并确认后再保存");
+                return;
+            }
+            root.applyConfig();
+        }
+    }
+
+    function requestLoadConfigRecord(c) {
+        if (!c)
+            return;
+        root.cfgPendingRecord = c;
+        root.cfgConfirmMode = "record";
+        root.cfgConfirmTitle = "读取这条文件记录？";
+        root.cfgConfirmPath = c.path || "";
+        root.cfgConfirmService = "";
+        root.cfgConfirmVersion = 0;
+        root.cfgConfirmContent = "";
+        root.cfgConfirmDiffLines = [];
+        root.cfgConfirmSummary = "";
+        root.cfgConfirmWarnings = [];
+        root.cfgConfirmNote = "节点：" + (c.node_name || c.node_id) + "\n路径：" + (c.path || "") +
+            "\n状态：" + root.configStateText(c.status) +
+            "\n确认后将切换目标节点/路径并发起读取；若节点离线则改为加载最近一次读取快照；当前未保存草稿会自动暂存。";
+        root.cfgConfirmCanRestart = false;
+        root.cfgConfirmOpen = true;
+    }
+
+    function doLoadConfigRecord() {
+        var c = root.cfgPendingRecord;
+        root.cfgPendingRecord = null;
+        root.cfgConfirmOpen = false;
         if (!c)
             return;
         var idx = -1;
@@ -1396,14 +2123,22 @@ ApplicationWindow {
                 break;
             }
         }
-        if (idx >= 0) {
-            cfgNodeCombo.currentIndex = idx;
-            root.onCfgNodeChanged(idx);
-        } else {
+        if (idx < 0) {
+            root.cfgLogResult(false, "打开配置记录失败", "记录对应的节点已不存在：" + (c.node_name || c.node_id) + " · " + c.path);
             root.toast("记录对应的节点已不存在");
             return;
         }
-        cfgPath.text = c.path || "";
+        var node = root.nodes[idx];
+        if (String(node.status || "") !== "online") {
+            root.cfgRightTab = "records";
+            root.loadObservedSnapshot(c.node_id, c.path);
+            return;
+        }
+        cfgNodeCombo.currentIndex = idx;
+        root.onCfgNodeChanged(idx);
+        if (cfgPath.text !== (c.path || ""))
+            cfgPath.text = c.path || "";
+        root.cfgRightTab = "records";
         root.readConfig();
     }
 
@@ -1757,7 +2492,13 @@ ApplicationWindow {
             root.toast("请先选择目标节点");
             return;
         }
-        var nodeId = root.nodes[cmdNodeCombo.currentIndex].id;
+        var selNode = root.nodes[cmdNodeCombo.currentIndex];
+        if (String(selNode.status || "") !== "online") {
+            root.cmdError = "目标节点 " + (selNode.name || selNode.id) + " 当前离线，请切换在线节点";
+            root.toast(root.cmdError);
+            return;
+        }
+        var nodeId = selNode.id;
         var content = cmdInput.text.trim();
         if (content.length === 0) {
             root.toast("请输入命令");
@@ -1768,12 +2509,28 @@ ApplicationWindow {
             return;
         }
         root.cmdError = "";
+        var dangerPatterns = ["\\brm\\s+-[a-z]*r[a-z]*f\\s+(--no-preserve-root\\s+)?/",
+                              "\\bmkfs(\\.[a-z0-9]+)?\\s+", "\\bdd\\s+if=.*of=/dev/",
+                              "\\b(shutdown|reboot|poweroff|halt)\\b", "\\bchmod\\s+(-R\\s+)?777\\s+/"];
+        var isDanger = false;
+        for (var di = 0; di < dangerPatterns.length; di++) {
+            if (new RegExp(dangerPatterns[di], "i").test(content)) { isDanger = true; break; }
+        }
+        var dangerConfirmed = isDanger && root.confirmDangerCmd === content;
+        if (isDanger && !dangerConfirmed) {
+            root.confirmDangerCmd = content;
+            root.toast("高危命令，请再次点击执行以确认");
+            return;
+        }
+        root.confirmDangerCmd = "";
         var idemKey = "ui-" + Date.now() + "-" + Math.floor(Math.random() * 100000);
+        var shellValues = ["bash", "cmd", "powershell"];
         api("POST", "/api/v1/commands", {
             node_ids: [nodeId],
-            shell: cmdShell.currentText,
+            shell: shellValues[cmdShell.currentIndex] || "bash",
             content: content,
-            timeout_sec: parseInt(cmdTimeout.text) || 60
+            timeout_sec: parseInt(cmdTimeout.text) || 60,
+            confirm_danger: dangerConfirmed
         }, function(code, data) {
             if ((code === 200 || code === 201) && data.commands && data.commands.length > 0) {
                 root.activeCommandId = data.commands[0].command_id;
@@ -1992,7 +2749,7 @@ ApplicationWindow {
 
         var nodes = [];
         for (var k = 0; k < root.nodes.length; k++)
-            nodes.push({ id: root.nodes[k].id, label: root.nodes[k].name });
+            nodes.push({ id: root.nodes[k].id, label: root.nodes[k].display_name || root.nodes[k].name });
         root.policyNodeOptions = nodes;
 
         var scopeIdx = ["global", "group", "node"].indexOf(root.policyScope);
@@ -2065,8 +2822,11 @@ ApplicationWindow {
             root.policyScopeId = "global";
         else if (scope === "group")
             root.policyScopeId = root.policyGroupOptions.length > 0 ? root.policyGroupOptions[0].id : "";
-        else
-            root.policyScopeId = root.policyNodeOptions.length > 0 ? root.policyNodeOptions[0].id : "";
+        else {
+            var pidx = root.preferredOnlineNodeIndex(root.selectedNodeId);
+            root.policyScopeId = pidx >= 0 && pidx < root.nodes.length ? root.nodes[pidx].id
+                : (root.policyNodeOptions.length > 0 ? root.policyNodeOptions[0].id : "");
+        }
         root.loadPolicies(true);
     }
 
@@ -2300,38 +3060,29 @@ ApplicationWindow {
         ctx.stroke();
     }
 
+    onPageChanged: root.onPageEntered()
+
     Timer {
         id: lightTimer
-        interval: 1500
+        interval: 1500 + root.pollBackoffMs
         repeat: true
         running: root.loggedIn
-        onTriggered: {
-            root.refreshOverview();
-            root.refreshNodes();
-            root.refreshAlerts();
-        }
+        onTriggered: root.refreshLightForPage()
     }
 
     Timer {
         id: heavyTimer
-        interval: 3000
+        interval: 3000 + root.pollBackoffMs
         repeat: true
         running: root.loggedIn
-        onTriggered: {
-            root.refreshAudit();
-            root.loadPolicies();
-            root.refreshCommands();
-            root.refreshConfigs();
-            root.refreshEnrollTokens();
-            root.refreshUsers();
-        }
+        onTriggered: root.refreshHeavyForPage()
     }
 
     Timer {
         id: detailTimer
         interval: 1000
         repeat: true
-        running: root.loggedIn && root.selectedNodeId !== ""
+        running: root.loggedIn && root.selectedNodeId !== "" && root.page === "nodes"
         onTriggered: root.refreshSelectedNode()
     }
 
@@ -2371,175 +3122,41 @@ ApplicationWindow {
         onTriggered: {
             root.smokeStep += 1;
             if (root.smokeStep === 1) {
-                root.login();
-            } else if (root.smokeStep === 2 && root.loggedIn) {
-                if (root.nodes.length > 0)
-                    root.selectNode(root.nodes[0].id);
+                var smokeIdx = root.preferredOnlineNodeIndex(root.selectedNodeId);
+                if (smokeIdx >= 0)
+                    root.selectNode(root.nodes[smokeIdx].id);
                 root.page = "nodes";
-            } else if (root.smokeStep === 3 && root.loggedIn) {
+            } else if (root.smokeStep === 2) {
                 root.page = "commands";
-                if (cmdNodeCombo.currentIndex < 0 && root.nodes.length > 0)
-                    cmdNodeCombo.currentIndex = 0;
-                if (root.nodes.length > 0 && cmdNodeCombo.currentIndex >= 0)
-                    cmdShell.currentIndex = root.nodes[cmdNodeCombo.currentIndex].type === "workstation" ? 1 : 0;
+                root.ensureCommandNodeSelection();
                 cmdInput.text = "uname -a";
                 root.runCommand();
-            } else if (root.smokeStep === 4 && root.loggedIn) {
+            } else if (root.smokeStep === 3) {
                 root.page = "policies";
                 root.loadPolicies();
-            } else if (root.smokeStep === 5 && root.loggedIn) {
+            } else if (root.smokeStep === 4) {
                 root.page = "audit";
                 root.refreshAudit();
                 root.verifyAudit();
-            } else if (root.smokeStep === 6 && root.loggedIn) {
+            } else if (root.smokeStep === 5) {
                 root.page = "alerts";
                 root.refreshAlerts();
-            } else if (root.smokeStep === 7 && root.loggedIn) {
+            } else if (root.smokeStep === 6) {
                 root.page = "enroll";
                 root.refreshEnrollTokens();
-            } else if (root.smokeStep === 8 && root.loggedIn) {
+            } else if (root.smokeStep === 7) {
                 root.page = "configs";
                 root.refreshConfigs();
-            } else if (root.smokeStep === 9 && root.loggedIn) {
-                root.page = "users";
-                root.refreshUsers();
-            } else if (root.smokeStep === 10) {
+            } else if (root.smokeStep === 8) {
                 smokeTimer.stop();
                 root.page = "overview";
             }
         }
     }
 
-    // ===================== 登录页 =====================
-    Rectangle {
-        anchors.fill: parent
-        visible: !root.loggedIn
-        color: Theme.bg
-
-        Rectangle {
-            width: 440
-            height: 424
-            anchors.centerIn: parent
-            color: Theme.surface
-            radius: Theme.radiusLg
-            border.color: Theme.line
-            border.width: 1
-
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 32
-                anchors.rightMargin: 32
-                anchors.topMargin: 28
-                anchors.bottomMargin: 24
-                spacing: 0
-
-                RowLayout {
-                    spacing: 10
-                    Rectangle {
-                        width: 30
-                        height: 30
-                        radius: Theme.radiusMd
-                        color: Theme.accent
-                        Text {
-                            anchors.centerIn: parent
-                            text: "H"
-                            color: Theme.accentText
-                            font.pixelSize: Theme.fontSubtitle
-                            font.bold: true
-                            font.family: Theme.fontMono
-                        }
-                    }
-                    ColumnLayout {
-                        spacing: 0
-                        Text { text: "HWM 管理端"; color: Theme.text; font.pixelSize: Theme.fontSubtitle; font.bold: true }
-                        Text { text: "主机与工作机运维控制台"; color: Theme.textMuted; font.pixelSize: Theme.fontSmall }
-                    }
-                    Item { Layout.fillWidth: true }
-                }
-
-                Item { Layout.preferredHeight: 24 }
-                Text { text: "登录控制台"; color: Theme.text; font.pixelSize: Theme.fontTitle; font.bold: true }
-                Item { Layout.preferredHeight: 4 }
-                Text {
-                    Layout.fillWidth: true
-                    text: "使用管理员或运维账号登录，管理节点、策略与远程操作"
-                    color: Theme.textDim
-                    font.pixelSize: Theme.fontBody
-                    wrapMode: Text.Wrap
-                }
-                Item { Layout.preferredHeight: 20 }
-
-                Text { text: "账号"; color: Theme.textDim; font.pixelSize: Theme.fontSmall }
-                Item { Layout.preferredHeight: 6 }
-                HwmField {
-                    id: loginUser
-                    Layout.fillWidth: true
-                    placeholderText: "请输入账号"
-                    onAccepted: loginPass.forceActiveFocus()
-                }
-                Item { Layout.preferredHeight: 12 }
-                Text { text: "口令"; color: Theme.textDim; font.pixelSize: Theme.fontSmall }
-                Item { Layout.preferredHeight: 6 }
-                HwmField {
-                    id: loginPass
-                    Layout.fillWidth: true
-                    placeholderText: "请输入口令"
-                    echoMode: TextInput.Password
-                    onAccepted: root.login()
-                }
-                Item { Layout.preferredHeight: 10 }
-                Text {
-                    text: root.loginError
-                    visible: root.loginError.length > 0
-                    color: Theme.danger
-                    font.pixelSize: Theme.fontSmall
-                }
-                Item { Layout.preferredHeight: 6 }
-                HwmButton {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 38
-                    text: "登录"
-                    primary: true
-                    onClicked: root.login()
-                }
-
-                Item { Layout.fillHeight: true }
-                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.lineSoft }
-                Item { Layout.preferredHeight: 10 }
-                Text {
-                    Layout.fillWidth: true
-                    text: "服务端：" + demoApiBase
-                    color: Theme.textMuted
-                    font.pixelSize: Theme.fontSmall
-                    elide: Text.ElideMiddle
-                }
-                Item { Layout.preferredHeight: 4 }
-                Text {
-                    Layout.fillWidth: true
-                    text: "首次部署后请及时修改默认口令。"
-                    color: Theme.textMuted
-                    font.pixelSize: Theme.fontSmall
-                    wrapMode: Text.Wrap
-                }
-            }
-        }
-
-        HwmButton {
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.rightMargin: 16
-            anchors.bottomMargin: 16
-            text: Theme.dark ? "切换到浅色主题" : "切换到深色主题"
-            small: true
-            ghost: true
-            onClicked: root.toggleTheme()
-        }
-    }
-
     // ===================== 主界面 =====================
     Column {
         anchors.fill: parent
-        visible: root.loggedIn
 
         // 顶栏
         Rectangle {
@@ -2602,8 +3219,6 @@ ApplicationWindow {
                     font.pixelSize: Theme.fontSmall
                 }
                 Text { text: "策略 v" + (root.policyVersion || 0); color: Theme.topBarDim; font.pixelSize: Theme.fontSmall }
-                Rectangle { width: 1; height: 18; color: Theme.topBarLine }
-                Text { text: root.userName + "（" + root.userRole + "）"; color: Theme.topBarText; font.pixelSize: Theme.fontSmall }
                 HwmButton {
                     text: Theme.dark ? "深色模式" : "浅色模式"
                     small: true
@@ -2611,7 +3226,6 @@ ApplicationWindow {
                     onDark: true
                     onClicked: root.toggleTheme()
                 }
-                HwmButton { text: "退出"; small: true; ghost: true; onDark: true; onClicked: root.logout() }
             }
         }
 
@@ -2650,18 +3264,17 @@ ApplicationWindow {
                         model: [
                             { key: "overview", label: "运行总览" },
                             { key: "nodes", label: "节点管理" },
-                            { key: "enroll", label: "节点纳管", adminOnly: true },
+                            { key: "enroll", label: "节点纳管" },
                             { key: "commands", label: "远程命令" },
                             { key: "configs", label: "配置下发" },
                             { key: "policies", label: "下行策略" },
                             { key: "audit", label: "审计日志" },
-                            { key: "alerts", label: "告警中心" },
-                            { key: "users", label: "用户管理", adminOnly: true }
+                            { key: "alerts", label: "告警中心" }
                         ]
                         delegate: Item {
                             width: parent.width
-                            height: (!modelData.adminOnly || root.roleCode === "admin") ? 40 : 0
-                            visible: !modelData.adminOnly || root.roleCode === "admin"
+                            height: 40
+                            visible: root.can(root.navPerm(modelData.key))
 
                             Rectangle {
                                 anchors.fill: parent
@@ -2712,7 +3325,8 @@ ApplicationWindow {
                                 onClicked: {
                                     root.page = modelData.key;
                                     if (modelData.key === "nodes" && root.selectedNodeId === "" && root.nodes.length > 0)
-                                        root.selectNode(root.nodes[0].id);
+                                        if (root.preferredOnlineNodeIndex(root.selectedNodeId) >= 0)
+                                            root.selectNode(root.nodes[root.preferredOnlineNodeIndex(root.selectedNodeId)].id);
                                     if (modelData.key === "audit")
                                         root.refreshAudit();
                                     if (modelData.key === "policies")
@@ -2723,8 +3337,6 @@ ApplicationWindow {
                                         root.refreshEnrollTokens();
                                     if (modelData.key === "configs")
                                         root.refreshConfigs();
-                                    if (modelData.key === "users")
-                                        root.refreshUsers();
                                 }
                             }
                         }
@@ -2760,8 +3372,8 @@ ApplicationWindow {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 34
-                            spacing: 12
+                            Layout.preferredHeight: Theme.pageHeaderHeight
+                            spacing: Theme.space3
                             Text { text: "运行总览"; color: Theme.text; font.pixelSize: Theme.fontSection; font.bold: true }
                             Text { text: "节点状态、告警与最近操作"; color: Theme.textDim; font.pixelSize: Theme.fontBody }
                             Item { Layout.fillWidth: true }
@@ -3125,8 +3737,8 @@ ApplicationWindow {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 34
-                            spacing: 12
+                            Layout.preferredHeight: Theme.pageHeaderHeight
+                            spacing: Theme.space3
                             Text { text: "节点管理"; color: Theme.text; font.pixelSize: Theme.fontSection; font.bold: true }
                             Text { text: "节点指标、进程快照与服务状态"; color: Theme.textDim; font.pixelSize: Theme.fontBody }
                             Item { Layout.fillWidth: true }
@@ -3505,7 +4117,7 @@ ApplicationWindow {
                                                     }
                                                     Text {
                                                         Layout.fillWidth: true
-                                                        Layout.preferredHeight: 34
+                                                        Layout.preferredHeight: Theme.pageHeaderHeight
                                                         visible: root.serviceTargets.length === 0
                                                         text: "该节点未配置受管服务，点击「添加」单独设置"
                                                         color: Theme.textDim
@@ -3665,8 +4277,8 @@ ApplicationWindow {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 34
-                            spacing: 12
+                            Layout.preferredHeight: Theme.pageHeaderHeight
+                            spacing: Theme.space3
                             Text { text: "节点纳管"; color: Theme.text; font.pixelSize: Theme.fontSection; font.bold: true }
                             Text { text: "一次性注册令牌 · 待审批节点 · 禁用 / 启用 / 删除"; color: Theme.textDim; font.pixelSize: Theme.fontBody }
                             Item { Layout.fillWidth: true }
@@ -3900,9 +4512,27 @@ ApplicationWindow {
                     anchors.fill: parent
                     visible: root.page === "configs"
                     onVisibleChanged: {
-                        if (visible && root.loggedIn && cfgNodeCombo.currentIndex < 0 && root.nodes.length > 0) {
-                            cfgNodeCombo.currentIndex = 0;
-                            root.onCfgNodeChanged(0);
+                        // 离开配置页时自动暂存未保存草稿 (UX-04)
+                        if (!visible) {
+                            if (root.cfgReady && root.loggedIn && root.cfgIsDirty())
+                                root.stashConfigDraft(root.cfgNodeId, cfgPath.text.trim());
+                            return;
+                        }
+                        // 默认优先选在线节点：节点列表按注册顺序排列，旧的离线测试节点
+                        // 可能排在前面，若默认落在离线节点上，读取/下发都会 409 NODE_OFFLINE
+                        if (visible && root.loggedIn) {
+                            if (root.nodes.length > 0) {
+                                var cur = cfgNodeCombo.currentIndex;
+                                var preferId = (cur >= 0 && cur < root.nodes.length) ? root.nodes[cur].id : root.cfgNodeId;
+                                var pick = root.preferredOnlineNodeIndex(preferId);
+                                if (pick >= 0) {
+                                    cfgNodeCombo.currentIndex = pick;
+                                    root.onCfgNodeChanged(pick);
+                                }
+                            }
+                            root.maybeRestoreConfigDraft();
+                            root.refreshConfigs();
+                            root.updateRecentPaths();
                         }
                     }
 
@@ -3913,12 +4543,17 @@ ApplicationWindow {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 34
-                            spacing: 12
+                            Layout.preferredHeight: Theme.pageHeaderHeight
+                            spacing: Theme.space3
                             Text { text: "配置下发"; color: Theme.text; font.pixelSize: Theme.fontSection; font.bold: true }
-                            Text { text: "读取现有配置 · 行级差异对比 · 保存并自动重启服务"; color: Theme.textDim; font.pixelSize: Theme.fontBody }
+                            Text {
+                                text: cfgNodeCombo.currentIndex >= 0 ? ("当前目标：" + (cfgNodeCombo.currentText || "")) : "请选择目标节点"
+                                color: Theme.textDim
+                                font.pixelSize: Theme.fontBody
+                                elide: Text.ElideRight
+                                Layout.maximumWidth: 420
+                            }
                             Item { Layout.fillWidth: true }
-                            Text { text: "配置记录 " + root.configs.length; color: Theme.textDim; font.pixelSize: Theme.fontSmall }
                             HwmButton { text: "刷新"; small: true; onClicked: root.refreshConfigs() }
                         }
 
@@ -3931,7 +4566,9 @@ ApplicationWindow {
                                 anchors.left: parent.left
                                 anchors.top: parent.top
                                 anchors.bottom: parent.bottom
-                                width: 400
+                                width: Math.max(Theme.configPanelMinWidth,
+                                                Math.min(Theme.configPanelMaxWidth,
+                                                         parent.width * Theme.configPanelWidthRatio))
                                 color: Theme.surface
                                 radius: Theme.radiusMd
                                 border.color: Theme.line
@@ -3944,33 +4581,88 @@ ApplicationWindow {
 
                                     RowLayout {
                                         Layout.fillWidth: true
-                                        spacing: 8
-                                        Text { text: "编辑并下发配置"; color: Theme.text; font.pixelSize: Theme.fontBody; font.bold: true }
+                                        spacing: Theme.space2
+                                        Text { text: "编辑并下发配置"; color: Theme.text; font.pixelSize: Theme.fontSubtitle; font.bold: true }
                                         Item { Layout.fillWidth: true }
-                                        Text {
-                                            text: root.cfgLoadedPath !== "" ? "已加载现有配置" : "未读取"
-                                            color: root.cfgLoadedPath !== "" ? Theme.success : Theme.textMuted
-                                            font.pixelSize: Theme.fontSmall
+                                        HwmBadge {
+                                            text: root.cfgDraftRestored ? "已恢复草稿"
+                                                  : (root.cfgLoadedPath !== "" ? (root.cfgRecordDrift ? "已加载·漂移" : "已加载") : "未读取")
+                                            tone: root.cfgDraftRestored ? "warning"
+                                                  : (root.cfgLoadedPath !== "" ? (root.cfgRecordDrift ? "warning" : "success") : "muted")
                                         }
+                                    }
+
+                                    Text {
+                                        visible: !root.canWriteConfig()
+                                        Layout.fillWidth: true
+                                        text: "只读角色：可读取配置，不能保存、回滚或重启服务"
+                                        color: Theme.danger
+                                        font.pixelSize: Theme.fontSmall
+                                        wrapMode: Text.Wrap
+                                    }
+
+                                    Rectangle {
+                                        visible: root.cfgDraftRestored
+                                        Layout.fillWidth: true
+                                        implicitHeight: cfgDraftRow.implicitHeight + 12
+                                        color: Theme.warningSoft
+                                        radius: Theme.radiusSm
+                                        RowLayout {
+                                            id: cfgDraftRow
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.leftMargin: 10
+                                            anchors.rightMargin: 8
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            spacing: 6
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: "已自动恢复未保存草稿（" + root.cfgDraftRestoreTime + " 暂存）"
+                                                color: Theme.warning
+                                                font.pixelSize: Theme.fontSmall
+                                                wrapMode: Text.Wrap
+                                            }
+                                            HwmButton {
+                                                text: "丢弃"
+                                                small: true
+                                                onClicked: root.discardConfigDraft()
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        visible: root.cfgRecordDrift && root.cfgNodeId !== "" && root.cfgPathError === ""
+                                        Layout.fillWidth: true
+                                        text: "提示：该路径节点现状与上次下发不一致（已漂移），保存前请确认差异"
+                                        color: Theme.warning
+                                        font.pixelSize: Theme.fontSmall
+                                        wrapMode: Text.Wrap
                                     }
 
                                     RowLayout {
                                         Layout.fillWidth: true
-                                        spacing: 8
-                                        Text { text: "目标节点"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; Layout.preferredWidth: 64 }
+                                        spacing: Theme.space2
+                                        Text { text: "目标节点"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; Layout.preferredWidth: Theme.inlineLabelWidth }
                                         HwmCombo {
                                             id: cfgNodeCombo
                                             Layout.fillWidth: true
                                             model: root.nodes
-                                            textRole: "name"
+                                            textRole: "display_name"
                                             onActivated: function(index) { root.onCfgNodeChanged(index) }
+                                        }
+                                        HwmBadge {
+                                            visible: cfgNodeCombo.currentIndex >= 0 && cfgNodeCombo.currentIndex < root.nodes.length
+                                            text: cfgNodeCombo.currentIndex >= 0 && cfgNodeCombo.currentIndex < root.nodes.length
+                                                  ? root.nodeStateText(root.cfgCurrentNodeStatus()) : ""
+                                            tone: root.cfgCurrentNodeTone()
+                                            showDot: true
                                         }
                                     }
 
                                     RowLayout {
                                         Layout.fillWidth: true
-                                        spacing: 8
-                                        Text { text: "服务档案"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; Layout.preferredWidth: 64 }
+                                        spacing: Theme.space2
+                                        Text { text: "配置模板"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; Layout.preferredWidth: Theme.inlineLabelWidth }
                                         HwmCombo {
                                             id: cfgProfileCombo
                                             Layout.fillWidth: true
@@ -3983,45 +4675,91 @@ ApplicationWindow {
                                         }
                                     }
 
-                                    RowLayout {
+                                    Text {
+                                        visible: root.cfgProfileNote.length > 0
                                         Layout.fillWidth: true
-                                        spacing: 8
-                                        Text { text: "目标路径"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; Layout.preferredWidth: 64 }
-                                        HwmField {
-                                            id: cfgPath
-                                            Layout.fillWidth: true
-                                            placeholderText: "绝对路径，例如 /home/zf/uavcontrol/app.conf"
-                                            font.family: Theme.fontMono
-                                            font.pixelSize: Theme.fontSmall
-                                        }
-                                        HwmButton {
-                                            text: root.cfgBusy ? "读取中…" : "读取配置"
-                                            small: true
-                                            enabled: !root.cfgBusy
-                                            onClicked: root.readConfig()
-                                        }
+                                        text: root.cfgProfileNote
+                                        color: Theme.textMuted
+                                        font.pixelSize: Theme.fontSmall
+                                        wrapMode: Text.Wrap
+                                    }
+
+                                    Text {
+                                        visible: root.cfgProfileReadOnly
+                                        Layout.fillWidth: true
+                                        text: root.cfgProfileReadOnlyReason
+                                        color: Theme.danger
+                                        font.pixelSize: Theme.fontSmall
+                                        wrapMode: Text.Wrap
+                                    }
+
+                                    Text {
+                                        visible: root.cfgProfileAdminOnly && !root.isAdminRole()
+                                        Layout.fillWidth: true
+                                        text: "该配置模板属于系统敏感路径（systemd 单元等），仅管理员可保存"
+                                        color: Theme.danger
+                                        font.pixelSize: Theme.fontSmall
+                                        wrapMode: Text.Wrap
                                     }
 
                                     RowLayout {
                                         Layout.fillWidth: true
-                                        spacing: 8
-                                        Text { text: "重启服务"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; Layout.preferredWidth: 64 }
+                                        spacing: Theme.space2
+                                        Text { text: "文件路径"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; Layout.preferredWidth: Theme.inlineLabelWidth }
+                                        HwmField {
+                                            id: cfgPath
+                                            Layout.fillWidth: true
+                                            placeholderText: "绝对路径，例如 /etc/default/vision"
+                                            font.family: Theme.fontMono
+                                            font.pixelSize: Theme.fontSmall
+                                            onTextChanged: root.onCfgPathEdited()
+                                        }
+                                        HwmButton {
+                                            text: "最近"
+                                            small: true
+                                            enabled: !root.cfgBusy
+                                            onClicked: { root.updateRecentPaths(); recentPathPopup.open(); }
+                                        }
+                                        HwmButton {
+                                            text: "快照"
+                                            small: true
+                                            enabled: !root.cfgBusy && !root.cfgProfileReadOnly && root.cfgNodeId !== "" && root.cfgPathError === ""
+                                            onClicked: root.loadObservedSnapshot(root.cfgNodeId, cfgPath.text.trim())
+                                        }
+                                        HwmButton {
+                                            text: root.cfgBusy ? "读取中…" : "读取配置"
+                                            small: true
+                                            enabled: !root.cfgBusy && !root.cfgProfileReadOnly && root.cfgPathError === ""
+                                            onClicked: root.readConfig()
+                                        }
+                                    }
+
+                                    Text {
+                                        visible: root.cfgPathError.length > 0
+                                        Layout.fillWidth: true
+                                        text: root.cfgPathError
+                                        color: Theme.danger
+                                        font.pixelSize: Theme.fontSmall
+                                        wrapMode: Text.Wrap
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: Theme.space2
+                                        Text { text: "重启服务(可选)"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; Layout.preferredWidth: Theme.inlineLabelWidthWide }
                                         HwmField {
                                             id: cfgRestartService
                                             Layout.fillWidth: true
-                                            placeholderText: "留空不重启，例如 vision_service"
+                                            readOnly: !root.canWriteConfig()
+                                            placeholderText: "留空不重启，例如 vision"
                                             font.family: Theme.fontMono
                                             font.pixelSize: Theme.fontSmall
                                         }
-                                        HwmCombo {
-                                            id: cfgServiceCombo
-                                            Layout.preferredWidth: 118
-                                            model: root.cfgServiceOptions
-                                            textRole: "label"
-                                            onActivated: function(index) {
-                                                if (index >= 0 && index < root.cfgServiceOptions.length)
-                                                    cfgRestartService.text = root.cfgServiceOptions[index].name || "";
-                                            }
+                                        HwmButton {
+                                            text: "选择服务"
+                                            small: true
+                                            enabled: root.canWriteConfig()
+                                            onClicked: root.openServicePicker()
                                         }
                                     }
 
@@ -4031,6 +4769,11 @@ ApplicationWindow {
                                         Text { text: "文件内容"; color: Theme.textDim; font.pixelSize: Theme.fontSmall }
                                         Text { text: root.cfgFormatLabel; color: Theme.textMuted; font.pixelSize: Theme.fontSmall }
                                         Item { Layout.fillWidth: true }
+                                        Text {
+                                            text: cfgContent.text.length + " B / 1 MB"
+                                            color: cfgContent.text.length > 1048576 ? Theme.danger : Theme.textMuted
+                                            font.pixelSize: Theme.fontMicro
+                                        }
                                         HwmButton {
                                             text: "结构化表单"
                                             small: true
@@ -4051,7 +4794,7 @@ ApplicationWindow {
                                         text: root.cfgStatusText
                                         color: Theme.textMuted
                                         font.pixelSize: Theme.fontSmall
-                                        elide: Text.ElideRight
+                                        wrapMode: Text.Wrap
                                     }
 
                                     Text {
@@ -4060,13 +4803,24 @@ ApplicationWindow {
                                         text: root.cfgValidationError
                                         color: Theme.danger
                                         font.pixelSize: Theme.fontSmall
-                                        elide: Text.ElideRight
+                                        wrapMode: Text.Wrap
+                                    }
+
+                                    Repeater {
+                                        model: root.cfgWarnings
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: "提示：" + modelData
+                                            color: Theme.warning
+                                            font.pixelSize: Theme.fontSmall
+                                            wrapMode: Text.Wrap
+                                        }
                                     }
 
                                     Rectangle {
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
-                                        Layout.minimumHeight: 120
+                                        Layout.minimumHeight: Theme.configEditorMinHeight
                                         color: Theme.rowAlt
                                         radius: Theme.radiusSm
                                         border.color: Theme.lineSoft
@@ -4088,17 +4842,17 @@ ApplicationWindow {
                                                     model: root.cfgFormRows
                                                     delegate: Item {
                                                         width: parent.width
-                                                        height: modelData.type === "group" ? 30 : 40
+                                                        height: modelData.type === "group" ? Theme.formGroupHeight : Theme.formFieldHeight
 
                                                         Rectangle {
                                                             visible: modelData.type === "group"
                                                             width: parent.width
-                                                            height: 30
+                                                            height: Theme.formGroupHeight
                                                             color: Theme.surface
                                                             Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.lineSoft }
                                                             Text {
                                                                 anchors.left: parent.left
-                                                                anchors.leftMargin: 10
+                                                                anchors.leftMargin: Theme.space3
                                                                 anchors.verticalCenter: parent.verticalCenter
                                                                 text: modelData.type === "group" ? modelData.title : ""
                                                                 color: Theme.text
@@ -4110,17 +4864,17 @@ ApplicationWindow {
                                                         RowLayout {
                                                             visible: modelData.type === "field"
                                                             anchors.fill: parent
-                                                            anchors.leftMargin: 10
-                                                            anchors.rightMargin: 10
-                                                            spacing: 8
+                                                            anchors.leftMargin: Theme.space3
+                                                            anchors.rightMargin: Theme.space3
+                                                            spacing: Theme.space2
                                                             Text {
-                                                                Layout.preferredWidth: 132
+                                                                Layout.preferredWidth: Theme.formLabelWidth
                                                                 Layout.alignment: Qt.AlignVCenter
                                                                 text: modelData.type === "field" ? ((modelData.required ? "* " : "") + modelData.label) : ""
                                                                 color: modelData.type === "field" && (modelData.help || "").length > 0 ? Theme.text : Theme.textDim
                                                                 font.pixelSize: Theme.fontSmall
                                                                 font.family: Theme.fontMono
-                                                                elide: Text.ElideMiddle
+                                                                elide: Text.ElideRight
                                                                 HoverHandler { id: cfgFieldHover }
                                                                 ToolTip.visible: cfgFieldHover.hovered && modelData.type === "field" && (modelData.help || "").length > 0
                                                                 ToolTip.text: modelData.type === "field" ? (modelData.help || "") : ""
@@ -4172,7 +4926,7 @@ ApplicationWindow {
                                                     width: parent.width
                                                     topPadding: 24
                                                     horizontalAlignment: Text.AlignHCenter
-                                                    text: root.cfgFormatLabel === "JSON 解析失败" ? "JSON 解析失败，请切换到文本编辑检查内容" : "未识别到可编辑字段，请切换到文本编辑"
+                                                    text: root.cfgFormatLabel === "JSON 解析失败" ? "内容不是合法 JSON，请切换到「文本编辑」检查" : "当前文件暂不支持表单编辑，请切换到「文本编辑」直接修改"
                                                     color: Theme.textMuted
                                                     font.pixelSize: Theme.fontSmall
                                                     wrapMode: Text.Wrap
@@ -4187,42 +4941,87 @@ ApplicationWindow {
                                             clip: true
                                             visible: !root.cfgFormMode
                                             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                                            ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
+                                            ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AlwaysOff }
 
                                             TextArea {
                                                 id: cfgContent
-                                                width: Math.max(cfgEditorScroll.availableWidth, implicitWidth)
+                                                width: cfgEditorScroll.availableWidth
                                                 height: Math.max(cfgEditorScroll.availableHeight, implicitHeight)
                                                 color: Theme.text
                                                 font.family: Theme.fontMono
                                                 font.pixelSize: Theme.fontBody
-                                                wrapMode: TextEdit.NoWrap
+                                                wrapMode: TextEdit.Wrap
                                                 selectByMouse: true
-                                                leftPadding: 10
-                                                rightPadding: 10
-                                                topPadding: 8
-                                                bottomPadding: 8
+                                                leftPadding: 12
+                                                rightPadding: 12
+                                                topPadding: 10
+                                                bottomPadding: 10
                                                 background: Rectangle { color: "transparent" }
                                                 onTextChanged: root.updateConfigDiff()
                                             }
                                         }
                                     }
 
-                                    RowLayout {
+                                    Rectangle {
+                                        visible: root.cfgRestartBannerText().length > 0
                                         Layout.fillWidth: true
-                                        spacing: 8
+                                        implicitHeight: cfgRestartBannerTextItem.implicitHeight + 16
+                                        color: cfgRestartService.text.trim().length > 0 ? Theme.warningSoft : Theme.rowAlt
+                                        radius: Theme.radiusSm
+                                        border.color: cfgRestartService.text.trim().length > 0 ? Theme.warning : Theme.lineSoft
+                                        border.width: 1
                                         Text {
-                                            Layout.fillWidth: true
-                                            text: "Agent 仅允许读写 --allowed-root 内路径；保存前自动备份旧版本。"
-                                            color: Theme.textMuted
+                                            id: cfgRestartBannerTextItem
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.leftMargin: 10
+                                            anchors.rightMargin: 10
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: root.cfgRestartBannerText()
+                                            color: cfgRestartService.text.trim().length > 0 ? Theme.warning : Theme.textDim
                                             font.pixelSize: Theme.fontSmall
+                                            font.bold: cfgRestartService.text.trim().length > 0
                                             wrapMode: Text.Wrap
                                         }
-                                        HwmButton {
-                                            text: root.cfgBusy ? "处理中…" : (cfgRestartService.text.trim().length > 0 ? "保存并重启" : "保存配置")
-                                            primary: true
-                                            enabled: !root.cfgBusy && cfgContent.text.length > 0
-                                            onClicked: root.applyConfig()
+                                    }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        implicitHeight: cfgSaveBar.implicitHeight + 18
+                                        color: Theme.surfaceAlt
+                                        radius: Theme.radiusSm
+                                        border.color: Theme.lineSoft
+                                        border.width: 1
+
+                                        RowLayout {
+                                            id: cfgSaveBar
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.leftMargin: Theme.space3
+                                            anchors.rightMargin: Theme.space3
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            spacing: Theme.space2
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: root.cfgAllowedRootsHint()
+                                                color: Theme.textMuted
+                                                font.pixelSize: Theme.fontSmall
+                                                wrapMode: Text.Wrap
+                                            }
+                                            HwmButton {
+                                                large: true
+                                                primary: cfgRestartService.text.trim().length === 0 && !root.cfgProfileAdminOnly
+                                                caution: cfgRestartService.text.trim().length > 0 && !root.cfgProfileAdminOnly
+                                                solidDanger: root.cfgProfileAdminOnly
+                                                text: root.cfgBusy ? "处理中…"
+                                                      : (root.cfgProfileReadOnly ? "只读模板"
+                                                         : (root.cfgConfigUnchanged() ? "内容未修改"
+                                                            : (cfgRestartService.text.trim().length > 0 ? "保存并重启服务" : "保存配置")))
+                                                enabled: root.canWriteConfig() && !root.cfgBusy && !root.cfgProfileReadOnly
+                                                         && (!root.cfgProfileAdminOnly || root.isAdminRole())
+                                                         && cfgContent.text.length > 0 && !root.cfgConfigUnchanged()
+                                                onClicked: root.applyConfig()
+                                            }
                                         }
                                     }
                                 }
@@ -4256,21 +5055,38 @@ ApplicationWindow {
                                             Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.lineSoft }
                                             RowLayout {
                                                 anchors.fill: parent
-                                                anchors.leftMargin: 12
-                                                anchors.rightMargin: 12
-                                                spacing: 10
-                                                Text { text: "变更对比"; color: Theme.text; font.pixelSize: Theme.fontBody; font.bold: true }
+                                                anchors.leftMargin: Theme.space3
+                                                anchors.rightMargin: Theme.space3
+                                                spacing: Theme.space2
+                                                Text { text: "变更对比"; color: Theme.text; font.pixelSize: Theme.fontSubtitle; font.bold: true }
                                                 Text {
                                                     text: root.cfgDiffSummary
                                                     color: root.cfgDiffLines.length === 0 ? Theme.textMuted : Theme.accent
                                                     font.pixelSize: Theme.fontSmall
                                                 }
+                                                HwmBadge {
+                                                    visible: root.cfgRecordDrift
+                                                    text: "已漂移"
+                                                    tone: "warning"
+                                                }
                                                 Item { Layout.fillWidth: true }
                                                 Text {
-                                                    visible: root.cfgOriginal !== ""
-                                                    text: "原始内容已加载"
-                                                    color: Theme.success
+                                                    visible: root.cfgObservedInfo.length > 0
+                                                    text: root.cfgObservedInfo
+                                                    color: root.cfgRecordDrift ? Theme.warning : Theme.textMuted
                                                     font.pixelSize: Theme.fontSmall
+                                                    elide: Text.ElideRight
+                                                    Layout.maximumWidth: 300
+                                                }
+                                                HwmButton {
+                                                    text: root.cfgDiffWrap ? "单行显示" : "长行换行"
+                                                    small: true
+                                                    onClicked: root.cfgDiffWrap = !root.cfgDiffWrap
+                                                }
+                                                HwmBadge {
+                                                    visible: root.cfgOriginal !== ""
+                                                    text: "已加载原件"
+                                                    tone: "success"
                                                 }
                                             }
                                         }
@@ -4299,50 +5115,55 @@ ApplicationWindow {
                                             model: root.cfgDiffLines
                                             delegate: Rectangle {
                                                 width: ListView.view.width
-                                                height: 22
+                                                height: Math.max(Theme.diffRowHeight, diffLineText.implicitHeight + 4)
                                                 color: modelData.type === "add" ? Theme.successSoft
                                                      : (modelData.type === "del" ? Theme.dangerSoft : "transparent")
-                                                Row {
-                                                    anchors.fill: parent
-                                                    anchors.leftMargin: 10
-                                                    spacing: 0
-                                                    Text {
-                                                        width: 34
-                                                        text: modelData.oldNo > 0 ? String(modelData.oldNo) : ""
-                                                        color: Theme.textMuted
-                                                        font.pixelSize: Theme.fontMicro
-                                                        font.family: Theme.fontMono
-                                                        anchors.verticalCenter: parent.verticalCenter
-                                                    }
-                                                    Text {
-                                                        width: 34
-                                                        text: modelData.newNo > 0 ? String(modelData.newNo) : ""
-                                                        color: Theme.textMuted
-                                                        font.pixelSize: Theme.fontMicro
-                                                        font.family: Theme.fontMono
-                                                        anchors.verticalCenter: parent.verticalCenter
-                                                    }
-                                                    Text {
-                                                        width: 16
-                                                        text: modelData.type === "add" ? "+" : (modelData.type === "del" ? "-" : " ")
-                                                        color: modelData.type === "add" ? Theme.success
-                                                             : (modelData.type === "del" ? Theme.danger : Theme.textMuted)
-                                                        font.pixelSize: Theme.fontSmall
-                                                        font.bold: modelData.type !== "same"
-                                                        font.family: Theme.fontMono
-                                                        anchors.verticalCenter: parent.verticalCenter
-                                                    }
-                                                    Text {
-                                                        width: Math.max(40, parent.width - 94)
-                                                        text: modelData.text.length > 0 ? modelData.text : " "
-                                                        color: modelData.type === "add" ? Theme.success
-                                                             : (modelData.type === "del" ? Theme.danger : Theme.textDim)
-                                                        font.pixelSize: Theme.fontSmall
-                                                        font.family: Theme.fontMono
-                                                        elide: Text.ElideRight
-                                                        anchors.verticalCenter: parent.verticalCenter
-                                                    }
+                                                Text {
+                                                    x: 10
+                                                    y: 2
+                                                    width: 34
+                                                    text: modelData.oldNo > 0 ? String(modelData.oldNo) : ""
+                                                    color: Theme.textMuted
+                                                    font.pixelSize: Theme.fontMicro
+                                                    font.family: Theme.fontMono
                                                 }
+                                                Text {
+                                                    x: 44
+                                                    y: 2
+                                                    width: 34
+                                                    text: modelData.newNo > 0 ? String(modelData.newNo) : ""
+                                                    color: Theme.textMuted
+                                                    font.pixelSize: Theme.fontMicro
+                                                    font.family: Theme.fontMono
+                                                }
+                                                Text {
+                                                    x: 78
+                                                    y: 2
+                                                    width: 16
+                                                    text: modelData.type === "add" ? "+" : (modelData.type === "del" ? "-" : " ")
+                                                    color: modelData.type === "add" ? Theme.success
+                                                         : (modelData.type === "del" ? Theme.danger : Theme.textMuted)
+                                                    font.pixelSize: Theme.fontSmall
+                                                    font.bold: modelData.type !== "same"
+                                                    font.family: Theme.fontMono
+                                                }
+                                                Text {
+                                                    id: diffLineText
+                                                    x: 94
+                                                    y: 2
+                                                    width: Math.max(40, parent.width - 104)
+                                                    text: modelData.text.length > 0 ? modelData.text : " "
+                                                    color: modelData.type === "add" ? Theme.success
+                                                         : (modelData.type === "del" ? Theme.danger : Theme.textDim)
+                                                    font.pixelSize: Theme.fontSmall
+                                                    font.family: Theme.fontMono
+                                                    wrapMode: root.cfgDiffWrap ? Text.Wrap : Text.NoWrap
+                                                    elide: root.cfgDiffWrap ? Text.ElideNone : Text.ElideRight
+                                                }
+                                                HoverHandler { id: diffLineHover }
+                                                ToolTip.visible: diffLineHover.hovered && !root.cfgDiffWrap
+                                                ToolTip.text: modelData.text
+                                                ToolTip.delay: 400
                                             }
                                         }
 
@@ -4360,7 +5181,9 @@ ApplicationWindow {
 
                                 Rectangle {
                                     Layout.fillWidth: true
-                                    Layout.preferredHeight: 200
+                                    Layout.preferredHeight: Math.max(Theme.subPanelMinHeight,
+                                                                    Math.min(Theme.subPanelMaxHeight,
+                                                                             (parent ? parent.height : 700) * Theme.subPanelHeightRatio))
                                     color: Theme.surface
                                     radius: Theme.radiusMd
                                     border.color: Theme.line
@@ -4373,187 +5196,323 @@ ApplicationWindow {
 
                                         Rectangle {
                                             Layout.fillWidth: true
-                                            Layout.preferredHeight: 36
+                                            Layout.preferredHeight: Theme.panelHeaderHeight
                                             color: Theme.surface
                                             Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.lineSoft }
                                             RowLayout {
-                                                anchors.fill: parent
-                                                anchors.leftMargin: 12
-                                                anchors.rightMargin: 12
-                                                spacing: 8
-                                                Text { text: "配置清单"; color: Theme.text; font.pixelSize: Theme.fontBody; font.bold: true }
-                                                Item { Layout.fillWidth: true }
-                                                Text { text: "点击记录可读取并编辑"; color: Theme.textMuted; font.pixelSize: Theme.fontSmall }
-                                            }
-                                        }
-
-                                        Rectangle {
-                                            Layout.fillWidth: true
-                                            Layout.preferredHeight: 28
-                                            color: Theme.surface
-                                            Row {
                                                 anchors.fill: parent
                                                 anchors.leftMargin: 10
-                                                spacing: 0
-                                                Text { width: 110; text: "节点"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
-                                                Text { width: Math.max(80, parent.width - 284); text: "路径"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
-                                                Text { width: 40; text: "版本"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
-                                                Text { width: 56; text: "状态"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
-                                                Text { width: 68; text: "更新时间"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
-                                            }
-                                            Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.line }
-                                        }
-
-                                        ListView {
-                                            Layout.fillWidth: true
-                                            Layout.fillHeight: true
-                                            clip: true
-                                            visible: root.configs.length > 0
-                                            model: root.configs
-                                            delegate: Rectangle {
-                                                width: ListView.view.width
-                                                height: 30
-                                                color: root.cfgNodeId === modelData.node_id && cfgPath.text === modelData.path
-                                                       ? Theme.accentSoft
-                                                       : (cfgRecMouse.containsMouse ? Theme.rowHover
-                                                          : (index % 2 === 0 ? Theme.surface : Theme.rowAlt))
-                                                Row {
-                                                    anchors.fill: parent
-                                                    anchors.leftMargin: 10
-                                                    spacing: 0
-                                                    Text {
-                                                        width: 110
-                                                        text: modelData.node_name || modelData.node_id
-                                                        color: root.cfgNodeId === modelData.node_id && cfgPath.text === modelData.path ? Theme.accent : Theme.text
-                                                        font.pixelSize: Theme.fontSmall
-                                                        elide: Text.ElideRight
-                                                        anchors.verticalCenter: parent.verticalCenter
-                                                    }
-                                                    Text {
-                                                        width: Math.max(80, parent.width - 284)
-                                                        text: modelData.path
-                                                        color: Theme.textDim
-                                                        font.pixelSize: Theme.fontSmall
-                                                        font.family: Theme.fontMono
-                                                        elide: Text.ElideMiddle
-                                                        anchors.verticalCenter: parent.verticalCenter
-                                                    }
-                                                    Text { width: 40; text: "v" + (modelData.version || 0); color: Theme.textDim; font.pixelSize: Theme.fontMicro; font.family: Theme.fontMono; anchors.verticalCenter: parent.verticalCenter }
-                                                    Text { width: 56; text: root.configStateText(modelData.status); color: root.configStateColor(modelData.status); font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
-                                                    Text { width: 68; text: root.fmtTime(modelData.updated_at); color: Theme.textDim; font.pixelSize: Theme.fontMicro; font.family: Theme.fontMono; anchors.verticalCenter: parent.verticalCenter }
-                                                }
-                                                Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.lineSoft }
-                                                MouseArea {
-                                                    id: cfgRecMouse
-                                                    anchors.fill: parent
-                                                    hoverEnabled: true
-                                                    onClicked: root.loadConfigRecord(modelData)
-                                                }
-                                            }
-                                        }
-
-                                        HwmEmptyState {
-                                            visible: root.configs.length === 0
-                                            Layout.fillWidth: true
-                                            Layout.fillHeight: true
-                                            title: "暂无配置记录"
-                                            hint: "填写节点、路径与内容并保存后，可在这里点击记录重新读取"
-                                        }
-                                    }
-                                }
-
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: 170
-                                    color: Theme.surface
-                                    radius: Theme.radiusMd
-                                    border.color: Theme.line
-                                    border.width: 1
-
-                                    ColumnLayout {
-                                        anchors.fill: parent
-                                        anchors.bottomMargin: 6
-                                        spacing: 0
-
-                                        Rectangle {
-                                            Layout.fillWidth: true
-                                            Layout.preferredHeight: 36
-                                            color: Theme.surface
-                                            Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.lineSoft }
-                                            RowLayout {
-                                                anchors.fill: parent
-                                                anchors.leftMargin: 12
                                                 anchors.rightMargin: 12
-                                                spacing: 8
-                                                Text { text: "版本历史"; color: Theme.text; font.pixelSize: Theme.fontBody; font.bold: true }
+                                                spacing: Theme.space2
+                                                HwmButton {
+                                                    text: "配置文件 " + (root.cfgRecordsAllNodes ? root.configs.length : root.cfgNodeRecords.length)
+                                                    small: true
+                                                    primary: root.cfgRightTab === "records"
+                                                    onClicked: root.cfgRightTab = "records"
+                                                }
+                                                HwmButton {
+                                                    text: "版本历史 " + root.cfgVersions.length
+                                                    small: true
+                                                    primary: root.cfgRightTab === "versions"
+                                                    onClicked: root.cfgRightTab = "versions"
+                                                }
+                                                HwmButton {
+                                                    text: "操作结果" + (root.cfgLastResultTime !== "" ? " · " + root.cfgLastResultTime : "")
+                                                    small: true
+                                                    primary: root.cfgRightTab === "result"
+                                                    onClicked: root.cfgRightTab = "result"
+                                                }
                                                 Item { Layout.fillWidth: true }
+                                                HwmButton {
+                                                    visible: root.cfgRightTab === "records"
+                                                    text: root.cfgRecordsAllNodes ? "仅看当前节点" : "查看全部节点"
+                                                    small: true
+                                                    onClicked: root.cfgRecordsAllNodes = !root.cfgRecordsAllNodes
+                                                }
                                                 Text {
+                                                    visible: root.cfgRightTab === "records"
+                                                    text: root.cfgDriftCount() > 0 ? ("漂移 " + root.cfgDriftCount() + " 项") : "点击记录先确认再读取"
+                                                    color: root.cfgDriftCount() > 0 ? Theme.warning : Theme.textMuted
+                                                    font.pixelSize: Theme.fontSmall
+                                                }
+                                                Text {
+                                                    visible: root.cfgRightTab === "versions"
                                                     text: root.cfgLoadedPath !== "" ? root.cfgLoadedPath : "读取配置后显示该文件的历史版本"
                                                     color: Theme.textMuted
                                                     font.pixelSize: Theme.fontSmall
                                                     elide: Text.ElideMiddle
-                                                    Layout.maximumWidth: 420
+                                                    Layout.maximumWidth: 300
+                                                }
+                                                Text {
+                                                    visible: root.cfgRightTab === "result"
+                                                    text: "完整结果与操作时间线"
+                                                    color: Theme.textMuted
+                                                    font.pixelSize: Theme.fontSmall
                                                 }
                                             }
                                         }
 
-                                        Rectangle {
-                                            Layout.fillWidth: true
-                                            Layout.preferredHeight: 28
-                                            color: Theme.surface
-                                            Row {
-                                                anchors.fill: parent
-                                                anchors.leftMargin: 10
-                                                anchors.rightMargin: 10
-                                                spacing: 0
-                                                Text { width: 50; text: "版本"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
-                                                Text { width: 74; text: "时间"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
-                                                Text { width: 80; text: "操作者"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
-                                                Text { width: 64; text: "大小"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
-                                                Text { text: "SHA-256"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
-                                                Item { width: 56 }
-                                            }
-                                            Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.line }
-                                        }
-
-                                        ListView {
+                                        // 配置文件清单
+                                        Item {
+                                            visible: root.cfgRightTab === "records"
                                             Layout.fillWidth: true
                                             Layout.fillHeight: true
-                                            clip: true
-                                            visible: root.cfgVersions.length > 0
-                                            model: root.cfgVersions
-                                            delegate: Rectangle {
-                                                width: ListView.view.width
-                                                height: 30
-                                                color: index % 2 === 0 ? Theme.surface : Theme.rowAlt
-                                                Row {
-                                                    anchors.fill: parent
-                                                    anchors.leftMargin: 10
-                                                    anchors.rightMargin: 10
-                                                    spacing: 0
-                                                    Text { width: 50; text: "v" + (modelData.version || 0); color: Theme.text; font.pixelSize: Theme.fontSmall; font.family: Theme.fontMono; anchors.verticalCenter: parent.verticalCenter }
-                                                    Text { width: 74; text: root.fmtTime(modelData.created_at); color: Theme.textDim; font.pixelSize: Theme.fontMicro; font.family: Theme.fontMono; anchors.verticalCenter: parent.verticalCenter }
-                                                    Text { width: 80; text: modelData.created_by || "-"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter }
-                                                    Text { width: 64; text: (modelData.size || 0) + " B"; color: Theme.textDim; font.pixelSize: Theme.fontMicro; font.family: Theme.fontMono; anchors.verticalCenter: parent.verticalCenter }
-                                                    Text { width: Math.max(60, parent.width - 324); text: String(modelData.sha256 || "").substring(0, 12); color: Theme.textMuted; font.pixelSize: Theme.fontMicro; font.family: Theme.fontMono; anchors.verticalCenter: parent.verticalCenter }
-                                                    HwmButton {
-                                                        width: 56
-                                                        small: true
-                                                        text: root.cfgVersionConfirm === modelData.version ? "确认" : "回滚"
-                                                        anchors.verticalCenter: parent.verticalCenter
-                                                        onClicked: root.rollbackConfig(modelData.version)
+
+                                            ColumnLayout {
+                                                anchors.fill: parent
+                                                spacing: 0
+
+                                                Rectangle {
+                                                    Layout.fillWidth: true
+                                                    Layout.preferredHeight: Theme.tableHeaderHeight
+                                                    color: Theme.surface
+                                                    Row {
+                                                        anchors.fill: parent
+                                                        anchors.leftMargin: 10
+                                                        spacing: 0
+                                                        Text { width: 110; text: "节点"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
+                                                        Text { width: Math.max(80, parent.width - 322); text: "路径"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
+                                                        Text { width: 40; text: "版本"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
+                                                        Text { width: 94; text: "现状/状态"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
+                                                        Text { width: 68; text: "更新时间"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
+                                                    }
+                                                    Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.line }
+                                                }
+
+                                                ListView {
+                                                    Layout.fillWidth: true
+                                                    Layout.fillHeight: true
+                                                    clip: true
+                                                    visible: (root.cfgRecordsAllNodes ? root.configs.length : root.cfgNodeRecords.length) > 0
+                                                    model: root.cfgRecordsAllNodes ? root.configs : root.cfgNodeRecords
+                                                    delegate: Rectangle {
+                                                        width: ListView.view.width
+                                                        height: Theme.rowHeightCompact
+                                                        color: root.cfgNodeId === modelData.node_id && cfgPath.text === modelData.path
+                                                               ? Theme.accentSoft
+                                                               : (cfgRecMouse.containsMouse ? Theme.rowHover
+                                                                  : (index % 2 === 0 ? Theme.surface : Theme.rowAlt))
+                                                        Row {
+                                                            anchors.fill: parent
+                                                            anchors.leftMargin: 10
+                                                            spacing: 0
+                                                            Text {
+                                                                width: 110
+                                                                text: modelData.node_name || modelData.node_id
+                                                                color: root.cfgNodeId === modelData.node_id && cfgPath.text === modelData.path ? Theme.accent : Theme.text
+                                                                font.pixelSize: Theme.fontSmall
+                                                                elide: Text.ElideRight
+                                                                anchors.verticalCenter: parent.verticalCenter
+                                                            }
+                                                            Text {
+                                                                width: Math.max(80, parent.width - 322)
+                                                                text: modelData.path
+                                                                color: Theme.textDim
+                                                                font.pixelSize: Theme.fontSmall
+                                                                font.family: Theme.fontMono
+                                                                elide: Text.ElideMiddle
+                                                                anchors.verticalCenter: parent.verticalCenter
+                                                            }
+                                                            Text { width: 40; text: modelData.has_applied ? ("v" + (modelData.version || 0)) : "-"; color: Theme.textDim; font.pixelSize: Theme.fontMicro; font.family: Theme.fontMono; anchors.verticalCenter: parent.verticalCenter }
+                                                            Item {
+                                                                width: 94
+                                                                height: parent.height
+                                                                HwmBadge {
+                                                                    anchors.verticalCenter: parent.verticalCenter
+                                                                    text: root.configStateText(modelData.status)
+                                                                    tone: root.configTone(modelData.status)
+                                                                }
+                                                            }
+                                                            Text { width: 68; text: root.fmtTime(modelData.observed_at && !modelData.has_applied ? modelData.observed_at : modelData.updated_at); color: Theme.textDim; font.pixelSize: Theme.fontMicro; font.family: Theme.fontMono; anchors.verticalCenter: parent.verticalCenter }
+                                                        }
+                                                        Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.lineSoft }
+                                                        MouseArea {
+                                                            id: cfgRecMouse
+                                                            anchors.fill: parent
+                                                            hoverEnabled: true
+                                                            onClicked: root.requestLoadConfigRecord(modelData)
+                                                        }
                                                     }
                                                 }
-                                                Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.lineSoft }
+
+                                                HwmEmptyState {
+                                                    visible: (root.cfgRecordsAllNodes ? root.configs.length : root.cfgNodeRecords.length) === 0
+                                                    Layout.fillWidth: true
+                                                    Layout.fillHeight: true
+                                                    title: root.cfgNodeId === "" && !root.cfgRecordsAllNodes ? "请先选择节点" : "暂无配置文件记录"
+                                                    hint: "读取或下发配置后会记录当前节点基线；点击记录先确认再读取"
+                                                }
                                             }
                                         }
 
-                                        HwmEmptyState {
-                                            visible: root.cfgVersions.length === 0
+                                        // 版本历史
+                                        Item {
+                                            visible: root.cfgRightTab === "versions"
                                             Layout.fillWidth: true
                                             Layout.fillHeight: true
-                                            title: "暂无历史版本"
-                                            hint: "读取并保存配置后，每次下发都会记录版本，可一键回滚"
+
+                                            ColumnLayout {
+                                                anchors.fill: parent
+                                                spacing: 0
+
+                                                Rectangle {
+                                                    Layout.fillWidth: true
+                                                    Layout.preferredHeight: 28
+                                                    color: Theme.surface
+                                                    Row {
+                                                        anchors.fill: parent
+                                                        anchors.leftMargin: 10
+                                                        anchors.rightMargin: 10
+                                                        spacing: 0
+                                                        Text { width: 50; text: "版本"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
+                                                        Text { width: 74; text: "时间"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
+                                                        Text { width: 80; text: "操作者"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
+                                                        Text { width: 64; text: "大小"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
+                                                        Text { text: "SHA-256"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
+                                                        Item { width: 56 }
+                                                    }
+                                                    Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.line }
+                                                }
+
+                                                ListView {
+                                                    Layout.fillWidth: true
+                                                    Layout.fillHeight: true
+                                                    clip: true
+                                                    visible: root.cfgVersions.length > 0
+                                                    model: root.cfgVersions
+                                                    delegate: Rectangle {
+                                                        width: ListView.view.width
+                                                        height: 30
+                                                        color: index % 2 === 0 ? Theme.surface : Theme.rowAlt
+                                                        Row {
+                                                            anchors.fill: parent
+                                                            anchors.leftMargin: 10
+                                                            anchors.rightMargin: 10
+                                                            spacing: 0
+                                                            Text { width: 50; text: "v" + (modelData.version || 0); color: Theme.text; font.pixelSize: Theme.fontSmall; font.family: Theme.fontMono; anchors.verticalCenter: parent.verticalCenter }
+                                                            Text { width: 74; text: root.fmtTime(modelData.created_at); color: Theme.textDim; font.pixelSize: Theme.fontMicro; font.family: Theme.fontMono; anchors.verticalCenter: parent.verticalCenter }
+                                                            Text { width: 80; text: modelData.created_by || "-"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter }
+                                                            Text { width: 64; text: (modelData.size || 0) + " B"; color: Theme.textDim; font.pixelSize: Theme.fontMicro; font.family: Theme.fontMono; anchors.verticalCenter: parent.verticalCenter }
+                                                            Text { width: Math.max(60, parent.width - 324); text: String(modelData.sha256 || "").substring(0, 12); color: Theme.textMuted; font.pixelSize: Theme.fontMicro; font.family: Theme.fontMono; anchors.verticalCenter: parent.verticalCenter }
+                                                            HwmButton {
+                                                                width: 56
+                                                                small: true
+                                                                enabled: root.canWriteConfig() && !root.cfgBusy
+                                                                text: "回滚"
+                                                                anchors.verticalCenter: parent.verticalCenter
+                                                                onClicked: root.rollbackConfig(modelData.version)
+                                                            }
+                                                        }
+                                                        Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.lineSoft }
+                                                    }
+                                                }
+
+                                                HwmEmptyState {
+                                                    visible: root.cfgVersions.length === 0
+                                                    Layout.fillWidth: true
+                                                    Layout.fillHeight: true
+                                                    title: "暂无历史版本"
+                                                    hint: "读取并保存配置后，每次下发都会记录版本，可一键回滚"
+                                                }
+                                            }
+                                        }
+
+                                        // 操作结果与时间线
+                                        Item {
+                                            visible: root.cfgRightTab === "result"
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+
+                                            ColumnLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 12
+                                                anchors.rightMargin: 12
+                                                spacing: 6
+
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    Layout.topMargin: 8
+                                                    spacing: Theme.space2
+                                                    HwmBadge {
+                                                        visible: root.cfgLastResultTitle !== ""
+                                                        text: root.cfgLastResultOk ? "成功" : "失败"
+                                                        tone: root.cfgLastResultOk ? "success" : "danger"
+                                                    }
+                                                    Text {
+                                                        Layout.fillWidth: true
+                                                        text: root.cfgLastResultTitle !== "" ? root.cfgLastResultTitle : "暂无操作结果"
+                                                        color: root.cfgLastResultTitle === "" ? Theme.textMuted : Theme.text
+                                                        font.pixelSize: Theme.fontBody
+                                                        font.bold: true
+                                                        elide: Text.ElideRight
+                                                    }
+                                                    Text {
+                                                        visible: root.cfgLastResultTime !== ""
+                                                        text: root.cfgLastResultTime
+                                                        color: Theme.textMuted
+                                                        font.pixelSize: Theme.fontSmall
+                                                        font.family: Theme.fontMono
+                                                    }
+                                                    HwmButton {
+                                                        visible: root.cfgLastResultOk === false && root.cfgRetryAction !== null
+                                                        text: "重试"
+                                                        small: true
+                                                        onClicked: root.retryLastAction()
+                                                    }
+                                                }
+
+                                                ScrollView {
+                                                    Layout.fillWidth: true
+                                                    Layout.preferredHeight: 78
+                                                    clip: true
+                                                    visible: root.cfgLastResultDetail !== ""
+                                                    Text {
+                                                        width: parent.width
+                                                        text: root.cfgLastResultDetail
+                                                        color: root.cfgLastResultOk ? Theme.textDim : Theme.danger
+                                                        font.pixelSize: Theme.fontSmall
+                                                        font.family: Theme.fontMono
+                                                        wrapMode: Text.Wrap
+                                                        padding: 8
+                                                    }
+                                                }
+
+                                                Text {
+                                                    visible: root.cfgTimeline.length > 0
+                                                    Layout.fillWidth: true
+                                                    text: "操作时间线"
+                                                    color: Theme.textMuted
+                                                    font.pixelSize: Theme.fontSmall
+                                                }
+
+                                                ListView {
+                                                    Layout.fillWidth: true
+                                                    Layout.fillHeight: true
+                                                    clip: true
+                                                    visible: root.cfgTimeline.length > 0
+                                                    model: root.cfgTimeline
+                                                    delegate: Rectangle {
+                                                        width: ListView.view.width
+                                                        height: 24
+                                                        color: "transparent"
+                                                        Row {
+                                                            anchors.fill: parent
+                                                            spacing: 8
+                                                            Text { width: 62; text: modelData.time; color: Theme.textMuted; font.pixelSize: Theme.fontMicro; font.family: Theme.fontMono; anchors.verticalCenter: parent.verticalCenter }
+                                                            Text { width: 18; text: modelData.ok ? "成功" : "失败"; color: modelData.ok ? Theme.success : Theme.danger; font.pixelSize: Theme.fontMicro; anchors.verticalCenter: parent.verticalCenter }
+                                                            Text { width: Math.max(60, parent.width - 100); text: modelData.title; color: Theme.textDim; font.pixelSize: Theme.fontSmall; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter }
+                                                        }
+                                                    }
+                                                }
+
+                                                HwmEmptyState {
+                                                    visible: root.cfgLastResultDetail === "" && root.cfgTimeline.length === 0
+                                                    Layout.fillWidth: true
+                                                    Layout.fillHeight: true
+                                                    title: "暂无操作记录"
+                                                    hint: "读取、下发与回滚的完整结果会显示在这里"
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -4566,7 +5525,12 @@ ApplicationWindow {
                 Item {
                     anchors.fill: parent
                     visible: root.page === "commands"
-                    onVisibleChanged: if (visible && root.loggedIn) root.refreshCommandNodePolicy()
+                    onVisibleChanged: {
+                        if (visible && root.loggedIn) {
+                            root.ensureCommandNodeSelection();
+                            root.refreshCommandNodePolicy();
+                        }
+                    }
 
                     ColumnLayout {
                         anchors.fill: parent
@@ -4575,12 +5539,12 @@ ApplicationWindow {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 34
-                            spacing: 12
+                            Layout.preferredHeight: Theme.pageHeaderHeight
+                            spacing: Theme.space3
                             Text { text: "远程命令"; color: Theme.text; font.pixelSize: Theme.fontSection; font.bold: true }
                             Text { text: "向在线节点下发命令并回显输出"; color: Theme.textDim; font.pixelSize: Theme.fontBody }
                             Item { Layout.fillWidth: true }
-                            Text { text: "Idempotency-Key 防重 · 输出上限 2 MB"; color: Theme.textMuted; font.pixelSize: Theme.fontSmall }
+                            Text { text: "重复提交自动去重 · 输出最多保留 2 MB"; color: Theme.textMuted; font.pixelSize: Theme.fontSmall }
                         }
 
                         Rectangle {
@@ -4603,22 +5567,31 @@ ApplicationWindow {
                                     HwmCombo {
                                         id: cmdNodeCombo
                                         model: root.nodes
-                                        textRole: "name"
-                                        Layout.preferredWidth: 170
+                                        textRole: "display_name"
+                                        Layout.preferredWidth: 240
                                         onActivated: function(index) {
                                             if (index >= 0 && index < root.nodes.length) {
                                                 root.cmdNodeId = root.nodes[index].id;
                                                 root.loadNodePolicy(root.cmdNodeId);
+                                                var n = root.nodes[index];
+                                                var osName = String(n.os || "").toLowerCase();
+                                                var isWin = osName.indexOf("windows") >= 0 || (osName === "" && n.type === "workstation");
+                                                cmdShell.currentIndex = isWin ? 1 : 0;
                                             }
                                         }
                                     }
-                                    Text { text: "Shell"; color: Theme.textDim; font.pixelSize: Theme.fontSmall }
+                                    HwmBadge {
+                                        visible: root.nodes.length > 0 && cmdNodeCombo.currentIndex >= 0 && cmdNodeCombo.currentIndex < root.nodes.length
+                                        text: visible && root.cmdSelectedNode() ? root.nodeStateText(root.cmdSelectedNode().status) : ""
+                                        tone: root.cmdSelectedNode() ? root.nodeStatusTone(root.cmdSelectedNode().status) : "muted"
+                                    }
+                                    Text { text: "执行环境"; color: Theme.textDim; font.pixelSize: Theme.fontSmall }
                                     HwmCombo {
                                         id: cmdShell
-                                        model: ["bash", "cmd", "powershell"]
-                                        Layout.preferredWidth: 96
+                                        model: ["Bash（Linux）", "CMD（Windows）", "PowerShell（Windows）"]
+                                        Layout.preferredWidth: 150
                                     }
-                                    Text { text: "超时(s)"; color: Theme.textDim; font.pixelSize: Theme.fontSmall }
+                                    Text { text: "超时(秒)"; color: Theme.textDim; font.pixelSize: Theme.fontSmall }
                                     HwmField {
                                         id: cmdTimeout
                                         text: "60"
@@ -4629,7 +5602,7 @@ ApplicationWindow {
                                     HwmButton {
                                         text: "执行"
                                         primary: true
-                                        enabled: cmdInput.text.trim().length > 0
+                                        enabled: cmdInput.text.trim().length > 0 && root.cmdSelectedNodeOnline()
                                         onClicked: root.runCommand()
                                     }
                                     HwmButton {
@@ -4647,7 +5620,7 @@ ApplicationWindow {
                                     HwmField {
                                         id: cmdInput
                                         Layout.fillWidth: true
-                                        placeholderText: "例如：uname -a / hostname / systemctl status vision_service / whoami"
+                                        placeholderText: "例如：hostname / uname -a / systemctl status vision"
                                         font.family: Theme.fontMono
                                         onAccepted: root.runCommand()
                                     }
@@ -4798,7 +5771,8 @@ ApplicationWindow {
                                         model: root.commands
                                         delegate: Rectangle {
                                             width: ListView.view.width
-                                            height: 42
+                                            height: 50
+                                            clip: true
                                             color: root.activeCommandId === modelData.id ? Theme.accentSoft
                                                    : (index % 2 === 0 ? Theme.surface : Theme.rowAlt)
                                             Column {
@@ -4807,20 +5781,30 @@ ApplicationWindow {
                                                 anchors.right: parent.right
                                                 anchors.rightMargin: 8
                                                 anchors.verticalCenter: parent.verticalCenter
-                                                spacing: 2
+                                                spacing: 3
                                                 Text {
-                                                    text: modelData.content
+                                                    // 多行命令折叠为单行后省略显示，避免溢出相邻项
+                                                    text: String(modelData.content || "").replace(/\s+/g, " ").trim()
                                                     color: root.activeCommandId === modelData.id ? Theme.accent : Theme.text
                                                     font.pixelSize: Theme.fontSmall
                                                     font.bold: root.activeCommandId === modelData.id
                                                     elide: Text.ElideRight
+                                                    wrapMode: Text.NoWrap
+                                                    maximumLineCount: 1
                                                     width: parent.width
                                                 }
-                                                Text {
-                                                    text: statusText(modelData.status) + " · " + root.fmtTime(modelData.created_at)
-                                                    color: modelData.status === "succeeded" ? Theme.success
-                                                           : (modelData.status === "failed" ? Theme.danger : Theme.textDim)
-                                                    font.pixelSize: Theme.fontMicro
+                                                Row {
+                                                    spacing: Theme.space2
+                                                    HwmBadge {
+                                                        text: statusText(modelData.status)
+                                                        tone: root.configTone(modelData.status)
+                                                    }
+                                                    Text {
+                                                        text: root.fmtTime(modelData.created_at)
+                                                        color: Theme.textDim
+                                                        font.pixelSize: Theme.fontMicro
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                    }
                                                 }
                                             }
                                             Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.lineSoft }
@@ -4925,8 +5909,8 @@ ApplicationWindow {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 34
-                            spacing: 12
+                            Layout.preferredHeight: Theme.pageHeaderHeight
+                            spacing: Theme.space3
                             Text { text: "下行策略"; color: Theme.text; font.pixelSize: Theme.fontSection; font.bold: true }
                             Text { text: "三级合并 · schema v1 · base_version 乐观锁 · 心跳同步并回报哈希"; color: Theme.textDim; font.pixelSize: Theme.fontBody }
                             Item { Layout.fillWidth: true }
@@ -5407,8 +6391,8 @@ ApplicationWindow {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 34
-                            spacing: 12
+                            Layout.preferredHeight: Theme.pageHeaderHeight
+                            spacing: Theme.space3
                             Text { text: "审计日志"; color: Theme.text; font.pixelSize: Theme.fontSection; font.bold: true }
                             Text { text: "哈希链校验 · 单写者串行 · 1 分钟签名锚点"; color: Theme.textDim; font.pixelSize: Theme.fontBody }
                             Item { Layout.fillWidth: true }
@@ -5487,137 +6471,6 @@ ApplicationWindow {
                     }
                 }
 
-                // ---------------- 用户管理 ----------------
-                Item {
-                    anchors.fill: parent
-                    visible: root.page === "users"
-
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 16
-                        spacing: 12
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 34
-                            spacing: 12
-                            Text { text: "用户管理"; color: Theme.text; font.pixelSize: Theme.fontSection; font.bold: true }
-                            Text { text: "账号、角色与启用状态（仅管理员可操作）"; color: Theme.textDim; font.pixelSize: Theme.fontBody }
-                            Item { Layout.fillWidth: true }
-                            HwmButton { text: "刷新"; small: true; onClicked: root.refreshUsers() }
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 72
-                            color: Theme.surface
-                            radius: Theme.radiusMd
-                            border.color: Theme.line
-                            border.width: 1
-
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 14
-                                anchors.rightMargin: 14
-                                spacing: 8
-                                Text { text: "用户名"; color: Theme.textDim; font.pixelSize: Theme.fontSmall }
-                                HwmField { id: newUser; Layout.preferredWidth: 130; placeholderText: "新账号" }
-                                Text { text: "口令"; color: Theme.textDim; font.pixelSize: Theme.fontSmall }
-                                HwmField { id: newPass; Layout.preferredWidth: 130; echoMode: TextInput.Password; placeholderText: "至少 8 位" }
-                                Text { text: "角色"; color: Theme.textDim; font.pixelSize: Theme.fontSmall }
-                                HwmCombo { id: newRole; Layout.preferredWidth: 144; model: ["运维操作员", "只读观察员", "超级管理员"] }
-                                HwmButton { text: "新增用户"; primary: true; onClicked: root.createUser() }
-                                Item { Layout.fillWidth: true }
-                            }
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            color: Theme.surface
-                            radius: Theme.radiusMd
-                            border.color: Theme.line
-                            border.width: 1
-
-                            ColumnLayout {
-                                anchors.fill: parent
-                                anchors.bottomMargin: 6
-                                spacing: 0
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: 28
-                                    color: Theme.surface
-                                    Row {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 10
-                                        spacing: 0
-                                        Text { width: 130; text: "用户名"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
-                                        Text { width: 110; text: "角色"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
-                                        Text { width: 70; text: "状态"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
-                                        Text { width: 100; text: "最近登录"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
-                                        Text { text: "操作"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
-                                    }
-                                    Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.line }
-                                }
-                                ListView {
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    clip: true
-                                    visible: root.users.length > 0
-                                    model: root.users
-                                    delegate: Rectangle {
-                                        width: ListView.view.width
-                                        height: 34
-                                        color: index % 2 === 0 ? Theme.surface : Theme.rowAlt
-                                        Row {
-                                            anchors.fill: parent
-                                            anchors.leftMargin: 10
-                                            spacing: 0
-                                            Text { width: 130; text: modelData.username; color: Theme.text; font.pixelSize: Theme.fontBody; anchors.verticalCenter: parent.verticalCenter }
-                                            Text { width: 110; text: modelData.role_name || modelData.role; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
-                                            Text {
-                                                width: 70
-                                                text: modelData.status === "active" ? "启用" : "禁用"
-                                                color: modelData.status === "active" ? Theme.success : Theme.danger
-                                                font.pixelSize: Theme.fontSmall
-                                                anchors.verticalCenter: parent.verticalCenter
-                                            }
-                                            Text { width: 100; text: modelData.last_login ? root.fmtTime(modelData.last_login) : "-"; color: Theme.textDim; font.pixelSize: Theme.fontMicro; font.family: Theme.fontMono; anchors.verticalCenter: parent.verticalCenter }
-                                            Item {
-                                                width: 130
-                                                height: 30
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                Row {
-                                                    spacing: 4
-                                                    anchors.verticalCenter: parent.verticalCenter
-                                                    HwmButton {
-                                                        text: modelData.status === "active" ? "禁用" : "启用"
-                                                        small: true
-                                                        onClicked: root.setUserStatus(modelData, modelData.status === "active" ? "disabled" : "active")
-                                                    }
-                                                    HwmButton {
-                                                        text: "删除"
-                                                        small: true
-                                                        danger: true
-                                                        onClicked: root.deleteUser(modelData)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.lineSoft }
-                                    }
-                                }
-                                HwmEmptyState {
-                                    visible: root.users.length === 0
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    title: "暂无用户"
-                                }
-                            }
-                        }
-                    }
-                }
-
                 // ---------------- 告警 ----------------
                 Item {
                     anchors.fill: parent
@@ -5630,8 +6483,8 @@ ApplicationWindow {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 34
-                            spacing: 12
+                            Layout.preferredHeight: Theme.pageHeaderHeight
+                            spacing: Theme.space3
                             Text { text: "告警中心"; color: Theme.text; font.pixelSize: Theme.fontSection; font.bold: true }
                             Text { text: "阈值来自下行策略 alert.*；恢复后保留历史"; color: Theme.textDim; font.pixelSize: Theme.fontBody }
                             Item { Layout.fillWidth: true }
@@ -5936,6 +6789,443 @@ ApplicationWindow {
                     small: true
                     primary: true
                     onClicked: root.saveManagedService()
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: svcPickPopup
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 400
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        padding: 0
+
+        background: Rectangle {
+            color: Theme.surface
+            radius: Theme.radiusLg
+            border.color: Theme.line
+            border.width: 1
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 0
+            Item {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 44
+                Text {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 16
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "选择要重启的服务（共 " + root.cfgServiceOptions.length + " 项）"
+                    color: Theme.text
+                    font.pixelSize: Theme.fontBody
+                    font.bold: true
+                }
+                Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.lineSoft }
+            }
+            HwmField {
+                Layout.fillWidth: true
+                Layout.leftMargin: 14
+                Layout.rightMargin: 14
+                Layout.topMargin: 10
+                placeholderText: "输入关键字搜索服务名"
+                onTextChanged: {
+                    root.svcPickQuery = text;
+                    root.refreshServicePick();
+                }
+            }
+            ListView {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 260
+                Layout.topMargin: 8
+                clip: true
+                visible: root.svcPickOptions.length > 0
+                model: root.svcPickOptions
+                delegate: ItemDelegate {
+                    width: ListView.view ? ListView.view.width : 372
+                    height: 30
+                    hoverEnabled: true
+                    contentItem: Text {
+                        leftPadding: 12
+                        rightPadding: 12
+                        text: modelData.label || modelData.name || ""
+                        color: Theme.text
+                        font.pixelSize: Theme.fontSmall
+                        elide: Text.ElideRight
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        radius: 4
+                        color: parent.hovered ? Theme.accentSoft : "transparent"
+                    }
+                    onClicked: {
+                        cfgRestartService.text = modelData.name || "";
+                        svcPickPopup.close();
+                    }
+                }
+            }
+            HwmEmptyState {
+                visible: root.svcPickOptions.length === 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: 120
+                title: "无匹配服务"
+                hint: "清空关键字查看全部服务，或直接手输服务名"
+            }
+            Item { Layout.preferredHeight: 8 }
+        }
+    }
+
+    Popup {
+        id: recentPathPopup
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 420
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        padding: 0
+
+        background: Rectangle {
+            color: Theme.surface
+            radius: Theme.radiusLg
+            border.color: Theme.line
+            border.width: 1
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 0
+            Item {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 44
+                Text {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 16
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "最近使用的路径"
+                    color: Theme.text
+                    font.pixelSize: Theme.fontBody
+                    font.bold: true
+                }
+                Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.lineSoft }
+            }
+            ListView {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 240
+                Layout.topMargin: 6
+                clip: true
+                visible: root.cfgRecentPaths.length > 0
+                model: root.cfgRecentPaths
+                delegate: ItemDelegate {
+                    width: ListView.view ? ListView.view.width : 400
+                    height: 32
+                    hoverEnabled: true
+                    contentItem: Text {
+                        leftPadding: 14
+                        rightPadding: 14
+                        text: modelData
+                        color: Theme.text
+                        font.pixelSize: Theme.fontSmall
+                        font.family: Theme.fontMono
+                        elide: Text.ElideMiddle
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        radius: 4
+                        color: parent.hovered ? Theme.accentSoft : "transparent"
+                    }
+                    onClicked: {
+                        cfgPath.text = modelData;
+                        recentPathPopup.close();
+                    }
+                }
+            }
+            HwmEmptyState {
+                visible: root.cfgRecentPaths.length === 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: 120
+                title: "暂无历史路径"
+                hint: "从配置模板选择，或读取/保存配置后会自动记录"
+            }
+            Item { Layout.preferredHeight: 8 }
+        }
+    }
+
+    Popup {
+        id: cfgConfirmPopup
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 600
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        padding: 0
+        onClosed: root.cfgConfirmOpen = false
+
+        background: Rectangle {
+            color: Theme.surface
+            radius: Theme.radiusLg
+            border.color: Theme.line
+            border.width: 1
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 0
+            Item {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 46
+                Text {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 16
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.cfgConfirmTitle
+                    color: Theme.text
+                    font.pixelSize: Theme.fontSection
+                    font.bold: true
+                }
+                Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.lineSoft }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                Layout.topMargin: 12
+                spacing: 8
+                Text {
+                    Layout.fillWidth: true
+                    text: "路径：" + root.cfgConfirmPath +
+                          (root.cfgConfirmSummary !== "" ? " · 差异：" + root.cfgConfirmSummary : "")
+                    color: Theme.textDim
+                    font.pixelSize: Theme.fontSmall
+                    font.family: Theme.fontMono
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: root.cfgConfirmNote
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontSmall
+                    wrapMode: Text.Wrap
+                }
+                Repeater {
+                    model: root.cfgConfirmWarnings
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: confirmWarnText.implicitHeight + 12
+                        color: Theme.warningSoft
+                        radius: Theme.radiusSm
+                        Text {
+                            id: confirmWarnText
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "提示：" + modelData
+                            color: Theme.warning
+                            font.pixelSize: Theme.fontSmall
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+                RowLayout {
+                    visible: root.cfgConfirmMode === "rollback"
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Text { text: "回滚后重启服务"; color: Theme.textDim; font.pixelSize: Theme.fontSmall }
+                    HwmField {
+                        id: cfgConfirmServiceField
+                        Layout.fillWidth: true
+                        text: root.cfgConfirmService
+                        onTextChanged: root.cfgConfirmService = text
+                        placeholderText: "留空不重启，例如 vision"
+                        font.family: Theme.fontMono
+                        font.pixelSize: Theme.fontSmall
+                    }
+                }
+                Rectangle {
+                    visible: root.cfgConfirmDiffLines.length > 0
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(240, cfgConfirmDiffList.contentHeight + 4)
+                    color: Theme.rowAlt
+                    radius: Theme.radiusSm
+                    border.color: Theme.lineSoft
+                    border.width: 1
+                    ListView {
+                        id: cfgConfirmDiffList
+                        anchors.fill: parent
+                        anchors.margins: 2
+                        clip: true
+                        model: root.cfgConfirmDiffLines
+                        delegate: Rectangle {
+                            width: ListView.view.width
+                            height: Math.max(Theme.diffRowHeight, confirmDiffText.implicitHeight + 4)
+                            color: modelData.type === "add" ? Theme.successSoft
+                                 : (modelData.type === "del" ? Theme.dangerSoft : "transparent")
+                            Text {
+                                id: confirmDiffText
+                                x: 8
+                                y: 2
+                                width: Math.max(40, parent.width - 16)
+                                text: (modelData.type === "add" ? "+ " : (modelData.type === "del" ? "- " : "  ")) + modelData.text
+                                color: modelData.type === "add" ? Theme.success
+                                     : (modelData.type === "del" ? Theme.danger : Theme.textDim)
+                                font.pixelSize: Theme.fontSmall
+                                font.family: Theme.fontMono
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+                }
+            }
+            Item { Layout.fillWidth: true; Layout.preferredHeight: 10 }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.lineSoft }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                Layout.topMargin: 12
+                Layout.bottomMargin: 14
+                spacing: 8
+                Text {
+                    Layout.fillWidth: true
+                    text: root.cfgConfirmMode === "record" ? "确认后才会切换目标并读取"
+                        : (root.canWriteConfig() ? "请确认变更内容与影响范围" : "只读角色无法执行")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontSmall
+                }
+                HwmButton {
+                    text: "取消"
+                    small: true
+                    onClicked: root.cfgConfirmOpen = false
+                }
+                HwmButton {
+                    text: root.cfgConfirmMode === "rollback" ? "确认回滚"
+                        : (root.cfgConfirmMode === "record" ? "确认读取" : "确认下发")
+                    large: true
+                    primary: root.cfgConfirmMode === "record" ||
+                             (root.cfgConfirmMode === "apply" && root.cfgConfirmService === "" &&
+                              root.cfgConfirmWarnings.length === 0 && !root.cfgProfileAdminOnly)
+                    caution: root.cfgConfirmMode === "apply" && !root.cfgProfileAdminOnly &&
+                             (root.cfgConfirmService !== "" || root.cfgConfirmWarnings.length > 0)
+                    solidDanger: root.cfgConfirmMode === "rollback" ||
+                                 (root.cfgConfirmMode === "apply" && root.cfgProfileAdminOnly)
+                    enabled: root.cfgConfirmMode === "record" ? true : root.canWriteConfig()
+                    onClicked: {
+                        if (root.cfgConfirmMode === "rollback")
+                            root.doRollback();
+                        else if (root.cfgConfirmMode === "record")
+                            root.doLoadConfigRecord();
+                        else
+                            root.doApplyConfig();
+                    }
+                }
+            }
+        }
+    }
+
+    Connections {
+        target: root
+        function onCfgConfirmOpenChanged() {
+            if (root.cfgConfirmOpen) {
+                if (root.cfgConfirmMode === "rollback" && cfgConfirmServiceField)
+                    cfgConfirmServiceField.text = root.cfgConfirmService;
+                cfgConfirmPopup.open();
+            } else {
+                cfgConfirmPopup.close();
+            }
+        }
+    }
+
+    Popup {
+        id: loginPopup
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 380
+        modal: true
+        focus: true
+        closePolicy: Popup.NoAutoClose
+        padding: 0
+
+        background: Rectangle {
+            color: Theme.surface
+            radius: Theme.radiusLg
+            border.color: Theme.line
+            border.width: 1
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 0
+            Item {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 48
+                Text {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 16
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "登录 HWM 管理端"
+                    color: Theme.text
+                    font.pixelSize: Theme.fontSection
+                    font.bold: true
+                }
+                Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.lineSoft }
+            }
+            Text {
+                Layout.fillWidth: true
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                Layout.topMargin: 14
+                text: "服务端已启用账号与权限控制"
+                color: Theme.textDim
+                font.pixelSize: Theme.fontSmall
+                wrapMode: Text.Wrap
+            }
+            HwmField {
+                id: loginUser
+                Layout.fillWidth: true
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                Layout.topMargin: 14
+                placeholderText: "用户名"
+                onAccepted: loginPass.forceActiveFocus()
+            }
+            HwmField {
+                id: loginPass
+                Layout.fillWidth: true
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                Layout.topMargin: 8
+                placeholderText: "口令"
+                echoMode: TextInput.Password
+                onAccepted: root.doLogin()
+            }
+            Text {
+                Layout.fillWidth: true
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                Layout.topMargin: 8
+                visible: root.authError.length > 0
+                text: root.authError
+                color: Theme.danger
+                font.pixelSize: Theme.fontSmall
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                Layout.topMargin: 18
+                Layout.bottomMargin: 16
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                HwmButton {
+                    text: "登录"
+                    primary: true
+                    enabled: loginUser.text.trim().length > 0 && loginPass.text.length > 0
+                    onClicked: root.doLogin()
                 }
             }
         }

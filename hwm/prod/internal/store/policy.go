@@ -8,7 +8,18 @@ import (
 	"math"
 	"regexp"
 	"strings"
+
+	"hwm/internal/danger"
 )
+
+// DefaultDangerPatterns 返回高危命令内容黑名单的独立副本（可由策略覆盖扩展）。
+func DefaultDangerPatterns() []any {
+	out := make([]any, 0, len(danger.DefaultPatterns))
+	for _, p := range danger.DefaultPatterns {
+		out = append(out, p)
+	}
+	return out
+}
 
 // 下行命令字段白名单（H21）：host/path 会拼进 shell 命令，必须拒绝元字符
 var (
@@ -60,13 +71,15 @@ var DefaultPolicy = map[string]any{
 		"log_tail_lines_max":   float64(2000),
 	},
 	"command": map[string]any{
-		"timeout_sec_default": float64(60),
-		"timeout_sec_max":     float64(3600),
-		"output_max_bytes":    float64(2097152),
-		"shell_allow":         []any{"bash", "cmd", "powershell"},
+		"timeout_sec_default":    float64(60),
+		"timeout_sec_max":        float64(3600),
+		"output_max_bytes":       float64(2097152),
+		"shell_allow":            []any{"bash", "cmd", "powershell"},
+		"danger_patterns":        DefaultDangerPatterns(),
+		"danger_confirm_required": true,
 	},
 	"file":       map[string]any{"max_size_mb": float64(2048)},
-	"configpush": map[string]any{"backup_keep": float64(3), "first_batch_count": float64(1), "rollout_batch_pct": []any{float64(10), float64(100)}},
+	"configpush": map[string]any{"backup_keep": float64(3), "first_batch_count": float64(1), "rollout_batch_pct": []any{float64(10), float64(100)}, "operator_path_prefixes": []any{}},
 	"upgrade":    map[string]any{"signature_required": true},
 	"alert": map[string]any{
 		"cpu_pct": float64(90), "cpu_duration_sec": float64(300),
@@ -125,18 +138,21 @@ var policySchema = map[string]map[string]policyRule{
 		"log_tail_lines_max":   {kind: "int", lo: 100, hi: 2000},
 	},
 	"command": {
-		"timeout_sec_default": {kind: "int", lo: 1, hi: 3600},
-		"timeout_sec_max":     {kind: "int", lo: 1, hi: 3600},
-		"output_max_bytes":    {kind: "int", lo: 65536, hi: 2097152},
-		"shell_allow":         {kind: "strings"},
+		"timeout_sec_default":     {kind: "int", lo: 1, hi: 3600},
+		"timeout_sec_max":         {kind: "int", lo: 1, hi: 3600},
+		"output_max_bytes":        {kind: "int", lo: 65536, hi: 2097152},
+		"shell_allow":             {kind: "strings"},
+		"danger_patterns":         {kind: "strings"},
+		"danger_confirm_required": {kind: "bool"},
 	},
 	"file": {
 		"max_size_mb": {kind: "int", lo: 1, hi: 20480},
 	},
 	"configpush": {
-		"backup_keep":       {kind: "int", lo: 1, hi: 10},
-		"first_batch_count": {kind: "int", lo: 1, hi: 20},
-		"rollout_batch_pct": {kind: "ints"},
+		"backup_keep":            {kind: "int", lo: 1, hi: 10},
+		"first_batch_count":      {kind: "int", lo: 1, hi: 20},
+		"rollout_batch_pct":      {kind: "ints"},
+		"operator_path_prefixes": {kind: "strings"},
 	},
 	"upgrade": {
 		"signature_required": {kind: "bool"},
@@ -244,7 +260,29 @@ func ValidatePolicy(cfg map[string]any) error {
 			}
 		}
 	}
+	if cmd, ok := cfg["command"].(map[string]any); ok {
+		if pats, ok := cmd["danger_patterns"].([]any); ok {
+			for _, raw := range pats {
+				if _, err := regexp.Compile(asString(raw)); err != nil {
+					return fmt.Errorf("command.danger_patterns 含非法正则: %v", err)
+				}
+			}
+		}
+	}
 	return nil
+}
+
+// IsDangerCommand 按生效策略的高危正则黑名单判定命令内容。
+func IsDangerCommand(content string, cfg map[string]any) (bool, error) {
+	pats, ok := toMap(cfg["command"])["danger_patterns"].([]any)
+	if !ok || len(pats) == 0 {
+		return danger.Match(content, nil)
+	}
+	list := make([]string, 0, len(pats))
+	for _, raw := range pats {
+		list = append(list, asString(raw))
+	}
+	return danger.Match(content, list)
 }
 
 func validatePolicyValues(prefix string, values map[string]any, rules map[string]policyRule) error {

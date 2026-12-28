@@ -75,7 +75,7 @@ ComboBox {
 
     delegate: ItemDelegate {
         width: ListView.view ? ListView.view.width : root.width
-        height: 30
+        height: 34
         hoverEnabled: true
         contentItem: Text {
             leftPadding: 8

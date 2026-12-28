@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# 本地/CI 通用检查脚本（Linux）。需准备 PostgreSQL 测试库并通过 HWM_TEST_DSN 指定。
+# 本地/CI 通用检查脚本（Linux）。Go 测试使用临时 SQLite 库，无需外部数据库服务。
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 go vet ./...

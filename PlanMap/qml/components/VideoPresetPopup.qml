@@ -131,15 +131,47 @@ Popup {
                     anchors.leftMargin: Theme.spaceSM
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.min(implicitWidth,
-                                    videoPresetList.width * 0.45)
+                                    videoPresetList.width * 0.38)
                     text: modelData.name
                     elide: Text.ElideRight
                     font.pixelSize: Theme.fontBody
                     color: modelData.name === videoPresetPopup.currentName
                            ? Theme.accent : Theme.textPrimary
                 }
-                Text {
+                // 协议标签（2026-12-28）：颜色之外的类型通道，扫视即可
+                // 分清 SRT/RTSP/UDP，不必读完整地址
+                Rectangle {
+                    id: videoPresetSchemeTag
                     anchors.left: videoPresetNameText.right
+                    anchors.leftMargin: Theme.spaceSM
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: presetSchemeText.text !== ""
+                    implicitWidth: presetSchemeText.implicitWidth + Theme.spaceSM
+                    implicitHeight: Math.round(16 * Theme.screenScale)
+                    radius: Theme.radiusChip
+                    color: Theme.surfaceRaised
+                    border.width: 1
+                    border.color: Theme.border
+                    Text {
+                        id: presetSchemeText
+                        anchors.centerIn: parent
+                        text: {
+                            var u = String((modelData && modelData.url)
+                                           || "").toLowerCase()
+                            if (u.indexOf("srt://") === 0) return "SRT"
+                            if (u.indexOf("rtsp://") === 0) return "RTSP"
+                            if (u.indexOf("udp://") === 0) return "UDP"
+                            return ""
+                        }
+                        font.pixelSize: Theme.fontCaption
+                        font.family: Theme.fontFamilyMono
+                        color: Theme.textSecondary
+                    }
+                }
+                Text {
+                    anchors.left: videoPresetSchemeTag.visible
+                                  ? videoPresetSchemeTag.right
+                                  : videoPresetNameText.right
                     anchors.leftMargin: Theme.spaceSM
                     anchors.right: parent.right
                     anchors.rightMargin: Theme.spaceSM

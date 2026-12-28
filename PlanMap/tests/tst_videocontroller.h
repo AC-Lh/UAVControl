@@ -26,4 +26,6 @@ private slots:
     void legacyMulticastMigration();
     // H.264 SEI 采集时间戳解析（Pi 每帧注入）
     void h264SeiStampExtraction();
+    // 无画面超时文案：亚秒阈值不得整数截断成"0 秒"
+    void noFrameTimeoutTextIsPrecise();
 };

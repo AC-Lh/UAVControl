@@ -208,6 +208,64 @@ void TestRtpDepacketizer::spropPreludePrepended()
     QCOMPARE(spy.at(1).at(0).toByteArray(), kStart + naluH264(5, "\x66"));
 }
 
+void TestRtpDepacketizer::setFmtpIsIdempotentAcrossReconnect()
+{
+    RtpDepacketizer d;
+    d.setCodec(RtpDepacketizer::H264);
+    const QString fmtp = QStringLiteral("packetization-mode=1;sprop-parameter-sets=U1BT,UFBT");
+    d.setFmtp(fmtp);
+    QSignalSpy spy(&d, &RtpDepacketizer::frameReady);
+
+    const QByteArray first = naluH264(5, "\x55");
+    d.feed(first, true, 100);
+    QCOMPARE(spy.count(), 1);
+    const QByteArray spsPps = kStart + QByteArray("SPS") + kStart + QByteArray("PPS");
+    QCOMPARE(spy.at(0).at(0).toByteArray(), spsPps + kStart + first);
+
+    // 同参数集重连（VideoController 复用同一 depacketizer）：prelude 只应有一份
+    d.reset();
+    d.setFmtp(fmtp);
+    const QByteArray second = naluH264(5, "\x66");
+    d.feed(second, true, 200);
+    QCOMPARE(spy.count(), 2);
+    QCOMPARE(spy.at(1).at(0).toByteArray(), spsPps + kStart + second);
+
+    // 新参数集重连：旧 SPS/PPS 不得残留
+    d.reset();
+    d.setFmtp(QStringLiteral("sprop-parameter-sets=U1BT,UVBT")); // SPS,QPS
+    const QByteArray third = naluH264(5, "\x77");
+    d.feed(third, true, 300);
+    QCOMPARE(spy.count(), 3);
+    QCOMPARE(spy.at(2).at(0).toByteArray(),
+             kStart + QByteArray("SPS") + kStart + QByteArray("QPS")
+                 + kStart + third);
+
+    // H265 三元组同样幂等
+    RtpDepacketizer h265;
+    h265.setCodec(RtpDepacketizer::H265);
+    const QString h265Fmtp = QStringLiteral(
+        "sprop-vps=VlBT;sprop-sps=U1BT;sprop-pps=UFBT");
+    h265.setFmtp(h265Fmtp);
+    h265.setFmtp(h265Fmtp);
+    QSignalSpy h265Spy(&h265, &RtpDepacketizer::frameReady);
+    const QByteArray h265Nalu = naluH265(19, "\xAA");
+    h265.feed(h265Nalu, true, 100);
+    QCOMPARE(h265Spy.count(), 1);
+    QCOMPARE(h265Spy.at(0).at(0).toByteArray(),
+             kStart + QByteArray("VPS") + kStart + QByteArray("SPS")
+                 + kStart + QByteArray("PPS") + kStart + h265Nalu);
+
+    // AAC config 也必须随 setFmtp 重建，不与旧流串味
+    RtpDepacketizer aac;
+    aac.setCodec(RtpDepacketizer::AAC);
+    aac.setFmtp(QStringLiteral("config=1190"));
+    QCOMPARE(aac.aacConfigHex(), QStringLiteral("1190"));
+    aac.setFmtp(QStringLiteral("config=12a0"));
+    QCOMPARE(aac.aacConfigHex(), QStringLiteral("12a0"));
+    aac.setFmtp(QStringLiteral("profile-level-id=1"));
+    QVERIFY(aac.aacConfigHex().isEmpty());
+}
+
 void TestRtpDepacketizer::orphanFragmentRecovered()
 {
     RtpDepacketizer d;
