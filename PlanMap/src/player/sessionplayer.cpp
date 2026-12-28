@@ -44,6 +44,17 @@ qint64 readJsonWallStart(const QString &path)
     return static_cast<qint64>(o.value(QStringLiteral("wallStartUs")).toDouble());
 }
 
+// 读取 sidecar 里的 wallEndUs（该分段封口时的墙钟；旧记录无 → 0）
+qint64 readJsonWallEnd(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        return 0;
+    }
+    const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+    return static_cast<qint64>(o.value(QStringLiteral("wallEndUs")).toDouble());
+}
+
 // 旧格式单文件 tlog 的首 8 字节就是墙钟锚点（小端 uint64 微秒）
 qint64 readTlogWallStart(const QString &path)
 {
@@ -191,6 +202,33 @@ QStringList findSessionVideos(const QString &sessionDir)
         result << it.value();
     }
     return result;
+}
+
+// 探测一段视频的时间长度（微秒）：只读容器时长，不解码。
+// 用途 = 总时长收口（2026-12-21 用户要求"录了多久就显示多久"）：
+// 停录后图传若仍连着，数据会一直记到断链，tlog 跨度远大于实际录制时长；
+// 视频分段才是"实际录了多久"的事实源，所以用视频覆盖范围给总时长封口。
+// 旧版裸 Annex-B 无容器时长，返回 0 时由调用方跳过该段（不影响其它段）。
+qint64 probeMediaDurationUs(const QString &path)
+{
+#ifdef HAVE_FFMPEG
+    AVFormatContext *fmt = nullptr;
+    const AVInputFormat *tsFmt = av_find_input_format("mpegts");
+    if (avformat_open_input(&fmt, path.toUtf8().constData(),
+                            tsFmt, nullptr) < 0 || !fmt) {
+        if (fmt) {
+            avformat_close_input(&fmt);
+        }
+        return 0;
+    }
+    const qint64 us = avformat_find_stream_info(fmt, nullptr) < 0
+            ? 0 : static_cast<qint64>(fmt->duration);
+    avformat_close_input(&fmt);
+    return us > 0 ? us : 0;
+#else
+    Q_UNUSED(path)
+    return 0;
+#endif
 }
 
 // 会话视频的帧供给器（与 VideoImageProvider/PlaybackImageProvider 同模式）
@@ -691,6 +729,45 @@ bool SessionPlayer::openSession(const QString &name)
     const QString sessionDir = sessionsRoot() + QLatin1Char('/') + name;
     m_videoPaths = findSessionVideos(sessionDir);
     m_videoFilesPresent = !m_videoPaths.isEmpty();
+
+    // 总时长收口（2026-12-21）：有视频时以"视频覆盖到的结束位置"为准。
+    // 每段起点 = 该段 .meta 墙钟 - 数据首包墙钟（与播放同一基准）；
+    // 无 .meta 的续段接在上一段结束处，避免各段都被当成 0 起点。
+    // 段长优先取容器时长（TS，能精确反映可解码内容）；旧版裸 Annex-B
+    // 没有容器时长，退回 sidecar 的录制窗口（起始→封口）兜底。
+    // 视频比数据长（少见）时仍以数据跨度为准，故取 min。
+    if (m_videoFilesPresent) {
+        qint64 videoEndUs = 0;
+        qint64 runningEndUs = 0;
+        for (int i = 0; i < m_videoPaths.size(); ++i) {
+            const QString path = m_videoPaths.at(i);
+            qint64 offsetUs = segmentBaseOffsetUs(i);
+            if (i > 0 && offsetUs <= 0) {
+                offsetUs = runningEndUs;
+            }
+            qint64 segUs = 0;
+            if (fileLooksLikeMpegTs(path)) {
+                segUs = probeMediaDurationUs(path);
+            }
+            if (segUs <= 0) {
+                const QString meta = path + QStringLiteral(".meta");
+                const qint64 metaStart = readJsonWallStart(meta);
+                const qint64 metaEnd = readJsonWallEnd(meta);
+                if (metaStart > 0 && metaEnd > metaStart) {
+                    segUs = metaEnd - metaStart;
+                }
+            }
+            if (segUs <= 0) {
+                continue;   // 片段无法解析（截断/无侧车）：跳过，不影响其它段
+            }
+            runningEndUs = offsetUs + segUs;
+            videoEndUs = qMax(videoEndUs, runningEndUs);
+        }
+        if (videoEndUs > 0 && videoEndUs < m_durationUs) {
+            m_durationUs = videoEndUs;
+        }
+    }
+
     m_hasVideo = false;
     m_dataStale = false;
     m_lastVehicleMsgUs = 0;
