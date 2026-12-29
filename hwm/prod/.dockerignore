@@ -5,8 +5,6 @@ certs/
 *.crt
 .env
 .env.*
-pg/
-pgdata/
 bin/
 dist/
 logs/

@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/shirou/gopsutil/v4/disk"
 
+	"hwm/console-web"
 	"hwm/internal/store"
 )
 
@@ -38,6 +40,8 @@ type Config struct {
 	MgmtToken string
 	// AuthMode: "optional"（默认，兼容本机免登录）或 "required"（强制用户会话与权限点校验）。
 	AuthMode string
+	// ArtifactDir 是管理端上传制品（挂载程序 exe）的本地存储目录；为空时取数据库同级的 artifacts 目录。
+	ArtifactDir string
 }
 
 type Server struct {
@@ -59,6 +63,16 @@ func New(cfg Config, st *store.Store, logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if strings.TrimSpace(cfg.ArtifactDir) == "" {
+		dir := "."
+		if cfg.DSN != "" {
+			if d := filepath.Dir(cfg.DSN); d != "" {
+				dir = d
+			}
+		}
+		cfg.ArtifactDir = filepath.Join(dir, "artifacts")
+	}
+	_ = os.MkdirAll(cfg.ArtifactDir, 0o750)
 	trustedIPs := map[string]bool{}
 	var trustedNets []*net.IPNet
 	for _, raw := range cfg.TrustedProxies {
@@ -359,6 +373,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, mode serveMode) {
 		}
 		return
 	}
+	// 管理口内嵌 Web 管理端（console-web）：静态页面免令牌直接提供，页面内的 /api/v1 调用仍按原有鉴权与权限点校验。
+	if mode != modeAgent && !strings.HasPrefix(path, "/api/") && path != "/metrics" &&
+		(r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		consoleweb.Handler().ServeHTTP(sw, r)
+		return
+	}
 	if s.cfg.MgmtToken != "" && path != "/api/v1/auth/login" {
 		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if got == r.Header.Get("Authorization") || subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.MgmtToken)) != 1 {
@@ -549,6 +569,27 @@ func (s *Server) handleAgent(w http.ResponseWriter, r *http.Request, path string
 		writeJSON(w, 200, resp)
 		return nil
 	default:
+		if strings.HasPrefix(path, "/api/v1/agent/artifacts/") && r.Method == http.MethodGet {
+			sha := strings.TrimPrefix(path, "/api/v1/agent/artifacts/")
+			if !isHexSHA256(sha) {
+				return store.Err(400, "BAD_ARTIFACT", "非法制品摘要")
+			}
+			f, err := os.Open(filepath.Join(s.cfg.ArtifactDir, sha+".exe"))
+			if err != nil {
+				if os.IsNotExist(err) {
+					return store.Err(404, "ARTIFACT_NOT_FOUND", "制品不存在")
+				}
+				return err
+			}
+			defer f.Close()
+			if st, err := f.Stat(); err == nil {
+				w.Header().Set("Content-Length", strconv.FormatInt(st.Size(), 10))
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.WriteHeader(200)
+			_, err = io.Copy(w, f)
+			return err
+		}
 		return store.Err(404, "NOT_FOUND", "未知 Agent 接口")
 	}
 }
@@ -611,6 +652,75 @@ func (s *Server) routeManagement(w http.ResponseWriter, r *http.Request, path st
 				return err
 			}
 			writeJSON(w, 200, resp)
+			return nil
+		case len(parts) == 6 && parts[4] == "programs" && parts[5] == "upload" && method == "POST":
+			resp, err := s.handleProgramUpload(w, r, nodeID, username)
+			if err != nil {
+				return err
+			}
+			writeJSON(w, 202, resp)
+			return nil
+		case len(parts) == 5 && parts[4] == "programs" && method == "GET":
+			resp, err := s.store.NodeProgramsConfig(nodeID)
+			if err != nil {
+				return err
+			}
+			writeJSON(w, 200, map[string]any{
+				"node_id": nodeID, "auto_reconcile": resp.AutoReconcile,
+				"interval_sec": resp.IntervalSec, "manage": resp.Manage,
+			})
+			return nil
+		case len(parts) == 5 && parts[4] == "programs" && method == "PUT":
+			body, err := s.decodeBody(r)
+			if err != nil {
+				return err
+			}
+			resp, err := s.store.ProgramsPut(nodeID, body, username)
+			if err != nil {
+				return err
+			}
+			writeJSON(w, 200, resp)
+			return nil
+		case len(parts) == 6 && parts[4] == "programs" && parts[5] == "reconcile" && method == "POST":
+			resp, err := s.store.ProgramReconcile(nodeID, username)
+			if err != nil {
+				return err
+			}
+			writeJSON(w, 202, resp)
+			return nil
+		case len(parts) == 7 && parts[4] == "programs" && parts[6] == "action" && method == "POST":
+			body, err := s.decodeBody(r)
+			if err != nil {
+				return err
+			}
+			progName, _ := urlPathUnescape(parts[5])
+			resp, err := s.store.ProgramAction(nodeID, progName, strVal(body["action"]), username)
+			if err != nil {
+				return err
+			}
+			writeJSON(w, 202, resp)
+			return nil
+		case len(parts) == 5 && parts[4] == "power-config" && method == "PUT":
+			body, err := s.decodeBody(r)
+			if err != nil {
+				return err
+			}
+			wolEnabled, _ := body["wol_enabled"].(bool)
+			if err := s.store.NodePowerConfig(nodeID, strVal(body["mac"]), wolEnabled, username); err != nil {
+				return err
+			}
+			writeJSON(w, 200, map[string]any{"ok": true})
+			return nil
+		case len(parts) == 5 && parts[4] == "power" && method == "POST":
+			body, err := s.decodeBody(r)
+			if err != nil {
+				return err
+			}
+			resp, err := s.store.PowerAction(nodeID, strVal(body["action"]), username)
+			if err != nil {
+				return err
+			}
+			writeJSON(w, 202, resp)
 			return nil
 		case len(parts) == 4 && method == "PUT":
 			body, err := s.decodeBody(r)
@@ -893,6 +1003,17 @@ func (s *Server) routeManagement(w http.ResponseWriter, r *http.Request, path st
 		w.Header().Set("Content-Disposition", `attachment; filename="hwm-audit.`+format+`"`)
 		w.WriteHeader(200)
 		_, _ = w.Write([]byte(text))
+		return nil
+	case path == "/api/v1/power-events" && method == "GET":
+		limit, err := queryInt(r, "limit", 50)
+		if err != nil {
+			return err
+		}
+		resp, err := s.store.PowerEvents(limit)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, 200, resp)
 		return nil
 	case path == "/api/v1/alerts" && method == "GET":
 		resp, err := s.store.AlertsList()

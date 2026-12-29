@@ -114,6 +114,8 @@ VideoController::VideoController(QObject *parent)
         // 封装成合法 MPEG-TS（原先误调 onTsPacket 直写，产出其实是裸流，
         // SessionPlayer 按 mpegts 解析必然无视频轨）。时间戳用本机单调钟
         // 换算到 90kHz 刻度（相对首关键帧归零由录制器负责）。
+        // MJPEG 经 mpegts 封装后在 FFmpeg 解复用为 bin_data（非视频轨），
+        // 回放必然无画面——录制侧明确拒绝并给出提示（2026-12-28）。
         if (m_recorder->recording()) {
             const bool h264 = m_srtCodecName.compare(
                 QLatin1String("h264"), Qt::CaseInsensitive) == 0;
@@ -121,22 +123,19 @@ VideoController::VideoController(QObject *parent)
                 QLatin1String("hevc"), Qt::CaseInsensitive) == 0
                 || m_srtCodecName.compare(
                     QLatin1String("h265"), Qt::CaseInsensitive) == 0;
-            const bool mjpeg = m_srtCodecName.compare(
-                QLatin1String("mjpeg"), Qt::CaseInsensitive) == 0;
-            if (h264 || hevc || mjpeg) {
+            if (h264 || hevc) {
                 const qint64 ticks90k = m_recordClock.nsecsElapsed() * 9 / 100000;
                 const VideoRecorder::StreamCodec recCodec =
-                    h264 ? VideoRecorder::CodecH264
-                    : hevc ? VideoRecorder::CodecH265
-                           : VideoRecorder::CodecMJPEG;
+                    h264 ? VideoRecorder::CodecH264 : VideoRecorder::CodecH265;
                 m_recorder->onFrame(recCodec, frame, ticks90k);
             } else {
-                // 未知编码无法封装成合法 MPEG-TS：拒绝录像并明确告知，
-                // 不能再把裸帧直接写进 .ts（回放必然无视频轨）
-                m_recorder->fail(QStringLiteral("录像不支持当前视频编码：%1")
-                                     .arg(m_srtCodecName.isEmpty()
-                                              ? QStringLiteral("未知")
-                                              : m_srtCodecName));
+                // 未知编码/不支持编码无法产出合法可回放的视频轨：拒绝录像
+                // 并明确告知，不能再把裸帧写进 .ts
+                m_recorder->fail(
+                    QStringLiteral("录像不支持当前视频编码：%1（仅支持 H.264 / H.265）")
+                        .arg(m_srtCodecName.isEmpty()
+                                 ? QStringLiteral("未知")
+                                 : m_srtCodecName));
             }
         }
         if (m_videoDecoder->isOpen())

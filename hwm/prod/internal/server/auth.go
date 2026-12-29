@@ -24,12 +24,12 @@ func (p *Principal) Can(perm string) bool {
 }
 
 var rolePermissions = map[string][]string{
-	"viewer":   {"node.read", "config.read", "policy.read", "audit.read", "system.read"},
-	"operator": {"node.read", "config.read", "policy.read", "audit.read", "system.read",
-		"node.write", "cmd.exec", "config.write", "alert.ack"},
-	"admin": {"node.read", "config.read", "policy.read", "audit.read", "system.read",
-		"node.write", "cmd.exec", "cmd.exec_danger", "config.write", "alert.ack",
-		"policy.write", "audit.export", "enroll.write", "system.admin"},
+	"viewer":   {"node.read", "config.read", "policy.read", "audit.read", "system.read", "program.read"},
+	"operator": {"node.read", "config.read", "policy.read", "audit.read", "system.read", "program.read",
+		"node.write", "cmd.exec", "config.write", "alert.ack", "program.write"},
+	"admin": {"node.read", "config.read", "policy.read", "audit.read", "system.read", "program.read",
+		"node.write", "cmd.exec", "cmd.exec_danger", "config.write", "alert.ack", "program.write",
+		"policy.write", "audit.export", "enroll.write", "system.admin", "power.control"},
 }
 
 func principalForUser(u *store.User) *Principal {
@@ -98,6 +98,22 @@ func requiredPermission(method, path string) string {
 	}
 	if strings.HasPrefix(path, "/api/v1/users") {
 		return "system.admin"
+	}
+	// Windows 主机电源与挂载程序权限点
+	if strings.Contains(path, "/programs") {
+		if method == http.MethodGet || method == http.MethodHead {
+			return "program.read"
+		}
+		return "program.write"
+	}
+	if strings.HasPrefix(path, "/api/v1/power-events") {
+		if method == http.MethodGet || method == http.MethodHead {
+			return "node.read"
+		}
+		return "power.control"
+	}
+	if strings.Contains(path, "/power-config") || strings.HasSuffix(path, "/power") {
+		return "power.control"
 	}
 	if method == http.MethodGet || method == http.MethodHead {
 		switch {

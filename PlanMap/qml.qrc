@@ -52,6 +52,7 @@
         <file>qml/components/ThemeComboBox.qml</file>
         <file>qml/components/ThemeCheckBox.qml</file>
         <file>qml/components/ThemeSegmented.qml</file>
+        <file>qml/components/ThemeSlider.qml</file>
         <file>qml/components/VehicleIcon.qml</file>
         <file>qml/components/PopupEnterTransition.qml</file>
         <file>qml/components/PopupExitTransition.qml</file>

@@ -267,6 +267,7 @@ func main() {
 		TrustedProxies: splitList(os.Getenv("HWM_TRUSTED_PROXIES")),
 		MgmtToken:      mgmtToken,
 		AuthMode:       authMode,
+		ArtifactDir:    os.Getenv("HWM_ARTIFACT_DIR"),
 	}
 	srv := server.New(cfg, st, logger)
 	ctx, cancel := context.WithCancel(context.Background())

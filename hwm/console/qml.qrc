@@ -1,8 +1,0 @@
-<RCC>
-    <qresource prefix="/">
-        <file>qml/main.qml</file>
-        <file>qml/HwmButton.qml</file>
-        <file>qml/HwmField.qml</file>
-        <file>qml/HwmCombo.qml</file>
-    </qresource>
-</RCC>

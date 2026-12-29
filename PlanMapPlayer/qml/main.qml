@@ -14,15 +14,41 @@ ApplicationWindow {
     minimumWidth: 900
     minimumHeight: 600
     title: "PlanMap 飞行复盘 — " + (sessionPlayer.sessionName || "未打开")
-    color: "#11161d"
+    color: root.bgDeep
 
-    property color panel: "#1a222c"
-    property color panelAlt: "#212b37"
-    property color accent: "#3d8bfd"
-    property color textMain: "#e8eef6"
-    property color textDim: "#8b9bb0"
-    property color okColor: "#37c26b"
-    property color warnColor: "#e8a33d"
+    // 深色板与地面站 Theme 深色主题同值（P3 审计：此前自带一套离散色板/
+    // 大圆角/字体字面量，与主程序视觉漂移）。独立播放器不加载 Theme 单例，
+    // 故在根对象集中一份对齐的深色令牌；圆角收敛 6/4，等宽字体同源平台分支。
+    readonly property color bgDeep: "#0b0d10"
+    readonly property color panel: "#121519"
+    readonly property color panelAlt: "#1b2028"
+    readonly property color selectionBg: "#1c2530"
+    readonly property color hoverBg: "#262e38"
+    readonly property color border: "#2a2e35"
+    readonly property color borderStrong: "#414852"
+    readonly property color accent: "#3A9BDC"
+    readonly property color accentDeep: "#10273a"
+    readonly property color accentDeepPressed: "#1C3A55"
+    readonly property color accentForeground: "#0b0d10"
+    readonly property color textMain: "#e6e8eb"
+    readonly property color textDim: "#8b919a"
+    readonly property color okColor: "#00e04b"
+    readonly property color warnColor: "#e18700"
+    // 注意：ApplicationWindow 有 FINAL 属性 overlay（弹层宿主），
+    // 根对象不能再声明同名属性（Qt 5.12 报 "Cannot assign to FINAL property"）
+    readonly property color overlayBg: "#CC0b0d10"
+    readonly property color overlayForeground: "#F1F5F9"
+    readonly property int radiusCard: 6
+    readonly property int radiusControl: 4
+    readonly property int fontCaption: 12
+    readonly property int fontLabel: 13
+    readonly property int fontBody: 14
+    readonly property int fontEmphasis: 15
+    readonly property int fontHeading: 17
+    readonly property string monoFamily:
+        Qt.platform.os === "windows" ? "Consolas"
+      : Qt.platform.os === "osx"    ? "Menlo"
+      : "DejaVu Sans Mono"
 
     function fmtMs(ms) {
         var s = Math.max(0, Math.floor(ms / 1000))
@@ -52,7 +78,7 @@ ApplicationWindow {
         Rectangle {
             Layout.preferredWidth: 300
             Layout.fillHeight: true
-            radius: 10
+            radius: root.radiusCard
             color: root.panel
 
             ColumnLayout {
@@ -65,13 +91,13 @@ ApplicationWindow {
                     Text {
                         text: "飞行记录"
                         color: root.textMain
-                        font.pixelSize: 17
+                        font.pixelSize: root.fontHeading
                         font.bold: true
                         Layout.fillWidth: true
                     }
                     Button {
                         text: "刷新"
-                        font.pixelSize: 12
+                        font.pixelSize: root.fontCaption
                         onClicked: refreshSessions()
                     }
                 }
@@ -80,7 +106,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     text: sessionsRoot
                     color: root.textDim
-                    font.pixelSize: 10
+                    font.pixelSize: root.fontCaption
                     elide: Text.ElideMiddle
                 }
 
@@ -95,11 +121,12 @@ ApplicationWindow {
                     delegate: Rectangle {
                         width: sessionList.width
                         height: 68
-                        radius: 8
-                        color: sessionList.currentIndex === index ? "#2b3a4d"
-                             : (hoverArea.containsMouse ? "#243040" : root.panelAlt)
+                        radius: root.radiusCard
+                        color: sessionList.currentIndex === index ? root.selectionBg
+                             : (hoverArea.containsMouse ? root.hoverBg : root.panelAlt)
                         border.width: sessionList.currentIndex === index ? 1 : 0
                         border.color: root.accent
+                        opacity: model.recording === true ? 0.65 : 1.0
 
                         Column {
                             anchors.fill: parent
@@ -108,20 +135,24 @@ ApplicationWindow {
                             Text {
                                 text: model.name
                                 color: root.textMain
-                                font.pixelSize: 13
+                                font.pixelSize: root.fontLabel
                                 font.bold: true
                             }
                             Row {
                                 spacing: 10
                                 Text {
-                                    text: model.hasVideo ? "● 数据+视频" : "○ 仅数据"
-                                    color: model.hasVideo ? root.okColor : root.textDim
-                                    font.pixelSize: 11
+                                    text: model.recording === true
+                                          ? "● 录制中"
+                                          : (model.hasVideo ? "● 数据+视频" : "○ 仅数据")
+                                    color: model.recording === true
+                                           ? root.warnColor
+                                           : (model.hasVideo ? root.okColor : root.textDim)
+                                    font.pixelSize: root.fontCaption
                                 }
                                 Text {
                                     text: model.sizeText
                                     color: root.textDim
-                                    font.pixelSize: 11
+                                    font.pixelSize: root.fontCaption
                                 }
                             }
                         }
@@ -131,6 +162,9 @@ ApplicationWindow {
                             anchors.fill: parent
                             hoverEnabled: true
                             onClicked: {
+                                // 录制中会话由 SessionPlayer 拒绝（跨进程判定），
+                                // 这里直接不触发，避免关闭当前正在看的回放
+                                if (model.recording === true) return
                                 sessionList.currentIndex = index
                                 // 直接用角色名取会话名（与左侧列表同源），
                                 // 避免 model.name 在某些绑定时机取空导致打不开。
@@ -148,7 +182,7 @@ ApplicationWindow {
                     visible: sessionsModel.count === 0
                     text: "暂无飞行记录\n先在地面站飞行一遍，\n数据与视频会自动记录"
                     color: root.textDim
-                    font.pixelSize: 12
+                    font.pixelSize: root.fontCaption
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
                 }
@@ -165,10 +199,10 @@ ApplicationWindow {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                radius: 10
-                color: "#0a0e13"
+                radius: root.radiusCard
+                color: root.bgDeep
                 border.width: 1
-                border.color: "#2a3542"
+                border.color: root.border
 
                 Image {
                     id: videoImage
@@ -188,7 +222,24 @@ ApplicationWindow {
                     text: sessionPlayer.open ? "本次飞行没有视频，仅回放数据"
                                              : "从左侧选择一次飞行"
                     color: root.textDim
-                    font.pixelSize: 15
+                    font.pixelSize: root.fontEmphasis
+                }
+
+                // 视频起点晚于数据首包：起点前没有对应画面，明确提示而非黑屏
+                Text {
+                    anchors.centerIn: parent
+                    width: parent.width - 32
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    visible: sessionPlayer.open && sessionPlayer.hasVideo
+                             && sessionPlayer.videoStartMs > 0
+                             && sessionPlayer.positionMs < sessionPlayer.videoStartMs
+                    text: sessionPlayer.videoStartMs < 1000
+                          ? "视频尚未开始"
+                          : "视频从 " + fmtMs(sessionPlayer.videoStartMs)
+                            + " 开始，当前时刻无视频画面"
+                    color: root.textDim
+                    font.pixelSize: root.fontBody
                 }
 
                 Text {
@@ -197,7 +248,7 @@ ApplicationWindow {
                              && sessionPlayer.videoEnded
                     text: "视频已结束（数据继续回放）"
                     color: root.textDim
-                    font.pixelSize: 14
+                    font.pixelSize: root.fontBody
                 }
 
                 // 状态条叠加在画面底部：打开失败/播放结束等提示都在这里，
@@ -207,7 +258,7 @@ ApplicationWindow {
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     height: statusLabel.implicitHeight + 14
-                    color: "#cc000000"
+                    color: root.overlayBg
                     visible: sessionPlayer.statusText !== ""
 
                     Text {
@@ -215,8 +266,8 @@ ApplicationWindow {
                         anchors.fill: parent
                         anchors.margins: 7
                         text: sessionPlayer.statusText
-                        color: root.textMain
-                        font.pixelSize: 12
+                        color: root.overlayForeground
+                        font.pixelSize: root.fontCaption
                         elide: Text.ElideRight
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -227,7 +278,7 @@ ApplicationWindow {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 120
-                radius: 10
+                radius: root.radiusCard
                 color: root.panel
 
                 GridLayout {
@@ -252,11 +303,11 @@ ApplicationWindow {
                                 text: ["飞行模式", "解锁", "滚转", "俯仰", "偏航", "航向",
                                        "高度", "地速", "纬度", "经度", "系统号", "帧率"][index]
                                 color: root.textDim
-                                font.pixelSize: 11
+                                font.pixelSize: root.fontCaption
                             }
                             Text {
                                 color: root.textMain
-                                font.pixelSize: 15
+                                font.pixelSize: root.fontEmphasis
                                 font.bold: true
                                 text: {
                                     if (index === 11)
@@ -298,7 +349,7 @@ ApplicationWindow {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 76
-                radius: 10
+                radius: root.radiusCard
                 color: root.panel
 
                 RowLayout {
@@ -310,15 +361,15 @@ ApplicationWindow {
                         text: sessionPlayer.playing ? "暂停" : "播放"
                         enabled: sessionPlayer.open
                         Layout.preferredWidth: 88
-                        font.pixelSize: 14
+                        font.pixelSize: root.fontBody
                         onClicked: sessionPlayer.togglePlayPause()
                     }
 
                     Text {
                         text: fmtMs(sessionPlayer.positionMs)
                         color: root.textMain
-                        font.pixelSize: 13
-                        font.family: "Consolas"
+                        font.pixelSize: root.fontLabel
+                        font.family: root.monoFamily
                     }
 
                     Slider {
@@ -335,8 +386,8 @@ ApplicationWindow {
                     Text {
                         text: fmtMs(sessionPlayer.durationMs)
                         color: root.textDim
-                        font.pixelSize: 13
-                        font.family: "Consolas"
+                        font.pixelSize: root.fontLabel
+                        font.family: root.monoFamily
                     }
 
                     // 帧率（老师要求的一秒 25 帧）

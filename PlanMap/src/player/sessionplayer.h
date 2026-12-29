@@ -10,6 +10,7 @@
 #include <QStringList>
 #include <QTimer>
 #include <QVariantList>
+#include <QVector>
 
 class AvDecoder;
 class VehicleState;
@@ -54,6 +55,10 @@ class SessionPlayer : public QObject
     Q_PROPERTY(bool dataStale READ dataStale NOTIFY dataStaleChanged)
     // 视频已播到末尾（数据仍在继续）：UI 给出明确提示而非静默冻结末帧
     Q_PROPERTY(bool videoEnded READ videoEnded NOTIFY stateChanged)
+    // 视频起点在数据时间轴上的位置（毫秒，0 = 与数据同起点）：
+    // 播放头在它之前时没有任何对应视频帧，QML 据此显示"视频尚未开始"
+    // 提示而不是一整块黑屏（2026-12-28）。
+    Q_PROPERTY(int videoStartMs READ videoStartMs NOTIFY stateChanged)
     Q_PROPERTY(double speed READ speed WRITE setSpeed NOTIFY speedChanged)
     Q_PROPERTY(double fps READ fps WRITE setFps NOTIFY fpsChanged)
     // 当前飞行器状态（数据集）：QML 直接绑定 currentVehicle.roll 等
@@ -74,6 +79,7 @@ public:
     bool hasVideo() const { return m_hasVideo; }
     bool dataStale() const { return m_dataStale; }
     bool videoEnded() const { return m_videoEnded; }
+    int videoStartMs() const { return int(m_videoStartUs / 1000); }
     double speed() const { return m_speed; }
     double fps() const { return m_fps; }
     QObject *currentVehicle() const;
@@ -111,8 +117,11 @@ private:
     void setPlaying(bool on);
     void tick();
     // 打开第 index 个视频分段；resetRawOrigin 用于回到起点重建时重置
-    // 裸流 SEI 时间原点。失败返回 false。
-    bool openVideoSegment(int index, bool resetRawOrigin);
+    // 裸流 SEI 时间原点。seekTargetUs >= 0 且落在分段内部时（TS）用
+    // 关键帧定位到目标前最近关键帧再解码，避免从分段开头逐帧全量解码。
+    // 失败返回 false。
+    bool openVideoSegment(int index, bool resetRawOrigin,
+                          qint64 seekTargetUs = -1);
     bool openNextVideoSegment();
     // 彻底关闭视频：清格式/解码器、清空当前帧并通知 QML 重取
     void closeVideo();
@@ -122,12 +131,12 @@ private:
     void requestVideoPump(qint64 targetUs);
     // 单次最多处理固定包数，返回 true=已到目标或 EOF，false=预算用尽未追上
     bool pumpVideoTo(qint64 targetUs);
-    // 回到起点重建视频（向后 seek / 重播）
+    // 定位视频到目标时刻（seek / 重播）：选目标所在分段并经关键帧定位
     void restartVideoAt(qint64 targetUs);
     // 某分段的全局时间基准偏移（微秒）：分段墙钟起点 - 数据首包墙钟
     qint64 segmentBaseOffsetUs(int index) const;
     void updateDataStale(qint64 posUs);
-    void applyPosition(qint64 posUs, bool forceRebuild);
+    void applyPosition(qint64 posUs);
 
     ReplayEngine m_replay;
     VehicleState *m_vehicle = nullptr;   // 首个有效飞控报文按 sysid 建立
@@ -139,6 +148,10 @@ private:
     qint64 m_lastTickNs = 0;
 
     QStringList m_videoPaths;            // 会话视频分段（video.ts, video_2.ts…）
+    // openSession 预算出的各分段起止（数据时间轴微秒）：选段 + 视频起点提示
+    QVector<qint64> m_videoSegStartUs;
+    QVector<qint64> m_videoSegEndUs;
+    qint64 m_videoStartUs = 0;
     int m_videoIndex = -1;
     bool m_videoFilesPresent = false;    // 磁盘上有视频文件（区别于解析成功）
     bool m_rawVideo = false;             // 旧版裸 Annex-B H.264（无容器 PTS）

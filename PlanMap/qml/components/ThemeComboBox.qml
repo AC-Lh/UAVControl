@@ -76,7 +76,8 @@ ComboBox {
         font.pixelSize: Theme.fontLabel
     }
 
-    delegate: ItemDelegate {
+    delegate: comboDelegateComp
+    property Component comboDelegateComp: ItemDelegate {
         id: comboItem
         // Qt 5.12 的 ItemDelegate 没有 model→text 自动同步（5.15 才加入该
         // 特性，实证见 2026-10-16 排查：comboItem.text 恒为空 → 下拉选项
@@ -91,6 +92,14 @@ ComboBox {
         height: Math.round(30 * Theme.screenScale)
         hoverEnabled: true
         highlighted: control.highlightedIndex === index
+        // 弹层 ListView 直绑 control.model（绕过 delegateModel 在真机打开时
+        // 塌缩为 1 项的缺陷）后，需显式同步 currentIndex 并发出 activated 收起
+        // 弹层（与 Qt 原生选择顺序一致；调用方 onActivated 读 currentIndex）。
+        onClicked: {
+            control.currentIndex = index
+            control.activated(index)
+            control.popup.close()
+        }
         contentItem: Item {
             implicitWidth: comboItemText.implicitWidth
                            + (schemeTag.visible
@@ -162,9 +171,25 @@ ComboBox {
     }
 
     popup: Popup {
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         y: control.height + 2
         width: Math.max(control.width, Math.round(240 * Theme.screenScale))
         padding: 4
+        // 弹层高度纯按 control.count 计算，严禁引用 contentItem 的
+        // implicitHeight/contentHeight（2026-12-28 三次修正）：
+        // 只要 height 依赖 contentHeight，打开瞬间宽度未就位只实例化 1 行时，
+        // contentHeight=1 行 → Popup.height=1 行 → 列表高=1 行，永久自锁单行。
+        // 同时 ListView 不绑 anchors.fill/显式宽高，交由 QQuickControl 按
+        // popup.availableHeight 设置（与 Qt 原生 ComboBox 一致）；若给列表绑
+        // 死宽高，向上翻转时 positionViewAtIndex 会算出越界 contentY。
+        readonly property int rowH: Math.round(30 * Theme.screenScale)
+        readonly property int maxListH: Math.max(1, Math.min(
+            control.count + (control.showAddFooter ? 1 : 0), 6)) * (rowH + Theme.spaceTight)
+            - Theme.spaceTight
+        height: maxListH + topPadding + bottomPadding
+        onOpened: Qt.callLater(function() {
+            contentItem.syncToHighlighted()
+        })
 
         background: Rectangle {
             color: Theme.surface
@@ -174,12 +199,27 @@ ComboBox {
         }
 
         contentItem: ListView {
+            id: popupList
             clip: true
-            implicitHeight: Math.min(contentHeight,
-                                     6 * Math.round(30 * Theme.screenScale))
-            model: control.delegateModel
-            currentIndex: control.highlightedIndex
+            implicitHeight: contentHeight
+            // 直接绑 control.model（9 项白名单），不经 control.delegateModel：
+            // 真机实测 delegateModel 在弹层打开时只生成 1 个条目导致 contentHeight
+            // 塌缩为单行，直接绑 model 后列表项数与模型严格一致。
+            model: control.model
+            delegate: control.comboDelegateComp
+            highlightMoveDuration: 0
             spacing: Theme.spaceTight
+
+            // 打开后（onOpened 延迟一帧，几何已稳定）定位到当前高亮项；
+            // 不绑 currentIndex，避免打开期隐式定位把 contentY 推入越界。
+            function syncToHighlighted() {
+                var idx = control.highlightedIndex
+                if (idx < 0 || idx >= control.count) idx = control.currentIndex
+                if (idx < 0 || idx >= control.count) idx = 0
+                currentIndex = idx
+                forceLayout()
+                positionViewAtIndex(idx, ListView.Contain)
+            }
             boundsBehavior: Flickable.StopAtBounds
             ScrollIndicator.vertical: ScrollIndicator { }
             // 底部 + 新增（可选）：点击发出 addRequested，由调用方实现

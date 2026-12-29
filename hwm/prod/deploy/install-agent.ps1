@@ -13,8 +13,9 @@ param(
     [switch]$Background,
     [switch]$AllowInsecureHttp
 )
-# 安装 HWM 节点 Agent（Windows）。-Server 指向服务端【Agent 口】（默认 18443；Nginx TLS 终止时为 https://域名），不是管理口 18444。
-# 默认：安装为当前用户的系统托盘程序（开机自启、普通权限；服务控制需右键托盘图标“以管理员身份重启”手动 UAC 授权）。
+# 安装 HWM Windows 节点 Agent。-Server 指向服务端【Agent 口】（默认 18443；Nginx TLS 终止时为 https://域名），不是管理口 18444。
+# 默认：安装为当前用户的系统托盘程序（开机自启、普通权限；挂载程序启停与电源控制需右键托盘图标“以管理员身份重启”手动 UAC 授权）。
+# -AllowedRoots 指定挂载 .exe 程序与配置文件允许的根目录，多个目录用分号 ";" 分隔（如 "C:\HWM\apps;C:\UAV\bin"）。
 # 可选：-Background 安装为 SYSTEM 后台计划任务（无托盘，需要管理员）。
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot

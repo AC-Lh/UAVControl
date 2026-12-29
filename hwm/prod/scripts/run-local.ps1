@@ -8,9 +8,11 @@ param(
     [string]$CaCert = "",
     [switch]$Smoke,
     [switch]$NoConsole,
+    [switch]$Web,
     [int]$ShotMs = 3000
 )
-# 本地联调启动器：Go 服务端 + Go 真实 Agent + Qt 6.8 管理端。
+# 本地联调启动器：Go 服务端（内嵌 console-web Web 管理端）+ Go 真实 Agent + 管理端。
+# 默认启动 Qt 6.8 桌面管理端（console，方案 A）；-Web 改用默认浏览器打开内嵌 Web 管理端（console-web，方案 B）。
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 $env:Path = "$QtDir\bin;" + $env:Path
@@ -18,7 +20,8 @@ $env:Path = "$QtDir\bin;" + $env:Path
 $env:Path = (Join-Path $Root "bin") + ";" + $env:Path
 $LogDir = Join-Path $Root "logs"
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
-if (-not (Test-Path (Join-Path $Root "bin\hwm-server.exe")) -or -not (Test-Path (Join-Path $Root "console\build\hwm-console.exe"))) {
+$needQtConsole = $Smoke -or (-not $Web -and -not $NoConsole)
+if (-not (Test-Path (Join-Path $Root "bin\hwm-server.exe")) -or ($needQtConsole -and -not (Test-Path (Join-Path $Root "console\build\hwm-console.exe")))) {
     & (Join-Path $PSScriptRoot "build.ps1")
 }
 $server = $null
@@ -78,6 +81,7 @@ try {
         -RedirectStandardError (Join-Path $LogDir "hwm-agent.err.log")
     Start-Sleep -Seconds 2
     Write-Host "管理接口（仅本机）：$mgmtApi"
+    Write-Host "Web 管理端（内嵌 console-web）：$mgmtApi/"
     Write-Host "Agent 接口：$agentApi"
     Write-Host "本机 Go Agent：$hostName（允许配置根目录：$allowed）"
 
@@ -98,6 +102,10 @@ try {
         Write-Host "qt6 console smoke ok"
     } elseif ($NoConsole) {
         Write-Host "按 Ctrl+C 停止服务"
+        while ($true) { Start-Sleep -Seconds 1 }
+    } elseif ($Web) {
+        Start-Process $mgmtApi
+        Write-Host "已用默认浏览器打开 Web 管理端；按 Ctrl+C 停止服务"
         while ($true) { Start-Sleep -Seconds 1 }
     } else {
         $env:HWM_API_BASE = $mgmtApi

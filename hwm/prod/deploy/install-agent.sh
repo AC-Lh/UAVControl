@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
+echo "[hwm-agent] 需求已收敛为仅管理 Windows 主机，不再提供 Linux/ARM Agent 安装；请在 Windows 主机使用 deploy/install-agent.ps1" >&2
+exit 2
+# 以下为历史 Linux Agent 安装脚本，保留供参考，不再执行
 # 安装 HWM 节点 Agent（Linux / 树莓派）
 # --server 指向服务端【Agent 口】（默认 18443；Nginx TLS 终止时为 https://域名），不是管理口 18444。
 # 用法：sudo ./install-agent.sh --server https://hwm.example.com:18443 --token <注册令牌> --name pi-vision-01 --type host --group 树莓派机群 --allowed-root /home/zf/uavcontrol

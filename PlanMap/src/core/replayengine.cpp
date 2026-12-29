@@ -12,6 +12,10 @@
 
 namespace {
 
+// 单文件体积上限：tlog 常驻内存用于跳转重建，超大/异常文件直接拒绝而不是
+// 把内存打满（长航时 2 小时约 20~30 MB，256 MB 余量足够）
+constexpr qint64 kMaxTlogBytes = 256LL * 1024 * 1024;
+
 // 飞行记录路径解析（2026-12-14 一次飞行一个文件夹）：
 //   会话名（flight_yyyyMMdd_hhmmss）→ <flights>/<会话>/data.tlog
 //   旧格式（xxx.tlog）              → <flights>/xxx.tlog
@@ -135,10 +139,18 @@ bool ReplayEngine::open(const QString &fileName)
         setStatus(QStringLiteral("无法打开记录文件"));
         return false;
     }
-    const QByteArray data = file.readAll();
+    const qint64 fileSize = file.size();
+    if (fileSize > kMaxTlogBytes) {
+        file.close();
+        setStatus(QStringLiteral("记录文件过大（>%1 MB），无法回放")
+                      .arg(kMaxTlogBytes / (1024 * 1024)));
+        return false;
+    }
+    QByteArray data = file.readAll();
     file.close();
 
-    // 解析记录流：8 字节小端时间戳 + 一帧原始报文
+    // 解析记录流：8 字节小端时间戳 + 一帧原始报文。索引只存偏移/长度，
+    // 不逐包复制（内存 = 文件内容 + 每包 16 字节索引）。
     QVector<Packet> packets;
     const int n = data.size();
     int pos = 0;
@@ -159,7 +171,8 @@ bool ReplayEngine::open(const QString &fileName)
         }
         Packet packet;
         packet.timestampUs = static_cast<qint64>(us);
-        packet.bytes = QByteArray(reinterpret_cast<const char *>(p), flen);
+        packet.offset = pos;
+        packet.length = flen;
         packets.append(packet);
         pos += flen;
     }
@@ -178,6 +191,7 @@ bool ReplayEngine::open(const QString &fileName)
         packet.timestampUs -= firstUs;
     }
 
+    m_data = data;
     m_packets = packets;
     m_fileName = fileName;
     m_open = true;
@@ -203,6 +217,7 @@ void ReplayEngine::close()
     m_open = false;
     m_started = false;
     m_packets.clear();
+    m_data.clear();
     m_firstTimestampUs = 0;
     m_lastEmittedTsUs = 0;
     m_emitIndex = 0;
@@ -359,7 +374,13 @@ int ReplayEngine::firstIndexAfter(qint64 us) const
 void ReplayEngine::emitPacket(const Packet &packet)
 {
     mavlink_message_t msg{};
-    if (parsePacketBytes(packet.bytes, &msg)) {
+    if (packet.offset < 0 || packet.length <= 0
+            || packet.offset + packet.length > m_data.size()) {
+        return;
+    }
+    const QByteArray view = QByteArray::fromRawData(
+        m_data.constData() + packet.offset, packet.length);
+    if (parsePacketBytes(view, &msg)) {
         m_lastEmittedTsUs = packet.timestampUs;
         emit messageReplayed(msg);
     }

@@ -20,11 +20,11 @@
 #include "map/tiledownloader.h"
 #include "mission/geometryfilehandler.h"
 #include "mission/missionfile.h"
-#include "player/sessionplayer.h"
 
 class QGuiApplication;
 class QQmlApplicationEngine;
 class PlaybackController;
+class SessionPlayer;
 class VideoController;
 
 // ---------------- 引擎加载后的服务集合（2026-12-16 自 main.cpp 迁出）----------------
@@ -42,12 +42,14 @@ public:
     explicit AppServices(QGuiApplication &app);
 
     // 把服务对象注册给 QML（必须在 engine.load 之前调用）。
-    // videoStream / playback 不是本类成员——它们必须声明在 engine 之前
-    //（栈析构逆序保证 engine 及其持有的 VideoImageProvider 先死，
-    // 见 main.cpp 的生命周期注释），因此以参数传入。
+    // videoStream / playback / sessionPlayer 不是本类成员——它们必须声明在
+    // engine 之前（栈析构逆序保证 engine 及其持有的 image provider 先死，
+    // 见 main.cpp 的生命周期注释），因此以参数传入。2026-12-28：SessionPlayer
+    // 从本类成员移出，修掉内嵌回放 provider 短于 engine 的 UAF 窗口。
     void registerOn(QQmlApplicationEngine &engine,
                     VideoController &videoStream,
-                    PlaybackController &playback);
+                    PlaybackController &playback,
+                    SessionPlayer &sessionPlayer);
 
     SystemThemeProbe systemTheme;
     FramelessHelper framelessHelper;
@@ -61,9 +63,6 @@ public:
     LinkManager linkManager;
     FlightRecorder flightRecorder;
     ReplayEngine replayEngine;
-    // 内嵌复盘播放器（2026-12-14）：设置页飞行回放直接使用，与独立
-    // PlanMapPlayer.exe 同一套 25 帧同步引擎，界面与行为完全一致。
-    SessionPlayer sessionPlayer;
     VehicleRegistry vehicleRegistry;
     FlightControl flightControl;
     GuidedControl guidedControl;

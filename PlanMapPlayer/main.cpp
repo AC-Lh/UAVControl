@@ -1,7 +1,9 @@
 #include <QFont>
 #include <QFile>
+#include <cstdlib>
 #include <QGuiApplication>
 #include <QDebug>
+#include <QMutex>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickImageProvider>
@@ -14,11 +16,26 @@ namespace {
 
 // 诊断用：设置 PLANMAP_PLAYER_LOG=<文件路径> 时把 Qt 日志写入文件。
 // GUI 子系统程序的日志默认进调试器，看不到——排查"双击闪退"靠它。
-void fileMessageHandler(QtMsgType, const QMessageLogContext &, const QString &msg)
+// 文件句柄常驻（原实现每条消息 open/close 文件，日志密集时开销大），
+// 加锁保证跨线程日志安全；QtFatalMsg 先落盘再 abort，避免闪退日志丢失。
+void fileMessageHandler(QtMsgType type, const QMessageLogContext &,
+                        const QString &msg)
 {
-    QFile f(qEnvironmentVariable("PLANMAP_PLAYER_LOG"));
-    if (f.open(QIODevice::Append | QIODevice::Text)) {
-        QTextStream(&f) << msg << "\n";
+    static QMutex mutex;
+    QMutexLocker locker(&mutex);
+    static QFile f(qEnvironmentVariable("PLANMAP_PLAYER_LOG"));
+    if (!f.isOpen()) {
+        if (!f.open(QIODevice::Append | QIODevice::Text)) {
+            return;
+        }
+    }
+    QTextStream ts(&f);
+    ts.setCodec("UTF-8");
+    ts << msg << "\n";
+    ts.flush();
+    f.flush();
+    if (type == QtFatalMsg) {
+        abort();
     }
 }
 

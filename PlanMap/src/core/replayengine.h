@@ -83,9 +83,12 @@ signals:
     void resetRequested();
 
 private:
+    // 报文索引直接引用 m_data 缓冲区（不再为每包拷贝 QByteArray）：
+    // 长航时大文件的内存占用 = 文件大小 + 每包 16 字节索引，而非 2 倍文件 + 堆开销
     struct Packet {
         qint64 timestampUs;
-        QByteArray bytes;
+        int offset;
+        int length;
     };
 
     void setStatus(const QString &text);
@@ -97,7 +100,8 @@ private:
     int firstIndexAfter(qint64 us) const;
     void emitPacket(const Packet &packet);
 
-    QVector<Packet> m_packets;
+    QByteArray m_data;           // 整个 tlog 文件内容（上限见 kMaxTlogBytes）
+    QVector<Packet> m_packets;   // 每包时间戳 + 在 m_data 中的偏移/长度
     QTimer *m_tick = nullptr;
     QElapsedTimer m_playElapsed;
 

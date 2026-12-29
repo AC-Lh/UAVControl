@@ -612,6 +612,9 @@ func (s *Store) TokenRevoke(id, actor string) error {
 
 // ---------------- 节点 ----------------
 func (s *Store) Enroll(body map[string]any) (map[string]any, error) {
+	if osName := strings.ToLower(asString(body["os"])); strings.Contains(osName, "linux") || strings.Contains(osName, "darwin") {
+		return nil, Err(400, "WINDOWS_ONLY", "该管理端仅支持 Windows 主机，拒绝非 Windows Agent 注册")
+	}
 	plain := asString(body["token"])
 	name := sanitizeText(asString(body["name"]), 64)
 	if !nodeNameRe.MatchString(name) {
@@ -797,6 +800,7 @@ func (s *Store) NodeUpdate(nodeID, name, group, labels string, actor string) err
 func (s *Store) NodesList() (map[string]any, error) {
 	rows, err := queryMapsDB(s.DB, `
 		SELECT n.id, n.name, n.type, n.group_name, n.labels, n.status, n.agent_version, n.os, n.ip,
+		       n.mac, n.wol_enabled, n.power_state,
 		       n.last_seen, n.enrolled_at, n.approved_at, n.approved_by, n.policy_version, n.policy_hash,
 		       m.cpu_pct, m.mem_pct, m.disk_pct, m.net_rx_bps, m.net_tx_bps, m.ts AS metric_ts
 		FROM nodes n LEFT JOIN metrics m ON m.rowid = (
@@ -818,6 +822,7 @@ func (s *Store) NodesList() (map[string]any, error) {
 
 func (s *Store) NodeDetail(nodeID string) (map[string]any, error) {
 	node, err := queryOneMap(s.DB, `SELECT id,name,type,group_name,labels,status,agent_version,os,ip,last_seen,
+		mac,wol_enabled,power_state,
 		enrolled_at,approved_at,approved_by,policy_version,policy_hash,allowed_roots FROM nodes WHERE id=$1`, nodeID)
 	if err != nil {
 		return nil, err
@@ -858,6 +863,10 @@ func (s *Store) NodeDetail(nodeID string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	programCfg, err := s.NodeProgramsConfig(nodeID)
+	if err != nil {
+		return nil, err
+	}
 	var allowedRoots []string
 	if rawRoots := asString(node["allowed_roots"]); rawRoots != "" {
 		_ = json.Unmarshal([]byte(rawRoots), &allowedRoots)
@@ -877,6 +886,9 @@ func (s *Store) NodeDetail(nodeID string) (map[string]any, error) {
 	node["service_targets"] = mergeServiceTargets(managedCfg, targets)
 	node["services_auto_reconcile"] = managedCfg.AutoReconcile
 	node["services_interval_sec"] = managedCfg.IntervalSec
+	node["programs"] = programCfg.Manage
+	node["programs_auto_reconcile"] = programCfg.AutoReconcile
+	node["programs_interval_sec"] = programCfg.IntervalSec
 	return map[string]any{"node": node}, nil
 }
 

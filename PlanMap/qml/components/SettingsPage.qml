@@ -47,7 +47,15 @@ Rectangle {
         id: pageEnterShift
         y: Math.round(16 * root.uiScaleValue)
     }
-    onVisibleChanged: if (visible) pageEnter.restart()
+    // 离开设置页时暂停内嵌回放：隐藏页继续 25Hz 推进/解码只会白耗 CPU 并
+    // 让播放头在不可见期间自己跑远（2026-12-28，同报告 Q5）。
+    onVisibleChanged: {
+        if (visible) pageEnter.restart()
+        else {
+            if (sessionPlayer) sessionPlayer.pause()
+            if (playback) playback.pause()
+        }
+    }
     ParallelAnimation {
         id: pageEnter
         // 减少动效档：入场瞬时（本页是全窗层，动效最大，优先响应无障碍偏好）
@@ -532,6 +540,14 @@ Rectangle {
             anchors.topMargin: Theme.spaceXS
             model: root.categories
             currentIndex: 0
+            // 切到其它分类同样暂停回放（内嵌播放器只在「飞行回放」分类可见）
+            onCurrentIndexChanged: {
+                if (currentIndex >= 0 && currentIndex < root.categories.length
+                        && root.categories[currentIndex].key !== "flight") {
+                    if (sessionPlayer) sessionPlayer.pause()
+                    if (playback) playback.pause()
+                }
+            }
             spacing: Theme.spaceTight
             clip: true
             keyNavigationEnabled: true
@@ -2365,7 +2381,7 @@ Rectangle {
                         Rectangle {
                             Layout.fillWidth: true
                             Layout.preferredHeight: Math.round(300 * Theme.screenScale)
-                            color: "#0a0e13"
+                            color: Theme.bgDeep
                             radius: Theme.radiusControl
                             border.width: 1
                             border.color: Theme.borderStrong
@@ -2387,6 +2403,26 @@ Rectangle {
                                 color: Theme.textSecondary
                                 font.pixelSize: Theme.fontBody
                             }
+                            // 视频起点晚于数据首包（常见：等首个关键帧/图传后连上）：
+                            // 播放头在视频起点前没有对应画面，明确提示而非黑屏
+                            Text {
+                                anchors.centerIn: parent
+                                width: parent.width - 24
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.WordWrap
+                                visible: sessionPlayer && sessionPlayer.open
+                                         && sessionPlayer.hasVideo
+                                         && sessionPlayer.videoStartMs > 0
+                                         && sessionPlayer.positionMs
+                                            < sessionPlayer.videoStartMs
+                                text: sessionPlayer && sessionPlayer.videoStartMs < 1000
+                                      ? "视频尚未开始"
+                                      : "视频从 "
+                                        + fmtMs(sessionPlayer.videoStartMs)
+                                        + " 开始，当前时刻无视频画面"
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontBody
+                            }
                             Text {
                                 anchors.centerIn: parent
                                 visible: sessionPlayer && sessionPlayer.open
@@ -2402,14 +2438,14 @@ Rectangle {
                                 anchors.right: parent.right
                                 anchors.bottom: parent.bottom
                                 height: sessStatus.implicitHeight + 12
-                                color: "#cc000000"
+                                color: Theme.overlayDark
                                 visible: sessionPlayer && sessionPlayer.statusText !== ""
                                 Text {
                                     id: sessStatus
                                     anchors.fill: parent
                                     anchors.margins: 6
                                     text: sessionPlayer ? sessionPlayer.statusText : ""
-                                    color: "#e8eef6"
+                                    color: Theme.overlayForeground
                                     font.pixelSize: Theme.fontCaption
                                     elide: Text.ElideRight
                                     verticalAlignment: Text.AlignVCenter
@@ -2512,7 +2548,7 @@ Rectangle {
                                 color: Theme.textPrimary
                             }
 
-                            Slider {
+                            ThemeSlider {
                                 id: sessSlider
                                 Layout.fillWidth: true
                                 from: 0
@@ -2527,6 +2563,8 @@ Rectangle {
                                             sessSlider.value = sessionPlayer.positionMs
                                     }
                                 }
+                                // 单次提交：拖动中 moved 被 pressed 守卫跳过，松手由
+                                // onPressedChanged 提交；键盘方向键由 onMoved 提交
                                 onMoved: if (!pressed && sessionPlayer)
                                              sessionPlayer.seekMs(value)
                                 onPressedChanged: if (!pressed && sessionPlayer)
@@ -2977,6 +3015,132 @@ Rectangle {
                             }
                         }
 
+                        // 手动录像内嵌回放（2026-12-28 恢复）：此前 PlaybackController
+                        // 零 QML 消费点，录像列表只能删不能看。
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            visible: playback ? playback.open : false
+                            spacing: Theme.spaceSM
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+                                Text {
+                                    text: "正在回放：" + (playback ? playback.fileName : "")
+                                    font.pixelSize: Theme.fontEmphasis
+                                    font.bold: true
+                                    color: Theme.textPrimary
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                }
+                                ActionButton {
+                                    font.bold: false
+                                    text: "关闭"
+                                    implicitHeight: Math.round(28 * Theme.screenScale)
+                                    font.pixelSize: Theme.fontBody
+                                    Layout.preferredWidth: Math.round(64 * Theme.screenScale)
+                                    baseColor: Theme.surfaceRaised
+                                    pressedColor: Theme.surfacePressed
+                                    onClicked: if (playback) playback.close()
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: Math.round(220 * Theme.screenScale)
+                                color: Theme.bgDeep
+                                radius: Theme.radiusControl
+                                border.width: 1
+                                border.color: Theme.borderStrong
+
+                                Image {
+                                    anchors.fill: parent
+                                    anchors.margins: 6
+                                    fillMode: Image.PreserveAspectFit
+                                    cache: false
+                                    source: (playback && playback.open
+                                             && playback.hasFrame
+                                             && playback.frameId > 0)
+                                            ? ("image://playback/" + playback.frameId) : ""
+                                }
+                                Text {
+                                    anchors.centerIn: parent
+                                    visible: playback && playback.open
+                                             && !playback.hasFrame
+                                    text: "等待视频画面…"
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontBody
+                                }
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    height: recPlaybackStatus.implicitHeight + 12
+                                    color: Theme.overlayDark
+                                    visible: playback && playback.open
+                                             && playback.statusText !== ""
+                                    Text {
+                                        id: recPlaybackStatus
+                                        anchors.fill: parent
+                                        anchors.margins: 6
+                                        text: playback ? playback.statusText : ""
+                                        color: Theme.overlayForeground
+                                        font.pixelSize: Theme.fontCaption
+                                        elide: Text.ElideRight
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceSM
+                                ActionButton {
+                                    font.bold: false
+                                    text: playback && playback.playing ? "暂停" : "播放"
+                                    implicitHeight: Math.round(30 * Theme.screenScale)
+                                    font.pixelSize: Theme.fontBody
+                                    Layout.preferredWidth: Math.round(64 * Theme.screenScale)
+                                    baseColor: Theme.accentDeep
+                                    pressedColor: Theme.accentDeepPressed
+                                    enabled: Boolean(playback && playback.open)
+                                    onClicked: if (playback) playback.togglePlayPause()
+                                }
+                                Text {
+                                    text: fmtMs(playback ? playback.positionMs : 0)
+                                    font.pixelSize: Theme.fontCaption
+                                    font.family: Theme.fontFamilyMono
+                                    color: Theme.textPrimary
+                                }
+                                ThemeSlider {
+                                    id: recSlider
+                                    Layout.fillWidth: true
+                                    from: 0
+                                    to: playback && playback.durationMs > 0
+                                        ? playback.durationMs : 1
+                                    value: 0
+                                    enabled: Boolean(playback && playback.open)
+                                    Connections {
+                                        target: playback
+                                        onPositionChanged: {
+                                            if (!recSlider.pressed && playback)
+                                                recSlider.value = playback.positionMs
+                                        }
+                                    }
+                                    onMoved: if (!pressed && playback)
+                                                 playback.seekMs(value)
+                                    onPressedChanged: if (!pressed && playback)
+                                                          playback.seekMs(value)
+                                }
+                                Text {
+                                    text: fmtMs(playback ? playback.durationMs : 0)
+                                    font.pixelSize: Theme.fontCaption
+                                    font.family: Theme.fontFamilyMono
+                                    color: Theme.textSecondary
+                                }
+                            }
+                        }
+
                         Text {
                             visible: recordingModel.count === 0
                             text: "暂无录像，连接图传后可录制"
@@ -3009,6 +3173,25 @@ Rectangle {
                                 }
                                 ActionButton {
                                     font.bold: false
+                                    text: "回放"
+                                    implicitHeight: Math.round(28 * Theme.screenScale)
+                                    font.pixelSize: Theme.fontBody
+                                    Layout.preferredWidth: Math.round(64 * Theme.screenScale)
+                                    baseColor: Theme.accentDeep
+                                    pressedColor: Theme.accentDeepPressed
+                                    enabled: Boolean(playback)
+                                    onClicked: {
+                                        if (!playback) return
+                                        if (playback.open(model.name)) {
+                                            recordCleanupNotice = ""
+                                        } else {
+                                            recordCleanupNotice = "回放失败："
+                                                    + playback.statusText
+                                        }
+                                    }
+                                }
+                                ActionButton {
+                                    font.bold: false
                                     text: "删除"
                                     implicitHeight: Math.round(28 * Theme.screenScale)
                                     font.pixelSize: Theme.fontBody
@@ -3018,6 +3201,11 @@ Rectangle {
                                     enabled: Boolean(recorder)
                                     onClicked: {
                                         if (!recorder) return
+                                        // 正在回放该录像：先关闭回放器释放文件句柄
+                                        //（Windows 下被占用的文件无法重命名进回收站）
+                                        if (playback && playback.open
+                                                && playback.fileName === model.name)
+                                            playback.close()
                                         if (recorder.removeRecording(model.name)) {
                                             lastDeletedRecording = model.name
                                             refreshRecordings()

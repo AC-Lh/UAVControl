@@ -363,6 +363,14 @@ void VideoRecorder::onFrame(StreamCodec codec, const QByteArray &annexb,
     if (!m_recording) {
         return;
     }
+    if (codec == CodecMJPEG) {
+        // MJPEG 经 mpegts 封装后解复用为 bin_data（非视频轨），回放无画面；
+        // 明确拒绝而不是落一个不可回放的 video.ts（2026-12-28）
+        m_pendingFailure = QStringLiteral(
+            "录像不支持 MJPEG 编码（仅支持 H.264 / H.265）");
+        stop();
+        return;
+    }
 #ifdef HAVE_FFMPEG
     const bool h265 = (codec == CodecH265);
     // 等关键帧：H264/H265 从 IDR 起录（P 帧开头解不出来）；其他编码

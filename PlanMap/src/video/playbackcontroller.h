@@ -11,6 +11,7 @@ class QQuickImageProvider;
 
 // 前置声明隔离 FFmpeg 头（同 AvDecoder/VideoRecorder 模式）
 struct AVFormatContext;
+struct AVPacket;
 
 // 录像回放控制器：读本地录像文件（TS）→ AvDecoder 解码 → 帧信号，
 // 供设置页"视频回放"分类的内嵌播放器消费。
@@ -38,6 +39,8 @@ class PlaybackController : public QObject
     Q_PROPERTY(int positionMs READ positionMs NOTIFY positionChanged)
     // 每解出一帧 +1：QML Image 绑定 "image://playback/<frameId>" 驱动重取
     Q_PROPERTY(quint64 frameId READ frameId NOTIFY frameIdChanged)
+    // 当前是否已解出有效帧（QML 只在有帧时绑定图像源，避免空图加载告警）
+    Q_PROPERTY(bool hasFrame READ hasFrame NOTIFY frameIdChanged)
 
 public:
     explicit PlaybackController(QObject *parent = nullptr);
@@ -50,6 +53,7 @@ public:
     int durationMs() const { return m_durationMs; }
     int positionMs() const { return m_positionMs; }
     quint64 frameId() const { return m_frameId; }
+    bool hasFrame() const { return m_hasFrame; }
     QImage frame() const;
 
     Q_INVOKABLE bool open(const QString &fileName);
@@ -74,14 +78,23 @@ private:
     void setStatus(const QString &text);
     // open/openPath 的共用主体：path 为绝对路径，displayName 仅用于状态文本
     bool openInternal(const QString &path, const QString &displayName);
-    void pumpFrame();               // 读一包并解码（tick 调用）
+    void tick();                    // 按真实经过时间推进播放水位
+    bool readNextVideoPacket();     // 读下一视频包并记录其时间轴位置
+    // 解码所有到 targetMs 为止的包；budgetMs >= 0 时为墙钟预算（seek 用）
+    void pumpTo(qint64 targetMs, int budgetMs = -1);
     void handleEof();
     void setPlaying(bool on);
 
     AVFormatContext *m_fmt = nullptr;
+    AVPacket *m_pkt = nullptr;
     int m_videoStream = -1;
     AvDecoder *m_decoder = nullptr;
     QTimer m_tick;
+    QElapsedTimer m_playClock;      // 播放态真实经过时间（QTimer 会漂移）
+    qint64 m_playTargetMs = 0;      // 当前允许解码到的位置
+    bool m_eof = false;
+    bool m_pendingValid = false;    // m_pkt 已读出但尚未到时刻
+    qint64 m_pendingPosMs = 0;
 
     bool m_open = false;
     bool m_playing = false;
@@ -96,6 +109,5 @@ private:
     mutable QMutex m_frameMutex;
     QImage m_frame;
     quint64 m_frameId = 0;
-    bool m_decoding = false;        // seek 后追帧到目标位期间为真
-    int m_seekTargetMs = 0;
+    bool m_hasFrame = false;
 };

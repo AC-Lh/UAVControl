@@ -6,9 +6,12 @@
         <file>qml/HwmButton.qml</file>
         <file>qml/HwmField.qml</file>
         <file>qml/HwmCombo.qml</file>
+        <file>qml/HwmCheckBox.qml</file>
+        <file>qml/HwmTextArea.qml</file>
         <file>qml/HwmStatusDot.qml</file>
-        <file>qml/HwmBadge.qml</file>
         <file>qml/js/ConfigUtils.js</file>
         <file>qml/HwmEmptyState.qml</file>
+        <file>qml/HwmPerfGraph.qml</file>
+        <file>qml/HwmPerfBar.qml</file>
     </qresource>
 </RCC>

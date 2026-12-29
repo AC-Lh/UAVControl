@@ -15,8 +15,13 @@ func TestMigrationsVersioned(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
-	if len(rows) != 2 || int(rows[0]["version"].(int64)) != 1 || int(rows[1]["version"].(int64)) != 2 {
+	if len(rows) != 4 {
 		t.Fatalf("unexpected migration versions: %v", rows)
+	}
+	for i, r := range rows {
+		if int(r["version"].(int64)) != i+1 {
+			t.Fatalf("unexpected migration versions: %v", rows)
+		}
 	}
 	// 重复打开必须幂等，不重复执行迁移
 	if err := st.Close(); err != nil {
@@ -28,7 +33,7 @@ func TestMigrationsVersioned(t *testing.T) {
 	}
 	defer st2.Close()
 	rows2, err := queryMapsDB(st2.DB, `SELECT version FROM schema_migrations ORDER BY version`)
-	if err != nil || len(rows2) != 2 {
+	if err != nil || len(rows2) != 4 {
 		t.Fatalf("migrations not idempotent: %v err=%v", rows2, err)
 	}
 }

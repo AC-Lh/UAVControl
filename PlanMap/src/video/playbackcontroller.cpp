@@ -7,6 +7,8 @@
 #include <QFileInfo>
 #include <QQuickImageProvider>
 
+#include <limits>
+
 #ifdef HAVE_FFMPEG
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -58,7 +60,7 @@ PlaybackController::PlaybackController(QObject *parent)
     , m_decoder(new AvDecoder(this))
 {
     m_tick.setInterval(33);
-    connect(&m_tick, &QTimer::timeout, this, [this]() { pumpFrame(); });
+    connect(&m_tick, &QTimer::timeout, this, [this]() { tick(); });
     // 解码输出接管（缺失此连接时 m_frame 恒为空、frameId 恒 0——
     // 回放画面永远不出现，设置页一直停在"点击播放开始回放"占位）。
     // 写侧与读侧跨线程（见 m_frameMutex 注释），像素交接在锁内完成。
@@ -67,6 +69,7 @@ PlaybackController::PlaybackController(QObject *parent)
         {
             QMutexLocker locker(&m_frameMutex);
             m_frame = image;
+            m_hasFrame = true;
         }
         ++m_frameId;
         emit frameIdChanged();
@@ -100,7 +103,14 @@ void PlaybackController::setPlaying(bool on)
 {
     if (m_playing == on) return;
     m_playing = on;
-    if (on) m_tick.start(); else m_tick.stop();
+    if (on) {
+        // 以进入播放态的真实时间起算，后续按真实经过时间推进水位
+        m_playClock.restart();
+        m_playTargetMs = m_positionMs;
+        m_tick.start();
+    } else {
+        m_tick.stop();
+    }
     emit stateChanged();
 }
 
@@ -160,6 +170,9 @@ bool PlaybackController::openInternal(const QString &path, const QString &displa
         codec = AvDecoder::H264;
     } else if (vs->codecpar->codec_id == AV_CODEC_ID_H265) {
         codec = AvDecoder::H265;
+    } else if (vs->codecpar->codec_id == AV_CODEC_ID_MJPEG) {
+        // SRT MJPEG 现已走 onFrame 重封装 MPEG-TS，回放需同口径支持
+        codec = AvDecoder::MJPEG;
     } else {
         avformat_close_input(&fmt);
         setStatus(QStringLiteral("不支持的录像编码"));
@@ -171,6 +184,15 @@ bool PlaybackController::openInternal(const QString &path, const QString &displa
         setStatus(error);
         return false;
     }
+    if (!m_pkt) {
+        m_pkt = av_packet_alloc();
+        if (!m_pkt) {
+            m_decoder->close();
+            avformat_close_input(&fmt);
+            setStatus(QStringLiteral("回放资源分配失败"));
+            return false;
+        }
+    }
 
     m_fmt = fmt;
     m_videoStream = videoStream;
@@ -181,13 +203,20 @@ bool PlaybackController::openInternal(const QString &path, const QString &displa
         ? int(fmt->duration * 1000 / AV_TIME_BASE) : 0;
     m_positionMs = 0;
     m_basePts = -1;
+    m_pendingValid = false;
+    m_pendingPosMs = 0;
+    m_eof = false;
+    m_playTargetMs = 0;
     {
         QMutexLocker locker(&m_frameMutex);
         m_frame = QImage();
+        m_hasFrame = false;
     }
+    ++m_frameId;
     emit positionChanged();
-    // 打开即预读首帧（暂停态显示首帧画面，而不是黑窗）
-    pumpFrame();
+    emit frameIdChanged();
+    // 打开即预解码首个到时刻的帧（暂停态显示首帧画面，而不是黑窗）
+    pumpTo(0, 150);
     setStatus(QStringLiteral("已打开 %1").arg(displayName));
     return true;
 #else
@@ -210,10 +239,22 @@ void PlaybackController::close()
     }
 #endif
     m_videoStream = -1;
+#ifdef HAVE_FFMPEG
+    if (m_pkt) {
+        av_packet_free(&m_pkt);
+        m_pkt = nullptr;
+    }
+#endif
     m_decoder->close();
+    m_basePts = -1;
+    m_pendingValid = false;
+    m_pendingPosMs = 0;
+    m_eof = false;
+    m_playTargetMs = 0;
     {
         QMutexLocker locker(&m_frameMutex);
         m_frame = QImage();
+        m_hasFrame = false;
     }
     m_durationMs = 0;
     m_positionMs = 0;
@@ -226,8 +267,11 @@ void PlaybackController::close()
 void PlaybackController::play()
 {
     if (m_open && !m_playing) {
-        if (m_durationMs > 0 && m_positionMs >= m_durationMs) {
+        if (m_eof || (m_durationMs > 0 && m_positionMs >= m_durationMs)) {
             seekMs(0);   // 播完再点播放 = 从头
+            if (m_eof) {
+                return;  // seek 失败（文件损坏）：保持停止态
+            }
         }
         setPlaying(true);
     }
@@ -246,100 +290,129 @@ void PlaybackController::togglePlayPause()
 void PlaybackController::seekMs(int ms)
 {
 #ifdef HAVE_FFMPEG
-    if (!m_open || m_fmt == nullptr || m_videoStream < 0) return;
+    if (!m_open || m_fmt == nullptr || m_videoStream < 0 || !m_pkt) return;
     const AVStream *vs = m_fmt->streams[m_videoStream];
-    const qint64 target = qint64(ms) * vs->time_base.den
-                          / (qint64(vs->time_base.num) * 1000);
+    qint64 targetMs = qMax<qint64>(0, ms);
+    if (m_durationMs > 0) {
+        targetMs = qMin<qint64>(targetMs, m_durationMs);
+    }
+    // 时间基准取打开/首包读出的 m_basePts（seek 后不清零，否则进度会回 0）
+    const qint64 base = m_basePts >= 0 ? m_basePts : 0;
+    const qint64 targetPts = base + targetMs * vs->time_base.den
+                             / (qint64(vs->time_base.num) * 1000);
     // 回退到目标前的最近关键帧（TS 无精确 seek index，见类注释）
-    if (av_seek_frame(m_fmt, m_videoStream, target,
+    if (av_seek_frame(m_fmt, m_videoStream, targetPts,
                       AVSEEK_FLAG_BACKWARD) < 0) {
         return;
     }
+    // 解码器从关键帧重新起解（丢弃 seek 前的参考帧状态）
     m_decoder->close();
     QString error;
     m_decoder->open(m_decoder->codec(), QByteArray(), &error);
-    m_basePts = -1;
+    av_packet_unref(m_pkt);
+    m_pendingValid = false;
+    m_pendingPosMs = 0;
+    m_eof = false;
     {
         QMutexLocker locker(&m_frameMutex);
         m_frame = QImage();
+        m_hasFrame = false;
     }
-    // 追帧：读到 target（暂停态也要出画面）。pumpFrame 每次只读一包，
-    // 由本循环驱动；带 150ms 墙钟预算——大文件/慢盘上向前拖进度条
-    // 不能长时间冻结 UI，预算耗尽就停在最近一帧（接受关键帧级精度）。
-    m_decoding = true;
-    m_seekTargetMs = ms;
+    ++m_frameId;
+    emit frameIdChanged();
     const bool wasPlaying = m_playing;
     setPlaying(false);
-    const int maxFrames = 600;      // 追帧上限（防坏文件无限读）
-    QElapsedTimer seekClock;
-    seekClock.start();
-    for (int i = 0; i < maxFrames; ++i) {
-        pumpFrame();
-        if (!m_decoding) break;
-        if (seekClock.elapsed() > 150) {
-            m_decoding = false;     // 停止追帧：显示最近解出的帧
-            break;
-        }
+    // 追帧到目标（带 150ms 墙钟预算，避免慢盘/大跨度长时冻结 UI；
+    // 预算用尽后停在最近解出的帧，播放态由后续 tick 继续追）。
+    // 目标在末尾时放宽到 INT64_MAX：容器时长可能略小于末包 PTS，
+    // 否则末包会被 pending 卡住、永远到不了 EOF。
+    const qint64 pumpTarget = (m_durationMs > 0 && targetMs >= m_durationMs)
+            ? std::numeric_limits<qint64>::max() : targetMs;
+    pumpTo(pumpTarget, 150);
+    const bool keepPlaying = wasPlaying && !m_eof;
+    setPlaying(keepPlaying);
+    if (keepPlaying) {
+        // 以目标位续跑（预算用尽时由后续 tick 继续追到目标）
+        m_playClock.restart();
+        m_playTargetMs = targetMs;
     }
-    setPlaying(wasPlaying);
-    emit frameIdChanged();
 #else
     Q_UNUSED(ms)
 #endif
 }
 
-// 读一包并喂解码器。播放态由 tick 驱动；seek 追帧态由 seekMs 循环驱动。
-void PlaybackController::pumpFrame()
+// 真实经过时间驱动播放水位：吞吐由 PTS 决定，不受 QTimer 抖动影响
+void PlaybackController::tick()
+{
+    if (!m_playing || !m_open) return;
+    m_playTargetMs += m_playClock.restart();
+    if (m_durationMs > 0) {
+        m_playTargetMs = qMin<qint64>(m_playTargetMs, m_durationMs);
+    }
+    const qint64 target = (m_durationMs > 0 && m_playTargetMs >= m_durationMs)
+            ? std::numeric_limits<qint64>::max() : m_playTargetMs;
+    pumpTo(target);
+}
+
+bool PlaybackController::readNextVideoPacket()
 {
 #ifdef HAVE_FFMPEG
-    if (!m_open || m_fmt == nullptr) return;
-    AVPacket pkt;
-    av_init_packet(&pkt);
-    while (true) {
-        if (av_read_frame(m_fmt, &pkt) < 0) {
-            handleEof();
-            return;
-        }
-        if (pkt.stream_index != m_videoStream) {
-            av_packet_unref(&pkt);
+    if (!m_fmt || !m_pkt) return false;
+    while (av_read_frame(m_fmt, m_pkt) >= 0) {
+        if (m_pkt->stream_index != m_videoStream) {
+            av_packet_unref(m_pkt);
             continue;
         }
-        // pts 归零（TS 起始 pts 任意）+ 90kHz → ms
-        if (m_basePts < 0 && pkt.pts != AV_NOPTS_VALUE) {
-            m_basePts = pkt.pts;
-        }
-        if (pkt.pts != AV_NOPTS_VALUE) {
+        if (m_pkt->pts != AV_NOPTS_VALUE) {
+            if (m_basePts < 0) m_basePts = m_pkt->pts;
             const AVStream *vs = m_fmt->streams[m_videoStream];
-            const qint64 relPts = qMax<qint64>(0, pkt.pts - m_basePts);
-            const int positionMs = int(relPts * 1000 * vs->time_base.num
-                                       / vs->time_base.den);
-            // 逐包推进进度条（独立 NOTIFY，只在实际变化时发——
-            // 100ms 级别的 PTS 步进不该每包重估 QML 绑定）
-            if (positionMs != m_positionMs) {
-                m_positionMs = positionMs;
-                emit positionChanged();
+            const qint64 relPts = qMax<qint64>(0, m_pkt->pts - m_basePts);
+            m_pendingPosMs = relPts * 1000 * vs->time_base.num
+                             / vs->time_base.den;
+        } else {
+            m_pendingPosMs = m_positionMs;
+        }
+        m_pendingValid = true;
+        return true;
+    }
+#endif
+    return false;
+}
+
+void PlaybackController::pumpTo(qint64 targetMs, int budgetMs)
+{
+#ifdef HAVE_FFMPEG
+    if (!m_open || !m_fmt || !m_pkt) return;
+    QElapsedTimer budget;
+    if (budgetMs >= 0) budget.start();
+    while (true) {
+        if (budgetMs >= 0 && budget.elapsed() >= budgetMs) return;
+        if (!m_pendingValid) {
+            if (m_eof) return;
+            if (!readNextVideoPacket()) {
+                m_eof = true;
+                handleEof();
+                return;
             }
+        }
+        if (m_pendingPosMs > targetMs) return;
+        if (int(m_pendingPosMs) != m_positionMs) {
+            m_positionMs = int(m_pendingPosMs);
+            emit positionChanged();
         }
         // TS 包是流分段而非完整帧：AvDecoder 的 avcodec_send_packet
         // 自带跨包聚合（解码器缓冲），直接整包喂入
-        m_decoder->feed(QByteArray(reinterpret_cast<const char *>(pkt.data),
-                                   pkt.size),
-                        quint32(qMax<qint64>(0, pkt.pts - m_basePts)));
-        av_packet_unref(&pkt);
-
-        if (m_decoding) {
-            // 追帧：解码出的最新帧达到目标位（±1 帧窗口）即停
-            if (m_seekTargetMs <= 0
-                    || m_positionMs >= m_seekTargetMs
-                    || m_positionMs >= m_seekTargetMs - 40) {
-                m_decoding = false;
-                emit frameIdChanged();
-            }
-            // 每次只读一包返回，由 seekMs 的循环（带墙钟预算）驱动下一步
-            return;
-        }
-        return;   // 播放态：一 tick 一包，帧率由 tick 间隔近似
+        const qint64 ts = (m_pkt->pts == AV_NOPTS_VALUE || m_basePts < 0)
+                ? 0 : qMax<qint64>(0, m_pkt->pts - m_basePts);
+        m_decoder->feed(QByteArray(reinterpret_cast<const char *>(m_pkt->data),
+                                   m_pkt->size),
+                        quint32(ts));
+        av_packet_unref(m_pkt);
+        m_pendingValid = false;
     }
+#else
+    Q_UNUSED(targetMs)
+    Q_UNUSED(budgetMs)
 #endif
 }
 
@@ -352,5 +425,4 @@ void PlaybackController::handleEof()
         emit positionChanged();
     }
     setStatus(QStringLiteral("播放结束"));
-    emit stateChanged();
 }

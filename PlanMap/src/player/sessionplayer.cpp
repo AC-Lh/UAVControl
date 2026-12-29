@@ -15,6 +15,7 @@
 #include <QQuickImageProvider>
 #include <QVariantMap>
 
+#include <algorithm>
 #include <cstring>
 
 #ifdef HAVE_FFMPEG
@@ -202,6 +203,33 @@ QStringList findSessionVideos(const QString &sessionDir)
         result << it.value();
     }
     return result;
+}
+
+// 跨进程判断"会话是否仍在录制"（PlanMapPlayer 列表/打开保护）：
+// 只认 FlightRecorder 写过的 session.json 且 wallEndUs 尚未封口（<=0），
+// 并且数据/视频文件最近 10 秒内仍有修改——崩溃/强杀留下的未封口旧会话
+// 不拦回放，真正正在写入的会话拒绝打开。
+bool sessionLooksRecording(const QString &sessionDir)
+{
+    const QString sj = sessionDir + QStringLiteral("/session.json");
+    if (!QFile::exists(sj)) {
+        return false;
+    }
+    if (readJsonWallEnd(sj) > 0) {
+        return false;
+    }
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    qint64 newestMs = 0;
+    const QFileInfoList files = QDir(sessionDir).entryInfoList(QDir::Files);
+    for (const QFileInfo &fi : files) {
+        const QString n = fi.fileName();
+        if (n != QLatin1String("data.tlog")
+                && !n.startsWith(QLatin1String("video"))) {
+            continue;
+        }
+        newestMs = qMax(newestMs, fi.lastModified().toMSecsSinceEpoch());
+    }
+    return newestMs > 0 && nowMs - newestMs < 10000;
 }
 
 // 探测一段视频的时间长度（微秒）：只读容器时长，不解码。
@@ -451,6 +479,7 @@ QVariantList SessionPlayer::listSessions() const
         if (wallStart <= 0) {
             wallStart = readTlogWallStart(tlog);
         }
+        const QDateTime tlogMod = QFileInfo(tlog).lastModified();
 
         QVariantMap m;
         m.insert(QStringLiteral("name"), si.fileName());
@@ -460,9 +489,12 @@ QVariantList SessionPlayer::listSessions() const
                      ? QStringLiteral("%1 MB").arg(total / (1024 * 1024))
                      : QStringLiteral("%1 KB").arg(total / 1024));
         m.insert(QStringLiteral("modifiedText"),
-                 si.lastModified().toString(QStringLiteral("MM-dd hh:mm")));
+                 tlogMod.toString(QStringLiteral("MM-dd hh:mm")));
+        m.insert(QStringLiteral("modifiedMs"),
+                 QVariant::fromValue(tlogMod.toMSecsSinceEpoch()));
         m.insert(QStringLiteral("wallStartUs"), QVariant::fromValue(wallStart));
         m.insert(QStringLiteral("wallEndUs"), QVariant::fromValue(wallEnd));
+        m.insert(QStringLiteral("recording"), sessionLooksRecording(base));
         list.append(m);
     }
 
@@ -482,10 +514,19 @@ QVariantList SessionPlayer::listSessions() const
                      : QStringLiteral("%1 KB").arg(fi.size() / 1024));
         m.insert(QStringLiteral("modifiedText"),
                  fi.lastModified().toString(QStringLiteral("MM-dd hh:mm")));
+        m.insert(QStringLiteral("modifiedMs"),
+                 QVariant::fromValue(fi.lastModified().toMSecsSinceEpoch()));
         m.insert(QStringLiteral("wallStartUs"), QVariant::fromValue(wallStart));
         m.insert(QStringLiteral("wallEndUs"), QVariant::fromValue(wallEnd));
+        m.insert(QStringLiteral("recording"), false);
         list.append(m);
     }
+    // 会话目录与旧 tlog 按修改时间全局归并（不能把旧格式统一排在末尾）
+    std::sort(list.begin(), list.end(),
+              [](const QVariant &a, const QVariant &b) {
+        return a.toMap().value(QStringLiteral("modifiedMs")).toLongLong()
+             > b.toMap().value(QStringLiteral("modifiedMs")).toLongLong();
+    });
     return list;
 }
 
@@ -559,14 +600,20 @@ void SessionPlayer::closeVideo()
     emit frameIdChanged();
 }
 
-bool SessionPlayer::openVideoSegment(int index, bool resetRawOrigin)
+bool SessionPlayer::openVideoSegment(int index, bool resetRawOrigin,
+                                     qint64 seekTargetUs)
 {
     if (index < 0 || index >= m_videoPaths.size()) {
         return false;
     }
     releaseVideoFormat();
     const QString path = m_videoPaths.at(index);
-    const qint64 base = segmentBaseOffsetUs(index);
+    // 分段起点优先用 openSession 预算好的数组（缺 .meta 的续段按上一段末
+    // 衔接），数组缺失/未就绪时退回逐次读 meta。
+    qint64 base = segmentBaseOffsetUs(index);
+    if (index >= 0 && index < m_videoSegStartUs.size()) {
+        base = m_videoSegStartUs.at(index);
+    }
 #ifdef HAVE_FFMPEG
     if (!QFile::exists(path)) {
         return false;
@@ -599,7 +646,10 @@ bool SessionPlayer::openVideoSegment(int index, bool resetRawOrigin)
             return false;
         }
         const AVCodecID cid = fmt->streams[cand]->codecpar->codec_id;
-        if (cid != AV_CODEC_ID_H264 && cid != AV_CODEC_ID_H265) {
+        // H264/H265 之外，SRT MJPEG 录像（VideoController::onFrame 重封装 TS）
+        // 也必须可放——与录制侧口径一致（2026-12-28）
+        if (cid != AV_CODEC_ID_H264 && cid != AV_CODEC_ID_H265
+                && cid != AV_CODEC_ID_MJPEG) {
             avformat_close_input(&fmt);
             return false;
         }
@@ -652,7 +702,8 @@ bool SessionPlayer::openVideoSegment(int index, bool resetRawOrigin)
 
     const AVCodecID cid = fmt->streams[vs]->codecpar->codec_id;
     const AvDecoder::Codec codec = (cid == AV_CODEC_ID_H265)
-            ? AvDecoder::H265 : AvDecoder::H264;
+            ? AvDecoder::H265
+            : (cid == AV_CODEC_ID_MJPEG ? AvDecoder::MJPEG : AvDecoder::H264);
     QString error;
     if (!m_decoder->open(codec, QByteArray(), &error)) {
         avformat_close_input(&fmt);
@@ -677,12 +728,63 @@ bool SessionPlayer::openVideoSegment(int index, bool resetRawOrigin)
         m_segmentBaseUs = m_rawBaseUs;
     } else {
         m_segmentBaseUs = base;
+        // 关键帧定位（2026-12-28）：跳到目标分段内部时，先读首包拿到该段
+        // PTS 原点，再用 av_seek_frame 退到目标前最近关键帧起解，避免从
+        // 分段落头逐帧解码整段（长录像一次 seek 可省数万帧）。裸流无容器
+        // PTS，仍走原顺序读路径。
+        if (seekTargetUs >= 0 && seekTargetUs > m_segmentBaseUs
+                && m_fmt && m_videoStream >= 0 && m_pkt) {
+            qint64 firstPts = AV_NOPTS_VALUE;
+            bool havePkt = false;
+            while (av_read_frame(m_fmt, m_pkt) >= 0) {
+                if (m_pkt->stream_index != m_videoStream) {
+                    av_packet_unref(m_pkt);
+                    continue;
+                }
+                havePkt = true;
+                if (m_pkt->pts != AV_NOPTS_VALUE) {
+                    firstPts = m_pkt->pts;
+                }
+                break;
+            }
+            if (firstPts != AV_NOPTS_VALUE) {
+                av_packet_unref(m_pkt);
+                const AVStream *vs = m_fmt->streams[m_videoStream];
+                const qint64 den = qint64(vs->time_base.den);
+                const qint64 num = qint64(vs->time_base.num);
+                bool seeked = false;
+                if (den > 0 && num > 0) {
+                    const qint64 relUs = seekTargetUs - m_segmentBaseUs;
+                    const qint64 seekPts = firstPts
+                        + relUs * den / (num * 1000000LL);
+                    if (av_seek_frame(m_fmt, m_videoStream, seekPts,
+                                      AVSEEK_FLAG_BACKWARD) >= 0) {
+                        // 归零基准保持为分段首包 PTS（与 seek 前一致）
+                        m_basePts = firstPts;
+                        m_pendingPtsUs = -1;
+                        m_pendingValid = false;
+                        m_videoEof = false;
+                        seeked = true;
+                    }
+                }
+                if (!seeked) {
+                    // 无索引/seek 失败：回到分段开头顺序解（正确性优先）
+                    releaseVideoFormat();
+                    return openVideoSegment(index, resetRawOrigin, -1);
+                }
+            } else if (havePkt) {
+                // 首包无 PTS：原样留作待处理包，从分段开头正常解
+                m_pendingValid = true;
+                m_pendingPtsUs = -1;
+            }
+        }
     }
     m_videoIndex = index;
     return true;
 #else
     Q_UNUSED(base)
     Q_UNUSED(resetRawOrigin)
+    Q_UNUSED(seekTargetUs)
     return false;
 #endif
 }
@@ -707,6 +809,9 @@ bool SessionPlayer::openSession(const QString &name)
         setStatus(QStringLiteral("非法会话名"));
         return false;
     }
+    const QString sessionDir = sessionsRoot() + QLatin1Char('/') + name;
+    // 录制中会话允许打开（同进程"回放本次"在着陆后仍可看当前已落盘内容；
+    // 列表/独立播放器侧用 listSessions 的 recording 标记自行禁用入口）。
     if (!m_replay.open(name)) {
         setStatus(QStringLiteral("无法打开飞行数据：%1").arg(m_replay.statusText()));
         return false;
@@ -726,24 +831,25 @@ bool SessionPlayer::openSession(const QString &name)
             + QStringLiteral("/session.json"));
     }
 
-    const QString sessionDir = sessionsRoot() + QLatin1Char('/') + name;
     m_videoPaths = findSessionVideos(sessionDir);
     m_videoFilesPresent = !m_videoPaths.isEmpty();
 
-    // 总时长收口（2026-12-21）：有视频时以"视频覆盖到的结束位置"为准。
+    // 各分段起止预算（2026-12-28）：只服务"选目标所在分段做关键帧定位"
+    // 与"视频尚未开始"提示；不再用视频末尾截断数据回放总时长——视频因
+    // 断流/超时早于遥测结束时只影响画面，数据尾段仍必须可回放。
     // 每段起点 = 该段 .meta 墙钟 - 数据首包墙钟（与播放同一基准）；
     // 无 .meta 的续段接在上一段结束处，避免各段都被当成 0 起点。
-    // 段长优先取容器时长（TS，能精确反映可解码内容）；旧版裸 Annex-B
-    // 没有容器时长，退回 sidecar 的录制窗口（起始→封口）兜底。
-    // 视频比数据长（少见）时仍以数据跨度为准，故取 min。
+    // 段长优先取容器时长（TS）；旧版裸 Annex-B 退回 sidecar 录制窗口。
+    m_videoSegStartUs.clear();
+    m_videoSegEndUs.clear();
+    m_videoStartUs = 0;
     if (m_videoFilesPresent) {
-        qint64 videoEndUs = 0;
         qint64 runningEndUs = 0;
         for (int i = 0; i < m_videoPaths.size(); ++i) {
             const QString path = m_videoPaths.at(i);
-            qint64 offsetUs = segmentBaseOffsetUs(i);
-            if (i > 0 && offsetUs <= 0) {
-                offsetUs = runningEndUs;
+            qint64 startUs = segmentBaseOffsetUs(i);
+            if (i > 0 && startUs <= 0) {
+                startUs = runningEndUs;
             }
             qint64 segUs = 0;
             if (fileLooksLikeMpegTs(path)) {
@@ -757,14 +863,15 @@ bool SessionPlayer::openSession(const QString &name)
                     segUs = metaEnd - metaStart;
                 }
             }
-            if (segUs <= 0) {
-                continue;   // 片段无法解析（截断/无侧车）：跳过，不影响其它段
+            // 无法解析（截断/无侧车）的段仍占位（下标与 m_videoPaths 对齐），
+            // 只是未知时长，选段时不会命中它。
+            const qint64 endUs = segUs > 0 ? startUs + segUs : startUs;
+            m_videoSegStartUs.append(startUs);
+            m_videoSegEndUs.append(endUs);
+            runningEndUs = qMax(runningEndUs, endUs);
+            if (i == 0) {
+                m_videoStartUs = qMax<qint64>(0, startUs);
             }
-            runningEndUs = offsetUs + segUs;
-            videoEndUs = qMax(videoEndUs, runningEndUs);
-        }
-        if (videoEndUs > 0 && videoEndUs < m_durationUs) {
-            m_durationUs = videoEndUs;
         }
     }
 
@@ -776,8 +883,9 @@ bool SessionPlayer::openSession(const QString &name)
     m_positionUs = 0;
     m_lastTickNs = 0;
 
-    // 定位到 0：数据从首包建起，视频按需打开并解出首帧
-    applyPosition(0, true);
+    // 定位到 0：数据从首包建起，视频按需打开（视频起点晚于 0 时由 QML
+    // 依据 videoStartMs 显示"视频尚未开始"，不假装有画面）
+    applyPosition(0);
 
     if (m_hasVideo) {
         setStatus(QStringLiteral("已打开 %1（数据 + 视频）").arg(name));
@@ -803,6 +911,9 @@ void SessionPlayer::close()
     closeVideo();
     m_videoPaths.clear();
     m_videoFilesPresent = false;
+    m_videoSegStartUs.clear();
+    m_videoSegEndUs.clear();
+    m_videoStartUs = 0;
     m_videoIndex = -1;
     m_rawVideo = false;
     m_rawOriginStampNs = -1;
@@ -836,7 +947,7 @@ void SessionPlayer::play()
 {
     if (!m_open) return;
     if (m_positionUs >= m_durationUs) {
-        applyPosition(0, true);   // 播完再点 = 从头
+        applyPosition(0);   // 播完再点 = 从头
     }
     setPlaying(true);
 }
@@ -857,8 +968,9 @@ void SessionPlayer::seekMs(int ms)
     const qint64 target = qBound<qint64>(0, qint64(ms) * 1000, m_durationUs);
     // 先更新提示：若视频重建失败，applyPosition 会以错误文案覆盖它
     setStatus(QStringLiteral("已跳转到 %1 s").arg(target / 1000000));
-    // 往回拖必须重建（raw 流无快照）；视频也要重新解码到目标时刻
-    applyPosition(target, target < m_positionUs);
+    // 任意跳转都重建视频：TS 按目标分段经关键帧定位（不会从第一段开头
+    // 全量解码），裸流仍顺序读完；数据侧 advanceToUs 自行判往回重建。
+    applyPosition(target);
     if (m_playing) {
         m_tickClock.restart();
         m_lastTickNs = 0;
@@ -868,6 +980,7 @@ void SessionPlayer::seekMs(int ms)
 void SessionPlayer::restartVideoAt(qint64 targetUs)
 {
     const bool hadEnded = m_videoEnded;
+    const bool hadVideo = m_hasVideo;
     if (m_chaseTimer) {
         m_chaseTimer->stop();
     }
@@ -892,12 +1005,25 @@ void SessionPlayer::restartVideoAt(qint64 targetUs)
     ++m_frameId;
     emit frameIdChanged();
 
-    bool opened = false;
-    for (int i = 0; i < m_videoPaths.size(); ++i) {
-        if (openVideoSegment(i, true)) {
-            opened = true;
+    // 选包含目标时刻的分段（有预算起止时）；无时长信息时从第 0 段起。
+    int startIndex = 0;
+    for (int i = 0; i < m_videoPaths.size() && i < m_videoSegEndUs.size(); ++i) {
+        if (m_videoSegEndUs.at(i) > targetUs) {
+            startIndex = i;
             break;
         }
+    }
+    if (startIndex >= m_videoPaths.size()) {
+        startIndex = qMax(0, m_videoPaths.size() - 1);
+    }
+
+    bool opened = false;
+    for (int i = startIndex; i < m_videoPaths.size() && !opened; ++i) {
+        opened = openVideoSegment(i, i == 0, targetUs);
+    }
+    // 目标段不可解析时向前回退（至少保证有可播视频，而不是整段放弃）
+    for (int i = 0; i < startIndex && !opened; ++i) {
+        opened = openVideoSegment(i, i == 0, targetUs);
     }
     if (!opened) {
         m_videoFilesPresent = !m_videoPaths.isEmpty();
@@ -907,7 +1033,7 @@ void SessionPlayer::restartVideoAt(qint64 targetUs)
     m_hasVideo = true;
     m_videoEof = false;
     requestVideoPump(targetUs);
-    if (hadEnded) {
+    if (hadEnded || hadVideo != m_hasVideo) {
         emit stateChanged();
     }
 }
@@ -936,19 +1062,16 @@ void SessionPlayer::updateDataStale(qint64 posUs)
     }
 }
 
-void SessionPlayer::applyPosition(qint64 posUs, bool forceRebuild)
+void SessionPlayer::applyPosition(qint64 posUs)
 {
     // 数据：advanceToUs 内部处理"首次/往回=重建，向前=补发"
     m_replay.advanceToUs(posUs);
     m_positionUs = posUs;
     updateDataStale(posUs);
 
-    if (forceRebuild) {
-        if (!m_videoPaths.isEmpty()) {
-            restartVideoAt(posUs);
-        }
-    } else if (m_hasVideo) {
-        requestVideoPump(posUs);
+    // 视频：按目标分段重建（TS 关键帧定位），不沿用旧解码位置顺序追
+    if (!m_videoPaths.isEmpty()) {
+        restartVideoAt(posUs);
     }
 
     emit positionChanged();

@@ -49,6 +49,8 @@ QtObject {
         readonly property color terminalDim: "#7d8d9b"
         readonly property string chartCpu: "#1f5fa8"
         readonly property string chartMem: "#a15c00"
+        readonly property string chartNetDown: "#1f7a4d"
+        readonly property string chartNetUp: "#8a5cc8"
         readonly property string chartGrid: "#dfe6ed"
         readonly property string chartAxis: "#627282"
     }
@@ -93,6 +95,8 @@ QtObject {
         readonly property color terminalDim: "#7d8d9b"
         readonly property string chartCpu: "#4c8fd8"
         readonly property string chartMem: "#e0a44a"
+        readonly property string chartNetDown: "#4cc38a"
+        readonly property string chartNetUp: "#c98ae0"
         readonly property string chartGrid: "#26323e"
         readonly property string chartAxis: "#8d9dae"
     }
@@ -136,6 +140,8 @@ QtObject {
     readonly property color terminalDim: dark ? darkTokens.terminalDim : lightTokens.terminalDim
     readonly property string chartCpu: dark ? darkTokens.chartCpu : lightTokens.chartCpu
     readonly property string chartMem: dark ? darkTokens.chartMem : lightTokens.chartMem
+    readonly property string chartNetDown: dark ? darkTokens.chartNetDown : lightTokens.chartNetDown
+    readonly property string chartNetUp: dark ? darkTokens.chartNetUp : lightTokens.chartNetUp
     readonly property string chartGrid: dark ? darkTokens.chartGrid : lightTokens.chartGrid
     readonly property string chartAxis: dark ? darkTokens.chartAxis : lightTokens.chartAxis
 

@@ -154,6 +154,9 @@ func (s *Store) Heartbeat(body map[string]any) (map[string]any, error) {
 	case "disabled":
 		return nil, Err(403, "NODE_DISABLED", "节点已被禁用")
 	}
+	if osName := strings.ToLower(asString(body["os"])); strings.Contains(osName, "linux") || strings.Contains(osName, "darwin") {
+		return nil, Err(400, "WINDOWS_ONLY", "该管理端仅支持 Windows 主机，非 Windows Agent 禁止接入")
+	}
 	metrics := toMap(body["metrics"])
 	policyVersion := toIntVal(body["policy_version"], 0)
 	policyHash := asString(body["policy_hash"])
@@ -272,6 +275,11 @@ func (s *Store) Heartbeat(body map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	programCfg, err := s.NodeProgramsConfig(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	s.HeartbeatPrograms(nodeID, body["programs"])
 	return map[string]any{
 		"protocol_version": 1, "schema_version": PolicySchemaVersion,
 		"policy_version": version, "policy_hash": cfgHash, "policy": cfg,
@@ -280,6 +288,11 @@ func (s *Store) Heartbeat(body map[string]any) (map[string]any, error) {
 			"auto_reconcile": managedCfg.AutoReconcile,
 			"interval_sec":   managedCfg.IntervalSec,
 			"manage":         managedCfg.Manage,
+		},
+		"managed_programs": map[string]any{
+			"auto_reconcile": programCfg.AutoReconcile,
+			"interval_sec":   programCfg.IntervalSec,
+			"manage":         programCfg.Manage,
 		},
 	}, nil
 }
@@ -464,6 +477,14 @@ func (s *Store) TaskResult(nodeID string, body map[string]any) (map[string]any, 
 	}
 	if err != nil {
 		return nil, err
+	}
+	if kind == "power_action" {
+		var p map[string]any
+		if json.Unmarshal([]byte(payloadJSON), &p) == nil {
+			if eventID := toIntVal(p["event_id"], 0); eventID > 0 {
+				_, _ = s.DB.Exec(`UPDATE power_events SET status=$1,detail=$2 WHERE id=$3`, status, detail, eventID)
+			}
+		}
 	}
 	if kind == "config_read" && status == "succeeded" {
 		s.recordConfigReadResult(nodeID, payloadJSON, detail)

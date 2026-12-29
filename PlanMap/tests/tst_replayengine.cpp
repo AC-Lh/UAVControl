@@ -7,10 +7,14 @@
 #include "core/vehiclestate.h"
 #include "mavlinkchannel.h"
 #include "player/sessionplayer.h"
+#include "video/videorecorder.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QtTest>
 
 #include <cmath>
@@ -43,6 +47,36 @@ QString writeTestTlog(const QByteArray &data)
 void removeTestTlog(const QString &name)
 {
     QFile::remove(AppPaths::flightsDir() + QLatin1Char('/') + name);
+}
+
+bool writeFileBytes(const QString &path, const QByteArray &data)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) {
+        return false;
+    }
+    const bool ok = f.write(data) == data.size();
+    f.close();
+    return ok;
+}
+
+void setMtime(const QString &path, const QDateTime &t)
+{
+    QFile f(path);
+    if (f.open(QIODevice::ReadWrite)) {
+        f.setFileTime(t, QFileDevice::FileModificationTime);
+        f.close();
+    }
+}
+
+int indexOfName(const QVariantList &list, const QString &name)
+{
+    for (int i = 0; i < list.size(); ++i) {
+        if (list.at(i).toMap().value(QStringLiteral("name")).toString() == name) {
+            return i;
+        }
+    }
+    return -1;
 }
 
 // 三帧：心跳(armed/GUIDED) + 姿态 + 位置，时间戳 0/1s/2s
@@ -374,4 +408,213 @@ void TestReplayEngine::sessionPlayerIgnoresGcsTraffic()
 
     player.close();
     QDir(dir).removeRecursively();
+}
+
+void TestReplayEngine::sessionPlayerVideoSeekAndDuration()
+{
+#ifndef HAVE_FFMPEG
+    QSKIP("无 FFmpeg：视频回放用例不可用");
+#endif
+    const QString name = QStringLiteral("_session_player_video_test");
+    const QString dir = AppPaths::flightsDir() + QLatin1Char('/') + name;
+    QDir(dir).removeRecursively();
+    QVERIFY(QDir().mkpath(dir));
+
+    // 数据：3 包跨度 2s（绝对时间戳，供与视频 .meta 墙钟对齐）
+    const qint64 dataFirstUs = 1798440000000000LL;
+    QByteArray out;
+    quint64 us = quint64(dataFirstUs);
+    mavlink_message_t hb{};
+    mavlink_msg_heartbeat_pack(1, 1, &hb, MAV_TYPE_QUADROTOR,
+                               MAV_AUTOPILOT_ARDUPILOTMEGA, 128, 4, 4);
+    appendRecord(out, us, hb);
+    us += 1000000;
+    mavlink_message_t att{};
+    mavlink_msg_attitude_pack(1, 1, &att, 1000,
+                              0.1f, 0.2f, 0.3f, 0, 0, 0);
+    appendRecord(out, us, att);
+    us += 1000000;
+    mavlink_message_t gpi{};
+    mavlink_msg_global_position_int_pack(1, 1, &gpi, 2000,
+                                         305000000, 1200000000, 10000, 5000,
+                                         0, 0, 0, 90);
+    appendRecord(out, us, gpi);
+    {
+        QFile f(dir + QStringLiteral("/data.tlog"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(out);
+        f.close();
+    }
+
+    // 视频：3 个关键帧包（PTS 0 / 0.5s / 1s），64×48 H.264 样本
+    //（与 tst_videorecorder 同一黑场样本，避免测试依赖编码器）
+    const QByteArray annexb = QByteArray::fromBase64(QByteArray(
+        "AAAAAWdkEAqsuI9gIgAAAwACAAADABQIAAAAAWjuDyyLAAABBgX//0zcRem95tlIt5Ys2CDZI+7v"
+        "eDI2NCAtIGNvcmUgMTY1IC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMt"
+        "MjAyNSAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFj"
+        "PTEgcmVmPTEgZGVibG9jaz0xOjA6MCBhbmFseXNlPTB4MzoweDExMyBtZT1oZXggc3VibWU9NyBw"
+        "c3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0wIG1lX3JhbmdlPTE2IGNocm9tYV9tZT0x"
+        "IHRyZWxsaXM9MSA4eDhkY3Q9MSBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hy"
+        "b21hX3FwX29mZnNldD0tMiB0aHJlYWRzPTEgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhy"
+        "ZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0"
+        "cmFpbmVkX2ludHJhPTAgYmZyYW1lcz0wIHdlaWdodHA9MCBrZXlpbnQ9MSBrZXlpbnRfbWluPTEg"
+        "c2NlbmVjdXQ9NDAgaW50cmFfcmVmcmVzaD0wIHJjPWNyZiBtYnRyZWU9MCBjcmY9MjMuMCBxY29t"
+        "cD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0xOjEuMDAA"
+        "gAAAAWWIhAS//vet34FNwys1a7pXOLSVreQDky2wRNS/AAAAAWdkEAqsuI9gIgAAAwACAAADABQI"
+        "AAAAAWjuDyyLAAABZYiCAX/+99S3zLLuByK2C6j3opyMge4MGVGifIJ4AAAAAWdkEAqsuI9gIgAA"
+        "AwACAAADABQIAAAAAWjuDyyLAAABZYiEBf/+99S3zLLuByK2C6j3opyMge4MGVGifIJ5"));
+    {
+        VideoRecorder rec;
+        rec.setOutputDir(dir);
+        QVERIFY(rec.start());
+        rec.onFrame(VideoRecorder::CodecH264, annexb, 90000);
+        rec.onFrame(VideoRecorder::CodecH264, annexb, 90000 + 45000);
+        rec.onFrame(VideoRecorder::CodecH264, annexb, 90000 + 90000);
+        rec.stop();
+    }
+    QVERIFY2(QFileInfo(dir + QStringLiteral("/video.ts")).size() > 0,
+             "视频样本没有落盘");
+
+    // 视频起点比数据晚 500ms、覆盖 1s（到 1.5s 结束），数据总长 2s：
+    // 旧实现会把总时长截成视频末尾 1.5s，导致数据尾段不可回放。
+    {
+        QJsonObject meta;
+        meta.insert(QStringLiteral("wallStartUs"),
+                    static_cast<double>(dataFirstUs + 500000));
+        meta.insert(QStringLiteral("wallEndUs"),
+                    static_cast<double>(dataFirstUs + 1500000));
+        QFile mf(dir + QStringLiteral("/video.ts.meta"));
+        QVERIFY(mf.open(QIODevice::WriteOnly));
+        mf.write(QJsonDocument(meta).toJson(QJsonDocument::Compact));
+        mf.close();
+    }
+
+    SessionPlayer player;
+    QVERIFY2(player.openSession(name), qPrintable(player.statusText()));
+    QVERIFY(player.hasVideo());
+    QCOMPARE(player.durationMs(), 2000);       // 保持数据跨度，不被视频截断
+    QCOMPARE(player.videoStartMs(), 500);      // 视频起点提示基准
+    QVERIFY(!player.hasFrame());               // 0 点在视频起点前，无对应画面
+
+    // 向前跳入视频区间：TS 关键帧定位应解出画面
+    player.seekMs(700);
+    QTRY_VERIFY_WITH_TIMEOUT(player.hasFrame(), 3000);
+    QCOMPARE(player.frame().size(), QSize(64, 48));
+
+    // 跳到数据末尾（视频已在 1.5s 结束）：数据仍可走到 2s，视频结束置位
+    player.seekMs(2000);
+    QTRY_VERIFY_WITH_TIMEOUT(player.videoEnded(), 3000);
+    QVERIFY(player.currentVehicle() != nullptr);
+    QVERIFY(player.currentVehicle()->property("positionValid").toBool());
+
+    // 向后跳回视频前段：重建后仍能解出画面
+    player.seekMs(600);
+    QTRY_VERIFY_WITH_TIMEOUT(player.hasFrame(), 3000);
+
+    player.close();
+    QDir(dir).removeRecursively();
+}
+
+void TestReplayEngine::replayRejectsOversizedTlog()
+{
+    const QString name = QStringLiteral("_replay_oversized.tlog");
+    const QString path = AppPaths::flightsDir() + QLatin1Char('/') + name;
+    QFile::remove(path);
+    {
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QVERIFY(f.resize(256LL * 1024 * 1024 + 1));
+        f.close();
+    }
+    ReplayEngine engine;
+    QVERIFY(!engine.open(name));
+    QVERIFY(engine.statusText().contains(QStringLiteral("过大")));
+    QVERIFY(!engine.isOpen());
+    QFile::remove(path);
+}
+
+void TestReplayEngine::sessionListMergesLegacyAndProtectsRecording()
+{
+    const QString legacyName = QStringLiteral("_legacy_order_test.tlog");
+    const QString sessionName = QStringLiteral("flight_order_test");
+    const QString root = AppPaths::flightsDir();
+    const QString legacyPath = root + QLatin1Char('/') + legacyName;
+    const QString sessionDir = root + QLatin1Char('/') + sessionName;
+    QFile::remove(legacyPath);
+    QDir(sessionDir).removeRecursively();
+    QVERIFY(QDir().mkpath(sessionDir));
+
+    QVERIFY(writeFileBytes(legacyPath, buildTlog()));
+    QVERIFY(writeFileBytes(sessionDir + QStringLiteral("/data.tlog"),
+                           buildTlog()));
+    {
+        QJsonObject sj;
+        sj.insert(QStringLiteral("wallStartUs"), 1798440000000000.0);
+        sj.insert(QStringLiteral("wallEndUs"), 1798440002000000.0);
+        QVERIFY(writeFileBytes(sessionDir + QStringLiteral("/session.json"),
+                               QJsonDocument(sj).toJson(QJsonDocument::Compact)));
+    }
+
+    const QDateTime now = QDateTime::currentDateTime();
+    setMtime(legacyPath, now.addSecs(-120));
+    setMtime(sessionDir + QStringLiteral("/data.tlog"), now.addSecs(-60));
+
+    FlightRecorder recorder;
+    SessionPlayer player;
+    // 新会话在前、旧格式 tlog 在后（合并排序，不再把旧格式统一追加末尾）
+    {
+        const QVariantList flights = recorder.listFlights();
+        const int iS = indexOfName(flights, sessionName);
+        const int iL = indexOfName(flights, legacyName);
+        QVERIFY(iS >= 0 && iL >= 0);
+        QVERIFY2(iS < iL, "newer session must sort before older legacy tlog");
+
+        const QVariantList sessions = player.listSessions();
+        const int jS = indexOfName(sessions, sessionName);
+        const int jL = indexOfName(sessions, legacyName);
+        QVERIFY(jS >= 0 && jL >= 0);
+        QVERIFY2(jS < jL, "newer session must sort before older legacy tlog");
+    }
+    // 反转修改时间：旧格式 tlog 变成最新 → 应排在会话前（openFlightReplayLatest
+    // 取首项即真正的最近一次）
+    setMtime(legacyPath, now.addSecs(-10));
+    setMtime(sessionDir + QStringLiteral("/data.tlog"), now.addSecs(-300));
+    {
+        const QVariantList flights = recorder.listFlights();
+        QVERIFY(indexOfName(flights, legacyName)
+                < indexOfName(flights, sessionName));
+        const QVariantList sessions = player.listSessions();
+        QVERIFY(indexOfName(sessions, legacyName)
+                < indexOfName(sessions, sessionName));
+    }
+    // 录制中保护：session.json 未封口（wallEndUs=0）+ data.tlog 刚修改
+    {
+        QJsonObject sj;
+        sj.insert(QStringLiteral("wallStartUs"), 1798440000000000.0);
+        sj.insert(QStringLiteral("wallEndUs"), 0.0);
+        QVERIFY(writeFileBytes(sessionDir + QStringLiteral("/session.json"),
+                               QJsonDocument(sj).toJson(QJsonDocument::Compact)));
+    }
+    setMtime(sessionDir + QStringLiteral("/data.tlog"), now);
+    {
+        const QVariantList sessions = player.listSessions();
+        const int iS = indexOfName(sessions, sessionName);
+        QVERIFY(iS >= 0);
+        QVERIFY(sessions.at(iS).toMap().value(QStringLiteral("recording")).toBool());
+        // 同进程"回放本次"仍允许打开录制中会话（列表/独立播放器用 recording 标记禁用入口）
+        QVERIFY2(player.openSession(sessionName), qPrintable(player.statusText()));
+        player.close();
+    }
+    // 未封口但早已停写（崩溃残留）不算录制中，仍可回放
+    setMtime(sessionDir + QStringLiteral("/data.tlog"), now.addSecs(-60));
+    {
+        const QVariantList sessions = player.listSessions();
+        const int iS = indexOfName(sessions, sessionName);
+        QVERIFY(iS >= 0);
+        QVERIFY(!sessions.at(iS).toMap().value(QStringLiteral("recording")).toBool());
+        QVERIFY2(player.openSession(sessionName), qPrintable(player.statusText()));
+        player.close();
+    }
+    QFile::remove(legacyPath);
+    QDir(sessionDir).removeRecursively();
 }

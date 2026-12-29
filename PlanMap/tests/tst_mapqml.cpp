@@ -1249,6 +1249,19 @@ void TestMapQml::videoStreamContractIsPresent()
     QVERIFY(source.contains(QStringLiteral("recorder: videoStream.recorder")));
     QVERIFY(source.contains(QStringLiteral("readonly property var playbackController: playback")));
     QVERIFY(source.contains(QStringLiteral("playback: root.playbackController")));
+    // 2026-12-28 回放修复契约：隐藏/切分类暂停 + 视频起点前提示（videoStartMs）
+    QVERIFY(settings.contains(QStringLiteral("sessionPlayer.pause()")));
+    QVERIFY(settings.contains(QStringLiteral("sessionPlayer.videoStartMs")));
+    // 2026-12-28 手动录像回放恢复：录像列表入口 + image://playback/ 内嵌播放器
+    //（PlaybackController 不再是无消费点的死代码）
+    QVERIFY(settings.contains(QStringLiteral("image://playback/")));
+    QVERIFY(settings.contains(QStringLiteral("playback.togglePlayPause()")));
+    QVERIFY(settings.contains(QStringLiteral("playback.open(model.name)")));
+    // 回放进度条走主题化 ThemeSlider（不再裸 Slider）
+    QVERIFY(settings.contains(QStringLiteral("ThemeSlider {")));
+    QVERIFY(!qmlSource(QStringLiteral(":/qml/components/ThemeSlider.qml")).isEmpty());
+    QVERIFY(qmlSource(QStringLiteral(":/qml/components/qmldir"))
+            .contains(QStringLiteral("ThemeSlider 1.0 ThemeSlider.qml")));
     // U2（2026-12-15）：同步回放死代码已删（回放统一走 SessionPlayer），
     // 主界面门禁加回放互锁——回放报文不得据此点亮控制按钮。
     QVERIFY(!settings.contains(QStringLiteral("startSyncedPlayback")));
@@ -1883,6 +1896,7 @@ void TestMapQml::settingsPageLoadsAndApplies()
         "    property bool hasFrame: false\n"
         "    property bool dataStale: false\n"
         "    property bool videoEnded: false\n"
+        "    property int videoStartMs: 0\n"
         "    property int frameId: 0\n"
         "    property string statusText: \"\"\n"
         "    property var currentVehicle: null\n"
@@ -1895,6 +1909,7 @@ void TestMapQml::settingsPageLoadsAndApplies()
         // 信号名必须显式声明（positionMs 自带的是 positionMsChanged）
         "    signal positionChanged()\n"
         "    property var togglePlayPause: function() { }\n"
+        "    property var pause: function() { }\n"
         "    property var seekMs: function(v) { }\n"
         "    property var close: function() { }\n"
         "    property var openSession: function(n) { return false }\n"
@@ -5075,4 +5090,163 @@ void TestMapQml::videoQuickSwitchContractIsPresent()
     // UX-PS-01：分界拖动（双击复位；密度档未做）
     QVERIFY(mainSrc.contains(QStringLiteral("id: splitHandle")));
     QVERIFY(mainSrc.contains(QStringLiteral("appSettings.mapWidthRatio = Math.max(0.3")));
+}
+
+void TestMapQml::themeComboBoxPopupHeightContract()
+{
+    const QString comboSrc = qmlSource(
+        QStringLiteral(":/qml/components/ThemeComboBox.qml"));
+    QVERIFY2(!comboSrc.isEmpty(), "ThemeComboBox.qml must be embedded");
+    // 与 Qt 5.12 原生 ComboBox 同构：保留 implicitHeight -> contentHeight 正反馈链，
+    // 由 QQuickControl 设置列表尺寸；禁止固定 Popup.height + 列表 anchors.fill
+    // 或 implicitHeight: Math.min(contentHeight, ...) 自锁。
+    QVERIFY(comboSrc.contains(QStringLiteral("control.count")));
+    QVERIFY(comboSrc.contains(QStringLiteral("maxListH")));
+    QVERIFY(comboSrc.contains(QStringLiteral("implicitHeight: contentHeight")));
+    QVERIFY(comboSrc.contains(QStringLiteral("highlightMoveDuration: 0")));
+    QVERIFY(!comboSrc.contains(
+        QStringLiteral("implicitHeight: Math.min(contentHeight")));
+    QVERIFY(comboSrc.contains(QStringLiteral("height: maxListH + topPadding + bottomPadding")));
+    const QRegularExpression hFromContentRx(
+        QStringLiteral("height:[^\\n]*contentItem\\.implicitHeight"));
+    QVERIFY(!hFromContentRx.match(comboSrc).hasMatch());
+    QVERIFY(comboSrc.contains(QStringLiteral("model: control.model")));
+    QVERIFY(comboSrc.contains(QStringLiteral("closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside")));
+    QVERIFY(comboSrc.contains(QStringLiteral("control.activated(index)")));
+    const int lvIdx = comboSrc.indexOf(QStringLiteral("contentItem: ListView"));
+    QVERIFY(lvIdx >= 0);
+    const QString lvHead = comboSrc.mid(lvIdx, 260);
+    QVERIFY(!lvHead.contains(QStringLiteral("anchors.fill")));
+    const QRegularExpression delegateModelRx(
+        QStringLiteral("model:\\s*control\\.delegateModel"));
+    QVERIFY(!delegateModelRx.match(comboSrc).hasMatch());
+
+    // 行为探针：必须挂真实 Window 并 popup.open()，只测 popup.height 无法
+    // 抓到「弹层高度够但 delegate 未实例化/列表滚出视野」的向上翻转错位。
+    QQmlEngine engine;
+    QQmlComponent probe(&engine);
+    probe.setData(QByteArray(R"(
+        import QtQuick 2.12
+        import QtQuick.Window 2.12
+        import "qrc:/qml/components" as C
+        Window {
+            id: win
+            width: 900; height: 700
+            visible: true
+            C.ThemeComboBox {
+                id: box
+                width: 200
+                model: ["自稳", "定高", "悬停", "引导", "自动", "返航", "定点", "刹车", "降落"]
+                property int lastActivated: -1
+                onActivated: lastActivated = currentIndex
+            }
+            function clickItemText(t) {
+                var lv = box.popup.contentItem;
+                var ci = lv.contentItem;
+                for (var i = 0; i < ci.children.length; i++) {
+                    var c = ci.children[i];
+                    if (c.text === t && typeof c.clicked === "function") {
+                        c.clicked();
+                        return true;
+                    }
+                }
+                return false;
+            }
+            function popupVisible() { return box.popup.visible; }
+            function lastActivated() { return box.lastActivated; }
+            function openAt(yPos, curIdx) {
+                if (box.popup.visible) box.popup.close();
+                box.y = yPos;
+                box.currentIndex = curIdx;
+                box.popup.open();
+            }
+            function closePopup() { box.popup.close(); }
+            function comboCount() { return box.count; }
+            function inspectPopup() {
+                var p = box.popup;
+                var lv = p.contentItem;
+                var ci = lv.contentItem;
+                var texts = [];
+                for (var i = 0; i < ci.children.length; i++) {
+                    var c = ci.children[i];
+                    if (c.text !== undefined && c.text.length > 0) {
+                        var topInLv = c.y - lv.contentY;
+                        var visH = Math.min(topInLv + c.height, lv.height)
+                                   - Math.max(topInLv, 0);
+                        if (visH >= c.height * 0.6)
+                            texts.push(c.text);
+                    }
+                }
+                return {
+                    "popupHeight": p.height,
+                    "popupY": p.y,
+                    "contentY": lv.contentY,
+                    "contentHeight": lv.contentHeight,
+                    "texts": texts
+                };
+            }
+        }
+    )"), QUrl(QStringLiteral("qrc:/qml/__theme_combo_probe.qml")));
+    QVERIFY2(!probe.isError(), qPrintable(probe.errorString()));
+    QScopedPointer<QObject> obj(probe.create());
+    QVERIFY2(obj, "ThemeComboBox window probe must instantiate");
+
+    auto openAt = [&](qreal yPos, int curIdx, QVariantMap *out) {
+        QVariant ret;
+        QVERIFY(QMetaObject::invokeMethod(obj.data(), "openAt", Qt::DirectConnection,
+                                          Q_RETURN_ARG(QVariant, ret),
+                                          Q_ARG(QVariant, yPos),
+                                          Q_ARG(QVariant, curIdx)));
+        QTest::qWait(150);
+        QVERIFY(QMetaObject::invokeMethod(obj.data(), "inspectPopup",
+                                          Q_RETURN_ARG(QVariant, ret)));
+        *out = ret.toMap();
+    };
+
+    QVariantMap r;
+    // 场景 1：底部空间不足（向上翻转），currentIndex = 0
+    openAt(650, 0, &r);
+    QCOMPARE(r.value(QStringLiteral("contentY")).toReal(), 0.0);
+    QVERIFY2(r.value(QStringLiteral("popupHeight")).toReal() >= 180.0,
+             qPrintable(QStringLiteral("popup height=%1")
+                        .arg(r.value(QStringLiteral("popupHeight")).toReal())));
+    const QStringList texts0 = r.value(QStringLiteral("texts")).toStringList();
+    QVERIFY2(texts0.size() >= 5,
+             qPrintable(QStringLiteral("bottom/up-flip visible texts: %1").arg(texts0.join(","))));
+    QVERIFY(texts0.contains(QStringLiteral("自稳")));
+    QVERIFY(texts0.contains(QStringLiteral("定高")));
+    QVERIFY(texts0.contains(QStringLiteral("悬停")));
+    QVERIFY(texts0.contains(QStringLiteral("返航")));
+
+    // 场景 2：底部向上翻转，currentIndex = 4，当前项必须可见且不坍缩
+    openAt(650, 4, &r);
+    const QStringList texts4 = r.value(QStringLiteral("texts")).toStringList();
+    QVERIFY2(texts4.contains(QStringLiteral("自动")) && texts4.size() >= 5,
+             qPrintable(QStringLiteral("up-flip cur=4 texts: %1").arg(texts4.join(","))));
+
+    // 场景 3：中部向下展开，currentIndex = 0，首 6 项按序完整可见，且点选生效
+    openAt(100, 0, &r);
+    const QStringList textsDown = r.value(QStringLiteral("texts")).toStringList();
+    const QStringList expectedTop6 = QStringList()
+        << QStringLiteral("自稳") << QStringLiteral("定高") << QStringLiteral("悬停")
+        << QStringLiteral("引导") << QStringLiteral("自动") << QStringLiteral("返航");
+    QCOMPARE(textsDown, expectedTop6);
+
+    QVariant clicked, lastAct, popVis;
+    QVERIFY(QMetaObject::invokeMethod(obj.data(), "clickItemText", Q_RETURN_ARG(QVariant, clicked),
+                                      Q_ARG(QVariant, QStringLiteral("悬停"))));
+    QVERIFY(clicked.toBool());
+    QVERIFY(QMetaObject::invokeMethod(obj.data(), "lastActivated", Q_RETURN_ARG(QVariant, lastAct)));
+    QCOMPARE(lastAct.toInt(), 2);
+    QVERIFY(QMetaObject::invokeMethod(obj.data(), "popupVisible", Q_RETURN_ARG(QVariant, popVis)));
+    QVERIFY(!popVis.toBool());
+
+    // 场景 4：中部向下展开，currentIndex = 8（最后一项），自动滚到底且显示最后几项
+    openAt(100, 8, &r);
+    const QStringList textsLast = r.value(QStringLiteral("texts")).toStringList();
+    QVERIFY2(textsLast.contains(QStringLiteral("降落")) && textsLast.size() >= 5,
+             qPrintable(QStringLiteral("down cur=8 texts: %1").arg(textsLast.join(","))));
+
+    QMetaObject::invokeMethod(obj.data(), "closePopup");
+    obj.reset();
 }

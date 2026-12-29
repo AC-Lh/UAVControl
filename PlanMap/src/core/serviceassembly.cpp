@@ -10,6 +10,7 @@
 #include "core/vehiclestate.h"
 #include "link/mavlinklink.h"
 #include "map/tilecachestack.h"
+#include "player/sessionplayer.h"
 #include "video/playbackcontroller.h"
 #include "video/videocontroller.h"
 #include "video/videoimageprovider.h"
@@ -19,7 +20,6 @@ AppServices::AppServices(QGuiApplication &app)
     , linkManager(&app)
     , flightRecorder(&app)
     , replayEngine(&app)
-    , sessionPlayer(&app)
     , vehicleRegistry(&app)
     , flightControl(&linkManager, &vehicleRegistry, true, &app)
     , guidedControl(&linkManager, &vehicleRegistry, true, &app)
@@ -155,7 +155,8 @@ void AppServices::setupTelemetryTimers(QGuiApplication &app)
 // 把服务对象注册给 QML（必须在 engine.load 之前调用）。
 void AppServices::registerOn(QQmlApplicationEngine &engine,
                              VideoController &videoStream,
-                             PlaybackController &playback)
+                             PlaybackController &playback,
+                             SessionPlayer &sessionPlayer)
 {
     engine.rootContext()->setContextProperty("systemTheme", &systemTheme);
     engine.rootContext()->setContextProperty("framelessHelper",

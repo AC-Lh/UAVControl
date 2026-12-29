@@ -150,4 +150,7 @@ private slots:
     // 默认开启 + 机群列/他机机标/他机轨迹航线/他机任务轮询/图例/机群
     // 设置分类全部门控 + 设置页开关写回；多机分支（feature/dev）不受影响。
     void singleUavModeContractIsPresent();
+    // ThemeComboBox 弹层高度契约（2026-12-28）：高度必须由 count 显式推导，
+    // 禁止由 ListView.contentHeight 反推导致单行自锁（目标模式只露出 1 项）。
+    void themeComboBoxPopupHeightContract();
 };

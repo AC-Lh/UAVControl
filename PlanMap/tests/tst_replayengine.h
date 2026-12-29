@@ -19,4 +19,11 @@ private slots:
     void sessionPlayerIgnoresGcsTraffic();
     // 回放数据断档 >1s 标记 dataStale，UI 据此显示“—”而非旧值
     void sessionPlayerDetectsDataGap();
+    // 视频回放（2026-12-28）：总时长不被视频末尾截断、视频起点提示基准、
+    // 关键帧定位 seek（前向/后向）仍能解出画面
+    void sessionPlayerVideoSeekAndDuration();
+    // ReplayEngine 拒绝超过上限的 tlog 文件（不让异常大文件打满内存）
+    void replayRejectsOversizedTlog();
+    // 会话/旧格式 tlog 按时间全局归并 + 录制中会话跨进程保护
+    void sessionListMergesLegacyAndProtectsRecording();
 };

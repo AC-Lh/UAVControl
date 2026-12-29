@@ -35,6 +35,27 @@ QByteArray keyFrame()
                              "\x00\x00\x00\x01\x65\x88\x84\x00\x11\x22\x33");
 }
 
+// 64×48 H.264 Annex-B 样本（3 个 IDR AU，含内嵌 SPS/PPS）：黑场纯色，
+// x264 产物，可解出真实画面（避免测试依赖编码器）。
+QByteArray sampleAnnexb()
+{
+    return QByteArray::fromBase64(QByteArray(
+        "AAAAAWdkEAqsuI9gIgAAAwACAAADABQIAAAAAWjuDyyLAAABBgX//0zcRem95tlIt5Ys2CDZI+7v"
+        "eDI2NCAtIGNvcmUgMTY1IC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMt"
+        "MjAyNSAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFj"
+        "PTEgcmVmPTEgZGVibG9jaz0xOjA6MCBhbmFseXNlPTB4MzoweDExMyBtZT1oZXggc3VibWU9NyBw"
+        "c3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0wIG1lX3JhbmdlPTE2IGNocm9tYV9tZT0x"
+        "IHRyZWxsaXM9MSA4eDhkY3Q9MSBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hy"
+        "b21hX3FwX29mZnNldD0tMiB0aHJlYWRzPTEgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhy"
+        "ZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0"
+        "cmFpbmVkX2ludHJhPTAgYmZyYW1lcz0wIHdlaWdodHA9MCBrZXlpbnQ9MSBrZXlpbnRfbWluPTEg"
+        "c2NlbmVjdXQ9NDAgaW50cmFfcmVmcmVzaD0wIHJjPWNyZiBtYnRyZWU9MCBjcmY9MjMuMCBxY29t"
+        "cD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0xOjEuMDAA"
+        "gAAAAWWIhAS//vet34FNwys1a7pXOLSVreQDky2wRNS/AAAAAWdkEAqsuI9gIgAAAwACAAADABQI"
+        "AAAAAWjuDyyLAAABZYiCAX/+99S3zLLuByK2C6j3opyMge4MGVGifIJ4AAAAAWdkEAqsuI9gIgAA"
+        "AwACAAADABQIAAAAAWjuDyyLAAABZYiEBf/+99S3zLLuByK2C6j3opyMge4MGVGifIJ5"));
+}
+
 } // namespace
 
 void TestVideoRecorder::startStopWithoutDataLeavesNoFile()
@@ -222,6 +243,48 @@ void TestVideoRecorder::playbackReceivesDecodedFrames()
 #endif
 }
 
+void TestVideoRecorder::playbackSeekAndRealTimePacing()
+{
+#ifdef HAVE_FFMPEG
+    QStandardPaths::setTestModeEnabled(true);
+    VideoRecorder rec;
+    QDir(rec.recordingsRoot()).removeRecursively();
+    QVERIFY(rec.start());
+    const QByteArray annexb = sampleAnnexb();
+    for (int i = 0; i < 5; ++i) {
+        rec.onFrame(VideoRecorder::CodecH264, annexb, 90000 + i * 22500);
+    }
+    rec.stop();
+    QVERIFY2(QFileInfo(rec.filePath()).size() > 0, "录制样本没有落盘");
+
+    const QString name = QFileInfo(rec.filePath()).fileName();
+    PlaybackController playback;
+    QVERIFY2(playback.open(name), qPrintable(playback.statusText()));
+    QTRY_VERIFY_WITH_TIMEOUT(playback.hasFrame(), 3000);
+    QVERIFY(playback.durationMs() >= 900);
+
+    // 跳到 600ms：关键帧定位后应解出画面，位置不以 0 为基准
+    playback.seekMs(600);
+    QTRY_VERIFY_WITH_TIMEOUT(playback.hasFrame(), 3000);
+    QVERIFY2(playback.positionMs() >= 400 && playback.positionMs() <= 800,
+             qPrintable(QString::number(playback.positionMs())));
+
+    // 按真实经过时间推进：播 400ms 应至少越过下一帧（750ms 档位）
+    playback.play();
+    QTest::qWait(400);
+    playback.pause();
+    QVERIFY2(playback.positionMs() > 500,
+             qPrintable(QString::number(playback.positionMs())));
+    QVERIFY(playback.hasFrame());
+
+    playback.close();
+    QVERIFY(!playback.isOpen());
+    QVERIFY(rec.removeRecording(name));
+#else
+    QSKIP("无 FFmpeg：回放链路不可用");
+#endif
+}
+
 void TestVideoRecorder::pruneKeepsNewestWithinBudget()
 {
     QStandardPaths::setTestModeEnabled(true);
@@ -307,4 +370,29 @@ void TestVideoRecorder::budgetMbIsConfigurableAndClamped()
     QCOMPARE(spy.count(), 2);
     rec.setBudgetMb(999999);          // 上限夹紧
     QCOMPARE(rec.budgetMb(), 32768);
+}
+
+void TestVideoRecorder::mjpegRecordingRejectedWithStatus()
+{
+#ifndef HAVE_FFMPEG
+    QSKIP("无 FFmpeg 环境：录像器走降级桩，start() 恒失败");
+#endif
+    QStandardPaths::setTestModeEnabled(true);
+    VideoRecorder rec;
+    QDir(rec.recordingsRoot()).removeRecursively();
+    QVERIFY(rec.start());
+    // 64×48 单帧 JPEG 样本
+    const QByteArray jpeg = QByteArray::fromBase64(QByteArray(
+        "/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYzLjE4LjEwMQD/2wBDAAgEBAQEBAUFBQUFBQYG"
+        "BgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABLAAEB"
+        "AAAAAAAAAAAAAAAAAAAACAEBAAAAAAAAAAAAAAAAAAAAABABAAAAAAAAAAAAAAAAAAAAABEB"
+        "AAAAAAAAAAAAAAAAAAAAAP/AABEIADAAQAMBIgACEQADEQD/2gAMAwEAAhEDEQA/AJ/AAAAAAAAA"
+        "AAAAAAAAAAAAAAB//9k="));
+    rec.onFrame(VideoRecorder::CodecMJPEG, jpeg, 90000);
+    QVERIFY(!rec.recording());
+    QVERIFY2(rec.statusText().contains(QStringLiteral("MJPEG")),
+             qPrintable(rec.statusText()));
+    QVERIFY(!QFile::exists(rec.filePath()));
+    QVERIFY(rec.listRecordings().isEmpty());
+    QDir(rec.recordingsRoot()).removeRecursively();
 }

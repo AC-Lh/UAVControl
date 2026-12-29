@@ -8,6 +8,7 @@
 #include "core/serviceassembly.h"
 #include "core/startupconfig.h"
 #include "map/tilecachestack.h"
+#include "player/sessionplayer.h"
 #include "video/playbackcontroller.h"
 #include "video/videocontroller.h"
 #include "video/videorecorder.h"
@@ -109,6 +110,12 @@ int main(int argc, char *argv[])
     // 录像回放控制器独立装配（隔离原则：回放故障不影响实时图传）。
     PlaybackController playback;
 
+    // 内嵌复盘播放器（2026-12-14）：设置页飞行回放直接使用，与独立
+    // PlanMapPlayer.exe 同一套 25 帧同步引擎。必须声明在 engine 之前：
+    // 栈析构逆序保证 engine（及其持有的 SessionImageProvider）先死，
+    // 否则退出期 requestImage 会摸到已析构的 SessionPlayer（2026-12-28）。
+    SessionPlayer sessionPlayer;
+
     // NAM 工厂：声明在 engine 之前（栈析构逆序 → factory 比 engine 后死），
     // 且必须在 engine.load() 之前安装。
     CachingNetworkAccessManagerFactory namFactory;
@@ -118,7 +125,7 @@ int main(int argc, char *argv[])
     // 引擎之后构造、之前析构：系统主题、无边框、视觉/遥控链路、链路与各控制类。
     AppServices services(app);
     app.installNativeEventFilter(&services.framelessHelper);
-    services.registerOn(engine, videoStream, playback);
+    services.registerOn(engine, videoStream, playback, sessionPlayer);
     wireSessionRecording(services.flightRecorder, videoStream);
 
     engine.load(QUrl(QStringLiteral("qrc:/qml/main.qml")));

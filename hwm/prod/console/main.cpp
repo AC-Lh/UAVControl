@@ -12,6 +12,7 @@
 
 #include "serversidecar.h"
 #include "themesettings.h"
+#include "uploadbridge.h"
 
 int main(int argc, char *argv[])
 {
@@ -52,6 +53,8 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty(QStringLiteral("themeSettings"), &themeSettings);
     const bool smokeMode = qEnvironmentVariableIntValue("HWM_DEMO_SMOKE") == 1;
     engine.rootContext()->setContextProperty(QStringLiteral("demoSmokeMode"), smokeMode);
+    UploadBridge uploadBridge;
+    engine.rootContext()->setContextProperty(QStringLiteral("uploadBridge"), &uploadBridge);
     engine.load(QUrl(QStringLiteral("qrc:/qml/main.qml")));
     if (engine.rootObjects().isEmpty())
         return -1;

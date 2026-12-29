@@ -6,8 +6,8 @@
 
 服务端由三个可独立运行的组件组成：
 
-- `hwm-server`：唯一读写数据库的进程，内嵌 SQLite，数据保存在一个 `.db` 文件中，首次启动自动建表。默认无登录/角色体系。
-- `hwm-console`：Qt 6.8.3 QML 桌面管理端，只通过 HTTP 调服务端**管理口**。
+- `hwm-server`：唯一读写数据库的进程，内嵌 SQLite，数据保存在一个 `.db` 文件中，首次启动自动建表；管理口根路径同时提供内嵌 Web 管理端（`console-web/` 经 `//go:embed` 编入，方案 B，单 exe 即可提供管理界面）。
+- `hwm-console`：Qt 6.8.3 QML 桌面管理端（`console/`，方案 A，保留），只通过 HTTP 调服务端**管理口**。
 - `hwm-agent`：每台受管机器运行一个，只出站连接服务端 **Agent 口**，自身无需开放入站端口。
 
 服务端在同一个进程内开两个互不串通的 HTTP 监听器：
@@ -201,7 +201,11 @@ sudo systemctl restart hwm-server
 
 ## 6. 管理端 Console 部署与远程连接
 
-两种分发形态：**安装器（推荐）** 或 **绿色 zip**。
+两套管理端分别位于 `console/`（方案 A：Qt 6.8.3 QML 桌面端）与 `console-web/`（方案 B：内嵌 Web 端，静态资源编入 `hwm-server.exe`），共用同一管理口 API 与权限模型。
+
+- **方案 B · 内嵌 Web 管理端（部署最简单）**：无需安装 Qt 运行库或额外管理端程序；服务端启动后浏览器直接打开管理口根地址（本机默认 `http://127.0.0.1:18444/`）。本机回环 optional 模式免登录；`HWM_AUTH_MODE=required` 时在页面内登录（会话令牌保存在浏览器 localStorage，退出即清除）。`run-local.ps1 -Web` 可在本地联调时自动拉起服务端/Agent 并打开浏览器。
+
+方案 A（Qt 桌面端）两种分发形态：**安装器（推荐）** 或 **绿色 zip**。
 
 - **安装器形态**：`build.ps1 -PackageConsole` 在打包后自动调用 Inno Setup（ISCC.exe，
   未安装则跳过并保留 zip），产出 `dist\hwm-console-setup.exe` 与 `dist\hwm-agent-setup.exe`。

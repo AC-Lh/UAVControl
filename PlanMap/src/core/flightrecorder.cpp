@@ -496,6 +496,13 @@ QVariantList FlightRecorder::listFlights() const
         m.insert(QStringLiteral("recording"), false);
         list.append(m);
     }
+    // 会话目录与旧格式 tlog 按修改时间全局归并：旧实现把旧 tlog 统一追加在
+    // 末尾，openFlightReplayLatest() 取首项会选错"最近一次"（2026-12-28）
+    std::sort(list.begin(), list.end(),
+              [](const QVariant &a, const QVariant &b) {
+        return a.toMap().value(QStringLiteral("modifiedMs")).toLongLong()
+             > b.toMap().value(QStringLiteral("modifiedMs")).toLongLong();
+    });
     return list;
 }
 
@@ -614,9 +621,14 @@ int FlightRecorder::pruneFlights(qint64 maxBytes)
             continue;
         }
         qint64 size = QFileInfo(tlog).size();
-        const QString video = base + QStringLiteral("/video.ts");
-        if (QFile::exists(video)) {
-            size += QFileInfo(video).size();
+        // 断流重连/暂停继续产生的 video.ts + video_2.ts… 全部计入，
+        // 不能只算主分段（否则预算清理低估会话大小、误删回放数据）
+        const QFileInfoList vids = QDir(base).entryInfoList(
+            QStringList() << QStringLiteral("video.ts")
+                          << QStringLiteral("video_*.ts"),
+            QDir::Files);
+        for (const QFileInfo &vi : vids) {
+            size += vi.size();
         }
         entries.append({base, size, true, si.fileName()});
     }
